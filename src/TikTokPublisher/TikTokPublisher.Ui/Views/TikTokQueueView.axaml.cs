@@ -3748,16 +3748,10 @@ public partial class TikTokQueueView : UserControl
         _queueStopRequestedWorkspaces.Remove(runWorkspaceRoot);
         RefreshQueueRunButtons();
 
-        var clearedOldLogCount = 0;
-        if (ShouldClearAllLogsForNewRun(vm.IsQueueRunning, preserveProjectLogsSince))
-        {
-            clearedOldLogCount = vm.Logs.ClearAllEntries();
-            vm.Logs.SelectedProjectPath = string.Empty;
-        }
-
         var queueRunStarted = false;
         var notedLocalCheckedQueue = false;
         var workerReturnedSummary = false;
+        var selectedStepsCompleted = false;
         var displayOptions = optionsOverride ?? vm.CreateCurrentQueueRunOptionsSnapshot();
         var isEditRun = string.Equals(displayOptions.UploadEntryMode, "edit", StringComparison.OrdinalIgnoreCase);
         var isReplaceDraftRun = displayOptions.IsReplaceDraftRun();
@@ -3774,6 +3768,22 @@ public partial class TikTokQueueView : UserControl
                 ? "编辑剧集执行中…"
                 : "TikTok 队列执行中…";
         vm.StatusMessage = "正在准备队列…";
+        void OnQueuePrepared()
+        {
+            var clearedOldLogCount = 0;
+            if (ShouldClearAllLogsForNewRun(vm.IsQueueRunning, preserveProjectLogsSince))
+            {
+                clearedOldLogCount = vm.Logs.ClearAllEntries();
+                vm.Logs.SelectedProjectPath = string.Empty;
+            }
+            vm.BeginQueueRun();
+            queueRunStarted = true;
+            vm.AppendLog(clearedOldLogCount > 0
+                ? $"开始新一轮 TikTok 队列执行，已清理上一轮界面日志 {clearedOldLogCount} 条。"
+                : "开始新一轮 TikTok 队列执行。");
+            RefreshQueueRunButtons();
+        }
+
         void OnQueueWorkerStarted()
         {
             if (Dispatcher.UIThread.CheckAccess())
@@ -3786,18 +3796,11 @@ public partial class TikTokQueueView : UserControl
         try
         {
             var host = CreateQueuePublishHost();
-            vm.BeginQueueRun();
-            queueRunStarted = true;
             if (localCheckedQueue)
             {
                 vm.NoteLocalCheckedQueue(runWorkspaceRoot, true);
                 notedLocalCheckedQueue = true;
             }
-            vm.AppendLog(clearedOldLogCount > 0
-                ? $"开始新一轮 TikTok 队列执行，已清理上一轮界面日志 {clearedOldLogCount} 条。"
-                : "开始新一轮 TikTok 队列执行。");
-            RefreshQueueRunButtons();
-
             var runTask = vm.RunQueueWorkerAsync(
                 host,
                 p => _queueProgressSink?.Post(p),
@@ -3807,7 +3810,8 @@ public partial class TikTokQueueView : UserControl
                 orderedProjectDirFilter,
                 OnQueueWorkerStarted,
                 runTarget,
-                preserveProjectLogsSince);
+                preserveProjectLogsSince,
+                onPrepared: OnQueuePrepared);
             RefreshQueueRunButtons();
             var summary = await runTask;
             workerReturnedSummary = summary is not null;
@@ -3822,6 +3826,11 @@ public partial class TikTokQueueView : UserControl
         {
             vm.StatusMessage = "队列已停止";
         }
+        catch (QueueSelectedStepsCompletedException) when (localCheckedQueue)
+        {
+            selectedStepsCompleted = true;
+            vm.StatusMessage = "所选步骤均已完成，无需执行";
+        }
         catch (Exception ex)
         {
             vm.StatusMessage = $"队列出错：{ex.Message}";
@@ -3834,7 +3843,8 @@ public partial class TikTokQueueView : UserControl
             if (queueRunStarted)
                 vm.EndQueueRun();
             RefreshQueueRunButtons();
-            vm.NotifyCheckedQueueRunFinished(runWorkspaceRoot);
+            if (!selectedStepsCompleted)
+                vm.NotifyCheckedQueueRunFinished(runWorkspaceRoot);
         }
 
         return workerReturnedSummary;

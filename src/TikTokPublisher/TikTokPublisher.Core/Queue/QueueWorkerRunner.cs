@@ -96,9 +96,13 @@ internal sealed class QueueStepCanceledException(
     public string StepKey { get; } = stepKey;
 }
 
+public sealed class QueueSelectedStepsCompletedException()
+    : InvalidOperationException(QueueWorkerRunner.NoRunnableSelectedProjectsMessage);
+
 /// <summary>工作目录队列 Worker（预处理步骤 + <c>upload_series</c>，支持项目级并行）。</summary>
 public sealed class QueueWorkerRunner
 {
+    internal const string NoRunnableSelectedProjectsMessage = "项目筛选未匹配到可执行的队列项目，队列未启动。";
     private const int ProjectConcurrencyHardMax = 20;
 
     private readonly UploadSlotCoordinator _uploadSlots;
@@ -506,7 +510,6 @@ public sealed class QueueWorkerRunner
             filterOrder,
             options.OrderedEnabledSteps(),
             settingsLoader);
-        EnsureExplicitFilterMatched(filterOrder, candidates.Count);
         return candidates.Count;
     }
 
@@ -520,16 +523,16 @@ public sealed class QueueWorkerRunner
     {
         // 一次候选筛选内所有项目、所有步骤共用同一份全局设置，避免逐项逐步读库。
         var settings = new Lazy<ClientSettings>(settingsLoader ?? (() => ClientSettingsStore.Load()));
-        var filter = filterOrder?.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var candidateQuery = items
+        var selected = items
             .Where(i => i.Enabled && !i.Archived)
-            .Where(i => filter is null || filter.Contains(Path.GetFullPath(i.ProjectDir)))
-            .Where(i =>
-            {
-                var account = QueueAccountBindingResolver.Resolve(accountStore, i);
-                return orderedSteps.Any(stepKey => ShouldRunStep(i, stepKey, options, account, settings));
-            });
-        return filterOrder is not null
+            .Where(i => filterOrder is null || filterOrder.ContainsKey(Path.GetFullPath(i.ProjectDir)))
+            .ToList();
+        var candidateQuery = selected.Where(i =>
+        {
+            var account = QueueAccountBindingResolver.Resolve(accountStore, i);
+            return orderedSteps.Any(stepKey => ShouldRunStep(i, stepKey, options, account, settings));
+        });
+        var candidates = filterOrder is not null
             ? candidateQuery
                 .OrderBy(i => filterOrder.GetValueOrDefault(Path.GetFullPath(i.ProjectDir), int.MaxValue))
                 .ThenBy(i => i.ProjectDir, StringComparer.OrdinalIgnoreCase)
@@ -538,12 +541,19 @@ public sealed class QueueWorkerRunner
                 .OrderBy(i => string.IsNullOrWhiteSpace(i.QueuedAt) ? "9999" : i.QueuedAt, StringComparer.Ordinal)
                 .ThenBy(i => i.ProjectDir, StringComparer.OrdinalIgnoreCase)
                 .ToList();
-    }
 
-    private static void EnsureExplicitFilterMatched(Dictionary<string, int>? filterOrder, int candidateCount)
-    {
-        if (filterOrder is not null && candidateCount == 0)
-            throw new InvalidOperationException("项目筛选未匹配到可执行的队列项目，队列未启动。");
+        if (filterOrder is not null && candidates.Count == 0)
+        {
+            var matchedPaths = selected.Select(i => Path.GetFullPath(i.ProjectDir))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (orderedSteps.Count > 0 && filterOrder.Keys.All(matchedPaths.Contains) &&
+                selected.All(i => orderedSteps.All(stepKey => i.StepStates.GetValueOrDefault(stepKey) == QueueStepStatus.Completed)))
+            {
+                throw new QueueSelectedStepsCompletedException();
+            }
+            throw new InvalidOperationException(NoRunnableSelectedProjectsMessage);
+        }
+        return candidates;
     }
 
     public async Task<QueueWorkerSummary> RunAsync(
@@ -685,8 +695,6 @@ public sealed class QueueWorkerRunner
                 : new Dictionary<string, VideoDedupPreset?>(StringComparer.OrdinalIgnoreCase);
 
         var candidates = BuildInitialCandidates(items, options, accountStore, filterOrder, orderedSteps);
-        EnsureExplicitFilterMatched(filterOrder, candidates.Count);
-
         ManualIntervention.Reset();
 
         var success = 0;

@@ -305,6 +305,51 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     }
 
     [Fact]
+    public void ValidateRunSelection_Distinguishes_Completed_Checked_Projects()
+    {
+        var checkedItem = new QueueProjectItem
+        {
+            ProjectDir = Path.Combine(Path.GetTempPath(), "completed-checked-project"),
+            Enabled = true,
+            StepStates =
+            {
+                [QueueStepRegistry.VideoDedup] = QueueStepStatus.Completed,
+                [QueueStepRegistry.UploadSeries] = QueueStepStatus.Completed,
+            },
+        };
+        var uncheckedItem = new QueueProjectItem
+        {
+            ProjectDir = Path.Combine(Path.GetTempPath(), "unchecked-project"),
+            Enabled = false,
+        };
+        var options = new QueueRunOptions
+        {
+            EnabledSteps = [QueueStepRegistry.VideoDedup, QueueStepRegistry.UploadSeries],
+        };
+        var accounts = new AccountStore();
+
+        var action = () => QueueWorkerRunner.ValidateRunSelection(
+            [checkedItem, uncheckedItem], options, accounts, [checkedItem.ProjectDir]);
+        action.Should().ThrowExactly<QueueSelectedStepsCompletedException>();
+
+        var withMissingProject = () => QueueWorkerRunner.ValidateRunSelection(
+            [checkedItem, uncheckedItem], options, accounts,
+            [checkedItem.ProjectDir, Path.Combine(Path.GetTempPath(), "missing-checked-project")]);
+        withMissingProject.Should().ThrowExactly<InvalidOperationException>()
+            .WithMessage("*未匹配到可执行的队列项目*");
+
+        options.ForceRerunCompletedSteps = true;
+        action().Should().Be(1);
+        options.ForceRerunCompletedSteps = false;
+
+        checkedItem.StepStates[QueueStepRegistry.UploadSeries] = QueueStepStatus.Skipped;
+        action.Should().ThrowExactly<InvalidOperationException>();
+
+        checkedItem.StepStates[QueueStepRegistry.UploadSeries] = QueueStepStatus.Failed;
+        action().Should().Be(1);
+    }
+
+    [Fact]
     public void ValidateRunSelection_Reruns_Completed_Validation_When_File_State_Is_Not_Current()
     {
         var projectDir = Path.Combine(Path.GetTempPath(), $"tiktok-stale-validation-{Guid.NewGuid():N}");
@@ -327,7 +372,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
                 EnabledSteps = [QueueStepRegistry.MaterialValidate],
             };
 
-            QueueWorkerRunner.ValidateRunSelection([item], options, new AccountStore()).Should().Be(1);
+            QueueWorkerRunner.ValidateRunSelection([item], options, new AccountStore(), [projectDir]).Should().Be(1);
         }
         finally
         {
