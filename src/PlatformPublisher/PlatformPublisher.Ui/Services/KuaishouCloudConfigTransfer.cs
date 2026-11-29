@@ -94,7 +94,8 @@ public sealed class KuaishouCloudConfigTransfer(
                 ConfigFields(config),
                 aiStore.HasSettings(account.Id) ? CaptureAi(aiStore.Load(account.Id)) : null,
                 _settings.TryLoad<bool>(account.Id, KuaishouVideoDedup.EnabledKey, out var enabled) && enabled,
-                catalog.SelectedTemplateId(key) is null ? null : catalog.DefaultFor(key), commitment));
+                catalog.SelectedTemplateId(key) is null ? null : catalog.DefaultFor(key), commitment,
+                WorkPath(account, account.KuaishouAccountEdition), ArchivePath(account, account.KuaishouAccountEdition)));
         }
         return new KuaishouCloudConfigExport(JsonSerializer.SerializeToUtf8Bytes(new Package(Version, entries.ToArray()), WireJson), entries.Count)
         {
@@ -125,6 +126,16 @@ public sealed class KuaishouCloudConfigTransfer(
             if (entry.Ai is not null) _ = PortableAi(entry.Ai);
         }
         var plan = Plan(package.Accounts);
+        var directories = new List<CloudDirectoryConflict>();
+        foreach (var item in plan.Where(item => item.Kind != Change.Skip))
+        {
+            var source = item.Source;
+            var account = $"快手 · {source.Name}（{KuaishouAccountEdition.Label(source.Edition)}）";
+            if (source.WorkDirectory is { } work && !CloudDirectoryConflict.PathsMatch(WorkPath(item.Destination, source.Edition), work))
+                directories.Add(new(source.Id, account, "上传工作目录", WorkPath(item.Destination, source.Edition), work));
+            if (source.ArchiveDirectory is { } archive && !CloudDirectoryConflict.PathsMatch(ArchivePath(item.Destination, source.Edition), archive))
+                directories.Add(new(source.Id, account, "归档目录", ArchivePath(item.Destination, source.Edition), archive));
+        }
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
         var downloaded = 0;
         var attachments = plan.Where(item => item.Kind != Change.Skip && item.Source.CommitmentPdf is not null)
@@ -170,7 +181,7 @@ public sealed class KuaishouCloudConfigTransfer(
             };
             preview.Add($"{item.Source.Name}（{edition}） · {result}");
         }
-        preview.Add("恢复沿用本机工作目录、归档目录和登录授权。");
+        preview.Add("恢复沿用本机登录授权。目录差异默认保留本机设置。");
         if (files.Count > 0)
             preview.Add($"承诺函 PDF 下载 {downloaded} 份，复用 {files.Count - downloaded} 份。");
         foreach (var item in plan.Where(item => item.Kind != Change.Skip && item.Source.CommitmentPdf is null))
@@ -179,9 +190,15 @@ public sealed class KuaishouCloudConfigTransfer(
         if (plan.Any(item => item.Kind == Change.Add))
             preview.Add("新增账号需要在本机选择目录并完成授权。");
         return new KuaishouCloudConfigRestore(string.Join(Environment.NewLine, preview), () =>
-            Apply(package.Accounts, plan, files) + (files.Count == 0 ? "" :
-                $" 承诺函 PDF 下载 {downloaded} 份，复用 {files.Count - downloaded} 份。"));
+            Apply(package.Accounts, plan, files, directories) + (files.Count == 0 ? "" :
+                $" 承诺函 PDF 下载 {downloaded} 份，复用 {files.Count - downloaded} 份。")) { Directories = directories };
     }
+
+    private static string WorkPath(Account? account, string edition) => (edition == "enterprise"
+        ? account?.KuaishouEnterpriseWorkRootDirectory : account?.KuaishouPersonalWorkRootDirectory) ?? "";
+
+    private static string ArchivePath(Account? account, string edition) => (edition == "enterprise"
+        ? account?.KuaishouEnterpriseArchiveRootDirectory : account?.KuaishouPersonalArchiveRootDirectory) ?? "";
 
     private static bool ValidPdfHash(string? hash) => hash is { Length: 64 } &&
         hash.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
@@ -197,7 +214,8 @@ public sealed class KuaishouCloudConfigTransfer(
         return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
     }
 
-    private string Apply(CloudAccount[] source, ChangePlan[] reviewed, IReadOnlyDictionary<string, string> files)
+    private string Apply(CloudAccount[] source, ChangePlan[] reviewed, IReadOnlyDictionary<string, string> files,
+        IReadOnlyList<CloudDirectoryConflict> directories)
     {
         database.WriteGate.Wait();
         try
@@ -211,7 +229,7 @@ public sealed class KuaishouCloudConfigTransfer(
             // Read local settings before starting the write transaction so existing per-machine fields and keys survive.
             if (files.Any(file => ReadPdfHash(file.Value) != file.Key))
                 throw new InvalidOperationException("本机承诺函 PDF 已变更，请重新下载配置。");
-            var updates = selected.Select(item => PrepareUpdate(item, files)).ToArray();
+            var updates = selected.Select(item => PrepareUpdate(item, files, directories)).ToArray();
             using var connection = database.Open();
             using var transaction = connection.BeginTransaction();
             var bindings = new Dictionary<string, VideoDedupTemplateEntry?>(StringComparer.OrdinalIgnoreCase);
@@ -232,7 +250,8 @@ public sealed class KuaishouCloudConfigTransfer(
         finally { database.WriteGate.Release(); }
     }
 
-    private PendingUpdate PrepareUpdate(ChangePlan item, IReadOnlyDictionary<string, string> files)
+    private PendingUpdate PrepareUpdate(ChangePlan item, IReadOnlyDictionary<string, string> files,
+        IReadOnlyList<CloudDirectoryConflict> directories)
     {
         var source = item.Source;
         var account = item.Destination ?? new Account
@@ -250,6 +269,24 @@ public sealed class KuaishouCloudConfigTransfer(
             config.CommitmentPdfPath = files[pdf.Sha256];
         }
         account.KuaishouAccountEdition = source.Edition;
+        foreach (var choice in directories.Where(choice => choice.AccountId == source.Id))
+        {
+            var isWork = choice.Field == "上传工作目录";
+            var current = isWork ? WorkPath(account, source.Edition) : ArchivePath(account, source.Edition);
+            if (!CloudDirectoryConflict.PathsMatch(current, choice.Local))
+                throw new InvalidOperationException("本机目录已变更，请重新下载并确认。");
+            choice.Select(choice.Selected);
+            if (source.Edition == "enterprise")
+            {
+                if (isWork) account.KuaishouEnterpriseWorkRootDirectory = choice.Selected;
+                else account.KuaishouEnterpriseArchiveRootDirectory = choice.Selected;
+            }
+            else
+            {
+                if (isWork) account.KuaishouPersonalWorkRootDirectory = choice.Selected;
+                else account.KuaishouPersonalArchiveRootDirectory = choice.Selected;
+            }
+        }
         account.KuaishouRemovedFromWorkspace = false;
         if (!string.IsNullOrWhiteSpace(source.PersonalAccount)) account.KuaishouPersonalAccount = source.PersonalAccount;
         if (!string.IsNullOrWhiteSpace(source.EnterpriseAccount)) account.KuaishouEnterpriseAccount = source.EnterpriseAccount;
@@ -417,7 +454,8 @@ public sealed class KuaishouCloudConfigTransfer(
     private sealed record Package(int Version, CloudAccount[] Accounts);
     private sealed record PdfReference(string Sha256, string FileName);
     private sealed record CloudAccount(string Id, string Name, string Edition, string PersonalAccount, string EnterpriseAccount,
-        JsonObject Config, KuaishouAccountAiOptions? Ai, bool DedupEnabled, VideoDedupTemplateEntry? Dedup, PdfReference? CommitmentPdf);
+        JsonObject Config, KuaishouAccountAiOptions? Ai, bool DedupEnabled, VideoDedupTemplateEntry? Dedup, PdfReference? CommitmentPdf,
+        string? WorkDirectory, string? ArchiveDirectory);
     private sealed record ChangePlan(CloudAccount Source, Change Kind, Account? Destination, bool DuplicateName = false);
     private sealed record PendingUpdate(CloudAccount Source, Account Account, Config Personal, Config Enterprise, KuaishouAccountAiOptions? Ai);
 }

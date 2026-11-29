@@ -14,7 +14,7 @@
         <StackPanel Spacing="12" Margin="4" MaxWidth="1080">
             <TextBlock Text="{Binding ServiceSummaryText}" Classes="pageSummary" TextWrapping="Wrap" />
             <Grid ColumnDefinitions="120,*"
-                  RowDefinitions="Auto,Auto,Auto"
+                  RowDefinitions="Auto,Auto,Auto,Auto"
                   RowSpacing="10"
                   ColumnSpacing="10">
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="授权状态" VerticalAlignment="Top" Margin="0,6,0,0" />
@@ -41,6 +41,9 @@
                                Width="170"
                                HorizontalAlignment="Left"
                                FormatString="0 小时（系统固定）" />
+                <TextBlock Grid.Row="3" Text="本机电脑名称" VerticalAlignment="Center" />
+                <TextBox Classes="configurationInput" Grid.Row="3" Grid.Column="1"
+                         Text="{Binding ComputerAlias}" MaxLength="40" Watermark="留空使用系统电脑名" />
             </Grid>
 
             <StackPanel Orientation="Horizontal" Spacing="8">

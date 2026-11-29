@@ -45,6 +45,9 @@ public sealed partial class TikTokManagementConfigSyncService
             var parts = await ReadCombinedConfigAsync(body, tiktok, kuaishou, ct).ConfigureAwait(false);
             var ksPlan = parts.Kuaishou is null ? null :
                 await _kuaishou.PrepareRestoreAsync(parts.Kuaishou, DownloadKuaishouPDFAsync, ct).ConfigureAwait(false);
+            var ttDirectories = parts.TikTok is null ? [] : PublisherConfigTransfer.CompareCloudDirectories(parts.TikTok, tiktok?.SourceDeviceName ?? "");
+            foreach (var directory in ksPlan?.Directories ?? [])
+                directory.SourceDevice = kuaishou?.SourceDeviceName ?? "";
             var summary = string.Join(Environment.NewLine + Environment.NewLine,
                 new[] {
                     tiktok is null ? "" : "TikTok" + Environment.NewLine + tiktok.BuildConfirmationText(),
@@ -53,7 +56,10 @@ public sealed partial class TikTokManagementConfigSyncService
                         + Environment.NewLine + ksPlan.Summary
                 }.Where(text => text.Length > 0));
             return new(true, "", summary,
-                () => Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan), ct));
+                () => Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct))
+            {
+                Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])]
+            };
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -114,7 +120,26 @@ public sealed partial class TikTokManagementConfigSyncService
         var result = await FetchMetaAsync(ct).ConfigureAwait(false);
         if (!result.Ok || !result.Exists || result.Meta is not { } meta)
             return new(false, result.Message, "");
-        return new(true, "", meta.BuildConfirmationText(), () => DownloadAndImportAsync(meta, ct));
+        try
+        {
+            using var request = CreateRequest(HttpMethod.Get, "/client-api/tt/config");
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode || !MatchesMeta(response, "X-TT-Config-", meta))
+                return new(false, "下载配置失败，或云端版本已更新。", "");
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            var bytes = await ReadBoundedAsync(stream, TikTokSectionLimit, ct).ConfigureAwait(false);
+            if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(meta.Sha256, StringComparison.OrdinalIgnoreCase))
+                return new(false, "下载的配置包校验失败。", "");
+            var directories = PublisherConfigTransfer.CompareCloudDirectories(bytes, meta.SourceDeviceName);
+            return new(true, "", meta.BuildConfirmationText(), () => Task.Run(() => ApplyCombinedRestore(bytes, null, directories), ct))
+            {
+                Directories = directories
+            };
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or InvalidDataException or HttpRequestException or System.Text.Json.JsonException)
+        {
+            return new(false, $"下载配置失败：{ex.Message}", "");
+        }
     }
 
     private static byte[] BuildCombinedConfig(byte[] tiktok, byte[] kuaishou)
@@ -179,7 +204,8 @@ public sealed partial class TikTokManagementConfigSyncService
         return output.ToArray();
     }
 
-    private static TikTokConfigSyncResult ApplyCombinedRestore(byte[]? tiktok, KuaishouCloudConfigRestore? kuaishou)
+    private static TikTokConfigSyncResult ApplyCombinedRestore(byte[]? tiktok, KuaishouCloudConfigRestore? kuaishou,
+        IReadOnlyList<CloudDirectoryConflict> directories)
     {
         var messages = new List<string>();
         var changed = false;
@@ -190,7 +216,7 @@ public sealed partial class TikTokManagementConfigSyncService
             try
             {
                 File.WriteAllBytes(tempPath, tiktok);
-                messages.Add(PublisherConfigTransfer.ImportFrom(tempPath, includeRunData: false));
+                messages.Add(PublisherConfigTransfer.ImportFrom(tempPath, includeRunData: false, cloudDirectories: directories));
                 changed = true;
             }
             catch (Exception ex)

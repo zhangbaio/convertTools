@@ -1,5 +1,8 @@
 using PublisherShared.Licensing.Ui;
 using Avalonia.Controls;
+using Avalonia;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using TikTokPublisher.Core.Services;
@@ -222,6 +225,10 @@ public partial class SystemServicesView : UserControl
                 return;
             }
 
+            if (preparation.Directories.Count > 0 &&
+                (owner is null || !await ConfirmCloudDirectoriesAsync(owner, preparation.Directories)))
+                return;
+
             var confirmed = await ConfirmDialog.ShowAsync(
                 owner,
                 "从云端下载配置",
@@ -249,5 +256,71 @@ public partial class SystemServicesView : UserControl
         {
             vm.IsBusy = false;
         }
+    }
+
+    private static async Task<bool> ConfirmCloudDirectoriesAsync(Window owner, IReadOnlyList<CloudDirectoryConflict> differences)
+    {
+        var dialog = new Window
+        {
+            Title = "确认工作和归档目录",
+            Width = 760,
+            Height = 540,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var body = new StackPanel { Spacing = 12 };
+        body.Children.Add(new TextBlock
+        {
+            Text = "目录有差异，默认保留本机。选择云端目录只更新配置路径，剧集文件留在原处。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        foreach (var item in differences)
+        {
+            var detail = new StackPanel { Spacing = 5 };
+            string Display(string path) => path.Length == 0 && item.Field == "归档目录" ? "跟随上传工作目录" :
+                path.Length == 0 ? "未配置" : path;
+            detail.Children.Add(new TextBlock { Text = $"{item.Account} · {item.Field}", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+            detail.Children.Add(new TextBlock { Text = $"云端（{(item.SourceDevice.Length > 0 ? item.SourceDevice : "未知电脑")}）  {Display(item.Cloud)}", TextWrapping = TextWrapping.Wrap });
+            detail.Children.Add(new TextBlock { Text = $"本机  {Display(item.Local)}", TextWrapping = TextWrapping.Wrap });
+            var selection = new TextBlock { Text = "保留本机", TextWrapping = TextWrapping.Wrap };
+            var keep = new Button { Content = "保留本机" };
+            keep.Click += (_, _) => { item.Select(item.Local); selection.Text = "保留本机"; };
+            var cloud = new Button { Content = item.CanUseCloud ? "使用云端" : "云端目录在本机不可用", IsEnabled = item.CanUseCloud };
+            cloud.Click += async (_, _) =>
+            {
+                try { item.Select(item.Cloud); selection.Text = $"使用云端  {Display(item.Selected)}"; }
+                catch (InvalidOperationException ex) { await InfoDialog.ShowAsync(dialog, ex.Message, "目录不可用", 420, 160); }
+            };
+            var browse = new Button { Content = "浏览本机目录…" };
+            browse.Click += async (_, _) =>
+            {
+                try
+                {
+                    var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = item.Field, AllowMultiple = false });
+                    if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
+                    item.Select(path);
+                    selection.Text = $"使用所选目录  {path}";
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+                {
+                    await InfoDialog.ShowAsync(dialog, ex.Message, "目录不可用", 420, 160);
+                }
+            };
+            detail.Children.Add(new StackPanel { Spacing = 8, Orientation = Orientation.Horizontal, Children = { keep, cloud, browse } });
+            detail.Children.Add(selection);
+            body.Children.Add(new Border { Padding = new Thickness(10), BorderThickness = new Thickness(1),
+                BorderBrush = Brushes.Gray, Child = detail });
+        }
+        var cancel = new Button { Content = "取消", IsCancel = true };
+        cancel.Click += (_, _) => dialog.Close(false);
+        var next = new Button { Content = "继续", IsDefault = true };
+        next.Click += (_, _) => dialog.Close(true);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8, Children = { cancel, next } };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        dialog.Content = new DockPanel { Margin = new Thickness(16), Children =
+        {
+            buttons, new ScrollViewer { Content = body, Margin = new Thickness(0, 0, 0, 12) }
+        } };
+        return await dialog.ShowDialog<bool>(owner);
     }
 }

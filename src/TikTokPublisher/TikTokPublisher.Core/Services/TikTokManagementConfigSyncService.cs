@@ -33,7 +33,7 @@ public sealed record TikTokConfigPackageMeta(
             $"TikTok 登录态 {LoginStateCount} 个",
             $"印章 {SealCount} 个",
             "不会删除本机多出来的账号，也不会覆盖队列、运行记录和软件授权。",
-            "工作目录和归档目录仍是上传那台电脑上的路径。如果本机没有这些目录，请在账号的发布配置 → 工作目录里重新选择。");
+            "工作目录和归档目录有差异时，默认保留本机路径。");
     }
 
     private static string Display(string? value) =>
@@ -116,7 +116,7 @@ public sealed partial class TikTokManagementConfigSyncService
         _http = http;
         _settingsProvider = settingsProvider;
         _stateProvider = stateProvider;
-        _deviceNameProvider = deviceNameProvider ?? (static () => LicenseAuthService.DeviceName);
+        _deviceNameProvider = deviceNameProvider ?? (static () => XingeRuntimeConnection.ComputerName);
         _kuaishou = kuaishou;
     }
 
@@ -136,7 +136,7 @@ public sealed partial class TikTokManagementConfigSyncService
             var kuaishou = _kuaishou?.Export();
             var summary = info.Summary;
             if (kuaishou is not null)
-                summary += Environment.NewLine + $"快手账号 {kuaishou.AccountCount} 个。恢复后使用本机目录和授权。";
+                summary += Environment.NewLine + $"快手账号 {kuaishou.AccountCount} 个。恢复时可确认目录差异，授权沿用本机。";
             else if (_kuaishou is not null)
                 summary += Environment.NewLine + "本机没有已配置快手分账版本的账号，云端快手备份继续保留。";
             summary += Environment.NewLine + "本次上传会更新包含在配置包内的平台备份。";
@@ -275,10 +275,11 @@ public sealed partial class TikTokManagementConfigSyncService
                 return new(false, "下载的配置包校验失败");
 
             await File.WriteAllBytesAsync(packagePath, bytes, ct).ConfigureAwait(false);
-            var imported = PublisherConfigTransfer.ImportFrom(packagePath, includeRunData: false);
+            var directories = PublisherConfigTransfer.CompareCloudDirectories(bytes, meta.SourceDeviceName);
+            var imported = PublisherConfigTransfer.ImportFrom(packagePath, includeRunData: false, cloudDirectories: directories);
             var message = imported
                 + Environment.NewLine
-                + "工作目录和归档目录仍是上传那台电脑上的路径。如果本机没有这些目录，请在账号的发布配置 → 工作目录里重新选择。";
+                + "已保留本机工作和归档目录，新增账号可在发布配置里重新选择目录。";
             return new(true, message);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

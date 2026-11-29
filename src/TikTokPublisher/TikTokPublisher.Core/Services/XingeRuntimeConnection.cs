@@ -47,9 +47,35 @@ public static class XingeRuntimeConnection
     {
         get
         {
+            var custom = ReadComputerAlias();
+            if (!string.IsNullOrEmpty(custom)) return custom;
             var platform = OperatingSystem.IsMacOS() ? "Mac" : OperatingSystem.IsWindows() ? "Windows" : "电脑";
             return $"{platform} · {Environment.MachineName}";
         }
+    }
+
+    private static string ComputerAliasPath => Path.Combine(AppPaths.DataRoot, "computer-name.txt");
+
+    public static string ReadComputerAlias()
+    {
+        try { return File.Exists(ComputerAliasPath) ? File.ReadAllText(ComputerAliasPath).Trim() : ""; }
+        catch (IOException) { return ""; }
+        catch (UnauthorizedAccessException) { return ""; }
+    }
+
+    public static void SaveComputerAlias(string value)
+    {
+        var name = value.Trim();
+        if (name.Length > 40 || name.Any(char.IsControl)) throw new InvalidOperationException("电脑名称最多 40 个字符，且不能包含控制字符。");
+        var path = ComputerAliasPath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, name);
+            File.Move(temp, path, overwrite: true);
+        }
+        finally { File.Delete(temp); }
     }
 
     public static string ResolveMachineId(XingeSoftwareSession? session)

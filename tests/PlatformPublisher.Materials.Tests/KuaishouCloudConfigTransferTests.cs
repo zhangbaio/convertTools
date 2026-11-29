@@ -53,6 +53,34 @@ public sealed class KuaishouCloudConfigTransferTests
     }
 
     [Fact]
+    public void DirectoryChoicesDefaultToLocalAndApplyOnlyTheSelectedCloudDirectory()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-cloud-dirs-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            var cloudWork = root.CreateSubdirectory("cloud-work").FullName;
+            var cloudArchive = root.CreateSubdirectory("cloud-archive").FullName;
+            var localWork = root.CreateSubdirectory("local-work").FullName;
+            var localArchive = root.CreateSubdirectory("local-archive").FullName;
+            source.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "enterprise",
+                KuaishouEnterpriseWorkRootDirectory = cloudWork, KuaishouEnterpriseArchiveRootDirectory = cloudArchive }, new());
+            target.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "enterprise",
+                KuaishouEnterpriseWorkRootDirectory = localWork, KuaishouEnterpriseArchiveRootDirectory = localArchive }, new());
+            var plan = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
+            Assert.Equal(2, plan.Directories.Count);
+            Assert.All(plan.Directories, item => Assert.Equal(item.Local, item.Selected));
+            plan.Directories.Single(item => item.Field == "归档目录").Select(cloudArchive);
+            plan.Apply();
+            var account = Assert.Single(target.ReadAccounts());
+            Assert.Equal(localWork, account.KuaishouEnterpriseWorkRootDirectory);
+            Assert.Equal(cloudArchive, account.KuaishouEnterpriseArchiveRootDirectory);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void RestoreMatchesPlatformIdentityAndPreservesLocalPathsAndKeys()
     {
         var root = Directory.CreateTempSubdirectory("ks-cloud-transfer-");
@@ -104,7 +132,7 @@ public sealed class KuaishouCloudConfigTransferTests
             var payload = Assert.IsType<TikTokPublisher.Core.Services.KuaishouCloudConfigExport>(source.Transfer.Export());
             Assert.Equal(2, payload.AccountCount);
             var json = Encoding.UTF8.GetString(payload.Data);
-            Assert.DoesNotContain("source-machine-workspace", json);
+            Assert.Contains("source-machine-workspace", json);
             Assert.DoesNotContain("source-machine-auth", json);
             Assert.DoesNotContain("source-app", json);
             Assert.DoesNotContain("fixture-source-value", json);

@@ -359,6 +359,7 @@ public sealed partial class MainViewModel : ViewModelBase
     private void WireXingeRemoteCommandService()
     {
         SystemServices.SettingsSaved += RestartXingeRemoteCommandService;
+        SystemServices.ComputerNameSaved += _xingeRemoteCommandService.RequestAccountRosterSync;
         _xingeRemoteCommandService.AssignmentAlreadyLocal = AssignmentAlreadyLocal;
         _xingeRemoteCommandService.AssignmentVerifiedMissing = assignmentId =>
         {

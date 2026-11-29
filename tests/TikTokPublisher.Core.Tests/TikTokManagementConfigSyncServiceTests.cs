@@ -16,6 +16,34 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class TikTokManagementConfigSyncServiceTests
 {
     [Fact]
+    public void CloudDirectoryChoicesAndComputerNameStayLocalUntilExplicitlyApplied()
+    {
+        var cloudRoot = CreateRoot();
+        var localRoot = CreateRoot();
+        var zip = Path.Combine(cloudRoot, "cloud.zip");
+        using (var scope = new DataRootScope(cloudRoot))
+        {
+            WriteAccount(Path.Combine(cloudRoot, "accounts.json"), "acct-a", "账号", "", append: false);
+            Directory.CreateDirectory(Path.Combine(cloudRoot, "workspace"));
+            XingeRuntimeConnection.SaveComputerAlias("来源电脑");
+            PublisherConfigTransfer.ExportTo(zip, includeRunData: false);
+        }
+        using (var scope = new DataRootScope(localRoot))
+        {
+            var accounts = Path.Combine(localRoot, "accounts.json");
+            WriteAccount(accounts, "acct-a", "账号", "", append: false);
+            XingeRuntimeConnection.SaveComputerAlias("本机");
+            var choice = PublisherConfigTransfer.CompareCloudDirectories(File.ReadAllBytes(zip), "来源电脑").Single();
+            choice.Selected.Should().Be(Path.Combine(localRoot, "workspace"));
+            choice.CanUseCloud.Should().BeTrue();
+            choice.Select(choice.Cloud);
+            PublisherConfigTransfer.ImportFrom(zip, includeRunData: false, cloudDirectories: [choice]);
+            ReadAccounts(accounts).Single().TiktokUploadProfilePath.Should().Be(Path.Combine(cloudRoot, "workspace"));
+            XingeRuntimeConnection.ComputerName.Should().Be("本机");
+        }
+    }
+
+    [Fact]
     public async Task UploadSkipsKnownPDFAndSendsOnlyTheChangedAttachment()
     {
         var root = CreateRoot();
