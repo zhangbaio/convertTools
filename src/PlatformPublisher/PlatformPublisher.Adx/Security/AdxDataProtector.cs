@@ -5,8 +5,16 @@ namespace PlatformPublisher.Adx.Security;
 
 public interface IAdxDataProtector
 {
+    string EncryptionKind => "dpapi-current-user";
     byte[] Protect(byte[] value);
     byte[] Unprotect(byte[] value);
+}
+
+public sealed class AdxDataProtectorAdapter(PlatformPublisher.Persistence.IDataProtector protector) : IAdxDataProtector
+{
+    public string EncryptionKind => protector.EncryptionKind;
+    public byte[] Protect(byte[] value) => protector.Protect(value);
+    public byte[] Unprotect(byte[] value) => protector.Unprotect(value);
 }
 
 public sealed class WindowsAdxDataProtector : IAdxDataProtector

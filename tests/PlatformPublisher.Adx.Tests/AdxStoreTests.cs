@@ -77,6 +77,21 @@ public sealed class AdxStoreTests : IDisposable
         Assert.Equal(expected, AdxAutomationService.Metric(text, label));
 
     [Fact]
+    public void Mac_envelope_roundtrips_and_rejects_modified_or_foreign_ciphertext()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var testKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var p = new AdxDataProtectorAdapter(new MacKeychainDataProtector(_ => testKey.ToArray()));
+        byte[] plain = [1, 2, 3];
+        var first = p.Protect(plain);
+        Assert.False(first.SequenceEqual(p.Protect(plain)));
+        Assert.Equal(plain, p.Unprotect(first));
+        first[^1] ^= 1;
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(() => p.Unprotect(first));
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(() => p.Unprotect(plain));
+    }
+
+    [Fact]
     public void WindowsDpapiRoundTripsForCurrentUser()
     {
         if (!OperatingSystem.IsWindows()) return;

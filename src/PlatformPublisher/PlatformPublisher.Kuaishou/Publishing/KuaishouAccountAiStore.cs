@@ -50,7 +50,7 @@ public sealed class KuaishouAccountAiStore(ISecureBlobStore blobs, IDataProtecto
     public void Save(string accountId, KuaishouAccountAiOptions options)
     {
         var protectedData = protection.Protect(JsonSerializer.SerializeToUtf8Bytes(options));
-        blobs.Save(Key(accountId), accountId, protectedData);
+        blobs.Save(Key(accountId), accountId, protectedData, protection.EncryptionKind);
     }
 
     private static string Key(string accountId) => $"kuaishou.ai.account.{accountId}";

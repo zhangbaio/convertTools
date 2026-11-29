@@ -60,7 +60,10 @@ internal static class PlatformPublisherServices
         });
         services.AddSingleton<IJsonSettingStore, JsonSettingStore>();
         services.AddSingleton<ISecureBlobStore, SecureBlobStore>();
-        services.AddSingleton<IDataProtector, WindowsDataProtector>();
+        if (OperatingSystem.IsMacOS())
+            services.AddSingleton<IDataProtector, MacKeychainDataProtector>();
+        else
+            services.AddSingleton<IDataProtector, WindowsDataProtector>();
         services.AddSingleton<KuaishouCredentialStore>();
         services.AddSingleton<KuaishouAccountAiStore>();
         services.AddSingleton<AccountJsonSettingStore>();
@@ -93,7 +96,10 @@ internal static class PlatformPublisherServices
         services.AddSingleton<WeixinSystemHighlightPublishService>();
         services.AddSingleton<WeixinLocalVideoPublishService>();
         services.AddSingleton<WeixinAdxMaterialPublishService>();
-        services.AddSingleton<IAdxDataProtector, WindowsAdxDataProtector>();
+        if (OperatingSystem.IsMacOS())
+            services.AddSingleton<IAdxDataProtector, AdxDataProtectorAdapter>();
+        else
+            services.AddSingleton<IAdxDataProtector, WindowsAdxDataProtector>();
         services.AddSingleton(provider => new AdxSettingsStore(
             provider.GetRequiredService<IJsonSettingStore>(),
             Path.Combine(PlatformPublisherPaths.DataRoot, "adx", "settings.json")));
@@ -145,7 +151,15 @@ internal static class PlatformPublisherServices
         services.AddSingleton<KuaishouPersonalFirstPageService>();
         services.AddSingleton<KuaishouPersonalEpisodeUploadService>();
         services.AddSingleton<KuaishouPersonalUploadStateStore>();
-        services.AddSingleton<KuaishouCommitmentService>();
+        if (OperatingSystem.IsMacOS())
+            services.AddSingleton(_ => new KuaishouCommitmentService(async (source, directory, ct) =>
+            {
+                var output = Path.Combine(directory, Path.GetFileNameWithoutExtension(source) + ".pdf");
+                return (await new TikTokPublisher.Core.Services.TikTokProofMaterialPdfRenderService()
+                    .RenderAsync(source, output, new() { AllowLibreOfficeFallback = true }, cancellationToken: ct)).PdfPath;
+            }));
+        else
+            services.AddSingleton(provider => new KuaishouCommitmentService(provider.GetRequiredService<IDocumentRenderService>()));
         services.AddSingleton<KuaishouOnlineQueueStore>();
         services.AddSingleton<KuaishouOnlineQueueProcessor>();
         services.AddSingleton<IKuaishouAccountEditionCatalog>(provider =>

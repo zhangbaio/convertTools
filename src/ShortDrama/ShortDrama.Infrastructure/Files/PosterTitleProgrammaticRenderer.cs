@@ -450,6 +450,10 @@ internal static partial class PosterTitleProgrammaticRenderer
             if (FamiliesByScript.TryGetValue(script, out var cached))
                 return cached;
 
+            if (OperatingSystem.IsMacOS() && script == PosterTitleScript.Chinese)
+                return FamiliesByScript[script] = AddFontFile(Path.Combine(AppContext.BaseDirectory,
+                    "timestamp-certificate", "NotoSansSC-Regular.otf"));
+
             foreach (var candidate in FontFilesFor(script))
             {
                 if (!File.Exists(candidate))

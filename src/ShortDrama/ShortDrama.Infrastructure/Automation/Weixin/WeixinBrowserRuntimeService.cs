@@ -178,6 +178,15 @@ public sealed class WeixinBrowserRuntimeService : IWeixinBrowserRuntimeService
 
     private static IEnumerable<LocalBrowserExecutable> EnumerateLocalBrowserCandidates()
     {
+        if (OperatingSystem.IsMacOS())
+        {
+            foreach (var root in new[] { "/Applications", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Applications") })
+            {
+                yield return new("chrome", "Chrome", Path.Combine(root, "Google Chrome.app/Contents/MacOS/Google Chrome"));
+                yield return new("msedge", "Edge", Path.Combine(root, "Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
+            }
+            yield break;
+        }
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         var programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);

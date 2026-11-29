@@ -28,9 +28,11 @@ public sealed class KuaishouAccountAiSettingsTests
     [Fact]
     public void AccountPresetsAndKeysAreIsolatedAndOnlyUsedAtTheirConfiguredAddresses()
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) return;
         var blobs = new MemoryBlobs();
-        var store = new KuaishouAccountAiStore(blobs, new WindowsDataProtector());
+        var testKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var store = new KuaishouAccountAiStore(blobs, OperatingSystem.IsMacOS()
+            ? new MacKeychainDataProtector(_ => testKey.ToArray()) : new WindowsDataProtector());
         var defaults = MakeDefaults();
         const string customText = "https://test.example/v1";
         const string customImage = "https://images.example/v1";

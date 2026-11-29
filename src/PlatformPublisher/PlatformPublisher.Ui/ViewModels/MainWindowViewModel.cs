@@ -4705,7 +4705,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private void OpenSelectedEpisodeDirectory()
     {
         if (SelectedEpisode is null || !File.Exists(SelectedEpisode.FilePath)) return;
-        Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{SelectedEpisode.FilePath}\"") { UseShellExecute = true });
+        PlatformPublisher.Desktop.Services.PlatformFileManager.RevealFile(SelectedEpisode.FilePath);
     }
 
     private void ClearActivityLogs()

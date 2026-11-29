@@ -269,11 +269,7 @@ public sealed class LibreOfficeDocumentRenderService : IDocumentRenderService
 
     private static string ResolveSofficeBinary()
     {
-        var resolved = ResolveOptionalBinary(
-            LibreOfficePathEnv,
-            "soffice",
-            GetBundledSofficeCandidates(),
-            GetSystemSofficeCandidates());
+        var resolved = FindSofficeBinary();
         if (resolved is not null)
         {
             return resolved;
@@ -283,6 +279,9 @@ public sealed class LibreOfficeDocumentRenderService : IDocumentRenderService
             "未找到 LibreOffice 可执行文件 soffice。请设置环境变量 SHORTDRAMA_LIBREOFFICE_PATH，" +
             "或将可执行文件放入 tools/<os-arch>/libreoffice 目录，或确保 soffice 在 PATH 中。");
     }
+
+    public static string? FindSofficeBinary() => ResolveOptionalBinary(
+        LibreOfficePathEnv, "soffice", GetBundledSofficeCandidates(), GetSystemSofficeCandidates());
 
     private static string? ResolveOptionalBinary(
         string envVarName,

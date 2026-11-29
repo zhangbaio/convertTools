@@ -489,7 +489,7 @@ public static class KuaishouSeriesDraft
         string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     private static string FileName(string path) =>
-        string.IsNullOrWhiteSpace(path) ? "未选择" : Path.GetFileName(path.Trim());
+        string.IsNullOrWhiteSpace(path) ? "未选择" : Path.GetFileName(path.Trim().Replace('\\', '/'));
 
     private static void AddPeople(JsonObject payload, KuaishouSeriesDraftInput input)
     {

@@ -10,8 +10,9 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 
 public sealed class KuaishouCommitmentService
 {
-    private readonly IDocumentRenderService _documentRenderer;
-    public KuaishouCommitmentService(IDocumentRenderService documentRenderer) => _documentRenderer = documentRenderer;
+    private readonly Func<string, string, CancellationToken, Task<string>> _convert;
+    public KuaishouCommitmentService(IDocumentRenderService documentRenderer) : this(documentRenderer.ConvertDocxToPdfAsync) { }
+    public KuaishouCommitmentService(Func<string, string, CancellationToken, Task<string>> convert) => _convert = convert;
 
     public async Task<string> ResolveAsync(
         KuaishouPersonalProjectData data,
@@ -20,6 +21,10 @@ public sealed class KuaishouCommitmentService
     {
         if (!string.IsNullOrWhiteSpace(data.CommitmentPdfPath) && File.Exists(data.CommitmentPdfPath))
             return data.CommitmentPdfPath;
+        if (KuaishouPersonalConfig.IsForeignWindowsPath(config.CommitmentTemplateDocxPath) ||
+            KuaishouPersonalConfig.IsForeignWindowsPath(config.CommitmentSealPath) ||
+            (KuaishouPersonalConfig.IsForeignWindowsPath(data.CommitmentPdfPath) && !File.Exists(config.CommitmentTemplateDocxPath)))
+            throw new InvalidOperationException("承诺函配置包含 Windows 文件路径。请在快手设置中重新选择本机 PDF，或选择本机模板和印章。");
         if (string.IsNullOrWhiteSpace(config.CommitmentTemplateDocxPath) || !File.Exists(config.CommitmentTemplateDocxPath))
             return data.CommitmentPdfPath;
 
@@ -42,7 +47,7 @@ public sealed class KuaishouCommitmentService
             mainPart.Document.Save();
         }
 
-        var pdf = await _documentRenderer.ConvertDocxToPdfAsync(outputDocx, data.WorkflowDirectory, cancellationToken);
+        var pdf = await _convert(outputDocx, data.WorkflowDirectory, cancellationToken);
         if (!File.Exists(pdf)) throw new FileNotFoundException("承诺函 PDF 生成后不存在。", pdf);
         return pdf;
     }
