@@ -449,6 +449,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     public bool IsPosterView => !IsListView;
 
     public event Action<string>? LogRequested;
+    public event Action<string>? QueueBatchStatusRequested;
     public event Func<TikTokQueueImportRequest, Task>? ImportToQueueRequested;
     public event Func<TikTokQueueImportTarget?>? TikTokQueueTargetRequested;
     public event Func<string, TikTokQueueImportTarget?>? PlatformQueueTargetRequested;
@@ -456,7 +457,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     public Func<IReadOnlyList<TikTokQueueImportTarget>, TikTokQueueImportTarget?, int, CancellationToken,
         Task<IReadOnlyList<TikTokQueueImportTarget>?>>? PickTikTokQueueTargetsAsync { get; set; }
     public Func<string, bool, Task<bool?>>? ConfirmQueueBatchAsync { get; set; }
-    public Func<string, bool, Task<bool>>? ShowQueueBatchResultAsync { get; set; }
+    public Func<string, IReadOnlyList<string>, bool, Task<bool>>? ShowQueueBatchFailureAsync { get; set; }
     public event Func<string, TikTokAccountProfile?>? AccountProfileRequested;
     public event Func<IReadOnlyList<TikTokAccountProfile>>? ExistenceAccountsRequested;
 
@@ -1209,10 +1210,12 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             var validTargets = picked.Where(target => !invalidAccounts.Contains(QueueTargetKey(target))).ToArray();
             if (validTargets.Length == 0)
             {
-                var issues = string.Join("\n", workspaceIssues.Select(entry => $"{entry.Target.Label} · {entry.Issue}"));
-                var showResult = ShowQueueBatchResultAsync;
-                if (showResult is not null)
-                    await showResult($"没有可入队的账号。\n\n{issues}", false);
+                var issues = workspaceIssues.Select(entry => $"{entry.Target.Label} · {entry.Issue}").ToArray();
+                foreach (var issue in issues) LogRequested?.Invoke($"入队失败 · {issue}");
+                const string summary = "没有可入队的账号";
+                ReportQueueBatchStatus(summary);
+                if (ShowQueueBatchFailureAsync is { } showFailure)
+                    await showFailure(summary, issues, false);
                 return;
             }
 
@@ -1248,6 +1251,10 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                 .Where(account => account.Items.Count > 0)
                 .ToArray();
             var skippedCount = (skipExisting == true ? duplicateCount : 0L) + unavailableCount;
+            if (skipExisting == true)
+                foreach (var line in conflicts.Lines) LogRequested?.Invoke($"入队跳过 · {line}");
+            foreach (var issue in workspaceIssues)
+                LogRequested?.Invoke($"入队跳过 · {issue.Target.Label} · {issue.Issue}");
             var options = new QueueImportOptions(episodes, DefaultQuality, DownloadConcurrent, EpisodeNumberMode);
             var addedCount = 0L;
 
@@ -1271,18 +1278,19 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
                 var remaining = pending.Skip(processed).Sum(account => (long)account.Items.Count);
                 var failedCount = failures.Sum(account => (long)account.Items.Count);
-                var summary = $"已入队 {addedCount} 条 · 跳过 {skippedCount} 条 · 失败 {failedCount} 条";
+                var summary = $"已入队 {addedCount} 条";
+                if (skippedCount > 0 || failedCount > 0)
+                    summary += $" · 跳过 {skippedCount} 条";
+                if (failedCount > 0)
+                    summary += $" · 失败 {failedCount} 条";
                 if (remaining > 0)
                     summary += $" · 停止后未处理 {remaining} 条";
-                QueueBatchStatus = summary;
-                LogRequested?.Invoke(summary);
+                foreach (var error in errors) LogRequested?.Invoke($"入队失败 · {error}");
+                ReportQueueBatchStatus(summary);
 
-                var showResult = ShowQueueBatchResultAsync;
-                var allowRetry = failedCount > 0 && !cancellationToken.IsCancellationRequested;
-                var details = errors.Count == 0 ? summary : summary + "\n\n" + string.Join("\n", errors);
-                if (showResult is null || !await showResult(details, allowRetry) || !allowRetry)
+                if (failedCount == 0)
                 {
-                    if (failedCount == 0 && remaining == 0)
+                    if (remaining == 0)
                     {
                         foreach (var item in selected)
                             ClearSearchItemSelection(item);
@@ -1290,21 +1298,35 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                     }
                     return;
                 }
+
+                var allowRetry = !cancellationToken.IsCancellationRequested;
+                if (ShowQueueBatchFailureAsync is not { } showFailure ||
+                    !await showFailure(summary, errors, allowRetry) ||
+                    !allowRetry || cancellationToken.IsCancellationRequested)
+                    return;
+
                 pending = failures.ToArray();
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            LogRequested?.Invoke("已取消批量入队。");
+            ReportQueueBatchStatus("已取消批量入队");
         }
         catch (Exception ex)
         {
-            LogRequested?.Invoke($"批量入队失败：{ex.Message}");
+            ReportQueueBatchStatus($"批量入队失败：{ex.Message}");
         }
         finally
         {
             IsQueueBatchActive = false;
         }
+    }
+
+    private void ReportQueueBatchStatus(string summary)
+    {
+        QueueBatchStatus = summary;
+        LogRequested?.Invoke(summary);
+        QueueBatchStatusRequested?.Invoke(summary);
     }
 
     private async Task<IReadOnlyList<QueueImportItem>> ImportQueueAccountAsync(
@@ -1322,7 +1344,8 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                 !string.Equals(Path.TrimEndingDirectorySeparator(workspace),
                     QueueWorkspaceKey(account.Target.WorkspaceRoot), StringComparison.OrdinalIgnoreCase))
             {
-                errors.Add($"{account.Target.Label} · 账号或工作目录已变更，请重新选择账号");
+                foreach (var item in account.Items)
+                    ReportFailure(item, "账号或工作目录已变更，请重新选择账号");
                 return account.Items;
             }
         }
@@ -1330,7 +1353,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         var issue = await Task.Run(() => GetQueueWorkspaceIssue(account.Target));
         if (issue.Length > 0)
         {
-            errors.Add($"{account.Target.Label} · {issue}");
+            foreach (var item in account.Items) ReportFailure(item, issue);
             return account.Items;
         }
 
@@ -1345,7 +1368,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                 if (episodeError.Length > 0)
                 {
                     failed.Add(item);
-                    errors.Add($"{account.Target.Label} · 《{item.Drama.Title}》 · {episodeError}");
+                    ReportFailure(item, episodeError);
                     continue;
                 }
 
@@ -1364,7 +1387,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             catch (Exception ex)
             {
                 failed.Add(item);
-                errors.Add($"{account.Target.Label} · 《{item.Drama.Title}》 · {ex.Message}");
+                ReportFailure(item, ex.Message);
             }
         }
 
@@ -1377,15 +1400,21 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         }
         catch (QueueImportPartialException ex)
         {
-            failed.AddRange(prepared.Where(item => !ex.ImportedPaths.Contains(item.ProjectDirectory!)));
-            errors.Add($"{account.Target.Label} · {ex.Message}");
+            foreach (var item in prepared.Where(item => !ex.ImportedPaths.Contains(item.ProjectDirectory!)))
+            {
+                failed.Add(item);
+                ReportFailure(item, ex.Message);
+            }
         }
         catch (Exception ex)
         {
             failed.AddRange(prepared);
-            errors.Add($"{account.Target.Label} · {ex.Message}");
+            foreach (var item in prepared) ReportFailure(item, ex.Message);
         }
         return failed;
+
+        void ReportFailure(QueueImportItem item, string reason) =>
+            errors.Add($"{account.Target.Label} · 《{item.Drama.Title}》 · {reason}");
     }
 
     internal static string GetQueueWorkspaceIssue(TikTokQueueImportTarget target)

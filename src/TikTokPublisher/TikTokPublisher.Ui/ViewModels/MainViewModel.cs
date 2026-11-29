@@ -285,6 +285,7 @@ public sealed partial class MainViewModel : ViewModelBase
         RefreshFilteredAccounts();
         RefreshWorkspaceFromActiveAccount();
         DramaDownload.LogRequested += AppendLog;
+        DramaDownload.QueueBatchStatusRequested += message => StatusMessage = message;
         WireSystemSettings();
         SystemServices.StatusRequested += message => StatusMessage = message;
         WireXingeRemoteCommandService();
@@ -333,6 +334,7 @@ public sealed partial class MainViewModel : ViewModelBase
         RefreshFilteredAccounts();
         RefreshWorkspaceFromActiveAccount();
         DramaDownload.LogRequested += AppendLog;
+        DramaDownload.QueueBatchStatusRequested += message => StatusMessage = message;
         WireSystemSettings();
         SystemServices.StatusRequested += message => StatusMessage = message;
         WireXingeRemoteCommandService();
