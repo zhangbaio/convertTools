@@ -12,7 +12,10 @@ using static PlatformPublisher.Weixin.Publishing.WeixinSeriesFields;
 
 namespace PlatformPublisher.Weixin.Publishing;
 
-public sealed record WeixinSeriesFormValue(string Key, string Label, string Value, string Source);
+public enum WeixinSeriesFieldStatus { Available, Unused, Required }
+
+public sealed record WeixinSeriesFormValue(string Key, string Label, string Value, string Source,
+    WeixinSeriesFieldStatus Status = WeixinSeriesFieldStatus.Available);
 public sealed record WeixinSeriesFormEpisode(int Number, string Path, double? Seconds, bool Selected);
 public sealed record WeixinSeriesFormPreview(
     IReadOnlyList<WeixinSeriesFormValue> Fields, IReadOnlyList<WeixinSeriesFormEpisode> Episodes,
@@ -45,7 +48,7 @@ public sealed class WeixinSeriesFormService(
         if (!string.IsNullOrEmpty(form?.PresetId))
             throw new InvalidOperationException("旧项目配置缺少关联数据，请打开项目表单检查并重新保存。");
         var accountValues = store.LoadAccountForm(job.AccountId);
-        if (accountValues.Count == 0 && (form is null || (form.Values.Count == 0 && string.IsNullOrEmpty(form.ConfigPath))))
+        if (accountValues.Count == 0 && form is null)
             return null;
 
         progress?.Report("正在合并账号发布配置和项目表单");
@@ -103,17 +106,46 @@ public sealed class WeixinSeriesFormService(
         var second = root["second_page"] as JsonObject ??
             throw new InvalidOperationException("剧集配置缺少分集上传表单。");
         var errors = new List<string>();
+        var uploadOptions = WeixinPublishOptions.FromJob(job);
+        var uploadOnly = uploadOptions.SeriesUploadMode == WeixinSeriesUploadMode.ApiUpload;
+        var browser = uploadOptions.SeriesUploadMode == WeixinSeriesUploadMode.Browser;
         var fields = All.ToDictionary(field => field.Key, field => ReadValue(field.Key, actions, first));
         foreach (var (key, value) in accountValues)
-            Set(key, value, "账号配置");
+            Set(key, value, IsAccountDefault(key) ? "账号配置" : "旧账号配置");
         foreach (var (key, value) in projectForm?.Values ?? [])
             Set(key, value, "本项目覆盖");
+        var pairedActors = ReadActorRows(projectForm);
+        if (pairedActors is not null)
+        {
+            fields[Actors] = fields[Actors] with
+            {
+                Value = string.Join(Environment.NewLine, pairedActors.Select(row => $"{row.Name} | {row.Role} | {row.Profile}")),
+                Source = "本项目覆盖",
+            };
+            fields[ActorPhotos] = fields[ActorPhotos] with
+            {
+                Value = string.Join(Environment.NewLine, pairedActors.Select(row => row.Photo)),
+                Source = "本项目覆盖",
+            };
+        }
 
         string Value(string key) => fields[key].Value;
         void Set(string key, string? value, string source)
         {
             if (fields.TryGetValue(key, out var field) && !string.IsNullOrWhiteSpace(value))
                 fields[key] = field with { Value = value.Trim(), Source = source };
+        }
+
+        void Unused(params string[] keys)
+        {
+            foreach (var key in keys)
+                fields[key] = fields[key] with { Status = WeixinSeriesFieldStatus.Unused };
+        }
+
+        void Require(string key, string? message = null)
+        {
+            fields[key] = fields[key] with { Status = WeixinSeriesFieldStatus.Required };
+            errors.Add(message ?? $"缺少「{fields[key].Label}」。");
         }
 
         var classify = Value(DramaType) == "自动";
@@ -127,9 +159,10 @@ public sealed class WeixinSeriesFormService(
             }
         }
 
+        var omitRecommendation = Value(RecommendationMode) == "不填写";
         var generateIntro = Value(GenerateText) == "启用" && fields[Intro].Source == "项目";
-        var generateRecommendation = Value(GenerateText) == "启用" && fields[Recommendation].Source == "项目";
-        if (classify || generateIntro || generateRecommendation)
+        var generateRecommendation = !omitRecommendation && Value(GenerateText) == "启用" && fields[Recommendation].Source == "项目";
+        if (!uploadOnly && (classify || generateIntro || generateRecommendation))
         {
             try
             {
@@ -144,25 +177,24 @@ public sealed class WeixinSeriesFormService(
                 errors.Add(ex is JsonException ? "AI Agent 返回的结果无法解析。" : ex.Message);
             }
         }
-        if (Value(DramaType) == "自动")
-            errors.Add("未能确定剧集类型，请为本项目指定类型。");
+        if (!uploadOnly && Value(DramaType) == "自动")
+            Require(DramaType, "未能确定剧集类型，请为本项目指定类型。");
 
         var episodes = WeixinSeriesFormEpisodes.Read(second, sourceDirectory, errors);
-        var uploadOptions = WeixinPublishOptions.FromJob(job);
         var selected = WeixinSeriesFormEpisodes.Select(episodes, Value(EpisodeMode), Value(EpisodeStart),
             Value(EpisodeEnd), Value(EpisodeIndexes), uploadOptions, job.PublishCount, errors);
         var total = int.TryParse(Value(Total), out var count) ? count : 0;
-        if (total <= 0)
-            errors.Add("请填写有效的总集数。");
-        if (Value(EpisodeMode) == "全部" && !uploadOptions.OverrideSeriesEpisodeSelection && total > 0 &&
+        if (!uploadOnly && total <= 0)
+            Require(Total, "请填写有效的总集数。");
+        if (!uploadOnly && Value(EpisodeMode) == "全部" && !uploadOptions.OverrideSeriesEpisodeSelection && total > 0 &&
             (selected.Count != total || !selected.Select(item => item.Number).SequenceEqual(Enumerable.Range(1, selected.Count))))
             errors.Add("「全部」模式要求分集从第 1 集连续至总集数，请检查缺集或多余分集。");
         var seconds = 0d;
-        if (Value(TrialSeconds).Length != 0 &&
+        if (!uploadOnly && Value(TrialSeconds).Length != 0 &&
             (!double.TryParse(Value(TrialSeconds), NumberStyles.Float, CultureInfo.InvariantCulture, out seconds) ||
              !double.IsFinite(seconds) || seconds < 0))
         {
-            errors.Add("试看秒数须为大于或等于 0 的数字。");
+            Require(TrialSeconds, "试看秒数须为大于或等于 0 的数字。");
             seconds = 0;
         }
         var measures = await ProbeEpisodesAsync(episodes, preview ? episodes.Count : seconds > 0 ? Math.Min(10, total) : 0,
@@ -171,80 +203,140 @@ public sealed class WeixinSeriesFormService(
         if (seconds > 0)
         {
             if (!WeixinSeriesFormEpisodes.TryCalculateFreeCount(seconds, total, episodes, measures, out var free, out var cumulative))
-                errors.Add("按秒换算需要至少 3 集，并且从第 1 集起有连续、可读取的分集时长。");
+                Require(TrialSeconds, "按秒换算需要至少 3 集，并且从第 1 集起有连续、可读取的分集时长。");
             else
             {
                 Set(FreeEpisodes, free.ToString(CultureInfo.InvariantCulture), "按试看秒数换算");
                 trialSummary = $"设定 {seconds:0.##} 秒 · 免费 {free} 集 · 实际累计 {cumulative:0.##} 秒";
             }
         }
-        if (!int.TryParse(Value(FreeEpisodes), out var actualFree) || actualFree is < 3 or > 10 || actualFree > total)
-            errors.Add("免费集数须为 3–10 集且不超过总集数。");
+        if (!uploadOnly && (!int.TryParse(Value(FreeEpisodes), out var actualFree) || actualFree is < 3 or > 10 || actualFree > total))
+            Require(FreeEpisodes, "免费集数须为 3–10 集且不超过总集数。");
 
-        foreach (var key in new[] { Title, Intro, Producer })
-            if (Value(key).Length == 0) errors.Add($"缺少「{fields[key].Label}」。");
+        if (!uploadOnly)
+            foreach (var key in new[] { Title, Intro, Producer })
+                if (Value(key).Length == 0) Require(key);
         if (uploadOptions.SeriesUploadMode == WeixinSeriesUploadMode.ApiSubmit)
         {
-            if (Value(Intro).Length > 100 || Value(Recommendation).Length > 15)
-                errors.Add("接口提审的简介最多 100 字，推荐语最多 15 字。");
+            if (second["enter_submit_page"]?["enabled"] is JsonValue submitEnabled &&
+                submitEnabled.TryGetValue<bool>(out var canSubmit) && !canSubmit)
+                errors.Add("项目配置要求在提审前停止，请选择「接口仅上传」。");
+            if (Value(Intro).Length > 100) Require(Intro, "接口提审的简介最多 100 字。");
+            if (!omitRecommendation && Value(Recommendation).Length > 15) Require(Recommendation, "接口提审的推荐语最多 15 字。");
+            if (total > 1_000) Require(Total, "接口提审的总集数最多为 1000 集。");
             if (total > 0 && (selected.Count != total || !selected.Select(item => item.Number).SequenceEqual(Enumerable.Range(1, selected.Count))))
                 errors.Add("接口提审须上传从第 1 集起连续且与总集数一致的视频。");
         }
 
         var qualified = Value(Qualification) is "重点/普通微短剧" or "重点微短剧" or "普通微短剧";
-        var report = WeixinSeriesFormReport.Resolve(Value, qualified, job.ProjectDirectory, sourceDirectory, errors);
+        var localQualification = !qualified && (!uploadOnly || Value(Qualification) == "其他微短剧");
+        var isDistributor = Value(Identity) is "剧目发行方" or "版权方/授权播出方";
+        var isLiveAction = Value(DramaType) == "真人";
+        var useActorPhotos = isLiveAction || (uploadOnly && Value(DramaType) is ("" or "自动"));
+        var report = uploadOnly ? null : WeixinSeriesFormReport.Resolve(Value, qualified, job.ProjectDirectory, sourceDirectory, errors);
+        if (report is null) Unused(Ratio, Seal, Signature, Representative);
+        else
+        {
+            if (report.Seal.Length == 0) Require(Seal, "生成成本报表需要可读取的公章图片。");
+            if (report.Signature.Length == 0) Require(Signature, "生成成本报表需要可读取的法定代表人签名图片。");
+        }
+        if (qualified) Unused(Cost, Report, GenerateCost);
+        if (localQualification) Unused(Permit, QualificationFile);
+        if (!isDistributor && Value(Identity).Length > 0) Unused(Authorization);
+        var useAiProduction = Value(AiDeclared) == "是" || (uploadOnly && Value(AiDeclared) != "否");
+        if (!useAiProduction) Unused(AiProduction);
+        if (!useActorPhotos) Unused(ActorPhotos);
+        if (!isLiveAction) Unused(Actors);
+        if (browser) Unused(AiOwnershipMode, AiOwnership);
+        else if (Value(AiOwnershipMode) == "关闭") Unused(AiOwnership);
+        if (omitRecommendation) Unused(Recommendation);
+        if (uploadOnly)
+            Unused(Title, Intro, Recommendation, Total, FreeEpisodes, TrialSeconds, Producer, Cost, Permit,
+                Monetization, RecommendationMode, GenerateText, GenerateCost, Actors);
+        if (Value(EpisodeMode) != "连续区间") Unused(EpisodeStart, EpisodeEnd);
+        if (Value(EpisodeMode) != "指定集数") Unused(EpisodeIndexes);
+
         var paths = new Dictionary<string, string[]>();
         foreach (var field in All.Where(field => field.Kind is WeixinSeriesFieldKind.Attachment or WeixinSeriesFieldKind.Attachments))
         {
-            if (field.Key is Seal or Signature || (field.Key == Report && (report is not null || qualified)) ||
-                (field.Key == QualificationFile && !qualified) ||
-                (field.Key == AiProduction && Value(AiDeclared) == "否") ||
-                (field.Key == ActorPhotos && Value(DramaType) != "真人") ||
-                (field.Key == AiOwnership && Value(AiOwnershipMode) == "关闭"))
+            if (fields[field.Key].Status == WeixinSeriesFieldStatus.Unused ||
+                field.Key is Seal or Signature || (field.Key == Report && report is not null))
                 continue;
+            var before = errors.Count;
             paths[field.Key] = ReadPaths(Value(field.Key), sourceDirectory, field.Label, errors);
+            if (errors.Count != before)
+                fields[field.Key] = fields[field.Key] with { Status = WeixinSeriesFieldStatus.Required };
         }
 
         void RequireFiles(string key)
         {
             if (!paths.TryGetValue(key, out var pathsForField) || pathsForField.Length == 0)
-                errors.Add($"缺少「{fields[key].Label}」。");
+                Require(key);
         }
-        RequireFiles(Poster);
-        RequireFiles(Production);
-        if (qualified)
+        if (!uploadOnly)
         {
-            if (Value(Permit).Length == 0) errors.Add("缺少备案号或发行许可证号。");
-            RequireFiles(QualificationFile);
+            RequireFiles(Poster);
+            RequireFiles(Production);
+            if (qualified)
+            {
+                if (Value(Permit).Length == 0) Require(Permit, "缺少备案号或发行许可证号。");
+                RequireFiles(QualificationFile);
+            }
+            else
+            {
+                var validCost = uploadOptions.SeriesUploadMode == WeixinSeriesUploadMode.ApiSubmit
+                    ? int.TryParse(Value(Cost), NumberStyles.None, CultureInfo.InvariantCulture, out var costWan) && costWan is >= 1 and <= 99
+                    : decimal.TryParse(Value(Cost), NumberStyles.Number, CultureInfo.InvariantCulture, out var cost) && cost > 0;
+                if (!validCost) Require(Cost, uploadOptions.SeriesUploadMode == WeixinSeriesUploadMode.ApiSubmit
+                    ? "接口提审的制作成本须为 1–99 万元的整数。" : "请填写有效的制作成本（万元）。");
+                if (report is null) RequireFiles(Report);
+            }
+            if (isDistributor) RequireFiles(Authorization);
+            if (Value(AiDeclared) == "是") RequireFiles(AiProduction);
+            if (!browser && Value(AiOwnershipMode) == "启用") RequireFiles(AiOwnership);
         }
-        else
-        {
-            if (!decimal.TryParse(Value(Cost), NumberStyles.Number, CultureInfo.InvariantCulture, out var cost) || cost <= 0)
-                errors.Add("请填写有效的制作成本（万元）。");
-            if (report is null) RequireFiles(Report);
-        }
-        if (Value(Identity) is "剧目发行方" or "版权方/授权播出方") RequireFiles(Authorization);
-        if (Value(AiDeclared) == "是") RequireFiles(AiProduction);
-        if (Value(AiOwnershipMode) == "启用") RequireFiles(AiOwnership);
         if (paths.GetValueOrDefault(AiOwnership)?.Length > 3)
-            errors.Add("最多可选 3 个 AI 软件权属证明文件。");
-        if (Value(AiOwnershipMode) is "启用" or "关闭")
+            Require(AiOwnership, "最多可选 3 个 AI 软件权属证明文件。");
+        if (!browser && paths.GetValueOrDefault(AiProduction)?.Length > 3)
+            Require(AiProduction, "接口最多可上传 3 个 AI 制作证明文件。");
+        if (!browser && Value(AiOwnershipMode) is ("启用" or "关闭"))
             first["include_ai_software_ownership_proof"] = Value(AiOwnershipMode) == "启用";
-
-        if (Value(DramaType) == "真人")
+        else if (!browser && (paths.GetValueOrDefault(AiOwnership)?.Length ?? 0) > 0)
         {
-            var actors = ParseActors(Value(Actors), errors);
-            if (actors.Count < 2 || paths.GetValueOrDefault(ActorPhotos)?.Length != actors.Count)
-                errors.Add("真人剧需要至少两位演员的姓名、角色、简介，照片数量须与演员人数一致。");
-            first["actors"] = actors;
-            if (uploadOptions.SeriesUploadMode == WeixinSeriesUploadMode.Browser &&
-                (fields[Actors].Source != "项目" || fields[ActorPhotos].Source != "项目" ||
-                 !actions.OfType<JsonObject>().Any(action => Text(action["type"]) == "fill" && Label(action).Contains("演员", StringComparison.Ordinal))))
-                errors.Add("该剧的演员资料请使用接口上传。浏览器方式需要项目 JSON 中已有可执行的演员表单动作。");
+            first["include_ai_software_ownership_proof"] = true;
+            Set(AiOwnershipMode, "启用", "根据项目附件");
+        }
+
+        if (isLiveAction && !uploadOnly)
+        {
+            var actors = pairedActors is null ? ParseActors(Value(Actors), errors) : new JsonArray(pairedActors
+                .Select(row => (JsonNode)new JsonObject
+                {
+                    ["name"] = row.Name, ["role"] = row.Role, ["profile"] = row.Profile,
+                }).ToArray());
+            var photos = paths.GetValueOrDefault(ActorPhotos) ?? [];
+            var legacyBrowserActions = browser && actors.Count == 0 && fields[Actors].Source == "项目" &&
+                fields[ActorPhotos].Source == "项目" && actions.OfType<JsonObject>().Any(IsLegacyActorFill);
+            if (legacyBrowserActions)
+            {
+                Set(Actors, "使用项目已有的演员表单动作", "项目");
+            }
+            else if (actors.Count < 2 || photos.Length != actors.Count || (pairedActors is not null &&
+                     pairedActors.Any(row => string.IsNullOrWhiteSpace(row.Name) || string.IsNullOrWhiteSpace(row.Role) ||
+                         string.IsNullOrWhiteSpace(row.Profile) || string.IsNullOrWhiteSpace(row.Photo))))
+            {
+                Require(Actors, "真人剧需要至少两位演员的姓名、角色、简介，照片数量须与演员人数一致。");
+            }
+            else
+            {
+                first["actors"] = actors;
+                if (browser)
+                    PutBrowserActorAction(actions, actors, photos);
+            }
         }
 
         foreach (var key in new[] { Title, Intro, Recommendation, Total, FreeEpisodes, Producer, Cost, Permit })
-            if (fields[key].Source != "项目")
+            if (fields[key].Status != WeixinSeriesFieldStatus.Unused && fields[key].Source != "项目")
                 PutAction(actions, "fill", key, [Value(key)]);
         foreach (var key in new[] { DramaType, Monetization, Qualification, Identity })
             if (fields[key].Source != "项目")
@@ -253,31 +345,53 @@ public sealed class WeixinSeriesFormService(
             PutAction(actions, "set_checked", AiDeclared, [Value(AiDeclared)]);
         foreach (var (key, filePaths) in paths)
         {
-            if (filePaths.Length > 0 && (fields[key].Source != "项目" || key == Report))
+            if (filePaths.Length > 0 && (fields[key].Source != "项目" || key == Report || !browser))
                 PutAction(actions, "upload", key == Report ? Qualification : key, filePaths);
         }
-        if (Value(AiOwnershipMode) == "关闭")
+        if (browser || Value(AiOwnershipMode) == "关闭")
             RemoveUploads(actions, AiOwnership);
-        if (Value(AiDeclared) == "否")
+        if (!useAiProduction)
             RemoveUploads(actions, AiProduction);
-        if (Value(DramaType) != "真人")
+        if (!useActorPhotos || actions.OfType<JsonObject>().Any(action => Text(action["type"]) == "fill_actors"))
             RemoveUploads(actions, ActorPhotos);
+        if (!isLiveAction && !uploadOnly)
+            foreach (var action in actions.OfType<JsonObject>().Where(IsLegacyActorFill).ToArray())
+                actions.Remove(action);
+        if (!isDistributor && Value(Identity).Length > 0)
+            RemoveUploads(actions, Authorization);
         if (qualified)
             RemoveUploads(actions, Qualification);
-        else
+        if (localQualification)
             RemoveUploads(actions, QualificationFile);
-        var unusedLabels = LabelsFor(qualified ? Cost : Permit);
+        var unusedLabels = (qualified ? LabelsFor(Cost) : localQualification ? LabelsFor(Permit) : [])
+            .Concat(omitRecommendation ? LabelsFor(Recommendation) : []).ToHashSet(StringComparer.Ordinal);
         foreach (var action in actions.OfType<JsonObject>()
                      .Where(action => Text(action["type"]) == "fill" && unusedLabels.Contains(Label(action))).ToArray())
             actions.Remove(action);
         if (report is not null)
             fields[Report] = fields[Report] with { Value = "执行时生成成本报表.png", Source = "自动生成" };
+        if (browser)
+            OrderBrowserActions(actions, paths.GetValueOrDefault(AiProduction)?.Length > 0);
         WeixinSeriesFormEpisodes.Apply(second, selected);
         root[ResolvedFormKey] = true;
         var selectedNumbers = selected.Select(item => item.Number).ToHashSet();
         return (root, new WeixinSeriesFormPreview(fields.Values.ToArray(),
             episodes.Select((item, index) => new WeixinSeriesFormEpisode(item.Number, item.Path,
                 measures[index], selectedNumbers.Contains(item.Number))).ToArray(), errors.Distinct().ToArray(), trialSummary), report);
+    }
+
+    private static WeixinSeriesActorRow[]? ReadActorRows(WeixinSeriesProjectForm? form)
+    {
+        if (form?.Values.GetValueOrDefault(ActorRows) is not { Length: > 0 } json)
+            return null;
+        try
+        {
+            return JsonSerializer.Deserialize<WeixinSeriesActorRow[]>(json);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException("项目中的演员与照片配对数据无法读取。", ex);
+        }
     }
 
     private async Task<double?[]> ProbeEpisodesAsync(IReadOnlyList<WeixinEpisodeFile> episodes, int count, CancellationToken ct)
@@ -325,6 +439,9 @@ public sealed class WeixinSeriesFormService(
         if (field.Kind is WeixinSeriesFieldKind.Attachment or WeixinSeriesFieldKind.Attachments)
             value = string.Join(Environment.NewLine, actionRecords.Where(action => Text(action["type"]) == "upload")
                 .SelectMany(action => (action["paths"] as JsonArray ?? []).Select(Text)).Where(value => value.Length != 0));
+        else if (key == AiOwnershipMode && first["include_ai_software_ownership_proof"] is JsonValue mode &&
+                 mode.TryGetValue<bool>(out var includeOwnership))
+            value = includeOwnership ? "启用" : "关闭";
         else if (key == Actors)
             value = string.Join(Environment.NewLine, (first["actors"] as JsonArray ?? []).OfType<JsonObject>()
                 .Select(actor => $"{Text(actor["name"])} | {Text(actor["role"])} | {Text(actor["profile"])}"));
@@ -345,6 +462,9 @@ public sealed class WeixinSeriesFormService(
     {
         Report => [Qualification, Report, "成本配置比例情况报告"],
         Permit => [Permit, "发行许可证号", "网络剧片发行许可证号"],
+        Authorization => [Authorization, "版权采买与播出授权证明", "版权采买与播出授权证明材料"],
+        AiDeclared => [AiDeclared, "AI 内容声明"],
+        AiProduction => [AiProduction, "AI 制作证明"],
         AiOwnership => [AiOwnership, "AI 软件权属证明"],
         _ => [field],
     };
@@ -385,6 +505,55 @@ public sealed class WeixinSeriesFormService(
             case "choose": action["option_text"] = values[0]; break;
             case "set_checked": action["enabled"] = values[0] == "是"; break;
             default: action["value"] = values[0]; break;
+        }
+    }
+
+    private static bool IsLegacyActorFill(JsonObject action) =>
+        Text(action["type"]) == "fill" && Label(action).Contains("演员", StringComparison.Ordinal);
+
+    private static void PutBrowserActorAction(JsonArray actions, JsonArray actors, string[] photos)
+    {
+        foreach (var action in actions.OfType<JsonObject>().Where(action =>
+                     Text(action["type"]) == "fill_actors" || IsLegacyActorFill(action)).ToArray())
+            actions.Remove(action);
+
+        var rows = new JsonArray();
+        for (var index = 0; index < actors.Count; index++)
+        {
+            var actor = (JsonObject)actors[index]!.DeepClone();
+            actor["photo_path"] = photos[index];
+            rows.Add(actor);
+        }
+        var fill = new JsonObject { ["type"] = "fill_actors", ["label"] = Actors, ["actors"] = rows };
+        var agreement = actions.OfType<JsonObject>().FirstOrDefault(action => Label(action) == "我已知悉并同意");
+        actions.Insert(agreement is null ? actions.Count : actions.IndexOf(agreement), fill);
+    }
+
+    private static void OrderBrowserActions(JsonArray actions, bool waitForAiProof)
+    {
+        // These choices reveal or rebuild dependent form groups.
+        var index = 0;
+        foreach (var key in new[] { DramaType, Identity, Qualification, AiDeclared })
+        {
+            var labels = LabelsFor(key);
+            var type = key == AiDeclared ? "set_checked" : "choose";
+            var matches = actions.OfType<JsonObject>().Where(action =>
+                Text(action["type"]) == type && labels.Contains(Label(action))).ToArray();
+            if (matches.LastOrDefault() is not { } selected)
+                continue;
+            foreach (var match in matches) actions.Remove(match);
+            if (key == AiDeclared)
+            {
+                selected["label"] = AiDeclared;
+                if (waitForAiProof)
+                {
+                    selected["reveal_label"] = AiProduction;
+                    selected["reveal_timeout_ms"] ??= 15_000;
+                }
+                else
+                    selected.Remove("reveal_label");
+            }
+            actions.Insert(index++, selected);
         }
     }
 

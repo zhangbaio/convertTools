@@ -30,6 +30,7 @@ public partial class WeixinWorkflowView : UserControl
     private bool _embeddedUploadLayout;
     private bool _kuaishouColumnsAdjusted;
     private Func<PublishAccount?>? _accountProvider;
+    private Action<PlatformPublisher.Common.Models.PublishJob>? _openProjectForm;
     private bool _isKuaishouMode;
     public event EventHandler? SettingsRequested;
     public event EventHandler? ViewLogsRequested;
@@ -65,6 +66,21 @@ public partial class WeixinWorkflowView : UserControl
         WeixinStepsBody.IsVisible = expanded;
         WeixinStepsIndicator.RenderTransform = expanded ? new RotateTransform(180) : null;
         AutomationProperties.SetName(WeixinStepsToggle, expanded ? "收起执行步骤" : "展开执行步骤");
+    }
+
+    internal void BindSeriesProjectForm(Action<PlatformPublisher.Common.Models.PublishJob> open)
+    {
+        _openProjectForm = open;
+        SeriesProjectFormButton.IsVisible = true;
+    }
+
+    private void OnSeriesProjectFormClick(object? sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not { } vm) return;
+        if (vm.SelectedJob?.Model is { Kind: PublishJobKind.Series } job)
+            _openProjectForm?.Invoke(job);
+        else
+            vm.StatusMessage = "请先在队列中选中一个剧集项目。";
     }
 
     internal void UseEmbeddedUploadLayout()

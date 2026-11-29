@@ -71,9 +71,19 @@ internal sealed record WeixinSeriesApiProject(
         return new(title.Length == 0 ? projectName : title, root.Get("browser").Text("user_agent"), files, form);
     }
 
-    internal static string Label(JsonElement action) =>
-        new[] { action.Text("label"), action.Text("field_label"), action.Text("text") }
-            .FirstOrDefault(text => text.Length > 0) ?? string.Empty;
+    internal static string Label(JsonElement action)
+    {
+        var label = new[] { action.Text("label"), action.Text("field_label"), action.Text("text") }
+            .FirstOrDefault(text => text.Length > 0);
+        return label switch
+        {
+            "AI 内容声明" => WeixinSeriesFields.AiDeclared,
+            "AI 制作证明" => WeixinSeriesFields.AiProduction,
+            "AI 软件权属证明" => WeixinSeriesFields.AiOwnership,
+            "版权采买与播出授权证明" or "版权采买与播出授权证明材料" => WeixinSeriesFields.Authorization,
+            _ => label ?? string.Empty,
+        };
+    }
 
     internal static int ParseNumber(string value, string label, int maximum) =>
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number > 0 && number <= maximum

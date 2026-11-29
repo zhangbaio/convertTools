@@ -31,7 +31,7 @@ public partial class WeixinSeriesUploadView : UserControl
     private Func<ChannelAccount?>? _accountProvider;
     private CancellationTokenSource? _cancellation;
     private WeixinPublishOptions _options = new();
-    private Action<string, string, WeixinSeriesUploadMode>? _openSeriesForm;
+    private Action<string, string, WeixinPublishOptions>? _openSeriesForm;
 
     public WeixinSeriesUploadView()
     {
@@ -77,7 +77,7 @@ public partial class WeixinSeriesUploadView : UserControl
         UpdateUploadModeControls();
     }
 
-    internal void BindSeriesForm(Action<string, string, WeixinSeriesUploadMode> openForm)
+    internal void BindSeriesForm(Action<string, string, WeixinPublishOptions> openForm)
     {
         _openSeriesForm = openForm;
         LegacySeriesOptionsButton.IsVisible = false;
@@ -85,8 +85,11 @@ public partial class WeixinSeriesUploadView : UserControl
         OptionsSummary.Text = "使用账号发布配置和项目表单";
     }
 
-    private void OnSeriesFormClick(object? sender, RoutedEventArgs e) =>
-        _openSeriesForm?.Invoke(ProjectDirectoryInput.Text ?? "", ConfigPathInput.Text ?? "", SelectedUploadMode());
+    private void OnSeriesFormClick(object? sender, RoutedEventArgs e)
+    {
+        _options.SeriesUploadMode = SelectedUploadMode();
+        _openSeriesForm?.Invoke(ProjectDirectoryInput.Text ?? "", ConfigPathInput.Text ?? "", _options);
+    }
 
     private WeixinSeriesUploadMode SelectedUploadMode() =>
         _seriesAdapter is not null && UploadBackend.SelectedIndex == 1

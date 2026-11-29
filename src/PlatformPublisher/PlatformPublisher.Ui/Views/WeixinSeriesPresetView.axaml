@@ -39,7 +39,7 @@
                         <ComboBoxItem Content="接口仅上传" />
                         <ComboBoxItem Content="接口提审" />
                     </ComboBox>
-                    <Button Grid.Row="2" Grid.Column="3" Content="生成表单" Click="OnGenerateClick" Classes="primaryAction" />
+                    <Button Grid.Row="2" Grid.Column="3" Content="生成预览" Click="OnGenerateClick" Classes="primaryAction" />
                     <TextBlock Grid.Row="3" Grid.ColumnSpan="4" x:Name="PreviewNotes" Classes="pageSummary" TextWrapping="Wrap" />
                 </Grid>
                 <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled">

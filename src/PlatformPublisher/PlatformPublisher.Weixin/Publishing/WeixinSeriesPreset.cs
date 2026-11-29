@@ -16,6 +16,8 @@ public sealed record WeixinSeriesPresetCollection
 public sealed record WeixinSeriesProjectForm(string PresetId, Dictionary<string, string> Values, string ConfigPath = "",
     WeixinSeriesPreset? PresetSnapshot = null);
 
+public sealed record WeixinSeriesActorRow(string Name, string Role, string Profile, string Photo);
+
 public enum WeixinSeriesFieldKind { Text, Choice, Multiline, Attachment, Attachments }
 
 public sealed record WeixinSeriesField(string Key, string Label, string Group,
@@ -40,6 +42,7 @@ public static class WeixinSeriesFields
     public const string Title = "剧目名称";
     public const string Intro = "剧目简介";
     public const string Recommendation = "推荐语";
+    public const string RecommendationMode = "填写推荐语";
     public const string Total = "总集数";
     public const string Identity = "提审身份";
     public const string Qualification = "剧目资质";
@@ -52,6 +55,7 @@ public static class WeixinSeriesFields
     public const string Authorization = "版权采买&播出授权证明材料";
     public const string Actors = "演员资料";
     public const string ActorPhotos = "演员照片";
+    public const string ActorRows = "_actor_rows";
     public const string EpisodeMode = "分集选择";
     public const string EpisodeStart = "起始集数";
     public const string EpisodeEnd = "结束集数";
@@ -65,12 +69,19 @@ public static class WeixinSeriesFields
     public const string Poster = "剧目海报";
     public const string Promotion = "推广海报";
 
+    public static bool IsAccountDefault(string key) => key is DramaType or Monetization or FreeEpisodes or TrialSeconds
+        or RecommendationMode or GenerateText or Producer or Identity or Qualification or GenerateCost
+        or Ratio or Seal or Signature or Representative;
+
+    public static bool IsEpisodeField(string key) => key is EpisodeMode or EpisodeStart or EpisodeEnd or EpisodeIndexes;
+
     public static IReadOnlyList<WeixinSeriesField> All { get; } =
     [
         new(DramaType, "剧集类型", Rules, WeixinSeriesFieldKind.Choice, ["自动", "漫剧", "真人", "数字真人"]),
         new(Monetization, Monetization, Rules, WeixinSeriesFieldKind.Choice, ["IAA广告变现", "IAP付费变现"]),
         new(FreeEpisodes, "免费集数", Rules),
         new(TrialSeconds, "试看秒数（0 使用免费集数）", Rules),
+        new(RecommendationMode, RecommendationMode, Rules, WeixinSeriesFieldKind.Choice, ["填写", "不填写"]),
         new(Title, Title, Drama),
         new(Intro, Intro, Drama, WeixinSeriesFieldKind.Multiline),
         new(Recommendation, Recommendation, Drama),

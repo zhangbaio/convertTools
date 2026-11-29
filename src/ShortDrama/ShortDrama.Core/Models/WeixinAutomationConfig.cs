@@ -62,7 +62,14 @@ public sealed record WeixinFormAction(
     string? Name,
     string? Message,
     IReadOnlyList<string> Paths,
-    IReadOnlyList<string> WaitForTexts);
+    IReadOnlyList<string> WaitForTexts)
+{
+    public string? RevealLabel { get; init; }
+    public int RevealTimeoutMs { get; init; } = 15_000;
+    public IReadOnlyList<WeixinSeriesActorInput> Actors { get; init; } = [];
+}
+
+public sealed record WeixinSeriesActorInput(string Name, string Role, string Profile, string PhotoPath);
 
 public sealed record WeixinSecondPageOptions(
     string ReadyText,

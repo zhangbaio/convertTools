@@ -111,9 +111,22 @@ public partial class WeixinUploadWorkspace : UserControl
             var seriesForm = new WeixinSeriesPresetView();
             seriesForm.Bind(workflowServices.GetRequiredService<WeixinSeriesPresetStore>(),
                 workflowServices.GetRequiredService<WeixinSeriesFormService>());
-            _series.BindSeriesForm((directory, config, mode) =>
+            _series.BindSeriesForm((directory, config, options) =>
             {
-                seriesForm.OpenProject(directory, config, mode);
+                seriesForm.OpenProject(directory, config, options.SeriesUploadMode, options);
+                Publisher.ShowSeriesFormConfig();
+            });
+            workflow.BindSeriesProjectForm(job =>
+            {
+                if (Publisher.SelectedAccountProfile is not { } account || account.Id != job.AccountId)
+                {
+                    if (workflow.DataContext is MainWindowViewModel current)
+                        current.StatusMessage = "请选择该剧集所属账号后再打开项目表单。";
+                    return;
+                }
+                var options = WeixinPublishOptions.FromJob(job);
+                seriesForm.OpenProject(job.ProjectDirectory, job.ConfigPath, options.SeriesUploadMode,
+                    options, job.PublishCount);
                 Publisher.ShowSeriesFormConfig();
             });
             Publisher.SetSeriesFormConfigContent(seriesForm);

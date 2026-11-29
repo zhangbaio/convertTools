@@ -19,6 +19,8 @@ public sealed class WeixinSeriesSubmissionPage
         public bool TryGet(string key, out ILocator locator) => _groups.TryGetValue(key, out locator!);
 
         public void Set(string key, ILocator locator) => _groups[key] = locator;
+
+        public void Clear() => _groups.Clear();
     }
 
     private sealed record UploadRowStatusSummary(
@@ -34,7 +36,7 @@ public sealed class WeixinSeriesSubmissionPage
         ["推荐语"] = ["input[placeholder*='推荐语']", "textarea[placeholder*='推荐语']"],
         ["总集数"] = ["input[placeholder*='总集数']"],
         ["试看集数"] = ["input[placeholder*='试看集数']"],
-        ["制作方名称"] = ["input[placeholder*='制作方名称']", "input[placeholder*='制作方主体名称']"]
+        ["制作方名称"] = ["textarea[placeholder*='制作方名称']", "input[placeholder*='制作方名称']", "input[placeholder*='制作方主体名称']"]
     };
 
     private static readonly string[] PreferredChooseFields =
@@ -238,6 +240,15 @@ public sealed class WeixinSeriesSubmissionPage
                         break;
                     case "set_checked":
                         await ExecuteSetCheckedAsync(page, action, progress, cancellationToken);
+                        if (action.Enabled != false && action.RevealLabel is { Length: > 0 } revealLabel)
+                        {
+                            cache.Clear();
+                            await FindGroupByLabelAsync(page, revealLabel, action.RevealTimeoutMs).WaitAsync(cancellationToken);
+                        }
+                        break;
+                    case "fill_actors":
+                        await WeixinSeriesActorForm.FillAsync(page, action.Actors, cancellationToken);
+                        cache.Clear();
                         break;
                     case "click":
                         await ExecuteClickAsync(page, action, progress, cancellationToken);

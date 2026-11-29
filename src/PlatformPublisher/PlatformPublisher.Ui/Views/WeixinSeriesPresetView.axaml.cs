@@ -17,13 +17,17 @@ public partial class WeixinSeriesPresetView : UserControl
 {
     private readonly Dictionary<string, Func<string>> _editors = [];
     private readonly Dictionary<string, Func<string>> _projectEditors = [];
+    private readonly Dictionary<string, Control> _accountFieldContainers = [];
     private readonly List<UniformGrid> _fieldRows = [];
     private WeixinSeriesPresetStore? _store;
     private WeixinSeriesFormService? _forms;
     private Account? _account;
     private CancellationTokenSource? _previewCancellation;
     private string? _loadedProject;
+    private Dictionary<string, string> _projectOverrides = [];
     private string _workDirectory = "";
+    private string _projectUploadOptions = "";
+    private int _projectUploadCount = 9_999;
 
     public WeixinSeriesPresetView()
     {
@@ -52,6 +56,7 @@ public partial class WeixinSeriesPresetView : UserControl
 
         ShowAccountForm();
         _editors.Clear();
+        _accountFieldContainers.Clear();
         _fieldRows.Clear();
         AccountFields.Children.Clear();
         if (account is not null && _store is not null)
@@ -68,8 +73,11 @@ public partial class WeixinSeriesPresetView : UserControl
         UpdateActions();
     }
 
-    internal void OpenProject(string directory, string config, WeixinSeriesUploadMode mode)
+    internal void OpenProject(string directory, string config, WeixinSeriesUploadMode mode,
+        WeixinPublishOptions? options = null, int publishCount = 9_999)
     {
+        _projectUploadOptions = options?.ToJson() ?? "";
+        _projectUploadCount = publishCount;
         PreviewModePicker.SelectedIndex = mode switch
         {
             WeixinSeriesUploadMode.ApiUpload => 1,
@@ -104,7 +112,13 @@ public partial class WeixinSeriesPresetView : UserControl
 
     private void RenderAccountEditor(IReadOnlyDictionary<string, string> values)
     {
-        foreach (var group in WeixinSeriesFields.All.GroupBy(field => field.Group))
+        if (values.Any(pair => !WeixinSeriesFields.IsAccountDefault(pair.Key)))
+            AccountFields.Children.Add(new TextBlock
+            {
+                Text = "旧账号配置中的单剧字段可在项目表单预览来源和覆盖值。",
+                Classes = { "pageSummary" }, TextWrapping = TextWrapping.Wrap,
+            });
+        foreach (var group in WeixinSeriesFields.All.Where(field => WeixinSeriesFields.IsAccountDefault(field.Key)).GroupBy(field => field.Group))
         {
             if (AccountFields.Children.Count > 0)
                 AccountFields.Children.Add(new Border { Height = 1, Margin = new Thickness(0, 2, 0, 0), Background = Brush.Parse("#E4E9F0") });
@@ -116,7 +130,11 @@ public partial class WeixinSeriesPresetView : UserControl
             {
                 var editor = new StackPanel { Spacing = 5 };
                 editor.Children.Add(new TextBlock { Text = field.Label, Classes = { "configurationLabel" } });
-                editor.Children.Add(CreateInput(field, values.GetValueOrDefault(field.Key), "跟随项目", _editors));
+                var input = CreateInput(field, values.GetValueOrDefault(field.Key), "跟随项目", _editors);
+                editor.Children.Add(input);
+                _accountFieldContainers[field.Key] = editor;
+                if (input is ComboBox choice && field.Key is WeixinSeriesFields.GenerateCost or WeixinSeriesFields.Qualification)
+                    choice.SelectionChanged += (_, _) => UpdateAccountFieldVisibility();
                 if (field.Kind is WeixinSeriesFieldKind.Multiline or WeixinSeriesFieldKind.Attachment or WeixinSeriesFieldKind.Attachments)
                 {
                     section.Children.Add(editor);
@@ -135,7 +153,21 @@ public partial class WeixinSeriesPresetView : UserControl
             }
             AccountFields.Children.Add(section);
         }
+        UpdateAccountFieldVisibility();
         UpdateFieldColumns();
+    }
+
+    private void UpdateAccountFieldVisibility()
+    {
+        var qualification = _editors.GetValueOrDefault(WeixinSeriesFields.Qualification)?.Invoke();
+        var useCostReport = qualification is not ("重点/普通微短剧" or "重点微短剧" or "普通微短剧");
+        var autoGenerate = useCostReport && _editors.GetValueOrDefault(WeixinSeriesFields.GenerateCost)?.Invoke() == "启用";
+        if (_accountFieldContainers.TryGetValue(WeixinSeriesFields.GenerateCost, out var generate))
+            generate.IsVisible = useCostReport;
+        foreach (var key in new[] { WeixinSeriesFields.Ratio, WeixinSeriesFields.Seal,
+                     WeixinSeriesFields.Signature, WeixinSeriesFields.Representative })
+            if (_accountFieldContainers.TryGetValue(key, out var row))
+                row.IsVisible = autoGenerate;
     }
 
     private void UpdateFieldColumns()
@@ -163,7 +195,7 @@ public partial class WeixinSeriesPresetView : UserControl
         if (_account is null || _store is null || _editors.Count == 0) return;
         try
         {
-            _store.SaveAccountForm(_account.Id, ReadInputs(_editors));
+            _store.SaveAccountForm(_account.Id, ReadInputs(_editors, _store.LoadAccountForm(_account.Id)));
             StatusText.Text = "已保存当前账号的发布配置。";
         }
         catch (Exception ex)
@@ -209,23 +241,23 @@ public partial class WeixinSeriesPresetView : UserControl
         }
         var path = ConfigPathBox.Text?.Trim() ?? "";
         var overrides = _loadedProject == directory
-            ? ReadInputs(_projectEditors)
+            ? ReadInputs(_projectEditors, _projectOverrides)
             : _store.LoadProject(account.Id, directory)?.Values ?? [];
         var draft = new WeixinSeriesProjectForm("", overrides, path);
         var job = new PublishJob
         {
             AccountId = account.Id, AccountName = WeixinWorkspaceAccounts.DisplayName(account), ProjectDirectory = directory,
             ProjectName = Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)), ConfigPath = path,
-            PlatformOptionsJson = new WeixinPublishOptions
-            {
-                SeriesUploadMode = PreviewModePicker.SelectedIndex switch
-                {
-                    1 => WeixinSeriesUploadMode.ApiUpload,
-                    2 => WeixinSeriesUploadMode.ApiSubmit,
-                    _ => WeixinSeriesUploadMode.Browser,
-                },
-            }.ToJson(),
+            PlatformOptionsJson = _projectUploadOptions, PublishCount = _projectUploadCount,
         };
+        var options = WeixinPublishOptions.FromJob(job);
+        options.SeriesUploadMode = PreviewModePicker.SelectedIndex switch
+        {
+            1 => WeixinSeriesUploadMode.ApiUpload,
+            2 => WeixinSeriesUploadMode.ApiSubmit,
+            _ => WeixinSeriesUploadMode.Browser,
+        };
+        job.PlatformOptionsJson = options.ToJson();
         using var cancellation = new CancellationTokenSource();
         _previewCancellation = cancellation;
         UpdateActions();
@@ -235,6 +267,7 @@ public partial class WeixinSeriesPresetView : UserControl
             var preview = await _forms.PreviewAsync(job, draft, cancellation.Token);
             if (cancellation.IsCancellationRequested || account.Id != _account?.Id) return;
             _loadedProject = directory;
+            _projectOverrides = overrides;
             if (save && preview.Errors.Count == 0)
             {
                 foreach (var field in preview.Fields.Where(field => field.Source is "剧集类型 Agent" or "发布信息 Agent"))
@@ -264,17 +297,30 @@ public partial class WeixinSeriesPresetView : UserControl
     {
         PreviewFields.Children.Clear();
         _projectEditors.Clear();
-        PreviewNotes.Text = preview.TrialSummary.Length > 0 ? preview.TrialSummary : "覆盖值留空时使用账号配置或项目原值。";
+        PreviewNotes.Text = PreviewModePicker.SelectedIndex == 1 ? "接口仅上传素材并保存回执，上传完成后尚未提审。"
+            : preview.TrialSummary.Length > 0 ? preview.TrialSummary : "覆盖值留空时使用账号配置或项目原值。";
         foreach (var error in preview.Errors)
             PreviewFields.Children.Add(new TextBlock { Text = error, Foreground = Brush.Parse("#9A3412"), TextWrapping = TextWrapping.Wrap });
-        foreach (var field in preview.Fields)
+        var pageOne = new StackPanel { Spacing = 9, Margin = new Thickness(0, 8, 0, 0) };
+        var pageTwo = new StackPanel { Spacing = 9, Margin = new Thickness(0, 8, 0, 0) };
+        var showActors = preview.Fields.Any(field => field.Key == WeixinSeriesFields.Actors &&
+            field.Status != WeixinSeriesFieldStatus.Unused);
+        foreach (var field in preview.Fields.Where(field => field.Status != WeixinSeriesFieldStatus.Unused))
         {
+            if (showActors && field.Key == WeixinSeriesFields.ActorPhotos) continue;
+            if (showActors && field.Key == WeixinSeriesFields.Actors)
+            {
+                pageOne.Children.Add(CreateActorEditor(preview, field, overrides));
+                continue;
+            }
             var definition = WeixinSeriesFields.All.First(item => item.Key == field.Key);
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("220,*,*"), ColumnSpacing = 12 };
             row.Children.Add(new TextBlock { Text = field.Label, Classes = { "configurationLabel" } });
             var current = new TextBlock
             {
-                Text = field.Value.Length == 0 ? "未填写" : $"{field.Value}  ·  {field.Source}",
+                Text = field.Status == WeixinSeriesFieldStatus.Required
+                    ? $"需处理 · {field.Value}"
+                    : field.Value.Length == 0 ? "未填写" : $"{field.Value} · {field.Source} · 将使用",
                 TextWrapping = TextWrapping.Wrap, Foreground = Brush.Parse("#475569"),
             };
             Grid.SetColumn(current, 1);
@@ -284,8 +330,16 @@ public partial class WeixinSeriesPresetView : UserControl
                 "填写本项目覆盖值", _projectEditors);
             Grid.SetColumn(input, 2);
             row.Children.Add(input);
-            PreviewFields.Children.Add(row);
+            (WeixinSeriesFields.IsEpisodeField(field.Key) ? pageTwo : pageOne).Children.Add(row);
         }
+        var unused = preview.Fields.Where(field => field.Status == WeixinSeriesFieldStatus.Unused &&
+            field.Value.Length > 0).Select(field => $"{field.Label} · {field.Source}").ToArray();
+        if (unused.Length > 0)
+            pageOne.Children.Add(new Expander
+            {
+                Header = "当前上传方式或表单条件不使用的字段",
+                Content = new TextBlock { Text = string.Join(Environment.NewLine, unused), TextWrapping = TextWrapping.Wrap },
+            });
         var episodes = new ListBox
         {
             MaxHeight = 230,
@@ -295,8 +349,23 @@ public partial class WeixinSeriesPresetView : UserControl
                 return $"第 {episode.Number} 集 · {Path.GetFileName(episode.Path)} · {duration} · {(episode.Selected ? "待上传" : "未选")}";
             }).ToArray(),
         };
-        PreviewFields.Children.Add(new TextBlock { Text = "分集视频清单", FontWeight = FontWeight.SemiBold });
-        PreviewFields.Children.Add(episodes);
+        pageTwo.Children.Add(new TextBlock { Text = "分集视频清单", FontWeight = FontWeight.SemiBold });
+        var free = preview.Fields.First(field => field.Key == WeixinSeriesFields.FreeEpisodes);
+        if (free.Status == WeixinSeriesFieldStatus.Available && free.Value.Length > 0)
+            pageTwo.Children.Add(new TextBlock
+            {
+                Text = $"免费 {free.Value} 集 · 待上传 {preview.Episodes.Count(episode => episode.Selected)} 集",
+                Classes = { "pageSummary" },
+            });
+        pageTwo.Children.Add(episodes);
+        PreviewFields.Children.Add(new TabControl
+        {
+            ItemsSource = new[]
+            {
+                new TabItem { Header = "剧目信息与材料", Content = pageOne },
+                new TabItem { Header = "分集视频", Content = pageTwo },
+            },
+        });
     }
 
     private Control CreateInput(WeixinSeriesField field, string? value, string placeholder,
@@ -346,12 +415,22 @@ public partial class WeixinSeriesPresetView : UserControl
     {
         _previewCancellation?.Cancel();
         _loadedProject = null;
+        _projectOverrides = [];
         _projectEditors.Clear();
         PreviewFields.Children.Clear();
         UpdateActions();
     }
 
-    private static Dictionary<string, string> ReadInputs(Dictionary<string, Func<string>> editors) =>
-        editors.Select(item => (item.Key, Value: item.Value())).Where(item => item.Value.Length > 0)
-            .ToDictionary(item => item.Key, item => item.Value);
+    private static Dictionary<string, string> ReadInputs(Dictionary<string, Func<string>> editors,
+        IReadOnlyDictionary<string, string> previous)
+    {
+        var values = new Dictionary<string, string>(previous);
+        foreach (var (key, read) in editors)
+        {
+            var value = read();
+            if (value.Length == 0) values.Remove(key);
+            else values[key] = value;
+        }
+        return values;
+    }
 }

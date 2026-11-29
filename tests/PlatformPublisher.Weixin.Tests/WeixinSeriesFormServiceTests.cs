@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Common.Services;
 using PlatformPublisher.Persistence;
@@ -63,7 +65,7 @@ public sealed class WeixinSeriesFormServiceTests
             [EpisodeMode] = "指定集数", [EpisodeIndexes] = "2,6-7", [Identity] = "剧目发行方",
             [Qualification] = "普通微短剧", [AiOwnershipMode] = "启用",
         });
-        var preview = await fixture.Service.PreviewAsync(fixture.NewJob(), null, CancellationToken.None);
+        var preview = await fixture.Service.PreviewAsync(fixture.NewJob(WeixinSeriesUploadMode.ApiSubmit), null, CancellationToken.None);
         Assert.Contains(preview.Errors, error => error.Contains("6、7"));
         Assert.Contains(preview.Errors, error => error.Contains("备案号"));
         Assert.Contains(preview.Errors, error => error.Contains("授权证明"));
@@ -128,6 +130,106 @@ public sealed class WeixinSeriesFormServiceTests
         Assert.Equal("账号乙", fixture.Store.LoadAccountForm("second")[Producer]);
     }
 
+    [Fact]
+    public async Task UploadOnlyUsesSelectedMaterialsAndVideosWithoutRequiringSubmissionFields()
+    {
+        using var fixture = new Fixture();
+        var root = JsonNode.Parse(File.ReadAllText(fixture.Config))!.AsObject();
+        root["first_page"]!["actions"] = JsonNode.Parse("""
+            [{"type":"upload","label":"剧目海报","paths":["poster.jpg"]}]
+            """);
+        File.WriteAllText(fixture.Config, root.ToJsonString());
+        fixture.Store.SaveAccountForm("first", new() { [DramaType] = "自动", [GenerateText] = "启用", [TrialSeconds] = "bad" });
+        fixture.Store.SaveProject("first", fixture.Directory, new("", new() { [EpisodeMode] = "指定集数", [EpisodeIndexes] = "2" }));
+        var job = fixture.NewJob(WeixinSeriesUploadMode.ApiUpload);
+        var preview = await fixture.Service.PreviewAsync(job, fixture.Store.LoadProject("first", fixture.Directory), CancellationToken.None);
+        Assert.Empty(preview.Errors);
+        Assert.Equal(WeixinSeriesFieldStatus.Unused, PreviewValue(preview, Intro).Status);
+        Assert.Equal(2, Assert.Single(preview.Episodes, episode => episode.Selected).Number);
+
+        var path = await fixture.Service.PrepareUploadAsync(job, null, CancellationToken.None);
+        var result = await WeixinSeriesApiProject.LoadAsync(path!, job.ProjectName, WeixinPublishOptions.FromJob(job),
+            job.PublishCount, CancellationToken.None);
+        Assert.Null(result.Form);
+        Assert.Equal(new[] { "poster.jpg", "第2集.mp4" }, result.Files.Select(file => file.Name));
+    }
+
+    [Fact]
+    public async Task BrowserAndApiUseTheSameActorPhotoPairingAndBrowserWaitsForAiProofField()
+    {
+        using var fixture = new Fixture();
+        fixture.Store.SaveAccountForm("first", new() { [RecommendationMode] = "不填写", [Recommendation] = "旧账号推荐语" });
+        var photos = new[] { Path.Combine(fixture.Directory, "a.jpg"), Path.Combine(fixture.Directory, "b.jpg") };
+        foreach (var path in photos) File.WriteAllText(path, "photo");
+        fixture.Store.SaveProject("first", fixture.Directory, new("", new()
+        {
+            [DramaType] = "真人", [AiDeclared] = "是", [AiProduction] = "prove.png",
+            [AiOwnershipMode] = "启用", [AiOwnership] = "report.png",
+            [ActorRows] = JsonSerializer.Serialize(new WeixinSeriesActorRow[]
+            {
+                new("演员甲", "角色甲", "简介甲", photos[0]), new("演员乙", "角色乙", "简介乙", photos[1]),
+            }),
+        }));
+
+        var browserJob = fixture.NewJob();
+        var browserPath = await fixture.Service.PrepareUploadAsync(browserJob, null, CancellationToken.None);
+        var browserActions = JsonNode.Parse(File.ReadAllText(browserPath!))!["first_page"]!["actions"]!.AsArray();
+        Assert.DoesNotContain(browserActions, action => (string?)action?["label"] == Recommendation);
+        var toggle = Assert.Single(browserActions, action => (string?)action?["label"] == AiDeclared);
+        Assert.Equal(AiProduction, (string?)toggle!["reveal_label"]);
+        var proof = Assert.Single(browserActions, action => (string?)action?["label"] == AiProduction);
+        Assert.True(browserActions.IndexOf(toggle) < browserActions.IndexOf(proof));
+        var fill = Assert.Single(browserActions, action => (string?)action?["type"] == "fill_actors");
+        Assert.Equal(photos, fill!["actors"]!.AsArray().Select(row => (string?)row!["photo_path"]));
+        Assert.DoesNotContain(browserActions, action => (string?)action?["label"] == ActorPhotos);
+        Assert.DoesNotContain(browserActions, action => (string?)action?["label"] == AiOwnership);
+
+        var apiJob = fixture.NewJob(WeixinSeriesUploadMode.ApiSubmit);
+        var apiPath = await fixture.Service.PrepareUploadAsync(apiJob, null, CancellationToken.None);
+        var api = await WeixinSeriesApiProject.LoadAsync(apiPath!, apiJob.ProjectName, WeixinPublishOptions.FromJob(apiJob),
+            apiJob.PublishCount, CancellationToken.None);
+        Assert.Equal(new[] { "演员甲", "演员乙" }, api.Form!.Actors.Select(row => row.Name));
+        Assert.Equal(photos, api.Files.Where(file => file.Label == ActorPhotos).Select(file => file.Path));
+        Assert.Equal("", api.Form.Tagline);
+        var receipts = api.Files.Select(file => new WeixinSeriesApiReceipt(file,
+            file.Episode?.ToString() ?? (file.Label == AiOwnership ? "ownership" : file.Label == AiProduction ? "production-ai" : file.Name))).ToList();
+        var payload = api.Form.BuildPayload(receipts)["extraInfo"]!;
+        Assert.Contains(payload["copyright"]!["proofOfProduction"]!.AsArray(), id => (string?)id == "production-ai");
+        var ownership = Assert.Single(payload["otherInfo"]!["aiSoftwareOwnershipProofList"]!.AsArray());
+        Assert.Equal("ownership", (string?)ownership!["mediaId"]);
+    }
+
+    [Fact]
+    public async Task QualifiedDistributorsKeepPermitAndAuthorizationAndSkipOtherMaterialBranches()
+    {
+        using var fixture = new Fixture();
+        var original = JsonNode.Parse(File.ReadAllText(fixture.Config))!.AsObject();
+        original["first_page"]!["include_ai_software_ownership_proof"] = false;
+        File.WriteAllText(fixture.Config, original.ToJsonString());
+        fixture.Store.SaveAccountForm("first", new() { [DramaType] = "漫剧", [GenerateCost] = "启用" });
+        var form = new WeixinSeriesProjectForm("", new()
+        {
+            [Identity] = "剧目发行方", [Qualification] = "普通微短剧", [Permit] = "备案0001",
+            [QualificationFile] = "prove.png", [Authorization] = "prove.png",
+            [AiDeclared] = "否", [AiProduction] = "unused-missing.png", [AiOwnership] = "unused-missing.png",
+        });
+        fixture.Store.SaveProject("first", fixture.Directory, form);
+        var job = fixture.NewJob(WeixinSeriesUploadMode.ApiSubmit);
+        var preview = await fixture.Service.PreviewAsync(job, form, CancellationToken.None);
+        Assert.Empty(preview.Errors);
+        Assert.Equal("关闭", PreviewValue(preview, AiOwnershipMode).Value);
+        Assert.Equal(WeixinSeriesFieldStatus.Unused, PreviewValue(preview, AiOwnership).Status);
+        Assert.Equal(WeixinSeriesFieldStatus.Unused, PreviewValue(preview, Report).Status);
+        Assert.Equal(WeixinSeriesFieldStatus.Unused, PreviewValue(preview, Actors).Status);
+        var effective = await fixture.Service.PrepareUploadAsync(job, null, CancellationToken.None);
+        var api = await WeixinSeriesApiProject.LoadAsync(effective!, job.ProjectName, WeixinPublishOptions.FromJob(job),
+            job.PublishCount, CancellationToken.None);
+        Assert.Equal("备案0001", api.Form!.PermitNumber);
+        Assert.Null(api.Form.CostWan);
+        Assert.Single(api.Files, file => file.Label == Authorization);
+        Assert.DoesNotContain(api.Files, file => file.Label is AiProduction or AiOwnership or Qualification);
+    }
+
     private static WeixinSeriesFormValue PreviewValue(WeixinSeriesFormPreview preview, string key) =>
         Assert.Single(preview.Fields, item => item.Key == key);
 
@@ -166,10 +268,10 @@ public sealed class WeixinSeriesFormServiceTests
                 """);
         }
 
-        public PublishJob NewJob() => new()
+        public PublishJob NewJob(WeixinSeriesUploadMode mode = WeixinSeriesUploadMode.Browser) => new()
         {
             AccountId = "first", ProjectDirectory = Directory, ProjectName = "测试剧",
-            PlatformOptionsJson = new WeixinPublishOptions().ToJson(),
+            PlatformOptionsJson = new WeixinPublishOptions { SeriesUploadMode = mode }.ToJson(),
         };
 
         public void Dispose() => _root.Delete(recursive: true);

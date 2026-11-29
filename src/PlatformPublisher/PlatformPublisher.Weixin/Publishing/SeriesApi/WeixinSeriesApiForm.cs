@@ -176,10 +176,14 @@ internal sealed record WeixinSeriesApiForm(
         var qualification = CostWan is { } cost
             ? new JsonObject { ["type"] = 2, ["costOfProduction"] = cost, ["costCommitmentLetter"] = LastId(QualificationLabel) }
             : new JsonObject { ["type"] = 1, ["qualificationCertificate"] = LastId(QualificationLabel) };
+        var productionProof = materials["剧目制作证明材料"].AsEnumerable();
+        if (AiDeclared && IncludeAiSoftwareOwnership.HasValue)
+            productionProof = productionProof.Concat(materials["AI制作证明"]);
         var copyright = new JsonObject
         {
             ["copyrightRole"] = CopyrightRole, ["copyrightVerification"] = 1, ["applyForCopyrightProtection"] = 1,
-            ["proofOfProduction"] = MaterialIds("剧目制作证明材料"),
+            ["proofOfProduction"] = new JsonArray(productionProof.Select(item => item.MediaId).Distinct(StringComparer.Ordinal)
+                .Select(id => (JsonNode?)JsonValue.Create(id)).ToArray()),
         };
         if (materials.Contains("版权采买&播出授权证明材料"))
             copyright["purchaseOrBroadcastAuthorizationCertificate"] = MaterialIds("版权采买&播出授权证明材料");

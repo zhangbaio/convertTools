@@ -417,10 +417,26 @@ public sealed class WeixinAutomationConfigLoader : IWeixinAutomationConfigLoader
                 Name: ResolveString(action, "name"),
                 Message: ResolveString(action, "message"),
                 Paths: ResolveStringArray(action, "paths"),
-                WaitForTexts: ResolveStringArray(action, "wait_for_texts")));
+                WaitForTexts: ResolveStringArray(action, "wait_for_texts"))
+            {
+                RevealLabel = ResolveString(action, "reveal_label"),
+                RevealTimeoutMs = Math.Clamp(ResolveInt(action, "reveal_timeout_ms") ?? 15_000, 1_000, 60_000),
+                Actors = ResolveSeriesActors(action),
+            });
         }
 
         return results;
+    }
+
+    private static IReadOnlyList<WeixinSeriesActorInput> ResolveSeriesActors(JsonElement action)
+    {
+        if (!action.TryGetProperty("actors", out var actors) || actors.ValueKind != JsonValueKind.Array)
+            return [];
+        return actors.EnumerateArray().Where(actor => actor.ValueKind == JsonValueKind.Object)
+            .Select(actor => new WeixinSeriesActorInput(
+                ResolveString(actor, "name") ?? "", ResolveString(actor, "role") ?? "",
+                ResolveString(actor, "profile") ?? "", ResolveString(actor, "photo_path") ?? ""))
+            .ToArray();
     }
 
     private static WeixinUploadQueueOptions ResolveUploadQueue(JsonElement queueElement, JsonElement uploadElement)
