@@ -2626,7 +2626,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 projectDirectory,
                 succeeded,
                 error,
-                nickname: KuaishouNickname(request.Platform, request.AccountId));
+                nickname: KuaishouNickname(request.Platform, request.AccountId),
+                sourceSeriesId: TikTokTodayUploadCountService.ReadProjectBookId(projectDirectory));
             RefreshKuaishouUploadReport(request.Platform, request.AccountId);
         }
         catch (Exception ex)

@@ -92,7 +92,7 @@ public static class TikTokTodayUploadCountService
     private static readonly ConcurrentDictionary<string, (DateTime WriteTimeUtc, string SeriesId)> ProjectBookIdCache =
         new(StringComparer.OrdinalIgnoreCase);
 
-    internal static string ReadProjectBookId(string? projectDir)
+    public static string ReadProjectBookId(string? projectDir)
     {
         if (string.IsNullOrWhiteSpace(projectDir))
             return "";

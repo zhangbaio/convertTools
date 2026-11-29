@@ -9,6 +9,30 @@ namespace PlatformPublisher.Kuaishou.Tests;
 public sealed class KuaishouTodayUploadCounterTests
 {
     [Fact]
+    public void Upload_sync_persists_source_and_only_acknowledges_the_current_destination()
+    {
+        var store = Directory.CreateTempSubdirectory().FullName;
+        var record = new KuaishouUploadRecord("personal", "account", "", DateTimeOffset.Now, "成功",
+            "project", "original", "renamed", "", 40, Path.Combine(store, "project"), "");
+        KuaishouUploadRecordStore.Upsert(record, store, "hongguoapp:123");
+        KuaishouUploadRecordStore.Upsert(record with
+        {
+            Status = "失败",
+            ProjectDirectory = Path.Combine(store, "failed"),
+        }, store, "hongguoapp:456");
+
+        var pending = KuaishouUploadRecordStore.ListPendingUploads("first", 50, store);
+        var upload = Assert.Single(pending);
+        Assert.Equal("hongguoapp:123", upload.SourceSeriesId);
+        Assert.Equal(40, upload.Record.EpisodeCount);
+        Assert.Single(KuaishouUploadRecordStore.ListPendingUploads("first", 50, store));
+
+        KuaishouUploadRecordStore.MarkUploadsSynced("first", pending, store);
+        Assert.Empty(KuaishouUploadRecordStore.ListPendingUploads("first", 50, store));
+        Assert.Single(KuaishouUploadRecordStore.ListPendingUploads("second", 50, store));
+    }
+
+    [Fact]
     public void Personal_and_enterprise_counts_stay_separate_for_the_same_account()
     {
         var root = Directory.CreateTempSubdirectory();

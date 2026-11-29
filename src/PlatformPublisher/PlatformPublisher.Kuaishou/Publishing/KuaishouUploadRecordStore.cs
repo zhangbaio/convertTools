@@ -31,12 +31,69 @@ public static class KuaishouUploadRecordStore
 {
     private static readonly object Gate = new();
 
+    public sealed record PendingUpload(string ProjectKey, string Timestamp, string SourceSeriesId, KuaishouUploadRecord Record);
+
+    public static IReadOnlyList<PendingUpload> ListPendingUploads(string destination, int limit, string? storeRoot = null)
+    {
+        lock (Gate)
+        {
+            using var connection = Open(storeRoot);
+            EnsureSchema(connection);
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT r.account_id,r.nickname,r.recorded_at,r.status,r.project_name,r.original_title,r.new_title,
+                       r.author,r.episode_count,r.project_directory,r.error,r.edition,r.project_key,COALESCE(p.source_series_id,'')
+                FROM kuaishou_upload_records r
+                LEFT JOIN kuaishou_upload_sources p USING (edition,account_id,project_key)
+                WHERE r.status='成功' AND NOT EXISTS (
+                    SELECT 1 FROM kuaishou_xinge_upload_sync s WHERE s.destination=$destination
+                    AND s.edition=r.edition AND s.account_id=r.account_id AND s.project_key=r.project_key
+                    AND s.recorded_at=r.recorded_at)
+                ORDER BY r.recorded_at DESC,r.edition,r.account_id,r.project_key LIMIT $limit
+                """;
+            command.Parameters.AddWithValue("$destination", destination);
+            command.Parameters.AddWithValue("$limit", limit);
+            using var reader = command.ExecuteReader();
+            var pending = new List<PendingUpload>();
+            while (reader.Read())
+                pending.Add(new PendingUpload(reader.GetString(12), reader.GetString(2), reader.GetString(13), ReadRecord(reader, reader.GetString(11))));
+            return pending;
+        }
+    }
+
+    public static void MarkUploadsSynced(string destination, IEnumerable<PendingUpload> pending, string? storeRoot = null)
+    {
+        lock (Gate)
+        {
+            using var connection = Open(storeRoot);
+            EnsureSchema(connection);
+            using var tx = connection.BeginTransaction();
+            foreach (var item in pending)
+            {
+                using var command = connection.CreateCommand();
+                command.Transaction = tx;
+                command.CommandText = """
+                    INSERT INTO kuaishou_xinge_upload_sync(destination,edition,account_id,project_key,recorded_at)
+                    VALUES ($destination,$edition,$account,$project,$stamp)
+                    ON CONFLICT(destination,edition,account_id,project_key) DO UPDATE SET recorded_at=excluded.recorded_at
+                    """;
+                command.Parameters.AddWithValue("$destination", destination);
+                command.Parameters.AddWithValue("$edition", item.Record.Edition);
+                command.Parameters.AddWithValue("$account", item.Record.AccountId);
+                command.Parameters.AddWithValue("$project", item.ProjectKey);
+                command.Parameters.AddWithValue("$stamp", item.Timestamp);
+                command.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
     public static string DatabasePath(string? storeRoot) =>
         string.IsNullOrWhiteSpace(storeRoot)
             ? PlatformPublisherPaths.MainDatabasePath
             : Path.Combine(storeRoot, "app.db");
 
-    public static void Upsert(KuaishouUploadRecord record, string? storeRoot = null)
+    public static void Upsert(KuaishouUploadRecord record, string? storeRoot = null, string sourceSeriesId = "")
     {
         if (string.IsNullOrWhiteSpace(record.Edition) || string.IsNullOrWhiteSpace(record.AccountId))
             return;
@@ -54,7 +111,7 @@ public static class KuaishouUploadRecordStore
             if (existing is { Record.Status: "成功" } stored &&
                 string.Equals(record.Status, "成功", StringComparison.Ordinal))
                 record = record with { RecordedAt = stored.Record.RecordedAt };
-            Write(connection, record, projectKey);
+            Write(connection, record, projectKey, sourceSeriesId);
         }
     }
 
@@ -326,7 +383,7 @@ public static class KuaishouUploadRecordStore
         left.ProjectDirectory == right.ProjectDirectory &&
         left.Status == right.Status;
 
-    private static void Write(SqliteConnection connection, KuaishouUploadRecord record, string projectKey)
+    private static void Write(SqliteConnection connection, KuaishouUploadRecord record, string projectKey, string sourceSeriesId = "")
     {
         var local = record.RecordedAt.ToLocalTime();
         using var command = connection.CreateCommand();
@@ -347,7 +404,10 @@ public static class KuaishouUploadRecordStore
               author=CASE WHEN excluded.author<>'' THEN excluded.author ELSE author END,
               episode_count=CASE WHEN excluded.episode_count>0 THEN excluded.episode_count ELSE episode_count END,
               project_directory=CASE WHEN excluded.project_directory<>'' THEN excluded.project_directory ELSE project_directory END,
-              error=excluded.error
+              error=excluded.error;
+            INSERT INTO kuaishou_upload_sources(edition,account_id,project_key,source_series_id)
+            SELECT $edition,$account,$key,$source WHERE $source<>''
+            ON CONFLICT(edition,account_id,project_key) DO UPDATE SET source_series_id=excluded.source_series_id;
             """;
         command.Parameters.AddWithValue("$edition", record.Edition);
         command.Parameters.AddWithValue("$account", record.AccountId.Trim());
@@ -363,7 +423,11 @@ public static class KuaishouUploadRecordStore
         command.Parameters.AddWithValue("$episodes", Math.Max(0, record.EpisodeCount));
         command.Parameters.AddWithValue("$directory", record.ProjectDirectory.Trim());
         command.Parameters.AddWithValue("$error", record.Error.Trim());
+        command.Parameters.AddWithValue("$source", sourceSeriesId.Trim());
+        using var tx = connection.BeginTransaction();
+        command.Transaction = tx;
         command.ExecuteNonQuery();
+        tx.Commit();
     }
 
     private static List<KuaishouUploadRecord> ReadAll(SqliteCommand command, string edition)
@@ -371,31 +435,34 @@ public static class KuaishouUploadRecordStore
         using var reader = command.ExecuteReader();
         var records = new List<KuaishouUploadRecord>();
         while (reader.Read())
-        {
-            var recorded = reader.GetString(2);
-            var at = DateTime.TryParseExact(
-                recorded,
-                "yyyy-MM-dd HH:mm:ss",
-                System.Globalization.CultureInfo.InvariantCulture,
-                System.Globalization.DateTimeStyles.None,
-                out var wall)
-                ? new DateTimeOffset(DateTime.SpecifyKind(wall, DateTimeKind.Local))
-                : DateTimeOffset.Now;
-            records.Add(new KuaishouUploadRecord(
-                edition,
-                reader.GetString(0),
-                reader.GetString(1),
-                at,
-                reader.GetString(3),
-                reader.GetString(4),
-                reader.GetString(5),
-                reader.GetString(6),
-                reader.GetString(7),
-                reader.GetInt32(8),
-                reader.GetString(9),
-                reader.GetString(10)));
-        }
+            records.Add(ReadRecord(reader, edition));
         return records;
+    }
+
+    private static KuaishouUploadRecord ReadRecord(SqliteDataReader reader, string edition)
+    {
+        var recorded = reader.GetString(2);
+        var at = DateTime.TryParseExact(
+            recorded,
+            "yyyy-MM-dd HH:mm:ss",
+            System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None,
+            out var wall)
+            ? new DateTimeOffset(DateTime.SpecifyKind(wall, DateTimeKind.Local))
+            : DateTimeOffset.Now;
+        return new KuaishouUploadRecord(
+            edition,
+            reader.GetString(0),
+            reader.GetString(1),
+            at,
+            reader.GetString(3),
+            reader.GetString(4),
+            reader.GetString(5),
+            reader.GetString(6),
+            reader.GetString(7),
+            reader.GetInt32(8),
+            reader.GetString(9),
+            reader.GetString(10));
     }
 
     private static SqliteConnection Open(string? storeRoot)
@@ -436,6 +503,19 @@ public static class KuaishouUploadRecordStore
             CREATE TABLE IF NOT EXISTS kuaishou_record_migrations(
               migration_key TEXT PRIMARY KEY,
               completed_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS kuaishou_xinge_upload_sync(
+              destination TEXT NOT NULL,
+              edition TEXT NOT NULL,
+              account_id TEXT NOT NULL,
+              project_key TEXT NOT NULL,
+              recorded_at TEXT NOT NULL,
+              PRIMARY KEY(destination,edition,account_id,project_key));
+            CREATE TABLE IF NOT EXISTS kuaishou_upload_sources(
+              edition TEXT NOT NULL,
+              account_id TEXT NOT NULL,
+              project_key TEXT NOT NULL,
+              source_series_id TEXT NOT NULL,
+              PRIMARY KEY(edition,account_id,project_key));
             """;
         command.ExecuteNonQuery();
     }

@@ -51,7 +51,8 @@ public static class KuaishouTodayUploadCounter
         bool succeeded,
         string? error,
         string? storeRoot = null,
-        string? nickname = null)
+        string? nickname = null,
+        string sourceSeriesId = "")
     {
         var edition = Edition(platform);
         var account = FirstText(accountId, accountName);
@@ -93,7 +94,7 @@ public static class KuaishouTodayUploadCounter
             ReadInfoValue(projectDirectory, "作者"),
             artifacts?.EpisodeCount ?? 0,
             Path.GetFullPath(projectDirectory),
-            succeeded ? "" : error?.Trim() ?? ""), storeRoot);
+            succeeded ? "" : error?.Trim() ?? ""), storeRoot, sourceSeriesId);
     }
 
     public static string ExportExcel(PublishPlatform platform, string? storeRoot = null)

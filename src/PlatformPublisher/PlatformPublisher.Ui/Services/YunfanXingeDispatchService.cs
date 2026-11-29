@@ -97,6 +97,7 @@ public sealed class YunfanXingeDispatchService
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
         var handling = false;
         var nextRegister = DateTimeOffset.MinValue;
+        var nextUploadSync = DateTimeOffset.MinValue;
         RemoteMessage? replay = null;
         while (!ct.IsCancellationRequested)
         {
@@ -119,6 +120,18 @@ public sealed class YunfanXingeDispatchService
                         Notify("XINGE 正在登录账号...");
                         await ProvisionAsync(config, ct).ConfigureAwait(false);
                         Notify("XINGE 账号已登录");
+                    }
+                    if (DateTimeOffset.UtcNow >= nextUploadSync)
+                    {
+                        nextUploadSync = DateTimeOffset.UtcNow.AddSeconds(10);
+                        try
+                        {
+                            await SyncSuccessfulUploadsAsync(http, config, ct).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (!ct.IsCancellationRequested)
+                        {
+                            _viewModel.LogKsSettleDispatch($"XINGE 快手上传记录同步失败，稍后重试：{ex.Message}");
+                        }
                     }
                     if (!handling && DateTimeOffset.UtcNow >= nextRegister)
                     {
@@ -295,6 +308,54 @@ public sealed class YunfanXingeDispatchService
             items,
             (id, status, step, detail) => ReportAsync(http, config, id, status, step, detail, status == "interrupted" ? "interrupted" : "", ct),
             ct, IsAccountQuotaFull).ConfigureAwait(false);
+    }
+
+    private static async Task SyncSuccessfulUploadsAsync(HttpClient http, RemoteConfig config, CancellationToken ct)
+    {
+        var destination = $"{config.BaseUrl}|{config.ClientId}";
+        var pending = KuaishouUploadRecordStore.ListPendingUploads(destination, 50);
+        if (pending.Count == 0)
+            return;
+
+        var records = pending.Select(item =>
+        {
+            var record = item.Record;
+            var identity = JsonSerializer.Serialize(new[] { record.Edition, record.AccountId, item.ProjectKey, item.Timestamp });
+            var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+            var seriesId = string.IsNullOrWhiteSpace(item.SourceSeriesId)
+                ? TikTokTodayUploadCountService.ReadProjectBookId(record.ProjectDirectory)
+                : item.SourceSeriesId;
+            return new
+            {
+                platform = "kuaishou",
+                sync_key = $"ks:{key}",
+                record_time = record.RecordedAt.ToString("o"),
+                upload_status = "success",
+                project_name = string.IsNullOrWhiteSpace(record.ProjectName) ? item.ProjectKey : record.ProjectName,
+                original_name = record.OriginalTitle,
+                new_name = record.NewTitle,
+                source_series_id = seriesId,
+                episodes = record.EpisodeCount,
+                account_profile_id = record.AccountId,
+                account_profile_name = record.Nickname,
+            };
+        }).ToArray();
+        var response = await SendAsync<Envelope<JsonElement>>(http, config, HttpMethod.Post,
+            "/client-api/upload-records/batch", new { records }, ct).ConfigureAwait(false);
+        if (response.Ok)
+        {
+            KuaishouUploadRecordStore.MarkUploadsSynced(destination, pending);
+            return;
+        }
+        if (response.Data.ValueKind == JsonValueKind.Object &&
+            response.Data.TryGetProperty("failed_items", out var failures) &&
+            failures.ValueKind == JsonValueKind.Array)
+        {
+            var failed = failures.EnumerateArray().Select(item => (int)ReadLong(item, "index")).ToHashSet();
+            if (failed.Count > 0 && failed.All(index => index > 0 && index <= pending.Count))
+                KuaishouUploadRecordStore.MarkUploadsSynced(destination, pending.Where((_, index) => !failed.Contains(index + 1)));
+        }
+        throw new InvalidOperationException("服务端未接收全部快手上传记录");
     }
 
     private async Task RegisterAsync(HttpClient http, RemoteConfig config, CancellationToken ct)
