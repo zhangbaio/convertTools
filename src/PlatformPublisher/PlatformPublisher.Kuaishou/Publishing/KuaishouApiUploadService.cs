@@ -141,7 +141,7 @@ public sealed class KuaishouApiUploadService
                 {
                     state.MiniSeriesId = seriesId;
                     await _stateStore.SaveAsync(data.WorkflowDirectory, state, token, job.Platform);
-                }, replacing);
+                }, replacing, config.ApiEpisodeUploadConcurrency);
                 state.VideosUploaded = true;
                 state.CurrentStage = "videos_uploaded";
                 await _stateStore.SaveAsync(data.WorkflowDirectory, state, cancellationToken, job.Platform);
@@ -246,13 +246,14 @@ public sealed class KuaishouApiUploadService
         IProgress<string>? progress,
         CancellationToken cancellationToken,
         Func<int, CancellationToken, Task>? afterEpisode,
-        bool replaceExisting = false)
+        bool replaceExisting,
+        int concurrency)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                await _videos.UploadAsync(session, seriesId, videoPaths, progress, cancellationToken, afterEpisode, replaceExisting);
+                await _videos.UploadAsync(session, seriesId, videoPaths, progress, cancellationToken, afterEpisode, replaceExisting, concurrency);
                 return;
             }
             catch (Exception ex) when (KuaishouDailyUploadLimit.Is(ex) && attempt < 3)

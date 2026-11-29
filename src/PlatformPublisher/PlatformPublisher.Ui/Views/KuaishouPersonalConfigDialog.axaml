@@ -74,6 +74,10 @@
                                     <TextBlock Classes="configurationLabel" Text="任务队列并发数" />
                                     <TextBox x:Name="QueueParallelBox" Classes="configurationInput" AutomationProperties.Name="任务队列并发数" ToolTip.Tip="当前账号同时执行的项目数，范围 1 到 5" />
                                 </StackPanel>
+                                <StackPanel x:Name="ApiEpisodeOptions" Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="接口上传：每部剧并发集数" />
+                                    <NumericUpDown x:Name="ApiEpisodeConcurrencyBox" Minimum="1" Maximum="3" Increment="1" FormatString="0" AutomationProperties.Name="每部剧并发上传集数" ToolTip.Tip="默认同时传 3 集；多个项目共用 3 个上传名额。" />
+                                </StackPanel>
                             </UniformGrid>
                             <StackPanel x:Name="PageUploadOptions" Spacing="10" IsVisible="False">
                                 <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">

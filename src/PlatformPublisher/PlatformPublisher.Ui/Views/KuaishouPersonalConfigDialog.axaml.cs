@@ -132,6 +132,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         BroadcastDateField.IsVisible = fixedDate;
 
         QueueParallelBox.Text = _config.QueueMaxParallelProjects.ToString();
+        ApiEpisodeConcurrencyBox.Value = Math.Clamp(_config.ApiEpisodeUploadConcurrency, 1, KuaishouApiVideoUploader.MaxTransfers);
         SeriesBaseInfoPathBox.Text = _config.SeriesBaseInfoPath;
         OnlineOfflinePathBox.Text = _config.OnlineOfflinePath;
         FillChoice(SubmitPreCheckBox, KuaishouFormChoices.SubmitPreWaits, _config.SubmitPreCheckWaitSeconds.ToString(), "0");
@@ -443,6 +444,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             _config.BroadcastDate = BroadcastDateBox.Text.Trim();
 
         _config.QueueMaxParallelProjects = Math.Clamp(Positive(QueueParallelBox.Text, 1), 1, 5);
+        _config.ApiEpisodeUploadConcurrency = (int)(ApiEpisodeConcurrencyBox.Value ?? KuaishouApiVideoUploader.MaxTransfers);
         _config.SeriesBaseInfoPath = SeriesBaseInfoPathBox.Text?.Trim() ?? string.Empty;
         _config.OnlineOfflinePath = OnlineOfflinePathBox.Text?.Trim() ?? string.Empty;
         _config.SubmitPreCheckWaitSeconds = int.TryParse(ChoiceValue(SubmitPreCheckBox, "0"), out var preWait) ? preWait : 0;
@@ -510,6 +512,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
         var pageUpload = ChoiceValue(UploadTransportBox, KuaishouUploadTransport.Api) == KuaishouUploadTransport.Playwright;
         PageUploadOptions.IsVisible = pageUpload;
+        ApiEpisodeOptions.IsVisible = !pageUpload;
         LegacyOnlineOptions.IsVisible = pageUpload;
         SubmitPreCheckOptions.IsVisible = pageUpload;
     }

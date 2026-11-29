@@ -36,6 +36,7 @@ public sealed class KuaishouCloudConfigTransfer(
         nameof(Config.CopyrightValidStartTime), nameof(Config.CopyrightValidEndTime), nameof(Config.HasSubAuthorizationRight),
         nameof(Config.FullSceneDisplay), nameof(Config.RevenueShareFullSceneDisplay), nameof(Config.UploadTransport),
         nameof(Config.BroadcastTimeMode), nameof(Config.SpecialTheme), nameof(Config.QueueMaxParallelProjects),
+        nameof(Config.ApiEpisodeUploadConcurrency),
         nameof(Config.UploadTimeoutMinutes), nameof(Config.RunMode), nameof(Config.ForceRerun),
         nameof(Config.StepCreateSeries), nameof(Config.StepUploadImages), nameof(Config.StepUploadVideos),
         nameof(Config.StepUploadVideosOss), nameof(Config.StepSubmitSeries), nameof(Config.StepOnlineSeries),

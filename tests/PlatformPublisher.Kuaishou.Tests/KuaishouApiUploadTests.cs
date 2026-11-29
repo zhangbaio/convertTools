@@ -350,6 +350,116 @@ public sealed class KuaishouApiUploadTests
         }
     }
 
+    [Fact]
+    public async Task Slow_episode_and_pending_platform_confirmation_do_not_block_refilling_upload_slots()
+    {
+        var storage = Storage();
+        var video = Write("test video");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fourthStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var starts = new System.Collections.Concurrent.ConcurrentBag<int>();
+        var active = 0;
+        var handler = new AsyncHandler(async (request, token) =>
+        {
+            switch (request.RequestUri!.Segments.Last())
+            {
+                case "detail":
+                    return JsonResponse(JsonSerializer.Serialize(new { result = 1, episodeList =
+                        Enumerable.Range(1, 6).Reverse().Select(id => new { episodeId = id, orderNo = id.ToString(),
+                            videoUploadStatus = id == 6 || release.Task.IsCompleted ? "SUCCESS" : id == 5 ? "PROCESSING" : "" }) }));
+                case "start":
+                    using (var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token)))
+                    {
+                        var id = body.RootElement.GetProperty("episodeId").GetInt32();
+                        starts.Add(id);
+                        Assert.InRange(Interlocked.Increment(ref active), 1, 2);
+                        if (id == 1) await release.Task.WaitAsync(token);
+                        if (id == 4) fourthStarted.TrySetResult();
+                        return JsonResponse(JsonSerializer.Serialize(new { endpoint = "upload.example.test", uploadTaskId = id, uploadToken = id }));
+                    }
+                case "resume": return JsonResponse("""{"fragment_index":"-1"}""");
+                case "fragment":
+                case "complete": break;
+                case "finish": Interlocked.Decrement(ref active); break;
+                default: throw new InvalidOperationException("Unexpected request: " + request.RequestUri.AbsolutePath);
+            }
+            return JsonResponse("""{"result":1}""");
+        });
+        try
+        {
+            using var session = KuaishouApiSession.Open(storage, handler);
+            var confirmed = new List<int>();
+            var upload = new KuaishouApiVideoUploader().UploadAsync(session, "42",
+                [video, video, video, video, "not-needed", "not-needed"], null, timeout.Token,
+                (index, _) => { confirmed.Add(index); return Task.CompletedTask; }, concurrency: 2);
+            try
+            {
+                await Task.WhenAny(fourthStarted.Task, upload).WaitAsync(timeout.Token);
+                Assert.True(fourthStarted.Task.IsCompletedSuccessfully);
+                Assert.False(upload.IsCompleted);
+            }
+            finally { release.TrySetResult(); await upload; }
+            Assert.Equal(Enumerable.Range(1, 4), starts.Order());
+            Assert.Equal(Enumerable.Range(0, 6), confirmed.Order());
+        }
+        finally { File.Delete(video); File.Delete(storage); }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Replacement_resumes_without_resending_and_confirms_only_on_success(bool cancel, bool fail)
+    {
+        var storage = Storage();
+        var video = Write("replacement");
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var reads = 0;
+        var starts = 0;
+        var callbacks = 0;
+        var handler = new AsyncHandler((request, _) =>
+        {
+            string payload = """{"result":1}""";
+            switch (request.RequestUri!.Segments.Last())
+            {
+                case "detail":
+                    reads++;
+                    if (reads == 2 && cancel) stop.Cancel();
+                    payload = JsonSerializer.Serialize(new { episodeList = new[] { new { episodeId = 1,
+                        videoId = reads > 2 ? "new" : "old", videoUploadStatus = fail && reads == 2 ? "FAIL" : "SUCCESS" } } });
+                    break;
+                case "start":
+                    starts++;
+                    payload = """{"endpoint":"upload.example.test","uploadToken":"a","uploadTaskId":"b"}""";
+                    break;
+                case "resume":
+                    payload = """{"fragment_index":"0","fragment_index_bytes":"11"}""";
+                    break;
+                case "fragment": throw new InvalidOperationException("An acknowledged fragment was sent again.");
+            }
+            return Task.FromResult(JsonResponse(payload));
+        });
+        try
+        {
+            using var session = KuaishouApiSession.Open(storage, handler);
+            var upload = new KuaishouApiVideoUploader().UploadAsync(session, "42", [video], null, stop.Token,
+                (_, _) => { callbacks++; return Task.CompletedTask; }, replaceExisting: true);
+            if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => upload);
+            else if (fail) Assert.Contains("第 1 集视频处理失败", (await Assert.ThrowsAsync<InvalidOperationException>(() => upload)).Message);
+            else await upload;
+            Assert.Equal(1, starts);
+            Assert.Equal(cancel || fail ? 2 : 3, reads);
+            Assert.Equal(cancel || fail ? 0 : 1, callbacks);
+        }
+        finally { File.Delete(video); File.Delete(storage); }
+    }
+
+    private sealed class AsyncHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => respond(request, token);
+    }
+
     private static string Storage() => Write("""
         {"cookies":[{"name":"kuaishou.cebp.skit_st","value":"s","domain":"kdj.kuaishou.com","path":"/","httpOnly":true,"secure":true,"sameSite":"None"}],"origins":[{"origin":"https://kdj.kuaishou.com","localStorage":[{"name":"keep","value":"1"}]}]}
         """);

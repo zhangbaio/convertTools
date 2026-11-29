@@ -117,6 +117,7 @@ public sealed class KuaishouPersonalConfig
     public string RunMode { get; set; } = "auto";
     [JsonIgnore] public int LoginTimeoutSeconds => 300;
     public int QueueMaxParallelProjects { get; set; } = 4;
+    public int ApiEpisodeUploadConcurrency { get; set; } = KuaishouApiVideoUploader.MaxTransfers;
     public int SubmitPreCheckWaitSeconds { get; set; }
     public int SubmitReadyCheckIntervalSeconds { get; set; } = 30;
     public int SubmitReadyCheckMax { get; set; } = 3;

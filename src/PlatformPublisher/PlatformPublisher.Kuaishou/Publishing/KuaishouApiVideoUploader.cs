@@ -1,11 +1,15 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Threading.Channels;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
 public sealed class KuaishouApiVideoUploader
 {
     public const int ChunkBytes = 5 * 1024 * 1024;
+    public const int MaxTransfers = 3;
+    private static readonly SemaphoreSlim SharedTransfers = new(MaxTransfers, MaxTransfers);
     public const string StartUrl = "https://kdj.kuaishou.com/rest/ad/miniSeries/product/pc/episode/videoUpload/start";
     public const string FinishUrl = "https://kdj.kuaishou.com/rest/ad/miniSeries/product/pc/episode/videoUpload/finish";
     public const string DetailUrl = "https://kdj.kuaishou.com/rest/ad/miniSeries/product/pc/episode/videoUpload/detail";
@@ -22,7 +26,8 @@ public sealed class KuaishouApiVideoUploader
         IProgress<string>? progress,
         CancellationToken cancellationToken,
         Func<int, CancellationToken, Task>? afterEpisode = null,
-        bool replaceExisting = false)
+        bool replaceExisting = false,
+        int concurrency = MaxTransfers)
     {
         var label = "快手分账";
         var episodes = await ReadEpisodesAsync(session, seriesId, cancellationToken);
@@ -35,6 +40,20 @@ public sealed class KuaishouApiVideoUploader
             progress?.Report(ready == episodes.Count
                 ? $"{label}：草稿 {seriesId} 的 {ready} 集视频都已在线上。"
                 : $"{label}：草稿 {seriesId} 已有 {ready} 集视频，其余从断点续传。");
+        if (episodes.Select(e => e.Id).Distinct().Count() != episodes.Count)
+            throw new InvalidOperationException("快手返回重复的分集 ID，已停止上传。");
+        var limit = Math.Clamp(concurrency, 1, MaxTransfers);
+        var clock = Stopwatch.StartNew();
+        var toUpload = new List<int>();
+        var waiting = new Dictionary<int, long>();
+        var confirmed = 0;
+        async Task ConfirmAsync(int index)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (afterEpisode is not null) await afterEpisode(index, cancellationToken);
+            confirmed++;
+            progress?.Report($"{label}：第 {index + 1} 集已就绪（{confirmed}/{episodes.Count}）。");
+        }
         for (var index = 0; index < videoPaths.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -42,60 +61,134 @@ public sealed class KuaishouApiVideoUploader
             if (SkipUploadedEpisode(episode.Ready, replaceExisting))
             {
                 progress?.Report($"{label}：第 {index + 1} 集已在线上，跳过。");
-                if (afterEpisode is not null)
-                    await afterEpisode(index, cancellationToken);
+                await ConfirmAsync(index);
                 continue;
             }
             if (episode.Processing && !replaceExisting)
             {
-                await WaitUntilReadyAsync(session, seriesId, episode.Id, progress, index + 1, cancellationToken);
-                if (afterEpisode is not null)
-                    await afterEpisode(index, cancellationToken);
+                waiting.Add(index, Stopwatch.GetTimestamp());
                 continue;
             }
 
             var path = videoPaths[index];
             if (!File.Exists(path))
                 throw new FileNotFoundException($"缺少第 {index + 1} 集视频。", path);
-            var ticket = await StartAsync(session, episode.Id, cancellationToken);
-            var length = new FileInfo(path).Length;
-            var point = await ResumePointAsync(session, ticket, cancellationToken);
-            var total = ChunkCount(length);
-            if (point.NextFragment == total && point.Offset > length)
-                point = point with { Offset = length };
-            if (point.NextFragment > total || point.Offset > length || (point.NextFragment < total && point.Offset >= length && length > 0))
-                throw new InvalidOperationException($"快手视频断点无效：fragment_index={point.NextFragment - 1}。");
-            progress?.Report(point.NextFragment > 0
-                ? $"{label}：第 {index + 1}/{videoPaths.Count} 集从第 {point.NextFragment + 1}/{total} 片续传。"
-                : $"{label}：第 {index + 1}/{videoPaths.Count} 集开始分片上传。");
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (point.Offset > 0)
-                stream.Seek(point.Offset, SeekOrigin.Begin);
-            var buffer = new byte[ChunkBytes];
-            var offset = point.Offset;
-            for (var fragment = point.NextFragment; fragment < total; fragment++)
-            {
-                var read = await ReadChunkAsync(stream, buffer, cancellationToken);
-                if (read <= 0)
-                    throw new InvalidOperationException($"第 {index + 1} 集视频在第 {fragment + 1} 片提前结束。");
-                var body = read == buffer.Length ? buffer : buffer[..read];
-                var range = $"bytes {offset}-{offset + body.Length - 1}/{length}";
-                await session.PostBytesAsync(
-                    FragmentUrl(ticket.Endpoint, ticket.UploadToken, fragment).AbsoluteUri,
-                    body,
-                    cancellationToken,
-                    range);
-                offset += body.Length;
-                if (fragment == total - 1 || fragment % 10 == 0)
-                    progress?.Report($"{label}：第 {index + 1} 集分片 {fragment + 1}/{total}。");
-            }
-
-            await session.PostBytesAsync(CompleteUrl(ticket.Endpoint, ticket.UploadToken, total).AbsoluteUri, [], cancellationToken);
-            await session.PostJsonAsync(FinishUrl, FinishBody(ticket), cancellationToken);
-            await WaitUntilReadyAsync(session, seriesId, episode.Id, progress, index + 1, cancellationToken);
-            if (afterEpisode is not null)
-                await afterEpisode(index, cancellationToken);
+            toUpload.Add(index);
         }
+
+        progress?.Report($"{label}：待传 {toUpload.Count} 集，每剧最多 {limit} 集并行，所有快手项目共享 {MaxTransfers} 路。");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var finished = Channel.CreateUnbounded<(int Index, long Timestamp)>(new() { SingleReader = true });
+        async Task TransferAllAsync()
+        {
+            try
+            {
+                await Parallel.ForEachAsync(toUpload, new ParallelOptions { MaxDegreeOfParallelism = limit, CancellationToken = stop.Token },
+                    async (index, ct) =>
+                    {
+                        var queued = Stopwatch.GetTimestamp();
+                        await SharedTransfers.WaitAsync(ct);
+                        try
+                        {
+                            var start = Stopwatch.GetTimestamp();
+                            await TransferEpisodeAsync(session, episodes[index].Id, videoPaths[index], index, episodes.Count, progress, ct);
+                            var end = Stopwatch.GetTimestamp();
+                            finished.Writer.TryWrite((index, end));
+                            progress?.Report($"{label}：第 {index + 1} 集传输已提交，等待平台确认（等待共享名额 {Stopwatch.GetElapsedTime(queued, start).TotalSeconds:F1}s，传输及提交 {Stopwatch.GetElapsedTime(start, end).TotalSeconds:F1}s）。");
+                        }
+                        finally { SharedTransfers.Release(); }
+                    });
+            }
+            finally { finished.Writer.Complete(); }
+        }
+
+        var transfers = TransferAllAsync();
+        long lastPoll = 0;
+        var observedProcessing = new HashSet<int>();
+        try
+        {
+            while (waiting.Count > 0 || await finished.Reader.WaitToReadAsync(cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (transfers.IsCompleted) await transfers;
+                if (lastPoll != 0)
+                {
+                    var delay = TimeSpan.FromSeconds(3) - Stopwatch.GetElapsedTime(lastPoll);
+                    if (delay > TimeSpan.Zero) await Task.Delay(delay, cancellationToken);
+                }
+                while (finished.Reader.TryRead(out var item)) waiting.Add(item.Index, item.Timestamp);
+                lastPoll = Stopwatch.GetTimestamp();
+                var snapshot = (await ReadEpisodesAsync(session, seriesId, cancellationToken)).ToDictionary(e => e.Id);
+                foreach (var (index, since) in waiting.ToArray())
+                {
+                    var original = episodes[index];
+                    if (snapshot.TryGetValue(original.Id, out var current))
+                    {
+                        if (current.Failed) throw new InvalidOperationException($"快手确认第 {index + 1} 集视频处理失败。");
+                        if (current.Processing) observedProcessing.Add(index);
+                        // A replacement can briefly return the old video's SUCCESS row after finish.
+                        var unchangedReplacement = replaceExisting && original.Ready && original.VideoId.Length > 0 && !observedProcessing.Contains(index)
+                            && (current.VideoId.Length == 0 || current.VideoId == original.VideoId);
+                        if (current.Ready && !unchangedReplacement)
+                        {
+                            waiting.Remove(index);
+                            await ConfirmAsync(index);
+                            continue;
+                        }
+                    }
+                    if (Stopwatch.GetElapsedTime(since) >= TimeSpan.FromMinutes(2))
+                        throw new InvalidOperationException($"第 {index + 1} 集在两分钟内未确认新视频就绪，已停止提审。");
+                }
+            }
+            await transfers;
+            progress?.Report($"{label}：{confirmed}/{episodes.Count} 集全部就绪，本轮视频处理用时 {clock.Elapsed.TotalSeconds:F1} 秒。");
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await transfers; } catch { /* Preserve the original transfer or confirmation error. */ }
+        }
+    }
+
+    private async Task TransferEpisodeAsync(KuaishouApiSession session, string episodeId, string path, int index,
+        int count, IProgress<string>? progress, CancellationToken cancellationToken)
+    {
+        const string label = "快手分账";
+        var ticket = await StartAsync(session, episodeId, cancellationToken);
+        var length = new FileInfo(path).Length;
+        var point = await ResumePointAsync(session, ticket, cancellationToken);
+        var total = ChunkCount(length);
+        if (point.NextFragment == total && point.Offset > length)
+            point = point with { Offset = length };
+        if (point.NextFragment > total || point.Offset > length || (point.NextFragment < total && point.Offset >= length && length > 0))
+            throw new InvalidOperationException($"快手视频断点无效：fragment_index={point.NextFragment - 1}。");
+        progress?.Report(point.NextFragment > 0
+            ? $"{label}：第 {index + 1}/{count} 集从第 {point.NextFragment + 1}/{total} 片续传。"
+            : $"{label}：第 {index + 1}/{count} 集开始分片上传。");
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (point.Offset > 0)
+            stream.Seek(point.Offset, SeekOrigin.Begin);
+        var buffer = new byte[ChunkBytes];
+        var offset = point.Offset;
+        for (var fragment = point.NextFragment; fragment < total; fragment++)
+        {
+            var read = await ReadChunkAsync(stream, buffer, cancellationToken);
+            if (read <= 0)
+                throw new InvalidOperationException($"第 {index + 1} 集视频在第 {fragment + 1} 片提前结束。");
+            var body = read == buffer.Length ? buffer : buffer[..read];
+            var range = $"bytes {offset}-{offset + body.Length - 1}/{length}";
+            await session.PostBytesAsync(
+                FragmentUrl(ticket.Endpoint, ticket.UploadToken, fragment).AbsoluteUri,
+                body,
+                cancellationToken,
+                range);
+            offset += body.Length;
+            if (fragment == total - 1 || fragment % 10 == 0)
+                progress?.Report($"{label}：第 {index + 1} 集分片 {fragment + 1}/{total}。");
+        }
+
+        await session.PostBytesAsync(CompleteUrl(ticket.Endpoint, ticket.UploadToken, total).AbsoluteUri, [], cancellationToken);
+        await session.PostJsonAsync(FinishUrl, FinishBody(ticket), cancellationToken);
     }
 
     public async Task SubmitAsync(IKuaishouKdjGateway session, string seriesId, CancellationToken cancellationToken)
@@ -238,29 +331,6 @@ public sealed class KuaishouApiVideoUploader
         }
     }
 
-    private async Task WaitUntilReadyAsync(
-        KuaishouApiSession session,
-        string seriesId,
-        string episodeId,
-        IProgress<string>? progress,
-        int number,
-        CancellationToken cancellationToken)
-    {
-        for (var attempt = 0; attempt < 40; attempt++)
-        {
-            var episodes = await ReadEpisodesAsync(session, seriesId, cancellationToken);
-            var match = episodes.FirstOrDefault(item => item.Id == episodeId);
-            if (match.Ready)
-                return;
-            if (match.Failed)
-                throw new InvalidOperationException($"快手确认第 {number} 集视频处理失败。");
-            progress?.Report($"快手分账：第 {number} 集视频处理中。");
-            await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
-        }
-
-        throw new InvalidOperationException("快手视频仍在处理中。");
-    }
-
     private async Task<IReadOnlyList<EpisodeSlot>> ReadEpisodesAsync(
         KuaishouApiSession session,
         string seriesId,
@@ -279,11 +349,12 @@ public sealed class KuaishouApiVideoUploader
                 continue;
             }
 
-            var order = row.TryGetProperty("orderNo", out var orderNo) && orderNo.TryGetInt32(out var value)
+            var order = int.TryParse(FirstString(row, "orderNo"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
                 ? value
                 : index;
             var failed = EpisodeFailed(row);
-            rows.Add((order, index, new EpisodeSlot(id, !failed && EpisodeReady(row), failed, !failed && EpisodeProcessing(row))));
+            rows.Add((order, index, new EpisodeSlot(id, !failed && EpisodeReady(row), failed, !failed && EpisodeProcessing(row),
+                FirstString(row, "videoId", "previewVideoId"))));
             index++;
         }
 
@@ -317,7 +388,7 @@ public sealed class KuaishouApiVideoUploader
         {
             if (!element.TryGetProperty(name, out var node))
                 continue;
-            if (node.TryGetInt64(out value))
+            if (node.ValueKind == JsonValueKind.Number && node.TryGetInt64(out value))
                 return true;
             if (node.ValueKind == JsonValueKind.String &&
                 long.TryParse(node.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
@@ -412,5 +483,5 @@ public sealed class KuaishouApiVideoUploader
         return filled;
     }
 
-    private readonly record struct EpisodeSlot(string Id, bool Ready, bool Failed, bool Processing);
+    private readonly record struct EpisodeSlot(string Id, bool Ready, bool Failed, bool Processing, string VideoId);
 }
