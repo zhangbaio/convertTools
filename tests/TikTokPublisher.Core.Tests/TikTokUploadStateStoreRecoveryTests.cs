@@ -7,6 +7,30 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class TikTokUploadStateStoreRecoveryTests
 {
     [Fact]
+    public void Pending_series_creation_survives_a_new_upload_attempt_and_is_scoped_to_the_account_and_title()
+    {
+        var workflow = CreateWorkflow();
+        try
+        {
+            TikTokUploadStateStore.MarkSeriesCreationPending(workflow, "剧名", "acct-1");
+            TikTokUploadStateStore.MarkUploadStepFailed(workflow, "建剧结果待核对");
+            TikTokUploadStateStore.MarkUploadStepStarted(workflow);
+
+            TikTokUploadStateStore.IsSeriesCreationPending(workflow, "剧名", "acct-1").Should().BeTrue();
+            TikTokUploadStateStore.IsSeriesCreationPending(workflow, "另一个剧名", "acct-1").Should().BeFalse();
+            TikTokUploadStateStore.ClearSeriesCreationPending(workflow, "剧名", "acct-2");
+            TikTokUploadStateStore.IsSeriesCreationPending(workflow, "剧名", "acct-1").Should().BeTrue();
+
+            TikTokUploadStateStore.ClearSeriesCreationPending(workflow, "剧名", "acct-1");
+            TikTokUploadStateStore.IsSeriesCreationPending(workflow, "剧名", "acct-1").Should().BeFalse();
+        }
+        finally
+        {
+            Directory.Delete(workflow, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Copyright_proof_completion_marker_is_persisted_and_cleared_on_retry()
     {
         var workflow = Path.Combine(

@@ -67,7 +67,8 @@ public static partial class TikTokApiUploadService
         string? workflowDir,
         FinalAction finalAction,
         Action<string>? log,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? accountId = null)
     {
         if (string.IsNullOrWhiteSpace(storageStatePath) || !File.Exists(storageStatePath))
             throw new InvalidOperationException("接口上传：没有保存的登录状态，请先在浏览器页登录该账号。");
@@ -87,7 +88,8 @@ public static partial class TikTokApiUploadService
                 workflowDir,
                 finalAction,
                 log,
-                ct);
+                ct,
+                accountId);
         }
         finally
         {
@@ -105,7 +107,8 @@ public static partial class TikTokApiUploadService
         string? workflowDir,
         FinalAction finalAction,
         Action<string>? log,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? accountId = null)
     {
         if (string.IsNullOrWhiteSpace(coverPath) || !File.Exists(coverPath))
             throw new InvalidOperationException("接口上传：缺少封面文件，已停止。");
@@ -118,7 +121,8 @@ public static partial class TikTokApiUploadService
         var contractBinding = replacingDraft
             ? new TikTokApiSeriesDocument.TikTokSeriesContractBinding(null, null)
             : await ResolveSeriesContractAsync(page, options, log, ct);
-        var seriesId = await ResolveSeriesIdAsync(page, item, payload.Title, contractBinding, log, ct);
+        var seriesId = await ResolveSeriesIdAsync(page, item, payload.Title, contractBinding, log, ct,
+            workflowDir, accountId).ConfigureAwait(false);
         if (replacingDraft)
         {
             log?.Invoke(
@@ -129,7 +133,11 @@ public static partial class TikTokApiUploadService
         {
             var draftUrl = TikTokApiSites.SeriesDraftUrl(options.ApiSite, seriesId);
             if (TikTokUploadStateStore.TryRecordPlatformSeriesFromUrl(workflowDir, draftUrl, payload.Title, "api_upload"))
+            {
+                if (!replacingDraft)
+                    TikTokUploadStateStore.ClearSeriesCreationPending(workflowDir, payload.Title, accountId);
                 log?.Invoke($"接口上传：已记录草稿 {draftUrl}");
+            }
         }
 
         log?.Invoke("接口上传：开始上传封面。");
@@ -549,87 +557,34 @@ public static partial class TikTokApiUploadService
         return await CommitImageAsync(http, sts, vodBase, sessionKey, label, retries, log, ct, imageServiceId);
     }
 
-    private static async Task<string> ResolveSeriesIdAsync(
+    internal static async Task<string> ResolveSeriesIdAsync(
         IPage? page,
         PublishItem item,
         string title,
         TikTokApiSeriesDocument.TikTokSeriesContractBinding contractBinding,
         Action<string>? log,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? workflowDir = null,
+        string? accountId = null,
+        Func<TimeSpan, CancellationToken, Task>? waitAsync = null)
     {
         var replaceTarget = item.ReplaceDraftTarget?.Trim() ?? "";
         if (replaceTarget.Length > 0)
         {
             var replaced = TryReadSeriesIdFromUrl(replaceTarget) ??
-                           await TryReadExistingDraftIdAsync(page, replaceTarget, log, ct);
+                           await TryReadExistingDraftIdAsync(page, replaceTarget, log, ct).ConfigureAwait(false);
             return replaced ?? throw new InvalidOperationException(
                 $"接口上传：没有找到要替换的草稿「{replaceTarget}」，已停止，不会新建另一部。");
         }
 
-        var existing = await TryReadExistingDraftIdAsync(page, title, log, ct);
-        if (existing is not null)
-        {
-            log?.Invoke($"接口上传：使用已有草稿 {existing}。");
-            return existing;
-        }
-
         if (item.ForceEditUpload)
-            throw new InvalidOperationException("接口上传：未找到同名草稿，编辑剧集不会新建。");
-
-        return await CreateSeriesAsync(
-            page,
-            title,
-            contractBinding,
-            log,
-            ct);
-    }
-
-    private static async Task<string> CreateSeriesAsync(
-        IPage? page,
-        string title,
-        TikTokApiSeriesDocument.TikTokSeriesContractBinding contractBinding,
-        Action<string>? log,
-        CancellationToken ct)
-    {
-        var licenseId = contractBinding.LicenseId?.Trim() ?? "";
-        var contractedId = contractBinding.ContractedId?.Trim() ?? "";
-        if (licenseId.Length == 0 && !TikTokApiSeriesDocument.IsPlatformContractId(contractedId))
         {
-            throw new InvalidOperationException(
-                "接口上传：没有可用的合同，已停止。请在「账号管理 → 发布配置」填写带 CT 的合同 ID。");
+            var existing = await TryReadExistingDraftIdAsync(page, title, log, ct).ConfigureAwait(false);
+            return existing ?? throw new InvalidOperationException("接口上传：未找到同名草稿，编辑剧集不会新建。");
         }
 
-        log?.Invoke(licenseId.Length > 0
-            ? $"接口上传：使用授权合同 {licenseId} 新建剧集。"
-            : $"接口上传：使用平台合同 {contractedId} 新建剧集。");
-        try
-        {
-            using var created = await PageFetchAsync(
-                page,
-                "POST",
-                "/api/content-partner/series",
-                TikTokApiSeriesDocument.BuildCreateBody(title, contractBinding),
-                ct);
-            var seriesId = ReadCreatedSeriesId(created.RootElement);
-            log?.Invoke($"接口上传：已新建剧集 {seriesId}。");
-            return seriesId;
-        }
-        catch (PageFetchException ex) when (ex.Message.Contains("3016009", StringComparison.Ordinal))
-        {
-            log?.Invoke($"接口上传：平台返回单日创建剧集上限。{ex.Message}");
-            throw new TikTokDailyLimitException("今日创建额度已用完");
-        }
-        catch (PageFetchException ex) when (ex.Message.Contains("4097", StringComparison.Ordinal))
-        {
-            var existing = await TryReadExistingDraftIdAsync(page, title, log, ct);
-            if (existing is not null)
-            {
-                log?.Invoke($"接口上传：平台已有同名剧集，使用 {existing}。");
-                return existing;
-            }
-
-            throw new InvalidOperationException($"接口上传：新建剧集失败。{ex.Message}", ex);
-        }
+        return await ResolveOrCreateSeriesAsync(page, title, contractBinding, workflowDir, accountId, log, ct,
+            waitAsync ?? WaitForSeriesRetryAsync).ConfigureAwait(false);
     }
 
     private static async Task<TikTokApiSeriesDocument.TikTokSeriesContractBinding> ResolveSeriesContractAsync(

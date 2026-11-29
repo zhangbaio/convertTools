@@ -41,6 +41,178 @@ public sealed class TikTokApiUploadServiceTests
             .Should().Be(seconds.HasValue ? TimeSpan.FromSeconds(seconds.Value) : null);
     }
 
+    private const string CreatePath = "/api/content-partner/series";
+    private const string ListPath = "/api/content-partner/series/v2/list";
+    private const string ReviewTitle = "测试建剧核对";
+    private const string ReviewDraftId = "1234567890123456789";
+    private const string EmptySeriesList = """{"code":0,"data":{"seriesList":[],"total":0}}""";
+    private const string MatchingDraft = """{"code":0,"data":{"seriesList":[{"title":"测试建剧核对","seriesId":"1234567890123456789","status":"Draft"}],"total":1}}""";
+    private const string BusyCreate = """{"code":500,"message":"InternalError","extra":{"logId":"create-review"}}""";
+    private const string CreatedSeries = """{"code":0,"data":{"seriesId":"1234567890123456789"}}""";
+
+    [Fact]
+    public async Task Create_500_reuses_a_uniquely_confirmed_draft_without_posting_again()
+    {
+        var page = CreateReviewPage((200, EmptySeriesList, null), (500, BusyCreate, null), (200, MatchingDraft, null));
+        var waits = new List<TimeSpan>();
+        var logs = new List<string>();
+
+        (await ResolveReviewSeriesAsync(page, waits, logs.Add)).Should().Be(ReviewDraftId);
+
+        PathsFor(page).Should().Equal(ListPath, CreatePath, ListPath);
+        waits.Should().BeEmpty();
+        logs.Should().Contain(line => line.Contains("找到唯一同名草稿") && line.Contains(ReviewDraftId));
+    }
+
+    [Fact]
+    public async Task Create_post_requires_two_complete_misses_and_honors_retry_after()
+    {
+        var page = CreateReviewPage((200, EmptySeriesList, null), (500, BusyCreate, "7"),
+            (200, EmptySeriesList, null), (200, EmptySeriesList, null), (200, CreatedSeries, null));
+        var waits = new List<TimeSpan>();
+
+        (await ResolveReviewSeriesAsync(page, waits)).Should().Be(ReviewDraftId);
+
+        PathsFor(page).Should().Equal(ListPath, CreatePath, ListPath, ListPath, CreatePath);
+        waits.Should().Equal(TimeSpan.FromSeconds(7));
+        ((SaveSeriesPage)(object)page).Requests.Where(request => request.Path == CreatePath)
+            .Select(request => request.Body).Distinct().Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Draft_visible_only_after_wait_is_reused_without_a_second_create()
+    {
+        var page = CreateReviewPage((200, EmptySeriesList, null), (500, BusyCreate, null),
+            (200, EmptySeriesList, null), (200, MatchingDraft, null));
+        var waits = new List<TimeSpan>();
+
+        (await ResolveReviewSeriesAsync(page, waits)).Should().Be(ReviewDraftId);
+
+        PathsFor(page).Should().Equal(ListPath, CreatePath, ListPath, ListPath);
+        waits.Should().Equal(TimeSpan.FromSeconds(3));
+    }
+
+    [Theory]
+    [InlineData(500, """{"code":500,"message":"list unavailable"}""")]
+    [InlineData(200, """{"code":0,"data":{}}""")]
+    [InlineData(200, """{"code":0,"data":{"seriesList":[],"total":80}}""")]
+    [InlineData(200, """{"code":0,"data":{"seriesList":[],"total":0,"hasMore":true}}""")]
+    [InlineData(200, """{"code":0,"data":{"seriesList":[{"title":"测试建剧核对","seriesId":"1234567890123456789"}],"total":1}}""")]
+    [InlineData(200, """{"code":0,"data":{"seriesList":[{"title":"测试建剧核对","seriesId":"1234567890123456789","status":"Published"}],"total":1}}""")]
+    [InlineData(200, """{"code":0,"data":{"seriesList":[{"title":"测试建剧核对","seriesId":"1234567890123456789","status":"Draft"},{"title":"测试建剧核对","seriesId":"1234567890123456788","status":"Draft"}],"total":2}}""")]
+    public async Task Uncertain_draft_lookup_stops_without_reposting(int status, string body)
+    {
+        var page = CreateReviewPage((200, EmptySeriesList, null), (500, BusyCreate, null), (status, body, null));
+        var waits = new List<TimeSpan>();
+        Func<Task> run = () => ResolveReviewSeriesAsync(page, waits);
+
+        await run.Should().ThrowAsync<TikTokApiUploadService.SeriesCreationReviewException>().WithMessage("建剧结果待核对*");
+
+        PathsFor(page).Should().Equal(ListPath, CreatePath, ListPath);
+        waits.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task At_most_two_automatic_retries_and_a_final_draft_check(bool findsDraftOnFinalCheck)
+    {
+        var page = CreateReviewPage((200, EmptySeriesList, null),
+            (500, BusyCreate, null), (200, EmptySeriesList, null), (200, EmptySeriesList, null),
+            (500, BusyCreate, null), (200, EmptySeriesList, null), (200, EmptySeriesList, null),
+            (500, BusyCreate, null), (200, EmptySeriesList, null),
+            (200, findsDraftOnFinalCheck ? MatchingDraft : EmptySeriesList, null));
+        var waits = new List<TimeSpan>();
+
+        if (findsDraftOnFinalCheck)
+            (await ResolveReviewSeriesAsync(page, waits)).Should().Be(ReviewDraftId);
+        else
+        {
+            Func<Task> run = () => ResolveReviewSeriesAsync(page, waits);
+            await run.Should().ThrowAsync<InvalidOperationException>().WithMessage("*已自动重试 2 次*");
+        }
+
+        PathsFor(page).Count(path => path == CreatePath).Should().Be(3);
+        PathsFor(page).TakeLast(2).Should().Equal(ListPath, ListPath);
+        waits.Should().Equal(TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task Cancelled_review_stays_pending_for_a_manual_retry()
+    {
+        var account = Guid.NewGuid().ToString("N");
+        var page = CreateReviewPage((200, EmptySeriesList, null), (500, BusyCreate, null), (200, EmptySeriesList, null));
+        using var stop = new CancellationTokenSource();
+        Func<Task> run = () => TikTokApiUploadService.ResolveSeriesIdAsync(page, new PublishItem(), ReviewTitle,
+            new("1234567890123456788", null), null, stop.Token, accountId: account,
+            waitAsync: (_, ct) =>
+            {
+                stop.Cancel();
+                return Task.FromCanceled(ct);
+            });
+
+        await run.Should().ThrowAsync<OperationCanceledException>();
+        PathsFor(page).Should().Equal(ListPath, CreatePath, ListPath);
+
+        var manualRetry = CreateReviewPage((200, MatchingDraft, null));
+        (await ResolveReviewSeriesAsync(manualRetry, [], accountId: account)).Should().Be(ReviewDraftId);
+        PathsFor(manualRetry).Should().Equal(ListPath);
+    }
+
+    [Fact]
+    public async Task Same_account_and_title_wait_for_the_in_flight_creation()
+    {
+        var account = Guid.NewGuid().ToString("N");
+        var first = CreateReviewPage((200, EmptySeriesList, null), (500, BusyCreate, null),
+            (200, EmptySeriesList, null), (200, MatchingDraft, null));
+        var second = CreateReviewPage();
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstCall = TikTokApiUploadService.ResolveSeriesIdAsync(first, new PublishItem(), ReviewTitle,
+            new("1234567890123456788", null), null, CancellationToken.None, accountId: account,
+            waitAsync: (_, ct) =>
+            {
+                waiting.TrySetResult();
+                return release.Task.WaitAsync(ct);
+            });
+        Task<string> secondCall;
+        try
+        {
+            await waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            secondCall = ResolveReviewSeriesAsync(second, [], accountId: account);
+            secondCall.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        (await firstCall).Should().Be(ReviewDraftId);
+        (await secondCall).Should().Be(ReviewDraftId);
+        PathsFor(second).Should().BeEmpty();
+        PathsFor(first).Count(path => path == CreatePath).Should().Be(1);
+    }
+
+    private static IPage CreateReviewPage(params (int Status, string Text, string? RetryAfter)[] replies)
+    {
+        var page = CreateSaveSeriesPage(replies);
+        ((SaveSeriesPage)(object)page).PageUrl = "https://www.tiktokdramacenter.com/series";
+        return page;
+    }
+
+    private static IEnumerable<string> PathsFor(IPage page) =>
+        ((SaveSeriesPage)(object)page).Requests.Select(r => r.Path);
+
+    private static Task<string> ResolveReviewSeriesAsync(IPage page, List<TimeSpan> waits,
+        Action<string>? log = null, string? accountId = null) =>
+        TikTokApiUploadService.ResolveSeriesIdAsync(page, new PublishItem(), ReviewTitle,
+            new("1234567890123456788", null), log, CancellationToken.None, accountId: accountId ?? Guid.NewGuid().ToString("N"),
+            waitAsync: (delay, _) =>
+            {
+                waits.Add(delay);
+                return Task.CompletedTask;
+            });
+
     [Fact]
     public async Task Saving_series_retries_the_same_patch_using_retry_after_then_backoff()
     {
@@ -166,9 +338,12 @@ public sealed class TikTokApiUploadServiceTests
     {
         public Queue<(int Status, string Text, string? RetryAfter)> Replies { get; set; } = new();
         public List<(string Method, string Path, string? Body)> Requests { get; } = [];
+        public string PageUrl { get; set; } = "https://example.test/";
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
+            if (targetMethod?.Name == $"get_{nameof(IPage.Url)}")
+                return PageUrl;
             if (targetMethod?.Name != nameof(IPage.EvaluateAsync))
                 throw new NotSupportedException(targetMethod?.Name);
 
@@ -184,7 +359,10 @@ public sealed class TikTokApiUploadServiceTests
                 return Task.FromResult(JsonSerializer.SerializeToElement(results));
             }
 
-            Requests.Add(((string)request[0], (string)request[1], (string?)request[2]));
+            if (request is [string lookupPath, string lookupBody])
+                Requests.Add(("POST", lookupPath, lookupBody));
+            else
+                Requests.Add(((string)request[0], (string)request[1], (string?)request[2]));
             var (status, text, retryAfter) = Replies.Dequeue();
             return Task.FromResult(JsonSerializer.SerializeToElement(new { status, text, retryAfter }));
         }

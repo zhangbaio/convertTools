@@ -9,6 +9,7 @@ namespace TikTokPublisher.Core.Services;
 public static class TikTokUploadStateStore
 {
     public const string StateFileName = "tiktok-upload-state.json";
+    private const string SeriesCreationPendingKey = "api_series_creation_pending";
     private const string CopyrightProofCompletedAtKey = "copyright_proof_completed_at";
     private const string CopyrightProofCompletedAccountIdKey = "copyright_proof_completed_account_id";
     private const string CopyrightProofStartedAtKey = "copyright_proof_started_at";
@@ -323,6 +324,41 @@ public static class TikTokUploadStateStore
         };
         SaveState(workflowProjectDir, state);
     }
+
+    public static bool IsSeriesCreationPending(string workflowProjectDir, string title, string? accountId) =>
+        LoadState(workflowProjectDir).TryGetValue(SeriesCreationPendingKey, out var marker) &&
+        MatchesPendingSeriesCreation(marker, title, accountId);
+
+    public static void MarkSeriesCreationPending(string workflowProjectDir, string title, string? accountId)
+    {
+        if (IsSeriesCreationPending(workflowProjectDir, title, accountId))
+            return;
+
+        var state = LoadStateObject(workflowProjectDir);
+        state[SeriesCreationPendingKey] = new Dictionary<string, object?>
+        {
+            ["title"] = title.Trim(),
+            ["account_id"] = accountId?.Trim() ?? "",
+        };
+        SaveState(workflowProjectDir, state);
+    }
+
+    public static void ClearSeriesCreationPending(string workflowProjectDir, string title, string? accountId)
+    {
+        if (!IsSeriesCreationPending(workflowProjectDir, title, accountId))
+            return;
+
+        var state = LoadStateObject(workflowProjectDir);
+        state.Remove(SeriesCreationPendingKey);
+        SaveState(workflowProjectDir, state);
+    }
+
+    private static bool MatchesPendingSeriesCreation(JsonElement marker, string title, string? accountId) =>
+        marker.ValueKind == JsonValueKind.Object &&
+        marker.TryGetProperty("title", out var recordedTitle) && recordedTitle.ValueKind == JsonValueKind.String &&
+        string.Equals(recordedTitle.GetString(), title.Trim(), StringComparison.Ordinal) &&
+        marker.TryGetProperty("account_id", out var account) && account.ValueKind == JsonValueKind.String &&
+        string.Equals(account.GetString(), accountId?.Trim() ?? "", StringComparison.OrdinalIgnoreCase);
 
     public static void MarkUploadStepAttempted(string workflowProjectDir, string? title = null) =>
         MarkUploadStepStarted(workflowProjectDir, title);

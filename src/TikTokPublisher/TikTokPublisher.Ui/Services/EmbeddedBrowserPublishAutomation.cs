@@ -195,7 +195,8 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
                         hasWorkflow ? workflowDir : null,
                         finalAction,
                         L,
-                        ct)
+                        ct,
+                        account.Id)
                     .ConfigureAwait(false);
                 if (apiResult.Ok && hasWorkflow)
                     TikTokUploadStateStore.MarkUploadStepCompleted(workflowDir, payload.Title);
@@ -210,6 +211,12 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
                 if (hasWorkflow)
                     TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, ex.Message, payload.Title);
                 return PublishResult.FailAndStopQueue(ex.Message);
+            }
+            catch (TikTokApiUploadService.SeriesCreationReviewException ex)
+            {
+                if (hasWorkflow)
+                    TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, ex.Message, payload.Title);
+                return PublishResult.FailAndSkipManualIntervention(ex.Message);
             }
             catch (TikTokPlatformTemporaryException ex)
             {

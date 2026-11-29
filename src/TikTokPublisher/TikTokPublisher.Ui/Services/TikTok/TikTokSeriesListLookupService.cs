@@ -1361,6 +1361,76 @@ internal static class TikTokSeriesListLookupService
 
     internal sealed record SeriesListDocument(IReadOnlyList<TikTokSeriesListRow> Rows, int? Total);
 
+    internal sealed record CompleteSeriesListPage(IReadOnlyList<TikTokSeriesListRow> Rows, int? Total, bool? HasMore);
+
+    internal static CompleteSeriesListPage ParseCompleteSeriesListPage(JsonElement root, string? site)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("data", out var data))
+            throw new InvalidOperationException("剧集列表缺少数据。");
+
+        var array = data;
+        if (data.ValueKind == JsonValueKind.Object)
+        {
+            var lists = new[] { "seriesList", "list", "rows", "items", "records" }
+                .Where(name => data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array)
+                .ToArray();
+            if (lists.Length != 1)
+                throw new InvalidOperationException("无法确认剧集列表的数据格式。");
+            array = data.GetProperty(lists[0]);
+        }
+        if (array.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("剧集列表缺少可核对的项目数组。");
+
+        int? total = null;
+        bool? hasMore = null;
+        ReadPageMetadata(root);
+        if (data.ValueKind == JsonValueKind.Object)
+            ReadPageMetadata(data);
+
+        var rows = new List<TikTokSeriesListRow>(array.GetArrayLength());
+        foreach (var item in array.EnumerateArray())
+        {
+            var row = new List<TikTokSeriesListRow>();
+            if (item.ValueKind == JsonValueKind.Object)
+                ConsiderSeriesRow(item, row, site);
+            if (row.Count != 1)
+                throw new InvalidOperationException("列表有剧集缺少完整剧名或剧集 ID。");
+            rows.Add(row[0]);
+        }
+        return new CompleteSeriesListPage(rows, total, hasMore);
+
+        void ReadPageMetadata(JsonElement page)
+        {
+            foreach (var key in new[] { "total", "totalCount", "totalNum" })
+            {
+                if (!page.TryGetProperty(key, out var value) || value.ValueKind == JsonValueKind.Null)
+                    continue;
+                var parsed = value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count)
+                    ? count
+                    : value.ValueKind == JsonValueKind.String &&
+                      int.TryParse(value.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out count)
+                        ? count
+                        : -1;
+                if (parsed < 0 || (total is { } previous && previous != parsed))
+                    throw new InvalidOperationException("列表的项目总数无效或不一致。");
+                total = parsed;
+            }
+
+            if (!page.TryGetProperty("hasMore", out var hasMoreValue))
+                return;
+            var parsedHasMore = hasMoreValue.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.Number when hasMoreValue.TryGetInt32(out var flag) && flag is 0 or 1 => flag == 1,
+                _ => throw new InvalidOperationException("列表的下一页标记无效。"),
+            };
+            if (hasMore is { } previousHasMore && previousHasMore != parsedHasMore)
+                throw new InvalidOperationException("列表的下一页标记不一致。");
+            hasMore = parsedHasMore;
+        }
+    }
+
     internal static SeriesListDocument ParseSeriesList(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))
