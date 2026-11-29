@@ -71,7 +71,18 @@ public partial class MainWindow : Window
         if (OperatingSystem.IsMacOS())
         {
             BrowserHostMount.IsVisible = false;
-            BrowserView.InitializeMac(_viewModel, QueueView.OpenSelectedAccountExternalBrowserAsync);
+            _macBrowserPane = new MacDramaBrowserPane();
+            BrowserView.InitializeMac(_viewModel, _macBrowserPane);
+            _viewModel.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(MainViewModel.SelectedAccount) && IsTikTokBrowserActive)
+                    _macBrowserPane.ShowAccount(_viewModel.SelectedAccount?.Model);
+            };
+            _viewModel.AccountProfileNetworkChanged += account =>
+            {
+                if (IsTikTokBrowserActive && account.Id == _viewModel.SelectedAccount?.Id)
+                    _macBrowserPane.ShowAccount(account);
+            };
         }
         else
             BrowserView.Initialize(_browserHost, _viewModel);
@@ -597,6 +608,8 @@ public partial class MainWindow : Window
             if (saved is not null)
             {
                 _viewModel.HandleApiLoginSaved(account, saved);
+                if (IsTikTokBrowserActive && _viewModel.SelectedAccount?.Id == account.Id)
+                    _macBrowserPane?.ShowAccount(account.Model);
                 await _browserHost.SyncExternalAuthAsync(account, notifyStatus: false);
                 return;
             }
@@ -645,6 +658,8 @@ public partial class MainWindow : Window
             if (!_viewModel.Accounts.Contains(account))
                 return;
             _viewModel.HandleExternalAuthSaved(account, result);
+            if (IsTikTokBrowserActive && _viewModel.SelectedAccount?.Id == account.Id)
+                _macBrowserPane?.ShowAccount(account.Model);
             await _browserHost.SyncExternalAuthAsync(account);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -687,6 +702,8 @@ public partial class MainWindow : Window
         AccountsView.RefreshSelectedAccount();
 
         _viewModel.HandleEmbeddedAuthStatusChanged("已退出登录");
+        _macBrowserPane?.Reset();
+        if (IsTikTokBrowserActive) _macBrowserPane?.ShowAccount(_viewModel.SelectedAccount?.Model);
         _viewModel.StatusMessage = $"[{account.DisplayName}] 已退出 TikTok 登录";
         if (!string.IsNullOrWhiteSpace(warning))
             _viewModel.StatusMessage += $"；{warning}";
@@ -840,6 +857,7 @@ public partial class MainWindow : Window
     private void NavigateTo(string tag) => _ = NavigateAsync(tag);
 
     private bool IsTikTokBrowserActive => _activeNavTag == "queue" && _tikTokSubPage == "browser";
+    private readonly MacDramaBrowserPane? _macBrowserPane;
 
     private Task<bool> ConfirmTikTokAccountChangeAsync()
     {
@@ -973,6 +991,7 @@ public partial class MainWindow : Window
         {
             BrowserView.IsVisible = true;
             BrowserView.IsHitTestVisible = true;
+            _macBrowserPane?.ShowAccount(_viewModel.SelectedAccount?.Model);
             if (!OperatingSystem.IsMacOS())
             {
                 _browserHost.ShowAccount(_viewModel.SelectedAccount);

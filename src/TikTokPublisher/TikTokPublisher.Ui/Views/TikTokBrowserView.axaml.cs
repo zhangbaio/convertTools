@@ -44,36 +44,11 @@ public partial class TikTokBrowserView : UserControl
         BindViewModel();
     }
 
-    public void InitializeMac(MainViewModel vm, Func<Task> openSelectedAccount)
+    public void InitializeMac(MainViewModel vm, Control embeddedView)
     {
         DataContext = vm;
         EmptyHint.IsVisible = false;
-        var button = new Button { Content = "打开当前账号的独立浏览器" };
-        var status = new TextBlock
-        {
-            Text = "在独立窗口中查看短剧中心，使用所选账号的代理和已保存的登录态。",
-            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
-            MaxWidth = 520,
-        };
-        button.Click += async (_, _) =>
-        {
-            button.IsEnabled = false;
-            try
-            {
-                status.Text = "正在打开浏览器…";
-                await openSelectedAccount();
-                status.Text = vm.StatusMessage;
-            }
-            catch (Exception ex) { status.Text = $"打开浏览器失败：{ex.Message}"; }
-            finally { button.IsEnabled = true; }
-        };
-        BrowserArea.Children.Add(new StackPanel
-        {
-            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Center,
-            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center,
-            Spacing = 12,
-            Children = { status, button },
-        });
+        BrowserArea.Children.Add(embeddedView);
     }
 
     public Rect? GetBrowserAreaBoundsIn(Visual relativeTo)
