@@ -501,12 +501,11 @@ public sealed class XingeRemoteCommandService
         try
         {
             var present = await presenceProvider(ct).ConfigureAwait(false);
-            var latest = present.AccountProfiles.ToDictionary(account => account.Id, StringComparer.Ordinal);
-            var profiles = snapshot.AccountProfiles.Where(account => latest.ContainsKey(account.Id)).Select(account =>
-            {
-                var current = latest[account.Id];
-                return account with { AuthReady = current.AuthReady };
-            }).ToArray();
+            var captured = snapshot.AccountProfiles.ToDictionary(account => account.Id, StringComparer.Ordinal);
+            var profiles = present.AccountProfiles
+                .Where(account => captured.ContainsKey(account.Id))
+                .Select(account => captured[account.Id] with { AuthReady = account.AuthReady })
+                .ToArray();
             var version = typeof(XingeRemoteCommandService).Assembly.GetName().Version?.ToString() ?? "unknown";
             var machineId = XingeRuntimeConnection.ResolveMachineId(config.SoftwareSession);
             var body = new
@@ -524,7 +523,7 @@ public sealed class XingeRemoteCommandService
                 project_slot_capacity = ClientSettingsStore.Load().TiktokGlobalProjectConcurrency,
                 xinge_managed_dispatch = true,
                 tiktok_dispatch_syncing = snapshot.DispatchSyncing,
-                tiktok_account_roster_complete = profiles.Length == latest.Count,
+                tiktok_account_roster_complete = profiles.Length == present.AccountProfiles.Count,
                 account_profiles = profiles.Select(account =>
                 {
                     var profile = new Dictionary<string, object?>

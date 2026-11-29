@@ -1337,6 +1337,7 @@ public sealed partial class MainViewModel : ViewModelBase
                 return;
             Accounts.Move(previous, destination);
             RefreshFilteredAccounts();
+            _xingeRemoteCommandService.RequestAccountRosterSync();
             StatusMessage = "已保存 TikTok 账号顺序";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
