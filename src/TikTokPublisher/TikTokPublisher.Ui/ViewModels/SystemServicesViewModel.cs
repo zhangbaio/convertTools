@@ -14,6 +14,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
 {
     public event Action<string>? StatusRequested;
     public event Action? ConfigImported;
+    public Func<Task<IKuaishouCloudConfigSection>>? GetKuaishouCloudConfigAsync { get; set; }
     public event Action? SettingsSaved;
 
     private XingeConnectionViewModel? _xinge;

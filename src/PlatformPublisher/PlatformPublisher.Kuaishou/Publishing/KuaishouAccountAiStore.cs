@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using System.ComponentModel;
 using System.Text.Json;
 using PlatformPublisher.Persistence;
@@ -33,6 +34,8 @@ public sealed record KuaishouAccountAiOptions
 
 public sealed class KuaishouAccountAiStore(ISecureBlobStore blobs, IDataProtector protection)
 {
+    public bool HasSettings(string accountId) => blobs.Contains(Key(accountId));
+
     public KuaishouAccountAiOptions Load(string accountId)
     {
         try
@@ -51,6 +54,12 @@ public sealed class KuaishouAccountAiStore(ISecureBlobStore blobs, IDataProtecto
     {
         var protectedData = protection.Protect(JsonSerializer.SerializeToUtf8Bytes(options));
         blobs.Save(Key(accountId), accountId, protectedData);
+    }
+
+    public void SaveInTransaction(SqliteTransaction transaction, string accountId, KuaishouAccountAiOptions options)
+    {
+        var protectedData = protection.Protect(JsonSerializer.SerializeToUtf8Bytes(options));
+        SecureBlobStore.SaveInTransaction(transaction, Key(accountId), accountId, protectedData);
     }
 
     private static string Key(string accountId) => $"kuaishou.ai.account.{accountId}";

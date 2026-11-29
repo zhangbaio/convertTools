@@ -1,0 +1,342 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using PlatformPublisher.Common.Models;
+using PlatformPublisher.Kuaishou.Publishing;
+using PlatformPublisher.Persistence;
+using TikTokPublisher.Core.Services;
+using TikTokPublisher.Core.Services.VideoDedup;
+using Account = ChannelsPublisher.Core.Models.PublishAccount;
+using AccountStore = ChannelsPublisher.Core.Services.AccountStore;
+using Config = PlatformPublisher.Kuaishou.Publishing.KuaishouPersonalConfig;
+
+namespace PlatformPublisher.Desktop.Services;
+
+public sealed class KuaishouCloudConfigTransfer(
+    PlatformDatabase database,
+    KuaishouAccountAiStore aiStore,
+    VideoDedupTemplateCatalog templates) : IKuaishouCloudConfigSection
+{
+    private const int Version = 1;
+    private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);
+    private readonly AccountJsonSettingStore _settings = new(database);
+
+    // Only these publish-form fields can move to another computer. Local paths and credentials stay in the original config.
+    private static readonly string[] PortableFields =
+    [
+        nameof(Config.CommitmentRecipientCompanyName), nameof(Config.RealName), nameof(Config.Gender),
+        nameof(Config.KuaishouNickname), nameof(Config.KuaishouId), nameof(Config.Username),
+        nameof(Config.Category), nameof(Config.CategoryLevel1), nameof(Config.CategoryLevel2), nameof(Config.CategoryLevel3),
+        nameof(Config.ProductMethod), nameof(Config.SeriesContentType), nameof(Config.ProductionYear),
+        nameof(Config.ProductionCost), nameof(Config.AverageEpisodeMinutes), nameof(Config.BroadcastDate),
+        nameof(Config.SaleType), nameof(Config.FreeEpisodeCount), nameof(Config.UnlockEpisodeCount),
+        nameof(Config.EpisodePrice), nameof(Config.SeriesPrice), nameof(Config.Actors), nameof(Config.Directors),
+        nameof(Config.DirectorInfoJson), nameof(Config.Screenwriters), nameof(Config.ScreenwriterInfoJson),
+        nameof(Config.ProductionOrganization), nameof(Config.AudienceGender),
+        nameof(Config.PlotLabels), nameof(Config.TagLabels), nameof(Config.HasCopyrightProof),
+        nameof(Config.CopyrightValidStartTime), nameof(Config.CopyrightValidEndTime), nameof(Config.HasSubAuthorizationRight),
+        nameof(Config.FullSceneDisplay), nameof(Config.RevenueShareFullSceneDisplay), nameof(Config.UploadTransport),
+        nameof(Config.BroadcastTimeMode), nameof(Config.SpecialTheme), nameof(Config.QueueMaxParallelProjects),
+        nameof(Config.UploadTimeoutMinutes), nameof(Config.RunMode), nameof(Config.ForceRerun),
+        nameof(Config.StepCreateSeries), nameof(Config.StepUploadImages), nameof(Config.StepUploadVideos),
+        nameof(Config.StepUploadVideosOss), nameof(Config.StepSubmitSeries), nameof(Config.StepOnlineSeries),
+        nameof(Config.StepDistributionSeries), nameof(Config.StepDeleteOssVideos),
+        nameof(Config.ProjectImageTemplateId), nameof(Config.UploadProjectImageTemplateId),
+        nameof(Config.PersonalProjectImageTemplateId), nameof(Config.EnterpriseProjectImageTemplateId),
+        nameof(Config.PrepareDownload), nameof(Config.PrepareRewriteInfo), nameof(Config.PrepareGeneratePoster),
+        nameof(Config.PrepareGenerateGuaranteeLetter), nameof(Config.PrepareGenerateProjectImages),
+        nameof(Config.PrepareAutoFillInfo), nameof(Config.PrepareForceRerunCompletedSteps),
+        nameof(Config.AutoOnlineEnabled), nameof(Config.ScheduledShelfEnabled), nameof(Config.ScheduledShelfMode),
+        nameof(Config.ScheduledShelfIntervalHours), nameof(Config.ScheduledShelfDailyTime),
+        nameof(Config.ScheduledShelfOnlyWhenIdle), nameof(Config.ScheduledShelfMaxItemsPerRound),
+        nameof(Config.AutoOnlineIntervalMinutes), nameof(Config.AutoOnlineMaxItemsPerRound),
+        nameof(Config.AutoOnlineMaxWaitDays), nameof(Config.AutoOnlineOnlyWhenIdle),
+        nameof(Config.DistributionEnabled), nameof(Config.DistributionMode), nameof(Config.DistributionDefaultRatePercent),
+        nameof(Config.DistributionSubmitEnabled), nameof(Config.DistributionAllowJuxing),
+        nameof(Config.DistributionAllowOnlineTime), nameof(Config.DistributionAllowOnlineTimeText),
+        nameof(Config.OnlineAutoDistributionEnabled), nameof(Config.OnlineCleanupEnabled),
+        nameof(Config.OnlineKeepOnlineDays), nameof(Config.OnlineKeepRejectedDays), nameof(Config.OnlineKeepInvalidDays),
+        nameof(Config.OnlineKeepManualOnlineDays), nameof(Config.OnlineNotifyEnabled),
+        nameof(Config.OnlineNotifyRejectedEnabled), nameof(Config.OnlineNotifyRejectedOnce),
+        nameof(Config.OnlineShowResultDialog), nameof(Config.OnlineNoticeConditions),
+        nameof(Config.SettlementFullInfoSystemPrompt), nameof(Config.SettlementFullInfoBatchPrompt),
+        nameof(Config.SettlementFullInfoRetryPrompt), nameof(Config.AiComplianceReviewEnabled),
+        nameof(Config.SynopsisAiRewriteEnabled), nameof(Config.DramaTitlePolicyJson), nameof(Config.SynopsisPolicyJson)
+    ];
+
+    public KuaishouCloudConfigExport? Export()
+    {
+        var accounts = ReadAccounts()
+            .Where(account => !account.KuaishouRemovedFromWorkspace && KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out _))
+            .ToArray();
+        if (accounts.Length == 0)
+            return null;
+        var catalog = templates.Load();
+        var entries = new List<CloudAccount>();
+        foreach (var account in accounts)
+        {
+            if (!ValidAccountId(account.Id))
+                throw new InvalidOperationException("快手账号档案标识无效，请检查账号配置。");
+            var config = ReadConfig(account);
+            var key = VideoDedupTemplateAccount.ForKuaishou(account.Id);
+            entries.Add(new CloudAccount(
+                account.Id, account.Name, account.KuaishouAccountEdition.Trim().ToLowerInvariant(),
+                account.KuaishouPersonalAccount, account.KuaishouEnterpriseAccount,
+                ConfigFields(config),
+                aiStore.HasSettings(account.Id) ? CaptureAi(aiStore.Load(account.Id)) : null,
+                _settings.TryLoad<bool>(account.Id, KuaishouVideoDedup.EnabledKey, out var enabled) && enabled,
+                catalog.SelectedTemplateId(key) is null ? null : catalog.DefaultFor(key)));
+        }
+        return new KuaishouCloudConfigExport(JsonSerializer.SerializeToUtf8Bytes(new Package(Version, entries.ToArray()), WireJson), entries.Count);
+    }
+
+    public KuaishouCloudConfigRestore PrepareRestore(byte[] data)
+    {
+        var package = JsonSerializer.Deserialize<Package>(data, WireJson) ?? throw new JsonException("快手配置包为空。");
+        if (package.Version != Version || package.Accounts is not { Length: > 0 })
+            throw new JsonException("快手配置包版本或账号清单无效。");
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in package.Accounts)
+        {
+            if (entry is null || !ValidAccountId(entry.Id) ||
+                string.IsNullOrWhiteSpace(entry.Name) || !ids.Add(entry.Id) ||
+                entry.Edition is not ("personal" or "enterprise") || entry.Config is null)
+                throw new JsonException("快手配置包包含无效或重复的账号。");
+            _ = MergeConfig(new Config(), entry.Config);
+            if (entry.Ai is not null) _ = PortableAi(entry.Ai);
+        }
+        var plan = Plan(package.Accounts);
+        var preview = new List<string> { $"快手配置新增 {plan.Count(item => item.Kind == Change.Add)} 个，更新 {plan.Count(item => item.Kind == Change.Update)} 个。" };
+        foreach (var item in plan)
+        {
+            var edition = KuaishouAccountEdition.Label(item.Source.Edition);
+            var result = item.Kind switch
+            {
+                Change.Add when item.DuplicateName => "同名账号会另建独立档案",
+                Change.Add => "新增，需要设置本机目录并授权",
+                Change.Update => $"更新本机账号「{item.Destination!.Name}」",
+                _ => "身份冲突，跳过"
+            };
+            preview.Add($"{item.Source.Name}（{edition}） · {result}");
+        }
+        preview.Add("恢复沿用本机工作目录、归档目录和登录授权。");
+        if (plan.Any(item => item.Kind == Change.Add))
+            preview.Add("新增账号需要在本机选择目录并完成授权。");
+        return new KuaishouCloudConfigRestore(string.Join(Environment.NewLine, preview), () => Apply(package.Accounts, plan));
+    }
+
+    private string Apply(CloudAccount[] source, ChangePlan[] reviewed)
+    {
+        database.WriteGate.Wait();
+        try
+        {
+            var current = Plan(source);
+            if (!current.Select(MatchIdentity).SequenceEqual(reviewed.Select(MatchIdentity)))
+                throw new InvalidOperationException("本机快手账号已变更，请重新下载并确认。");
+            var selected = current.Where(item => item.Kind != Change.Skip).ToArray();
+            if (selected.Length == 0)
+                return $"快手配置已检查，跳过 {current.Length} 个身份冲突的账号。";
+            // Read local settings before starting the write transaction so existing per-machine fields and keys survive.
+            var updates = selected.Select(PrepareUpdate).ToArray();
+            using var connection = database.Open();
+            using var transaction = connection.BeginTransaction();
+            var bindings = new Dictionary<string, VideoDedupTemplateEntry?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in updates)
+            {
+                var accountId = item.Account.Id;
+                AccountStore.SaveInTransaction(transaction, item.Account);
+                Config.SaveSyncedConfig(transaction, accountId, item.Personal, item.Enterprise);
+                if (item.Ai is not null)
+                    aiStore.SaveInTransaction(transaction, accountId, item.Ai);
+                AccountJsonSettingStore.SaveInTransaction(transaction, accountId, KuaishouVideoDedup.EnabledKey, item.Source.DedupEnabled);
+                bindings[accountId] = item.Source.Dedup;
+            }
+            templates.ImportKuaishouCloudSelections(bindings, transaction.Commit);
+            return $"快手配置已恢复，新增 {selected.Count(item => item.Kind == Change.Add)} 个，"
+                + $"更新 {selected.Count(item => item.Kind == Change.Update)} 个，跳过 {current.Length - updates.Length} 个。";
+        }
+        finally { database.WriteGate.Release(); }
+    }
+
+    private PendingUpdate PrepareUpdate(ChangePlan item)
+    {
+        var source = item.Source;
+        var account = item.Destination ?? new Account
+        {
+            Id = source.Id, Name = source.Name, ProfileDir = ChannelsPublisher.Core.Services.AppPaths.ProfileDirFor(source.Id)
+        };
+        var existing = item.Destination is not null ? ReadConfig(account) : new Config();
+        var personal = Config.ReadEditionSettings(_settings, account.Id, PublishPlatform.KuaishouPersonalRevenue) ?? existing;
+        var enterprise = Config.ReadEditionSettings(_settings, account.Id, PublishPlatform.KuaishouEnterpriseRevenue) ?? existing;
+        personal = MergeConfig(personal, source.Config);
+        enterprise = MergeConfig(enterprise, source.Config);
+        account.KuaishouAccountEdition = source.Edition;
+        account.KuaishouRemovedFromWorkspace = false;
+        if (!string.IsNullOrWhiteSpace(source.PersonalAccount)) account.KuaishouPersonalAccount = source.PersonalAccount;
+        if (!string.IsNullOrWhiteSpace(source.EnterpriseAccount)) account.KuaishouEnterpriseAccount = source.EnterpriseAccount;
+        KuaishouAccountAiOptions? ai = null;
+        if (source.Ai is not null)
+        {
+            var localAi = aiStore.Load(account.Id);
+            ai = RestoreAi(source.Ai) with { TextKeys = localAi.TextKeys, ImageKeys = localAi.ImageKeys };
+        }
+        return new PendingUpdate(source, account, personal, enterprise, ai);
+    }
+
+    private ChangePlan[] Plan(CloudAccount[] source)
+    {
+        var local = ReadAccounts()
+            .Select(account => (Account: account, PlatformId: KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out _) ? ReadConfig(account).KuaishouId : ""))
+            .ToArray();
+        var result = new List<ChangePlan>();
+        var duplicatedPlatformIds = source
+            .Where(entry => !string.IsNullOrWhiteSpace(CloudPlatformId(entry)))
+            .GroupBy(PlatformIdentity)
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
+        foreach (var entry in source)
+        {
+            var byId = local.FirstOrDefault(item => Same(item.Account.Id, entry.Id));
+            var platformId = CloudPlatformId(entry);
+            var byPlatform = string.IsNullOrWhiteSpace(platformId) ? [] :
+                local.Where(item => Same(item.Account.KuaishouAccountEdition, entry.Edition) && Same(item.PlatformId, platformId)).ToArray();
+            if (duplicatedPlatformIds.Contains(PlatformIdentity(entry)) || byPlatform.Length > 1 || byId.Account is not null &&
+                ((!string.IsNullOrWhiteSpace(byId.Account.KuaishouAccountEdition) && !Same(byId.Account.KuaishouAccountEdition, entry.Edition)) ||
+                 (!string.IsNullOrWhiteSpace(byId.PlatformId) && !string.IsNullOrWhiteSpace(platformId) && !Same(byId.PlatformId, platformId)) ||
+                 (byPlatform.Length == 1 && !Same(byPlatform[0].Account.Id, byId.Account.Id))))
+            {
+                result.Add(new ChangePlan(entry, Change.Skip, null));
+                continue;
+            }
+            var chosen = byId.Account ?? (byPlatform.Length == 1 ? byPlatform[0].Account : null);
+            result.Add(chosen is null ? new ChangePlan(entry, Change.Add, null, local.Any(item => Same(item.Account.Name, entry.Name))) :
+                new ChangePlan(entry, Change.Update, chosen));
+        }
+        var duplicates = result.Where(item => item.Kind != Change.Skip)
+            .GroupBy(item => item.Destination?.Id ?? item.Source.Id, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return result.Select(item => duplicates.Contains(item.Destination?.Id ?? item.Source.Id)
+            ? item with { Kind = Change.Skip, Destination = null } : item).ToArray();
+    }
+
+    private IReadOnlyList<Account> ReadAccounts()
+    {
+        var accounts = new AccountStore(database, legacyPath: "");
+        accounts.Load();
+        return accounts.Accounts;
+    }
+
+    private Config ReadConfig(Account account)
+    {
+        KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform);
+        if (platform is not (PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue))
+            platform = PublishPlatform.KuaishouPersonalRevenue;
+        return Config.ReadPortableConfigSource(new PublishJob
+        {
+            AccountId = account.Id, Platform = platform,
+            ConfigPath = platform == PublishPlatform.KuaishouEnterpriseRevenue
+                ? account.KuaishouEnterpriseConfigPath : account.KuaishouPersonalConfigPath
+        }, _settings);
+    }
+
+    private static JsonObject ConfigFields(Config config)
+    {
+        var snapshot = JsonSerializer.SerializeToNode(config)!.AsObject();
+        var result = new JsonObject();
+        foreach (var name in PortableFields)
+            result[name] = snapshot[name]?.DeepClone();
+        return result;
+    }
+
+    private static Config MergeConfig(Config local, JsonObject incoming)
+    {
+        var snapshot = JsonSerializer.SerializeToNode(local)!.AsObject();
+        foreach (var name in PortableFields)
+            if (incoming.TryGetPropertyValue(name, out var value) && value is not null)
+                snapshot[name] = value.DeepClone();
+        var result = snapshot.Deserialize<Config>() ?? throw new JsonException("快手发布配置无效。");
+        result.LegacyImportCompleted = true;
+        return result;
+    }
+
+    private static KuaishouAccountAiOptions PortableAi(KuaishouAccountAiOptions config)
+    {
+        var text = (config.TextPresets ?? []).Where(preset => preset is not null && SafeEndpoint(preset.Endpoint)).ToArray();
+        var image = (config.ImagePresets ?? []).Where(preset => preset is not null && SafeEndpoint(preset.Endpoint)).ToArray();
+        return config with
+        {
+            TextPresets = text,
+            ImagePresets = image,
+            TextPresetId = text.Any(preset => preset.Id == config.TextPresetId) ? config.TextPresetId : "",
+            ImagePresetId = image.Any(preset => preset.Id == config.ImagePresetId) ? config.ImagePresetId : "",
+            TextKeys = new(StringComparer.Ordinal),
+            ImageKeys = new(StringComparer.Ordinal)
+        };
+    }
+
+    private static KuaishouAccountAiOptions CaptureAi(KuaishouAccountAiOptions config)
+    {
+        if (!SharedAiPresetStore.IsShared(config.TextPresetId) && !SharedAiPresetStore.IsShared(config.ImagePresetId))
+            return PortableAi(config);
+        var shared = SharedAiPresetStore.List();
+        var text = shared.FirstOrDefault(preset => preset.Kind == SharedAiPresetKind.Text && preset.Id == config.TextPresetId);
+        var image = shared.FirstOrDefault(preset => preset.Kind == SharedAiPresetKind.Image && preset.Id == config.ImagePresetId);
+        return PortableAi(config with
+        {
+            TextPresets = text is null ? config.TextPresets :
+                [.. config.TextPresets.Where(preset => preset.Id != text.Id), SharedText(text)],
+            ImagePresets = image is null ? config.ImagePresets :
+                [.. config.ImagePresets.Where(preset => preset.Id != image.Id), SharedImage(image)]
+        });
+    }
+
+    private static KuaishouAccountAiOptions RestoreAi(KuaishouAccountAiOptions config)
+    {
+        var portable = PortableAi(config);
+        if (!portable.TextPresets.Any(preset => SharedAiPresetStore.IsShared(preset.Id)) &&
+            !portable.ImagePresets.Any(preset => SharedAiPresetStore.IsShared(preset.Id)))
+            return portable;
+        var shared = SharedAiPresetStore.List();
+        var text = portable.TextPresets.Select(preset => SharedAiPresetStore.IsShared(preset.Id) &&
+            !shared.Any(local => local.Kind == SharedAiPresetKind.Text && SharedText(local) == preset)
+                ? preset with { Id = "cloud-" + preset.Id } : preset).ToArray();
+        var image = portable.ImagePresets.Select(preset => SharedAiPresetStore.IsShared(preset.Id) &&
+            !shared.Any(local => local.Kind == SharedAiPresetKind.Image && SharedImage(local) == preset)
+                ? preset with { Id = "cloud-" + preset.Id } : preset).ToArray();
+        return portable with
+        {
+            TextPresetId = ImportedPresetId(portable.TextPresetId, text.Select(preset => preset.Id)),
+            ImagePresetId = ImportedPresetId(portable.ImagePresetId, image.Select(preset => preset.Id)),
+            TextPresets = text,
+            ImagePresets = image
+        };
+    }
+
+    private static string ImportedPresetId(string id, IEnumerable<string> localIds) =>
+        SharedAiPresetStore.IsShared(id) && !localIds.Contains(id) ? "cloud-" + id : id;
+
+    private static KuaishouTextPreset SharedText(SharedAiPreset preset) =>
+        new(preset.Id, preset.Name, preset.Endpoint, preset.Model, preset.Timeout);
+
+    private static KuaishouImagePreset SharedImage(SharedAiPreset preset) =>
+        new(preset.Id, preset.Name, preset.Endpoint, preset.Model, "doubao", preset.Ratio, "2K");
+
+    private static bool SafeEndpoint(string? value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" &&
+        uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0;
+
+    private static bool ValidAccountId(string? id) =>
+        id is { Length: >= 1 and <= 128 } && id.All(charOrMark => char.IsAsciiLetterOrDigit(charOrMark) || charOrMark is '-' or '_');
+
+    private static bool Same(string? a, string? b) => string.Equals(a?.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
+    private static string? CloudPlatformId(CloudAccount entry) => entry.Config[nameof(Config.KuaishouId)]?.GetValue<string>();
+    private static (string Edition, string? Id) PlatformIdentity(CloudAccount entry) =>
+        (entry.Edition, CloudPlatformId(entry)?.Trim().ToUpperInvariant());
+    private static (string, string?, Change, bool) MatchIdentity(ChangePlan item) =>
+        (item.Source.Id, item.Destination?.Id, item.Kind, item.DuplicateName);
+
+    private enum Change { Add, Update, Skip }
+    private sealed record Package(int Version, CloudAccount[] Accounts);
+    private sealed record CloudAccount(string Id, string Name, string Edition, string PersonalAccount, string EnterpriseAccount,
+        JsonObject Config, KuaishouAccountAiOptions? Ai, bool DedupEnabled, VideoDedupTemplateEntry? Dedup);
+    private sealed record ChangePlan(CloudAccount Source, Change Kind, Account? Destination, bool DuplicateName = false);
+    private sealed record PendingUpdate(CloudAccount Source, Account Account, Config Personal, Config Enterprise, KuaishouAccountAiOptions? Ai);
+}

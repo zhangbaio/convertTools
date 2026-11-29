@@ -163,11 +163,12 @@ public partial class SystemServicesView : UserControl
             return;
 
         var owner = TopLevel.GetTopLevel(this) as Window;
-        var service = new TikTokManagementConfigSyncService();
         vm.IsBusy = true;
         TikTokConfigUploadPackage? package = null;
         try
         {
+            var section = vm.GetKuaishouCloudConfigAsync is { } getSection ? await getSection() : null;
+            var service = new TikTokManagementConfigSyncService(section);
             package = await Task.Run(service.PrepareUpload);
             if (!package.Ok)
             {
@@ -204,17 +205,18 @@ public partial class SystemServicesView : UserControl
             return;
 
         var owner = TopLevel.GetTopLevel(this) as Window;
-        var service = new TikTokManagementConfigSyncService();
         vm.IsBusy = true;
         try
         {
-            var meta = await service.FetchMetaAsync();
-            if (!meta.Ok || !meta.Exists || meta.Meta is null)
+            var section = vm.GetKuaishouCloudConfigAsync is { } getSection ? await getSection() : null;
+            var service = new TikTokManagementConfigSyncService(section);
+            var preparation = await service.PrepareRestoreAsync();
+            if (!preparation.Ok || preparation.Apply is not { } apply)
             {
                 await InfoDialog.ShowAsync(
                     owner,
-                    meta.Message,
-                    meta.Ok ? "从云端下载配置" : "下载配置失败",
+                    preparation.Message,
+                    "从云端下载配置",
                     520,
                     180);
                 return;
@@ -223,14 +225,14 @@ public partial class SystemServicesView : UserControl
             var confirmed = await ConfirmDialog.ShowAsync(
                 owner,
                 "从云端下载配置",
-                meta.Meta.BuildConfirmationText(),
+                preparation.Summary,
                 560,
                 380);
             if (!confirmed)
                 return;
 
-            var result = await service.DownloadAndImportAsync(meta.Meta);
-            if (result.Ok)
+            var result = await apply();
+            if (result.Ok || result.ConfigChanged)
                 vm.NotifyConfigImported();
             await InfoDialog.ShowAsync(
                 owner,

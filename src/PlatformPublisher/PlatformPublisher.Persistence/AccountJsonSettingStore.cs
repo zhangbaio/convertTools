@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using System.Text.Json;
 
 namespace PlatformPublisher.Persistence;
@@ -17,9 +18,32 @@ public sealed class AccountJsonSettingStore
 
     public void Save<T>(string accountId,string key,T value,int schemaVersion=1)
     {
-        PlatformDatabaseInitializer.EnsureMainDatabase(_database);_database.WriteGate.Wait();try{using var connection=_database.Open();using var command=connection.CreateCommand();
-            command.CommandText="""INSERT INTO account_settings(account_id,key,value_json,schema_version,updated_at) VALUES($account,$key,$json,$version,$at) ON CONFLICT(account_id,key) DO UPDATE SET value_json=excluded.value_json,schema_version=excluded.schema_version,updated_at=excluded.updated_at""";
-            command.Parameters.AddWithValue("$account",accountId);command.Parameters.AddWithValue("$key",key);command.Parameters.AddWithValue("$json",JsonSerializer.Serialize(value,Options));command.Parameters.AddWithValue("$version",schemaVersion);command.Parameters.AddWithValue("$at",DateTimeOffset.UtcNow.ToString("O"));command.ExecuteNonQuery();
-        }finally{_database.WriteGate.Release();}
+        PlatformDatabaseInitializer.EnsureMainDatabase(_database);
+        _database.WriteGate.Wait();
+        try
+        {
+            using var connection = _database.Open();
+            using var transaction = connection.BeginTransaction();
+            SaveInTransaction(transaction, accountId, key, value, schemaVersion);
+            transaction.Commit();
+        }
+        finally { _database.WriteGate.Release(); }
+    }
+
+    public static void SaveInTransaction<T>(SqliteTransaction transaction, string accountId, string key, T value, int schemaVersion = 1)
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO account_settings(account_id,key,value_json,schema_version,updated_at)
+            VALUES($account,$key,$json,$version,$at) ON CONFLICT(account_id,key) DO UPDATE
+            SET value_json=excluded.value_json,schema_version=excluded.schema_version,updated_at=excluded.updated_at
+            """;
+        command.Parameters.AddWithValue("$account", accountId);
+        command.Parameters.AddWithValue("$key", key);
+        command.Parameters.AddWithValue("$json", JsonSerializer.Serialize(value, Options));
+        command.Parameters.AddWithValue("$version", schemaVersion);
+        command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+        command.ExecuteNonQuery();
     }
 }

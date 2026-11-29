@@ -1,0 +1,172 @@
+using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
+
+namespace TikTokPublisher.Core.Services;
+
+public sealed partial class TikTokManagementConfigSyncService
+{
+    private const string CombinedConfigRoute = "/client-api/config-backup";
+    private const int TikTokSectionLimit = 64 << 20;
+    private const int KuaishouSectionLimit = 8 << 20;
+    private const int CombinedLimit = TikTokSectionLimit + KuaishouSectionLimit + (1 << 20);
+
+    public async Task<CloudConfigRestorePreparation> PrepareRestoreAsync(CancellationToken ct = default)
+    {
+        if (_kuaishou is null)
+            return await PrepareLegacyRestoreAsync(ct).ConfigureAwait(false);
+        var authError = DescribeAuthError();
+        if (authError is not null)
+            return new(false, authError, "");
+        try
+        {
+            using var metaRequest = CreateRequest(HttpMethod.Get, CombinedConfigRoute + "/meta");
+            using var metaResponse = await _http.SendAsync(metaRequest, ct).ConfigureAwait(false);
+            if (metaResponse.StatusCode == HttpStatusCode.NotFound)
+                return await PrepareLegacyRestoreAsync(ct).ConfigureAwait(false);
+            var parsed = SafeJson(await metaResponse.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            if (!metaResponse.IsSuccessStatusCode || ReadOk(parsed) is not true || parsed?["data"] is not JsonObject data)
+                return new(false, $"读取云端配置失败：{ReadFailureMessage(metaResponse.StatusCode, parsed)}", "");
+            var tiktok = data["tiktok"] is JsonObject tt ? ReadMeta(tt) : null;
+            var kuaishou = data["kuaishou"] is JsonObject ks ? ReadMeta(ks) : null;
+            if (tiktok is null && kuaishou is null)
+                return new(false, "云端还没有配置", "");
+
+            using var downloadRequest = CreateRequest(HttpMethod.Get, CombinedConfigRoute);
+            using var download = await _http.SendAsync(downloadRequest, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!download.IsSuccessStatusCode)
+                return new(false, $"下载配置失败：管理系统返回 HTTP {(int)download.StatusCode}", "");
+            if (!MatchesMeta(download, "X-TT-Config-", tiktok) || !MatchesMeta(download, "X-KS-Config-", kuaishou))
+                return new(false, "云端配置已更新，请重新下载并确认。", "");
+            await using var content = await download.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            var body = await ReadBoundedAsync(content, CombinedLimit, ct).ConfigureAwait(false);
+            var parts = await ReadCombinedConfigAsync(body, tiktok, kuaishou, ct).ConfigureAwait(false);
+            var ksPlan = parts.Kuaishou is null ? null : _kuaishou.PrepareRestore(parts.Kuaishou);
+            var summary = string.Join(Environment.NewLine + Environment.NewLine,
+                new[] {
+                    tiktok is null ? "" : "TikTok" + Environment.NewLine + tiktok.BuildConfirmationText(),
+                    kuaishou is null || ksPlan is null ? "" :
+                        $"快手配置 · 云端版本 {kuaishou.Revision} · {kuaishou.SourceDeviceName} {kuaishou.UpdatedAt}"
+                        + Environment.NewLine + ksPlan.Summary
+                }.Where(text => text.Length > 0));
+            return new(true, "", summary,
+                () => Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan), ct));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return new(false, "下载配置超时", "");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or HttpRequestException or InvalidOperationException or System.Text.Json.JsonException or UriFormatException)
+        {
+            return new(false, $"下载配置失败：{ex.Message}", "");
+        }
+    }
+
+    private async Task<CloudConfigRestorePreparation> PrepareLegacyRestoreAsync(CancellationToken ct)
+    {
+        var result = await FetchMetaAsync(ct).ConfigureAwait(false);
+        if (!result.Ok || !result.Exists || result.Meta is not { } meta)
+            return new(false, result.Message, "");
+        return new(true, "", meta.BuildConfirmationText(), () => DownloadAndImportAsync(meta, ct));
+    }
+
+    private static byte[] BuildCombinedConfig(byte[] tiktok, byte[] kuaishou)
+    {
+        if (tiktok.Length > TikTokSectionLimit || kuaishou.Length > KuaishouSectionLimit)
+            throw new InvalidDataException("配置包过大");
+        using var output = new MemoryStream();
+        using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using (var tt = zip.CreateEntry("tiktok.zip", CompressionLevel.NoCompression).Open())
+                tt.Write(tiktok);
+            using var ks = zip.CreateEntry("kuaishou.json", CompressionLevel.NoCompression).Open();
+            ks.Write(kuaishou);
+        }
+        return output.ToArray();
+    }
+
+    private static bool MatchesMeta(HttpResponseMessage response, string prefix, TikTokConfigPackageMeta? meta)
+    {
+        var revision = ReadHeader(response, prefix + "Revision");
+        var sha = ReadHeader(response, prefix + "Sha256");
+        return meta is null ? revision.Length == 0 && sha.Length == 0 :
+            revision == meta.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
+            sha.Equals(meta.Sha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<(byte[]? TikTok, byte[]? Kuaishou)> ReadCombinedConfigAsync(
+        byte[] body, TikTokConfigPackageMeta? tiktok, TikTokConfigPackageMeta? kuaishou, CancellationToken ct)
+    {
+        using var zip = new ZipArchive(new MemoryStream(body, writable: false), ZipArchiveMode.Read);
+        if (zip.Entries.Count != (tiktok is null ? 0 : 1) + (kuaishou is null ? 0 : 1))
+            throw new InvalidDataException("云端配置包分区不完整。");
+        return (await ReadSectionAsync(zip, "tiktok.zip", tiktok, TikTokSectionLimit, ct).ConfigureAwait(false),
+            await ReadSectionAsync(zip, "kuaishou.json", kuaishou, KuaishouSectionLimit, ct).ConfigureAwait(false));
+    }
+
+    private static async Task<byte[]?> ReadSectionAsync(ZipArchive zip, string name, TikTokConfigPackageMeta? meta,
+        int limit, CancellationToken ct)
+    {
+        if (meta is null) return null;
+        var entry = zip.GetEntry(name);
+        if (entry is null || entry.Length > limit)
+            throw new InvalidDataException("云端配置包分区无效。");
+        await using var stream = entry.Open();
+        var bytes = await ReadBoundedAsync(stream, limit, ct).ConfigureAwait(false);
+        if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(meta.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("下载的配置包校验失败。");
+        return bytes;
+    }
+
+    private static async Task<byte[]> ReadBoundedAsync(Stream stream, int limit, CancellationToken ct)
+    {
+        using var output = new MemoryStream();
+        var buffer = new byte[81920];
+        int count;
+        while ((count = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) != 0)
+        {
+            if (output.Length + count > limit)
+                throw new InvalidDataException("下载的配置包过大。");
+            output.Write(buffer, 0, count);
+        }
+        return output.ToArray();
+    }
+
+    private static TikTokConfigSyncResult ApplyCombinedRestore(byte[]? tiktok, KuaishouCloudConfigRestore? kuaishou)
+    {
+        var messages = new List<string>();
+        var changed = false;
+        var ok = true;
+        if (tiktok is not null)
+        {
+            var tempPath = Path.Combine(Path.GetTempPath(), "tiktok-config-download-" + Guid.NewGuid().ToString("N") + ".zip");
+            try
+            {
+                File.WriteAllBytes(tempPath, tiktok);
+                messages.Add(PublisherConfigTransfer.ImportFrom(tempPath, includeRunData: false));
+                changed = true;
+            }
+            catch (Exception ex)
+            {
+                messages.Add($"恢复 TikTok 配置失败：{ex.Message}");
+                ok = false;
+            }
+            finally { TryDelete(tempPath); }
+        }
+        if (kuaishou is not null)
+        {
+            try
+            {
+                messages.Add(kuaishou.Apply());
+                changed = true;
+            }
+            catch (Exception ex)
+            {
+                messages.Add($"恢复快手配置失败：{ex.Message}");
+                ok = false;
+            }
+        }
+        return new(ok, string.Join(Environment.NewLine, messages), changed);
+    }
+}

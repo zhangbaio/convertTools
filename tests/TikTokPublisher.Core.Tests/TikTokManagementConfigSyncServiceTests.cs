@@ -15,6 +15,63 @@ namespace TikTokPublisher.Core.Tests;
 
 public sealed class TikTokManagementConfigSyncServiceTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CombinedDownloadPreviewsBeforeApplyingAndChecksTheSectionHash(bool validHash)
+    {
+        var section = new TestKuaishouSection();
+        var bytes = Encoding.UTF8.GetBytes("kuaishou test configuration");
+        var sha = validHash ? Convert.ToHexString(SHA256.HashData(bytes)) : new string('0', 64);
+        using var buffer = new MemoryStream();
+        using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        using (var entry = zip.CreateEntry("kuaishou.json").Open())
+            entry.Write(bytes);
+        using var http = new HttpClient(new StubHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/meta", StringComparison.Ordinal))
+            {
+                return Task.FromResult(Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
+                {
+                    ok = true,
+                    data = new { kuaishou = new { revision = 2, sha256 = sha, summary = new { account_count = 1 } } }
+                })));
+            }
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(buffer.ToArray()) };
+            response.Headers.Add("X-KS-Config-Revision", "2");
+            response.Headers.Add("X-KS-Config-Sha256", sha);
+            return Task.FromResult(response);
+        }));
+        var service = CreateService(http, kuaishou: section);
+        var prepared = await service.PrepareRestoreAsync();
+        section.Applied.Should().BeFalse();
+        if (!validHash)
+        {
+            prepared.Ok.Should().BeFalse();
+            prepared.Apply.Should().BeNull();
+            section.Read.Should().BeNull();
+            return;
+        }
+        prepared.Ok.Should().BeTrue(prepared.Message);
+        prepared.Summary.Should().Contain("快手配置 · 云端版本 2");
+        section.Read.Should().Equal(bytes);
+        var result = await prepared.Apply!();
+        result.Ok.Should().BeTrue(result.Message);
+        section.Applied.Should().BeTrue();
+    }
+
+    private sealed class TestKuaishouSection : IKuaishouCloudConfigSection
+    {
+        public byte[]? Read { get; private set; }
+        public bool Applied { get; private set; }
+        public KuaishouCloudConfigExport? Export() => null;
+        public KuaishouCloudConfigRestore PrepareRestore(byte[] data)
+        {
+            Read = data;
+            return new("快手恢复预览", () => { Applied = true; return "快手已恢复"; });
+        }
+    }
+
     [Fact]
     public void PrepareUpload_StoresIdenticalSealsOnceAndRestoresBothAccounts()
     {
@@ -239,7 +296,8 @@ public sealed class TikTokManagementConfigSyncServiceTests
         ReadAccounts(Path.Combine(root, "accounts.json")).Single().Name.Should().Be("保持不变");
     }
 
-    private static TikTokManagementConfigSyncService CreateService(HttpClient http, bool loggedIn = true) =>
+    private static TikTokManagementConfigSyncService CreateService(HttpClient http, bool loggedIn = true,
+        IKuaishouCloudConfigSection? kuaishou = null) =>
         new(
             http,
             () => new ClientSettings { AuthServerUrl = "https://manage.example" },
@@ -252,7 +310,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
                     Token = "signed-token",
                 }
                 : new LicenseState(),
-            () => "Office PC");
+            () => "Office PC", kuaishou);
 
     private static void WriteMachine(
         string root,

@@ -492,6 +492,26 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     public Task PrepareAsync() => EnsureInitializedAsync();
 
+    public async Task<TikTokPublisher.Core.Services.IKuaishouCloudConfigSection> GetCloudConfigSectionAsync()
+    {
+        if (!await EnsureInitializedAsync() || _services is not { } services)
+            throw new InvalidOperationException("快手账号存储尚未就绪。");
+        return new KuaishouCloudConfigTransfer(
+            services.GetRequiredService<PlatformDatabase>(),
+            services.GetRequiredService<KuaishouAccountAiStore>(),
+            TikTokPublisher.Core.Services.VideoDedup.VideoDedupTemplateCatalog.OpenDefault());
+    }
+
+    public void RefreshCloudConfig()
+    {
+        if (_accounts is null || _viewModel is null || _disposed)
+            return;
+        var selectedId = _selectedAccount?.Id;
+        _accounts.Load();
+        SelectAccount(WorkspaceAccounts.FirstOrDefault(account => account.Id == selectedId) ??
+            WorkspaceAccounts.FirstOrDefault());
+    }
+
     internal async Task<IServiceProvider?> GetEmbeddedPlatformServicesAsync() =>
         await EnsureInitializedAsync() ? _services : null;
 

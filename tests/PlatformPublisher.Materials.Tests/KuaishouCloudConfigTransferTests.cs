@@ -1,0 +1,169 @@
+using System.Text;
+using ChannelsPublisher.Core.Services;
+using PlatformPublisher.Common.Models;
+using PlatformPublisher.Desktop.Services;
+using PlatformPublisher.Kuaishou.Publishing;
+using PlatformPublisher.Persistence;
+using TikTokPublisher.Core.Services.VideoDedup;
+using Xunit;
+using PublishAccount = ChannelsPublisher.Core.Models.PublishAccount;
+
+namespace PlatformPublisher.Materials.Tests;
+
+public sealed class KuaishouCloudConfigTransferTests
+{
+    [Fact]
+    public void RestoreMatchesPlatformIdentityAndPreservesLocalPathsAndKeys()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-cloud-transfer-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            source.Add(new PublishAccount
+            {
+                Id = "acct-source", Name = "同名快手账号", KuaishouAccountEdition = "personal",
+                KuaishouPersonalWorkRootDirectory = "source-machine-workspace",
+                KuaishouPersonalAuthStatePath = "source-machine-auth"
+            }, new KuaishouPersonalConfig
+            {
+                KuaishouId = "112233", EpisodePrice = "0.33", ScheduledShelfEnabled = true,
+                AuthStatePath = "source-machine-auth", AppId = "source-app", AppSecret = "fixture-source-value"
+            });
+            source.Add(new PublishAccount { Id = "acct-enterprise", Name = "同名快手账号", KuaishouAccountEdition = "enterprise" },
+                new KuaishouPersonalConfig { KuaishouId = "445566", EpisodePrice = "0.55" });
+            source.Ai.Save("acct-source", new KuaishouAccountAiOptions
+            {
+                TextPresetId = "test-text", TextPresets = [new("test-text", "文案", "https://test.example/v1", "test-model", 45)],
+                TextKeys = { ["https://test.example/v1"] = "fixture-ai-source-value" }, PublishPrompt = "使用云端提示词"
+            });
+            var sourceBinding = VideoDedupTemplateAccount.ForKuaishou("acct-source");
+            var preset = source.Templates.Load().DefaultFor(sourceBinding).Preset.Clone();
+            preset.TrimStartSeconds += 1;
+            source.Templates.SaveAccountConfiguration(sourceBinding, null, "快手云端模板", preset);
+            source.Settings.Save("acct-source", "kuaishou.video-dedup.enabled", true);
+
+            target.Add(new PublishAccount
+            {
+                Id = "acct-local", Name = "同名快手账号", KuaishouAccountEdition = "personal",
+                KuaishouPersonalWorkRootDirectory = "target-machine-workspace",
+                KuaishouPersonalArchiveRootDirectory = "target-machine-archive",
+                KuaishouPersonalAuthStatePath = "target-machine-auth",
+                IsWeixinWorkspaceAccount = true, WeixinAccountName = "本机视频号"
+            }, new KuaishouPersonalConfig
+            {
+                KuaishouId = "112233", EpisodePrice = "0.11", AuthStatePath = "target-machine-auth", AppId = "target-app"
+            });
+            target.Ai.Save("acct-local", new KuaishouAccountAiOptions
+            {
+                TextKeys = { ["https://test.example/v1"] = "fixture-ai-target-value" }
+            });
+            var targetBinding = VideoDedupTemplateAccount.ForKuaishou("acct-local");
+            target.Templates.Save(null, "快手云端模板", target.Templates.Load().DefaultFor(targetBinding).Preset);
+
+            var payload = Assert.IsType<TikTokPublisher.Core.Services.KuaishouCloudConfigExport>(source.Transfer.Export());
+            Assert.Equal(2, payload.AccountCount);
+            var json = Encoding.UTF8.GetString(payload.Data);
+            Assert.DoesNotContain("source-machine-workspace", json);
+            Assert.DoesNotContain("source-machine-auth", json);
+            Assert.DoesNotContain("source-app", json);
+            Assert.DoesNotContain("fixture-source-value", json);
+            Assert.DoesNotContain("fixture-ai-source-value", json);
+            var plan = target.Transfer.PrepareRestore(payload.Data);
+            Assert.Contains("新增 1 个，更新 1 个", plan.Summary);
+            Assert.Contains("同名账号会另建独立档案", plan.Summary);
+            Assert.Single(target.ReadAccounts());
+            plan.Apply();
+
+            var local = Assert.Single(target.ReadAccounts(), row => row.Id == "acct-local");
+            Assert.Equal("target-machine-workspace", local.KuaishouPersonalWorkRootDirectory);
+            Assert.Equal("target-machine-archive", local.KuaishouPersonalArchiveRootDirectory);
+            Assert.Equal("target-machine-auth", local.KuaishouPersonalAuthStatePath);
+            Assert.Equal("本机视频号", local.WeixinAccountName);
+            Assert.DoesNotContain(target.ReadAccounts(), row => row.Id == "acct-source");
+            var enterprise = Assert.Single(target.ReadAccounts(), row => row.Id == "acct-enterprise");
+            Assert.Equal("enterprise", enterprise.KuaishouAccountEdition);
+            Assert.True(string.IsNullOrEmpty(enterprise.KuaishouEnterpriseWorkRootDirectory));
+            var config = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, local.Id, PublishPlatform.KuaishouPersonalRevenue)!;
+            Assert.Equal("0.33", config.EpisodePrice);
+            Assert.True(config.ScheduledShelfEnabled);
+            Assert.Equal("target-machine-auth", config.AuthStatePath);
+            Assert.Equal("target-app", config.AppId);
+            Assert.Equal("0.55", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, enterprise.Id, PublishPlatform.KuaishouEnterpriseRevenue)!.EpisodePrice);
+            Assert.Equal("使用云端提示词", target.Ai.Load(local.Id).PublishPrompt);
+            Assert.Equal("fixture-ai-target-value", target.Ai.Load(local.Id).TextKeys["https://test.example/v1"]);
+            Assert.True(target.Settings.TryLoad<bool>(local.Id, "kuaishou.video-dedup.enabled", out var enabled) && enabled);
+            Assert.Equal(preset.Fingerprint(), target.Templates.Load().DefaultFor(targetBinding).Preset.Fingerprint());
+
+            var templateCount = target.Templates.Load().Templates.Count;
+            target.Transfer.PrepareRestore(payload.Data).Apply();
+            Assert.Equal(2, target.ReadAccounts().Count);
+            Assert.Equal(templateCount, target.Templates.Load().Templates.Count);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void RestoreSkipsAProfileIdThatBelongsToAnotherPlatformIdentity()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-cloud-conflict-");
+        try
+        {
+            var target = new Fixture(root.FullName);
+            target.Add(new PublishAccount { Id = "acct-a", Name = "本机", KuaishouAccountEdition = "personal" },
+                new KuaishouPersonalConfig { KuaishouId = "111", EpisodePrice = "0.11" });
+            var data = Encoding.UTF8.GetBytes("""
+                {"version":1,"accounts":[{"id":"acct-a","name":"云端","edition":"personal",
+                    "config":{"KuaishouId":"222","EpisodePrice":"0.55"}}]}
+                """);
+            var plan = target.Transfer.PrepareRestore(data);
+            Assert.Contains("身份冲突，跳过", plan.Summary);
+            plan.Apply();
+            var account = Assert.Single(target.ReadAccounts());
+            Assert.Equal("本机", account.Name);
+            Assert.Equal("0.11", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, account.Id, PublishPlatform.KuaishouPersonalRevenue)!.EpisodePrice);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    private sealed class Fixture
+    {
+        private readonly PlatformDatabase _db;
+        public AccountJsonSettingStore Settings { get; }
+        public KuaishouAccountAiStore Ai { get; }
+        public VideoDedupTemplateCatalog Templates { get; }
+        public KuaishouCloudConfigTransfer Transfer { get; }
+
+        public Fixture(string root)
+        {
+            _db = new PlatformDatabase(Path.Combine(root, "test.db"));
+            PlatformDatabaseInitializer.EnsureMainDatabase(_db);
+            Settings = new AccountJsonSettingStore(_db);
+            Ai = new KuaishouAccountAiStore(new SecureBlobStore(_db), new FixtureProtector());
+            Templates = new VideoDedupTemplateCatalog(root);
+            Transfer = new KuaishouCloudConfigTransfer(_db, Ai, Templates);
+        }
+
+        public IReadOnlyList<PublishAccount> ReadAccounts()
+        {
+            var accounts = new AccountStore(_db, "");
+            accounts.Load();
+            return accounts.Accounts;
+        }
+
+        public void Add(PublishAccount account, KuaishouPersonalConfig config)
+        {
+            using var connection = _db.Open();
+            using var tx = connection.BeginTransaction();
+            AccountStore.SaveInTransaction(tx, account);
+            KuaishouPersonalConfig.SaveSyncedConfig(tx, account.Id, config, config);
+            tx.Commit();
+        }
+    }
+
+    private sealed class FixtureProtector : IDataProtector
+    {
+        public byte[] Protect(byte[] value) => value;
+        public byte[] Unprotect(byte[] value) => value;
+    }
+}

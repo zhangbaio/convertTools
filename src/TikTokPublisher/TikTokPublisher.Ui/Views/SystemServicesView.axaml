@@ -59,7 +59,7 @@
                         Click="OnDownloadCloudConfigClick"
                         IsEnabled="{Binding CloudConfigSyncEnabled}" />
             </StackPanel>
-            <TextBlock Text="上传和下载使用当前软件登录账号。云端只保留一份配置，后一次上传会覆盖前一次。另一台电脑登录同一账号后，可以手动下载并合并。"
+            <TextBlock Text="用当前软件登录账号上传或下载配置。云端分别保留 TikTok 和快手最新的备份。同一账号可在另一台电脑下载合并，快手目录和授权沿用本机设置。"
                        Classes="compactHint"
                        TextWrapping="Wrap" />
 

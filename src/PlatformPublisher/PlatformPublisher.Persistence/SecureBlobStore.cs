@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+
 namespace PlatformPublisher.Persistence;
 
 public interface ISecureBlobStore
@@ -41,21 +43,30 @@ public sealed class SecureBlobStore : ISecureBlobStore
         try
         {
             using var connection = _database.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = """
-                INSERT INTO secure_settings(key,identity,encrypted_blob,encryption_kind,updated_at)
-                VALUES($key,$identity,$blob,$kind,$at)
-                ON CONFLICT(key) DO UPDATE SET identity=excluded.identity,encrypted_blob=excluded.encrypted_blob,
-                  encryption_kind=excluded.encryption_kind,updated_at=excluded.updated_at
-                """;
-            command.Parameters.AddWithValue("$key", key);
-            command.Parameters.AddWithValue("$identity", identity);
-            command.Parameters.AddWithValue("$blob", encryptedBlob);
-            command.Parameters.AddWithValue("$kind", encryptionKind);
-            command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
-            command.ExecuteNonQuery();
+            using var transaction = connection.BeginTransaction();
+            SaveInTransaction(transaction, key, identity, encryptedBlob, encryptionKind);
+            transaction.Commit();
         }
         finally { _database.WriteGate.Release(); }
+    }
+
+    public static void SaveInTransaction(SqliteTransaction transaction, string key, string identity,
+        byte[] encryptedBlob, string encryptionKind = "dpapi-current-user")
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO secure_settings(key,identity,encrypted_blob,encryption_kind,updated_at)
+            VALUES($key,$identity,$blob,$kind,$at)
+            ON CONFLICT(key) DO UPDATE SET identity=excluded.identity,encrypted_blob=excluded.encrypted_blob,
+              encryption_kind=excluded.encryption_kind,updated_at=excluded.updated_at
+            """;
+        command.Parameters.AddWithValue("$key", key);
+        command.Parameters.AddWithValue("$identity", identity);
+        command.Parameters.AddWithValue("$blob", encryptedBlob);
+        command.Parameters.AddWithValue("$kind", encryptionKind);
+        command.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
+        command.ExecuteNonQuery();
     }
 
     public void Delete(string key)

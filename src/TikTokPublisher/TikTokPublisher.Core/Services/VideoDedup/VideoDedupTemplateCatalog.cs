@@ -229,7 +229,36 @@ public sealed class VideoDedupTemplateCatalog(string dataRoot)
         return candidate;
     }
 
-    private T Edit<T>(Func<CatalogState, (T Result, bool Changed)> action)
+    public void ImportKuaishouCloudSelections(IReadOnlyDictionary<string, VideoDedupTemplateEntry?> selections, Action commit)
+    {
+        ArgumentNullException.ThrowIfNull(commit);
+        Edit(state =>
+        {
+            var changed = false;
+            foreach (var (id, entry) in selections)
+            {
+                var binding = VideoDedupTemplateAccount.ForKuaishou(id).BindingKey;
+                if (entry is null)
+                {
+                    changed |= state.AccountDefaults.Remove(binding);
+                    continue;
+                }
+                if (entry.Preset is null || string.IsNullOrWhiteSpace(entry.Id))
+                    throw new JsonException("快手配置包中的去重模板无效。");
+                var fingerprint = entry.Preset.Fingerprint();
+                var equivalent = state.Templates.Where(template => template.Preset.Fingerprint() == fingerprint).ToArray();
+                var match = equivalent.FirstOrDefault(template => template.Id == entry.Id || template.Name == entry.Name)
+                    ?? equivalent.FirstOrDefault();
+                var name = string.IsNullOrWhiteSpace(entry.Name) || entry.Name.Trim() == "跟随默认" ? "云端去重模板" : entry.Name.Trim();
+                var templateId = match?.Id ?? SaveTemplate(state, null, UniqueName(state, name), entry.Preset).Id;
+                changed |= state.AccountDefaults.GetValueOrDefault(binding) != templateId;
+                state.AccountDefaults[binding] = templateId;
+            }
+            return (0, changed);
+        }, commit);
+    }
+
+    private T Edit<T>(Func<CatalogState, (T Result, bool Changed)> action, Action? commit = null)
     {
         var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(OperatingSystem.IsWindows() ? _root.ToUpperInvariant() : _root)));
         using var mutex = new Mutex(false, "ConvertTools.VideoDedup." + key);
@@ -240,8 +269,9 @@ public sealed class VideoDedupTemplateCatalog(string dataRoot)
         try
         {
             var path = Path.Combine(_root, FileName);
-            var state = File.Exists(path)
-                ? JsonSerializer.Deserialize<CatalogState>(File.ReadAllText(path), JsonOptions)
+            var original = File.Exists(path) ? File.ReadAllText(path) : null;
+            var state = original is not null
+                ? JsonSerializer.Deserialize<CatalogState>(original, JsonOptions)
                     ?? throw new JsonException("视频去重模板库为空。")
                 : new CatalogState { Version = 1 };
             var upgraded = state.Version == 1;
@@ -258,6 +288,19 @@ public sealed class VideoDedupTemplateCatalog(string dataRoot)
             state.AccountDefaults = new Dictionary<string, string>(state.AccountDefaults, StringComparer.OrdinalIgnoreCase);
             var (result, changed) = action(state);
             if (changed || upgraded) Write(path, state);
+            try
+            {
+                commit?.Invoke();
+            }
+            catch
+            {
+                if (changed || upgraded)
+                {
+                    if (original is null) File.Delete(path);
+                    else WriteText(path, original);
+                }
+                throw;
+            }
             return result;
         }
         finally { mutex.ReleaseMutex(); }
@@ -307,13 +350,16 @@ public sealed class VideoDedupTemplateCatalog(string dataRoot)
         return new VideoDedupTemplateEntry(id, name, parameters);
     }
 
-    private static void Write(string path, CatalogState state)
+    private static void Write(string path, CatalogState state) =>
+        WriteText(path, JsonSerializer.Serialize(state, JsonOptions));
+
+    private static void WriteText(string path, string json)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(state, JsonOptions));
+            File.WriteAllText(temp, json);
             File.Move(temp, path, overwrite: true);
         }
         finally { File.Delete(temp); }

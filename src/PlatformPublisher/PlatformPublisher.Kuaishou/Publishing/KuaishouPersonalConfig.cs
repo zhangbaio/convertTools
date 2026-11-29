@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using PlatformPublisher.Common.Models;
@@ -298,10 +299,24 @@ public sealed class KuaishouPersonalConfig
     private const string PersonalDatabaseKey = "kuaishou.personal.config";
     private const string EnterpriseDatabaseKey = "kuaishou.enterprise.config";
 
-    private static KuaishouPersonalConfig LoadSharedConfig(PublishJob job)
+    public static KuaishouPersonalConfig ReadPortableConfigSource(PublishJob job, AccountJsonSettingStore store) =>
+        LoadSharedConfig(job, store);
+
+    public static void SaveSyncedConfig(SqliteTransaction transaction, string accountId,
+        KuaishouPersonalConfig personal, KuaishouPersonalConfig enterprise)
     {
-        var personalStored = ReadStoredConfig(job.AccountId, PersonalDatabaseKey);
-        var enterpriseStored = ReadStoredConfig(job.AccountId, EnterpriseDatabaseKey);
+        AccountJsonSettingStore.SaveInTransaction(transaction, accountId, PersonalDatabaseKey, personal);
+        AccountJsonSettingStore.SaveInTransaction(transaction, accountId, EnterpriseDatabaseKey, enterprise);
+    }
+
+    public static KuaishouPersonalConfig? ReadEditionSettings(AccountJsonSettingStore store, string accountId, PublishPlatform platform) =>
+        ReadStoredConfig(store, accountId, platform == PublishPlatform.KuaishouEnterpriseRevenue ? EnterpriseDatabaseKey : PersonalDatabaseKey);
+
+    private static KuaishouPersonalConfig LoadSharedConfig(PublishJob job, AccountJsonSettingStore? store = null)
+    {
+        store ??= DatabaseStore;
+        var personalStored = ReadStoredConfig(store, job.AccountId, PersonalDatabaseKey);
+        var enterpriseStored = ReadStoredConfig(store, job.AccountId, EnterpriseDatabaseKey);
         if (LooksConfigured(personalStored)) return personalStored!;
         if (LooksConfigured(enterpriseStored)) return enterpriseStored!;
 
@@ -314,9 +329,9 @@ public sealed class KuaishouPersonalConfig
         return personalStored ?? enterpriseStored ?? new KuaishouPersonalConfig();
     }
 
-    private static KuaishouPersonalConfig? ReadStoredConfig(string? accountId, string databaseKey)
+    private static KuaishouPersonalConfig? ReadStoredConfig(AccountJsonSettingStore? store, string? accountId, string databaseKey)
     {
-        if (DatabaseStore?.TryLoad<KuaishouPersonalConfig>(accountId, databaseKey, out var stored) == true)
+        if (!string.IsNullOrWhiteSpace(accountId) && store?.TryLoad<KuaishouPersonalConfig>(accountId, databaseKey, out var stored) == true)
             return stored;
         return null;
     }
@@ -344,6 +359,7 @@ public sealed class KuaishouPersonalConfig
 
     private static bool LooksConfigured(KuaishouPersonalConfig? config) =>
         config is not null && (
+            config.LegacyImportCompleted ||
             !string.IsNullOrWhiteSpace(config.KuaishouNickname) ||
             !string.IsNullOrWhiteSpace(config.AdvertiserId) ||
             !string.IsNullOrWhiteSpace(config.KuaishouId) ||

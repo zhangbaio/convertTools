@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using System.Text.Json;
 using ChannelsPublisher.Core.Models;
 using PlatformPublisher.Persistence;
@@ -56,25 +57,36 @@ public sealed class AccountStore
                 mark.Parameters.AddWithValue("$at",DateTimeOffset.UtcNow.ToString("O"));mark.Parameters.AddWithValue("$platform",WeixinPlatformValue);mark.ExecuteNonQuery();
             }
             foreach (var account in _accounts)
-            {
-                using var command=connection.CreateCommand();command.Transaction=transaction;
-                command.CommandText="""
-                    INSERT INTO platform_accounts(account_id,platform,display_name,owner,platform_user_id,session_directory,config_json,status,last_login_at,created_at,updated_at,deleted_at)
-                    VALUES($id,$platform,$name,'channels',$user,$session,$json,'offline',$login,$created,$updated,NULL)
-                    ON CONFLICT(account_id) DO UPDATE SET display_name=excluded.display_name,platform_user_id=excluded.platform_user_id,
-                    session_directory=excluded.session_directory,config_json=excluded.config_json,last_login_at=excluded.last_login_at,
-                    owner='channels',updated_at=excluded.updated_at,deleted_at=NULL
-                    """;
-                var now=DateTimeOffset.UtcNow.ToString("O");
-                command.Parameters.AddWithValue("$id",account.Id);command.Parameters.AddWithValue("$platform",WeixinPlatformValue);
-                command.Parameters.AddWithValue("$name",account.Name);command.Parameters.AddWithValue("$user",account.Nickname);
-                command.Parameters.AddWithValue("$session",account.ProfileDir);command.Parameters.AddWithValue("$json",JsonSerializer.Serialize(account,JsonOptions));
-                command.Parameters.AddWithValue("$login",account.LastLoginAt?.ToString("O")??(object)DBNull.Value);
-                command.Parameters.AddWithValue("$created",now);command.Parameters.AddWithValue("$updated",now);command.ExecuteNonQuery();
-            }
+                SaveInTransaction(transaction, account, requireSameOwner: false);
             transaction.Commit();
         }
         finally{_database.WriteGate.Release();}
+    }
+
+    public static void SaveInTransaction(SqliteTransaction transaction, PublishAccount account) =>
+        SaveInTransaction(transaction, account, requireSameOwner: true);
+
+    private static void SaveInTransaction(SqliteTransaction transaction, PublishAccount account, bool requireSameOwner)
+    {
+        using var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText="""
+            INSERT INTO platform_accounts(account_id,platform,display_name,owner,platform_user_id,session_directory,config_json,status,last_login_at,created_at,updated_at,deleted_at)
+            VALUES($id,$platform,$name,'channels',$user,$session,$json,'offline',$login,$created,$updated,NULL)
+            ON CONFLICT(account_id) DO UPDATE SET display_name=excluded.display_name,platform_user_id=excluded.platform_user_id,
+            session_directory=excluded.session_directory,config_json=excluded.config_json,last_login_at=excluded.last_login_at,
+            owner='channels',updated_at=excluded.updated_at,deleted_at=NULL
+            WHERE NOT $require_owner OR (platform_accounts.owner='channels' AND platform_accounts.platform=excluded.platform)
+            """;
+        var now=DateTimeOffset.UtcNow.ToString("O");
+        command.Parameters.AddWithValue("$id",account.Id);command.Parameters.AddWithValue("$platform",WeixinPlatformValue);
+        command.Parameters.AddWithValue("$name",account.Name);command.Parameters.AddWithValue("$user",account.Nickname);
+        command.Parameters.AddWithValue("$session",account.ProfileDir);command.Parameters.AddWithValue("$json",JsonSerializer.Serialize(account,JsonOptions));
+        command.Parameters.AddWithValue("$login",account.LastLoginAt?.ToString("O")??(object)DBNull.Value);
+        command.Parameters.AddWithValue("$created",now);command.Parameters.AddWithValue("$updated",now);
+        command.Parameters.AddWithValue("$require_owner", requireSameOwner);
+        if (command.ExecuteNonQuery() != 1)
+            throw new InvalidOperationException("账号档案标识已被另一平台使用。");
     }
 
     public PublishAccount Add(string name, bool excludeFromKuaishou = false, bool weixinWorkspaceAccount = false)

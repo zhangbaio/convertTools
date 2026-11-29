@@ -104,6 +104,7 @@ public partial class MainWindow : Window
         LogView.Bind(_viewModel, _viewModel.Logs);
         SettingsView.Bind(_viewModel.SystemSettings);
         SettingsView.BindServices(_viewModel.SystemServices);
+        _viewModel.SystemServices.GetKuaishouCloudConfigAsync = KuaishouWorkspace.GetCloudConfigSectionAsync;
         ClientUpdateCoordinator.Bind(() => _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
             WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning);
         _viewModel.SystemServices.ConfirmClientUpdate = message =>
@@ -113,6 +114,7 @@ public partial class MainWindow : Window
             _viewModel.ReloadAccountsFromDisk();
             _viewModel.SystemSettings.Load();
             _viewModel.SystemServices.Load();
+            KuaishouWorkspace.RefreshCloudConfig();
         };
         ArchivedView.Bind(_viewModel.ArchivedProjects);
         _viewModel.BindKuaishouDownloadQueue(() => KuaishouWorkspace.SelectedDownloadTarget,

@@ -46,22 +46,24 @@ public sealed record TikTokConfigMetaResult(
     TikTokConfigPackageMeta? Meta,
     string Message);
 
-public sealed record TikTokConfigSyncResult(bool Ok, string Message);
+public sealed record TikTokConfigSyncResult(bool Ok, string Message, bool ConfigChanged = false);
 
 public sealed class TikTokConfigUploadPackage : IDisposable
 {
-    internal TikTokConfigUploadPackage(bool ok, string summary, string message, string? packagePath)
+    internal TikTokConfigUploadPackage(bool ok, string summary, string message, string? packagePath, byte[]? kuaishou = null)
     {
         Ok = ok;
         Summary = summary;
         Message = message;
         PackagePath = packagePath;
+        Kuaishou = kuaishou;
     }
 
     public bool Ok { get; }
     public string Summary { get; }
     public string Message { get; }
     internal string? PackagePath { get; }
+    internal byte[]? Kuaishou { get; }
     private bool _disposed;
 
     public void Dispose()
@@ -84,7 +86,7 @@ public sealed class TikTokConfigUploadPackage : IDisposable
 }
 
 /// <summary>把当前客户端的配置包上传到管理系统，或从同一登录账号下载并合并。</summary>
-public sealed class TikTokManagementConfigSyncService
+public sealed partial class TikTokManagementConfigSyncService
 {
     private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromMinutes(2) };
 
@@ -92,13 +94,14 @@ public sealed class TikTokManagementConfigSyncService
     private readonly Func<ClientSettings> _settingsProvider;
     private readonly Func<LicenseState> _stateProvider;
     private readonly Func<string> _deviceNameProvider;
+    private readonly IKuaishouCloudConfigSection? _kuaishou;
 
-    public TikTokManagementConfigSyncService()
+    public TikTokManagementConfigSyncService(IKuaishouCloudConfigSection? kuaishou = null)
         : this(
             SharedHttp,
             static () => ClientSettingsStore.Load(),
             LicenseStore.Load,
-            static () => LicenseAuthService.DeviceName)
+            static () => LicenseAuthService.DeviceName, kuaishou)
     {
     }
 
@@ -106,12 +109,14 @@ public sealed class TikTokManagementConfigSyncService
         HttpClient http,
         Func<ClientSettings> settingsProvider,
         Func<LicenseState> stateProvider,
-        Func<string>? deviceNameProvider = null)
+        Func<string>? deviceNameProvider = null,
+        IKuaishouCloudConfigSection? kuaishou = null)
     {
         _http = http;
         _settingsProvider = settingsProvider;
         _stateProvider = stateProvider;
         _deviceNameProvider = deviceNameProvider ?? (static () => LicenseAuthService.DeviceName);
+        _kuaishou = kuaishou;
     }
 
     public TikTokConfigUploadPackage PrepareUpload()
@@ -127,8 +132,14 @@ public sealed class TikTokManagementConfigSyncService
         {
             PublisherConfigTransfer.ExportTo(packagePath, includeRunData: false, deduplicateSeals: true);
             var info = PublisherConfigTransfer.Inspect(packagePath);
-            var summary = info.Summary + Environment.NewLine + "上传后会覆盖该登录账号在云端已有的配置。";
-            return new TikTokConfigUploadPackage(true, summary, "", packagePath);
+            var kuaishou = _kuaishou?.Export();
+            var summary = info.Summary;
+            if (kuaishou is not null)
+                summary += Environment.NewLine + $"快手账号 {kuaishou.AccountCount} 个。恢复后使用本机目录和授权。";
+            else if (_kuaishou is not null)
+                summary += Environment.NewLine + "本机没有已配置快手分账版本的账号，云端快手备份继续保留。";
+            summary += Environment.NewLine + "本次上传会更新包含在配置包内的平台备份。";
+            return new TikTokConfigUploadPackage(true, summary, "", packagePath, kuaishou?.Data);
         }
         catch (Exception ex)
         {
@@ -151,7 +162,10 @@ public sealed class TikTokManagementConfigSyncService
         try
         {
             var bytes = await File.ReadAllBytesAsync(package.PackagePath, ct).ConfigureAwait(false);
-            using var request = CreateRequest(HttpMethod.Put, "/client-api/tt/config");
+            var route = package.Kuaishou is null ? "/client-api/tt/config" : CombinedConfigRoute;
+            if (package.Kuaishou is not null)
+                bytes = BuildCombinedConfig(bytes, package.Kuaishou);
+            using var request = CreateRequest(HttpMethod.Put, route);
             request.Content = new ByteArrayContent(bytes);
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
             using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
@@ -160,6 +174,8 @@ public sealed class TikTokManagementConfigSyncService
             if (response.IsSuccessStatusCode && ReadOk(parsed) is true)
                 return new(true, "配置已上传到云端");
 
+            if (package.Kuaishou is not null && response.StatusCode == HttpStatusCode.NotFound)
+                return new(false, "管理系统版本尚未支持快手云配置，请升级后重新上传。");
             return new(false, $"上传配置失败：{ReadFailureMessage(response.StatusCode, parsed)}");
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

@@ -18,7 +18,7 @@ internal static class KuaishouVideoDedup
     internal const string MissingDraftBatchMessage = "已有快手草稿绑定的去重成片缺失或未通过校验。请恢复原批次后续传，或按新分集另建草稿。";
     private static readonly PlatformDatabase Database = new(PlatformPublisherPaths.MainDatabasePath);
     private static readonly AccountJsonSettingStore Accounts = new(Database);
-    private const string EnabledKey = "kuaishou.video-dedup.enabled";
+    internal const string EnabledKey = "kuaishou.video-dedup.enabled";
     private const string ManifestName = ".validated.json";
     private const string BatchPrefix = "批次-";
 
