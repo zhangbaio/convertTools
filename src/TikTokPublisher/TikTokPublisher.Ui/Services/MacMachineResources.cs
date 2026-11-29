@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using TikTokPublisher.Core.Services;
 
 namespace TikTokPublisher.Ui.Services;
 
@@ -13,7 +14,7 @@ internal sealed class MacMachineResources
     private static readonly uint Host = mach_host_self();
     private static readonly nint StatisticsKey = CFStringCreateWithCString(0, "PerformanceStatistics", 0x08000100);
     private static readonly nint UtilizationKey = CFStringCreateWithCString(0, "Device Utilization %", 0x08000100);
-    private readonly ulong _physicalBytes = ReadPhysicalBytes();
+    private readonly ulong _physicalBytes = MacPhysicalMemory.ReadTotalBytes();
     private readonly uint[] _cpu = new uint[4];
     private readonly uint[] _vm = new uint[15];
     private SystemTimeSample? _previous;
@@ -42,12 +43,6 @@ internal sealed class MacMachineResources
 
         var adapters = ReadAdapters();
         return new MachineResourceSnapshot(cpu, adapters.Max(a => (int?)a.Percent), memory, adapters);
-    }
-
-    private static ulong ReadPhysicalBytes()
-    {
-        nuint size = sizeof(ulong);
-        return sysctlbyname("hw.memsize", out var bytes, ref size, 0, 0) == 0 ? bytes : 0;
     }
 
     private static List<GpuAdapterLoad> ReadAdapters()
@@ -89,7 +84,6 @@ internal sealed class MacMachineResources
 
     [DllImport(SystemLib)] private static extern uint mach_host_self();
     [DllImport(SystemLib)] private static extern int host_statistics(uint host, int flavor, [Out] uint[] data, ref uint count);
-    [DllImport(SystemLib)] private static extern int sysctlbyname(string name, out ulong value, ref nuint size, nint newValue, nuint newSize);
     [DllImport(IoKit)] private static extern nint IOServiceMatching(string name);
     [DllImport(IoKit)] private static extern int IOServiceGetMatchingServices(uint port, nint matching, out uint iterator);
     [DllImport(IoKit)] private static extern uint IOIteratorNext(uint iterator);

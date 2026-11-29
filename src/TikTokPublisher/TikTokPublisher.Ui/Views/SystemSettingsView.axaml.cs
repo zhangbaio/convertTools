@@ -18,6 +18,7 @@ public partial class SystemSettingsView : UserControl
     public SystemSettingsView()
     {
         InitializeComponent();
+        MacWpsTestPanel.IsVisible = OperatingSystem.IsMacOS();
         _concurrencyUsageTimer.Tick += (_, _) =>
         {
             if (IsEffectivelyVisible)
@@ -384,9 +385,31 @@ public partial class SystemSettingsView : UserControl
 
     private async void OnBrowseProofWpsClick(object? sender, RoutedEventArgs e)
     {
-        var path = await PickFileAsync("选择 WPS 程序", "*.exe");
+        var path = OperatingSystem.IsMacOS()
+            ? await PickFileAsync("选择含本地 CLI 的 WPS 应用", "*.app", "wpscli")
+            : await PickFileAsync("选择 WPS 程序", "*.exe");
         if (_vm is not null && !string.IsNullOrWhiteSpace(path))
             _vm.TiktokProofWpsPath = path;
+    }
+
+    private async void OnTestWpsExportClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is null) return;
+        TestWpsExportButton.IsEnabled = false;
+        try
+        {
+            var path = Path.Combine(AppPaths.DataRoot, "diagnostics", "WPS导出测试.pdf");
+            WpsExportStatus.Text = "正在使用 WPS 导出测试模板…";
+            var result = await new TikTokProofMaterialPdfRenderService().RenderAsync(
+                TikTokProofMaterialTemplateProvider.EnsureBuiltInTemplate(), path,
+                new() { WpsExecutablePath = _vm.TiktokProofWpsPath, AllowLibreOfficeFallback = false });
+            WpsExportStatus.Text = $"WPS 导出成功：{result.PdfPath}";
+        }
+        catch (Exception ex)
+        {
+            WpsExportStatus.Text = ex.Message;
+        }
+        finally { TestWpsExportButton.IsEnabled = true; }
     }
 
     private async void OnBrowseHghighClientExeClick(object? sender, RoutedEventArgs e)

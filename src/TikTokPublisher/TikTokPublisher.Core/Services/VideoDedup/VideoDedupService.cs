@@ -207,7 +207,7 @@ public static class VideoDedupService
             Write(VideoDedupPlanner.DescribeDurationCheckPassed(clips.Count, plan, preset, clipPaths));
         }
 
-        var encodeParallel = await ApplyGlobalConcurrencyAsync(ct).ConfigureAwait(false);
+        var encodeParallel = await ApplyGlobalConcurrencyAsync(ct, Write).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
         foreach (var input in archiveCopies)
             CopyToArchive(input.ReadPath, input.ArchivePath);
@@ -1025,7 +1025,7 @@ public static class VideoDedupService
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> EncoderProbeCache = new(StringComparer.Ordinal);
 
-    internal static async Task<bool> HasUsableHardwareEncoderAsync(CancellationToken ct)
+    internal static async Task<string?> ProbeUsableHardwareEncoderAsync(CancellationToken ct)
     {
         var preset = VideoDedupPreset.CreateDefault();
         foreach (var hevc in new[] { false, true })
@@ -1035,10 +1035,10 @@ public static class VideoDedupService
             {
                 ct.ThrowIfCancellationRequested();
                 if (await EncoderWorksAsync(encoder, preset, ct).ConfigureAwait(false))
-                    return true;
+                    return encoder;
             }
         }
-        return false;
+        return null;
     }
 
     private static async Task<bool> EncoderWorksAsync(string encoder, VideoDedupPreset preset, CancellationToken ct)
@@ -1105,7 +1105,7 @@ public static class VideoDedupService
         }
     }
 
-    private static async Task<int> ApplyGlobalConcurrencyAsync(CancellationToken ct)
+    private static async Task<int> ApplyGlobalConcurrencyAsync(CancellationToken ct, Action<string> log)
     {
         var logical = Math.Max(1, Environment.ProcessorCount);
         if (RunProcessForTests is not null)
@@ -1115,7 +1115,15 @@ public static class VideoDedupService
             return VideoDedupCpuBudget.CurrentConcurrency;
         }
 
-        return (await VideoProcessingConcurrency.EnsureAppliedAsync(ct).ConfigureAwait(false)).Limit;
+        var applied = await VideoProcessingConcurrency.EnsureAppliedAsync(ct).ConfigureAwait(false);
+        if (applied.Automatic)
+        {
+            var recommendation = await VideoProcessingConcurrency.GetRecommendationAsync(ct).ConfigureAwait(false);
+            log($"共享转码上限：自动 {applied.Limit} 路（{recommendation.Basis}）。");
+        }
+        else
+            log($"共享转码上限：手动 {applied.Limit} 路。");
+        return applied.Limit;
     }
 
     private static string FirstLine(string message)

@@ -11,7 +11,8 @@ public static class VideoProcessingConcurrency
     private const int MaximumLimit = 32;
     private const int HardwareAutomaticLimit = 2;
     private static readonly object Sync = new();
-    private static readonly Lazy<Task<int>> MachineLimit = new(() => Task.Run(DetectLimitAsync));
+    private static readonly Lazy<Task<Recommendation>> MachineLimit = new(() => Task.Run(DetectLimitAsync));
+    internal sealed record Recommendation(int Limit, string Basis);
     private static EffectiveLimit? _current;
 
     public static int ManualMaximum => Math.Clamp(Environment.ProcessorCount, 1, MaximumLimit);
@@ -21,8 +22,11 @@ public static class VideoProcessingConcurrency
     private static string SettingsPath => Path.Combine(AppPaths.DataRoot, "video-processing-concurrency.json");
 
     /// <summary>Returns the hardware recommendation for either mode.</summary>
-    public static Task<int> GetLimitAsync(CancellationToken cancellationToken = default) =>
-        MachineLimit.Value.WaitAsync(cancellationToken);
+    public static async Task<int> GetLimitAsync(CancellationToken cancellationToken = default) =>
+        (await GetRecommendationAsync(cancellationToken).ConfigureAwait(false)).Limit;
+
+    internal static Task<Recommendation> GetRecommendationAsync(CancellationToken ct) =>
+        MachineLimit.Value.WaitAsync(ct);
 
     internal sealed record EffectiveLimit(int Limit, bool Automatic);
 
@@ -118,25 +122,28 @@ public static class VideoProcessingConcurrency
         return (int)Math.Min((ulong)Math.Min(cpuLimit, maximum), memoryLimit);
     }
 
-    private static async Task<int> DetectLimitAsync()
+    private static async Task<Recommendation> DetectLimitAsync()
     {
         var logicalProcessors = Environment.ProcessorCount;
         var physicalMemoryBytes = VideoDedupMachineLoad.TotalPhysicalMemoryBytes();
+        var memory = physicalMemoryBytes == 0 ? "内存未知" : $"{physicalMemoryBytes / (double)GiB:0.#} GiB";
+        var machine = $"{logicalProcessors} 逻辑核 / {memory}";
         var cpuAndMemoryLimit = CalculateLimit(logicalProcessors, physicalMemoryBytes, hardwareEncoderAvailable: false);
         if (cpuAndMemoryLimit <= HardwareAutomaticLimit)
-            return cpuAndMemoryLimit;
+            return new(cpuAndMemoryLimit, $"{machine} / 未需试编码");
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         try
         {
-            var hasEncoder = await VideoDedupService.HasUsableHardwareEncoderAsync(deadline.Token).ConfigureAwait(false);
-            return CalculateLimit(logicalProcessors, physicalMemoryBytes, hasEncoder);
+            var encoder = await VideoDedupService.ProbeUsableHardwareEncoderAsync(deadline.Token).ConfigureAwait(false);
+            return new(CalculateLimit(logicalProcessors, physicalMemoryBytes, encoder is not null),
+                $"{machine} / {encoder ?? "无可用硬件编码器"}");
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException
             or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
         {
             // An inconclusive encoder probe should not increase the number of active jobs.
-            return Math.Min(cpuAndMemoryLimit, HardwareAutomaticLimit);
+            return new(Math.Min(cpuAndMemoryLimit, HardwareAutomaticLimit), $"{machine} / 试编码未完成");
         }
     }
 }
