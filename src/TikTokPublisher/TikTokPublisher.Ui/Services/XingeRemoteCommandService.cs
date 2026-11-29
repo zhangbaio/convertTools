@@ -508,15 +508,13 @@ public sealed class XingeRemoteCommandService
                 return account with { AuthReady = current.AuthReady };
             }).ToArray();
             var version = typeof(XingeRemoteCommandService).Assembly.GetName().Version?.ToString() ?? "unknown";
-            var machineId = config.SoftwareSession?.MachineId ?? MachineFingerprintHelper.GetMachineFingerprint();
-            if (string.IsNullOrWhiteSpace(machineId))
-                machineId = Environment.MachineName;
+            var machineId = XingeRuntimeConnection.ResolveMachineId(config.SoftwareSession);
             var body = new
             {
                 client_id = config.ClientId,
                 client_token = config.ClientToken,
                 machine_id = machineId,
-                device_name = FirstNonEmpty(config.ClientName, $"TikTokPublisher-{Environment.MachineName}"),
+                device_name = XingeRuntimeConnection.ComputerName,
                 app_version = $"TikTokPublisher/{version}",
                 workspace_path = snapshot.WorkspacePath,
                 active_account_profile_id = snapshot.ActiveAccountProfileId,

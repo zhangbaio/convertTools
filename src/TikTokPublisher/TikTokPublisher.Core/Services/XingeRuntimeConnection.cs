@@ -43,6 +43,21 @@ public static class XingeRuntimeConnection
 
     public static XingeSoftwareSession? ReadSoftwareSession() => FromLicense(LicenseStore.Load());
 
+    public static string ComputerName
+    {
+        get
+        {
+            var platform = OperatingSystem.IsMacOS() ? "Mac" : OperatingSystem.IsWindows() ? "Windows" : "电脑";
+            return $"{platform} · {Environment.MachineName}";
+        }
+    }
+
+    public static string ResolveMachineId(XingeSoftwareSession? session)
+    {
+        var machineId = session?.MachineId ?? MachineFingerprintHelper.GetMachineFingerprint();
+        return string.IsNullOrWhiteSpace(machineId) ? Environment.MachineName : machineId.Trim();
+    }
+
     internal static XingeSoftwareSession? FromLicense(LicenseState state)
     {
         var baseUrl = NormalizeBaseUrl(state.ServerUrl);

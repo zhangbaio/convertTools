@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using TikTokPublisher.Core.Models;
@@ -25,7 +27,16 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
     public bool ShowManual => !SupportsLoginFollow || ModeIndex == 1;
     public bool ShowAutomatic => SupportsLoginFollow && ModeIndex == 0;
     public string SelectedMode => ModeIndex switch { 1 => XingeRuntimeConnection.Manual, 2 => XingeRuntimeConnection.Off, _ => XingeRuntimeConnection.FollowLogin };
-    public string DeviceName => Environment.MachineName;
+    public string DeviceName
+    {
+        get
+        {
+            var session = SelectedMode == XingeRuntimeConnection.FollowLogin ? XingeRuntimeConnection.ReadSoftwareSession() : null;
+            var machineId = XingeRuntimeConnection.ResolveMachineId(session);
+            var code = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(machineId)))[..8];
+            return $"{XingeRuntimeConnection.ComputerName} · #{code}";
+        }
+    }
 
     public event Action<string>? StatusRequested;
     public event Action? SettingsSaved;
@@ -172,6 +183,7 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
             Enabled = value != 2;
         OnPropertyChanged(nameof(ShowManual));
         OnPropertyChanged(nameof(ShowAutomatic));
+        OnPropertyChanged(nameof(DeviceName));
         TestLoginCommand.NotifyCanExecuteChanged();
     }
 
