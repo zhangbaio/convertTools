@@ -725,6 +725,9 @@ public static class LibreOfficeExecutableResolver
             }
         }
 
+        if (OperatingSystem.IsMacOS())
+            return ShortDrama.Infrastructure.Rendering.LibreOfficeDocumentRenderService.FindSofficeBinary();
+
         foreach (var root in EnumerateSearchRoots())
         {
             foreach (var relativePath in new[]

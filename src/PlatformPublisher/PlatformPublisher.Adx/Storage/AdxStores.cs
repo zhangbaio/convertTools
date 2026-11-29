@@ -79,7 +79,7 @@ public sealed class AdxCredentialStore
     {
         if (string.IsNullOrEmpty(password)) throw new ArgumentException("ADX 密码不能为空。", nameof(password));
         var encrypted = _protector.Protect(Encoding.UTF8.GetBytes(password));
-        if (_blobStore is not null) _blobStore.Save(DatabaseKey, "adx", encrypted);
+        if (_blobStore is not null) _blobStore.Save(DatabaseKey, "adx", encrypted, _protector.EncryptionKind);
         else AdxSettingsStore.AtomicWrite(_path, Convert.ToBase64String(encrypted));
     }
 
@@ -92,7 +92,9 @@ public sealed class AdxCredentialStore
             if (encrypted is null && File.Exists(_path))
             {
                 encrypted = Convert.FromBase64String(File.ReadAllText(_path));
-                _blobStore?.Save(DatabaseKey, "adx", encrypted);
+                var password = Encoding.UTF8.GetString(_protector.Unprotect(encrypted));
+                _blobStore?.Save(DatabaseKey, "adx", encrypted, _protector.EncryptionKind);
+                return password;
             }
             return encrypted is null ? string.Empty : Encoding.UTF8.GetString(_protector.Unprotect(encrypted));
         }
@@ -127,7 +129,7 @@ public sealed class AdxSessionStore
             var plain = _protector.Unprotect(encrypted);
             var value = JsonSerializer.Deserialize<SessionEnvelope>(plain);
             if (value is null || !string.Equals(value.Identity, identity, StringComparison.Ordinal)) return null;
-            _blobStore?.Save(DatabaseKey, identity, encrypted);
+            _blobStore?.Save(DatabaseKey, identity, encrypted, _protector.EncryptionKind);
             return (value.StorageState, value.LastVerifiedAt);
         }
         catch { return null; }
@@ -137,7 +139,7 @@ public sealed class AdxSessionStore
     {
         var value = new SessionEnvelope(identity, DateTimeOffset.UtcNow, storageState);
         var encrypted = _protector.Protect(JsonSerializer.SerializeToUtf8Bytes(value));
-        if (_blobStore is not null) _blobStore.Save(DatabaseKey, identity, encrypted);
+        if (_blobStore is not null) _blobStore.Save(DatabaseKey, identity, encrypted, _protector.EncryptionKind);
         else AdxSettingsStore.AtomicWrite(_path, Convert.ToBase64String(encrypted));
     }
 

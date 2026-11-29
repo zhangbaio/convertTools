@@ -27,7 +27,7 @@ public sealed class DatabaseMaintenanceDialog : Window
         var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
         actions.Children.Add(Button("完整性检查",Refresh));
         actions.Children.Add(Button("创建一致性备份",Backup));
-        actions.Children.Add(Button("打开数据库目录",()=>System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe",$"/select,\"{_database.Path}\""){UseShellExecute=true})));
+        actions.Children.Add(Button("打开数据库目录",()=>PlatformPublisher.Desktop.Services.PlatformFileManager.RevealFile(_database.Path)));
         actions.Children.Add(Button("关闭",Close));root.Children.Add(actions);return root;
     }
 

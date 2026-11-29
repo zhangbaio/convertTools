@@ -17,6 +17,18 @@
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
   </ItemGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('OSX')) and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('osx-')))">
+    <MacBrowserLibrary>$(BaseIntermediateOutputPath)native/$(Configuration)/libTikTokWebView.dylib</MacBrowserLibrary>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(MacBrowserLibrary)' != ''">
+    <Content Include="$(MacBrowserLibrary)" Link="libTikTokWebView.dylib" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildMacBrowser" Condition="'$(MacBrowserLibrary)' != ''" BeforeTargets="PrepareForBuild"
+          Inputs="Native/MacDramaBrowser.m;$(MSBuildProjectFile)" Outputs="$(MacBrowserLibrary)">
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(MacBrowserLibrary)'))" />
+    <Exec Command="xcrun clang -dynamiclib -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -fobjc-arc -fblocks -framework Cocoa -framework WebKit -framework Network -install_name @rpath/libTikTokWebView.dylib Native/MacDramaBrowser.m -o &quot;$(MacBrowserLibrary)&quot;" />
+    <Exec Command="codesign --force --sign - &quot;$(MacBrowserLibrary)&quot;" />
+  </Target>
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.12" />
     <PackageReference Include="Avalonia.Desktop" Version="11.3.12" />

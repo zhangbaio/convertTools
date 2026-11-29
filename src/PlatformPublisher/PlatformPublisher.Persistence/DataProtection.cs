@@ -5,6 +5,7 @@ namespace PlatformPublisher.Persistence;
 
 public interface IDataProtector
 {
+    string EncryptionKind => "dpapi-current-user";
     byte[] Protect(byte[] value);
     byte[] Unprotect(byte[] value);
 }

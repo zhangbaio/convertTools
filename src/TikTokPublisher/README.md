@@ -4,9 +4,9 @@
 
 ## 目标
 
-- 多账号 + 每账号独立 WebView2 会话（切换账号只改 `IsVisible`，不重启浏览器）
+- 多账号浏览器：Windows 使用按账号隔离的 WebView2；Mac 在「浏览器」页内使用系统 WKWebView，按选中账号载入短剧中心、已保存的授权和代理。
 - 每个账号可独立选择任意工作目录，队列项目自身记录执行账号
-- Playwright CDP / 内嵌 WebView2 驱动 TikTok 上传
+- Windows 支持 Playwright CDP 驱动内嵌 WebView2 上传；Mac 的 WKWebView 用于交互浏览，自动上传沿用接口直传或外部 Playwright。Mac 账号代理需要 macOS 14+，支持 HTTP CONNECT、HTTPS 和 SOCKS5。
 - 红果下载、AI 改写、海报等由本仓库 `ShortDrama.Infrastructure`（C#）实现
 
 ## 结构

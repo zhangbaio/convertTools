@@ -214,7 +214,11 @@ public sealed class KuaishouPersonalConfig
         return (config.ArchiveRootDirectory, config.KuaishouNickname);
     }
 
-    public static KuaishouPersonalConfig Load(PublishJob job)
+    [JsonIgnore] public string CredentialWarning { get; private set; } = "";
+
+    public static KuaishouPersonalConfig Load(PublishJob job) => Load(job, forEditing: false);
+
+    public static KuaishouPersonalConfig Load(PublishJob job, bool forEditing)
     {
         var platform = job.Platform == PublishPlatform.KuaishouEnterpriseRevenue
             ? PublishPlatform.KuaishouEnterpriseRevenue
@@ -227,7 +231,14 @@ public sealed class KuaishouPersonalConfig
         config.StoragePlatform = platform;
         if (CredentialStore is not null && !string.IsNullOrWhiteSpace(job.AccountId))
         {
-            var credentials = LoadSharedCredentials(job.AccountId);
+            KuaishouCredentials credentials;
+            try { credentials = LoadSharedCredentials(job.AccountId); }
+            catch (InvalidOperationException ex) when (forEditing && OperatingSystem.IsMacOS() &&
+                ex.InnerException is System.Security.Cryptography.CryptographicException)
+            {
+                config.CredentialWarning = "本机无法解密此账号原有的快手凭据。请检查钥匙串，或重新授权后保存。";
+                credentials = new("", "", "", "");
+            }
             config.AppSecret = credentials.AppSecret;
             config.AuthCode = credentials.AuthCode;
             config.AccessToken = credentials.AccessToken;
@@ -241,7 +252,7 @@ public sealed class KuaishouPersonalConfig
 
         config.AuthStatePath = ResolveAuthStatePath(config, accountRoot, platform);
         config.BrowserProfileDirectory = Resolve(config.BrowserProfileDirectory, accountRoot, "browser-profile");
-        if (!string.IsNullOrWhiteSpace(config.CommitmentPdfPath))
+        if (!string.IsNullOrWhiteSpace(config.CommitmentPdfPath) && !IsForeignWindowsPath(config.CommitmentPdfPath))
             config.CommitmentPdfPath = Path.GetFullPath(Environment.ExpandEnvironmentVariables(config.CommitmentPdfPath));
         Directory.CreateDirectory(Path.GetDirectoryName(config.AuthStatePath)!);
         Directory.CreateDirectory(config.BrowserProfileDirectory);
@@ -291,8 +302,12 @@ public sealed class KuaishouPersonalConfig
             DatabaseStore?.Save(accountId, PersonalDatabaseKey, this);
             DatabaseStore?.Save(accountId, EnterpriseDatabaseKey, this);
             var credentials = new KuaishouCredentials(AppSecret, AuthCode, AccessToken, RefreshToken);
-            CredentialStore?.Save(accountId, PublishPlatform.KuaishouPersonalRevenue, credentials);
-            CredentialStore?.Save(accountId, PublishPlatform.KuaishouEnterpriseRevenue, credentials);
+            if (CredentialWarning.Length == 0 || HasCredentials(credentials))
+            {
+                CredentialStore?.Save(accountId, PublishPlatform.KuaishouPersonalRevenue, credentials);
+                CredentialStore?.Save(accountId, PublishPlatform.KuaishouEnterpriseRevenue, credentials);
+                CredentialWarning = "";
+            }
         }
     }
 
@@ -397,10 +412,19 @@ public sealed class KuaishouPersonalConfig
         }
     }
 
-    private static string Resolve(string value, string root, string fallback) =>
-        Path.GetFullPath(string.IsNullOrWhiteSpace(value)
+    public static bool IsForeignWindowsPath(string? value) =>
+        OperatingSystem.IsMacOS() && !string.IsNullOrWhiteSpace(value) &&
+        ((value.Length >= 2 && char.IsAsciiLetter(value[0]) && value[1] == ':') ||
+         value.StartsWith(@"\\", StringComparison.Ordinal));
+
+    private static string Resolve(string value, string root, string fallback)
+    {
+        if (OperatingSystem.IsMacOS() && !string.IsNullOrWhiteSpace(value) && !IsForeignWindowsPath(value) && !Path.IsPathRooted(value))
+            value = value.Replace('\\', '/');
+        return Path.GetFullPath(string.IsNullOrWhiteSpace(value) || IsForeignWindowsPath(value)
             ? Path.Combine(root, fallback)
             : Path.IsPathRooted(value) ? value : Path.Combine(root, value));
+    }
 
     private static string Safe(string value)
     {

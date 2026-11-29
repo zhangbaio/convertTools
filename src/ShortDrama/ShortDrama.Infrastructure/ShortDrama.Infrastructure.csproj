@@ -13,6 +13,10 @@
     <ProjectReference Include="..\ShortDrama.Core\ShortDrama.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Content Include="../../PublisherShared/PublisherShared.Certificates/Resources/NotoSansSC-Regular.otf"
+             Condition="('$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('OSX'))) or $(RuntimeIdentifier.StartsWith('osx-'))"
+             Link="timestamp-certificate/NotoSansSC-Regular.otf"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\**\*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

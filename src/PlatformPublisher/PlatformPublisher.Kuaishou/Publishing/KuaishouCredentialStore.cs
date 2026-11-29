@@ -52,7 +52,7 @@ public sealed class KuaishouCredentialStore
 
         var json = JsonSerializer.Serialize(credentials);
         var encrypted = _protector.Protect(Encoding.UTF8.GetBytes(json));
-        _blobStore.Save(key, accountId, encrypted);
+        _blobStore.Save(key, accountId, encrypted, _protector.EncryptionKind);
     }
 
     private static string Key(string accountId, PublishPlatform platform) =>

@@ -86,6 +86,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             ? PublishPlatform.KuaishouEnterpriseRevenue
             : PublishPlatform.KuaishouPersonalRevenue;
         _config = LoadStoredConfig();
+        ValidationText.Text = _config.CredentialWarning;
         if (!_usesWorkspaceNavigation)
         {
             var dedup = StandaloneDedupHost.Content as KuaishouVideoDedupView ?? new KuaishouVideoDedupView();
@@ -596,6 +597,12 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         var enabled = IsEnabled;
         IsEnabled = false;
         try { return await SaveAccountAsync(); }
+        catch (System.Security.Cryptography.CryptographicException ex)
+        {
+            ValidationText.Foreground = Avalonia.Media.Brushes.Red;
+            ValidationText.Text = "快手凭据保存失败：" + ex.Message;
+            return false;
+        }
         finally
         {
             IsEnabled = enabled;
@@ -689,13 +696,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             Platform = _platform,
             AccountId = _account.Id,
             ConfigPath = !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? path : string.Empty,
-        });
+        }, forEditing: true);
     }
 
     private string ResolveConfigPath(bool createDefault)
     {
         var personal = _account?.KuaishouPersonalConfigPath?.Trim();
         var enterprise = _account?.KuaishouEnterpriseConfigPath?.Trim();
+        if (KuaishouPersonalConfig.IsForeignWindowsPath(personal)) personal = null;
+        if (KuaishouPersonalConfig.IsForeignWindowsPath(enterprise)) enterprise = null;
         if (!string.IsNullOrWhiteSpace(personal) && File.Exists(personal)) return Path.GetFullPath(personal);
         if (!string.IsNullOrWhiteSpace(enterprise) && File.Exists(enterprise)) return Path.GetFullPath(enterprise);
         if (!string.IsNullOrWhiteSpace(personal)) return Path.GetFullPath(personal);

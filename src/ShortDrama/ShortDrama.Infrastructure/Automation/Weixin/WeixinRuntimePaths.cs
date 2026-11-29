@@ -33,6 +33,7 @@ internal static class WeixinRuntimePaths
     {
         if (OperatingSystem.IsMacOS())
         {
+            yield return Path.Combine(chromiumDirectory, "chrome-mac-x64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing");
             yield return Path.Combine(chromiumDirectory, "chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium");
             yield return Path.Combine(chromiumDirectory, "chrome-mac-arm64", "Chromium.app", "Contents", "MacOS", "Chromium");
             yield return Path.Combine(chromiumDirectory, "chrome-mac", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing");
