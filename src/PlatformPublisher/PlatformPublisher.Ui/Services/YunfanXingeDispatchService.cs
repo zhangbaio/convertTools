@@ -337,6 +337,7 @@ public sealed class YunfanXingeDispatchService
                 source_series_id = seriesId,
                 episodes = record.EpisodeCount,
                 account_profile_id = record.AccountId,
+                kuaishou_edition = record.Edition,
                 account_profile_name = record.Nickname,
             };
         }).ToArray();
