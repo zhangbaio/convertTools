@@ -116,8 +116,7 @@ public sealed class KuaishouPersonalProjectDataService
         var verticalCover = FindFirst(workflow, "快手竖屏海报.*", "竖屏封面.*", "海报图片.*");
         var projectImages = Directory.EnumerateFiles(workflow, "工程图_*.png", SearchOption.TopDirectoryOnly)
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).Take(4).ToArray();
-        var commitment = FindFirst(workflow, "*承诺函*.pdf");
-        if (string.IsNullOrWhiteSpace(commitment)) commitment = config.CommitmentPdfPath;
+        var commitment = ResolveCommitmentPdf(workflow, config);
         return new KuaishouPersonalProjectData(
             source,
             workflow,
@@ -196,6 +195,12 @@ public sealed class KuaishouPersonalProjectDataService
             if (index > 0) result[line[..index].Trim()] = line[(index + 1)..].Trim();
         }
         return result;
+    }
+
+    public static string ResolveCommitmentPdf(string workflow, KuaishouPersonalConfig config)
+    {
+        var existing = Directory.Exists(workflow) ? FindFirst(workflow, "*承诺函*.pdf") : "";
+        return string.IsNullOrWhiteSpace(existing) ? config.CommitmentPdfPath : existing;
     }
 
     private static string FindFirst(string directory, params string[] patterns)

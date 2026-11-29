@@ -1824,6 +1824,17 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private async Task RunSharedPipelineAsync(IReadOnlyList<string>? targetsOverride)
     {
+        if (IsKuaishouPlatform && targetsOverride is null)
+        {
+            var missing = VisibleJobs.Where(row => row.IsChecked && !Directory.Exists(row.Model.ProjectDirectory))
+                .Select(row => $"任务队列：项目「{row.Model.ProjectName}」的目录不存在，请重新绑定工作目录或取消勾选该项目。")
+                .Distinct().ToArray();
+            if (missing.Length > 0)
+            {
+                await ShowKuaishouPreflightIssuesAsync(_activeGlobalAccount?.Name ?? "快手", missing);
+                return;
+            }
+        }
         var targets = targetsOverride ?? ResolveSharedPipelineTargets();
         if (targets.Count == 0)
         {
@@ -2215,13 +2226,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
         public bool RunVideoDedup => RemoteVideoDedup ?? (VideoDedupPreset is not null);
     }
 
-    private KuaishouPipelineRequest CreateKuaishouPipelineRequest()
+    private KuaishouPipelineRequest CreateKuaishouPipelineRequest(out KuaishouPersonalConfig config)
     {
         var platform = SelectedPlatform.Value;
         var accountId = _activeGlobalAccount?.Id ?? SelectedAccount?.Model.Id ?? string.Empty;
         var accountName = _activeGlobalAccount?.Name ?? SelectedAccount?.Model.Name ?? string.Empty;
         var configPath = SelectedAccount?.Model.BaseConfigPath ?? DraftConfigPath;
-        var config = KuaishouPersonalConfig.Load(new PublishJob
+        config = KuaishouPersonalConfig.Load(new PublishJob
         {
             Platform = platform,
             AccountId = accountId,
@@ -2251,30 +2262,30 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var account = _activeGlobalAccount;
         if (account is null)
         {
-            StatusMessage = "请先在左侧选择账号。";
+            await ShowKuaishouPreflightIssuesAsync("快手", ["请先在左侧选择账号。"]);
             return;
         }
         if (!KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var editionPlatform))
         {
-            StatusMessage = "请先在快手分账配置中选择账号类型。";
+            await ShowKuaishouPreflightIssuesAsync(account.Name, ["请先在快手分账配置中选择账号类型。"]);
             return;
         }
         if (editionPlatform != SelectedPlatform.Value)
         {
             var taskLabel = SelectedPlatform.Value == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版";
-            StatusMessage = $"当前任务是{taskLabel}，账号「{account.Name}」是{KuaishouAccountEdition.Label(account.KuaishouAccountEdition)}，不能执行。";
+            await ShowKuaishouPreflightIssuesAsync(account.Name, [$"当前任务是{taskLabel}，请选择相同版本的账号。"]);
             return;
         }
 
         KuaishouPipelineRequest request;
+        KuaishouPersonalConfig config;
         try
         {
-            request = CreateKuaishouPipelineRequest();
+            request = CreateKuaishouPipelineRequest(out config);
         }
         catch (Exception ex)
         {
-            StatusMessage = ex.Message;
-            AppendActivityLog(StatusMessage);
+            await ShowKuaishouPreflightIssuesAsync(account.Name, [ex.Message]);
             return;
         }
 
@@ -2297,11 +2308,27 @@ public sealed partial class MainWindowViewModel : ObservableObject
             ? PublishPlatform.KuaishouPersonalRevenue
             : PublishPlatform.KuaishouEnterpriseRevenue;
         var otherRunning = IsKuaishouAccountRunning(KuaishouRunKey(account.Id, otherPlatform));
-        StatusMessage = otherRunning
-            ? $"账号「{account.Name}」的{SelectedPlatform.Name}开始执行。另一版本的队列继续执行。"
-            : $"账号「{account.Name}」开始执行勾选队列。其他账号和个人版、企业版可以同时执行。";
         try
         {
+            var jobs = _jobs.Where(j => j.Platform == request.Platform &&
+                string.Equals(j.AccountId, request.AccountId, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(j.ProjectDirectory)).ToArray();
+            IReadOnlyList<string> issues;
+            try
+            {
+                issues = await Task.Run(() => CheckKuaishouQueueConfiguration(request, config, targets, jobs, cts.Token), cts.Token);
+                cts.Token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested) { return; }
+            catch (Exception ex) { issues = [ex.Message]; }
+            if (issues.Count > 0)
+            {
+                await ShowKuaishouPreflightIssuesAsync(account.Name, issues);
+                return;
+            }
+            StatusMessage = otherRunning
+                ? $"账号「{account.Name}」的{request.EditionLabel}开始执行。另一版本的队列继续执行。"
+                : $"账号「{account.Name}」开始执行勾选队列。其他账号和个人版、企业版可以同时执行。";
             PrepareKuaishouLogProjects(targets, key);
             await RunKuaishouCheckedProjectsAsync(targets, key, request, cts.Token);
         }
@@ -2880,14 +2907,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 {
                     if (step.YunfanKey == KuaishouVideoDedup.Step)
                         continue;
-                    var artifactDone = KuaishouArtifactDone(artifacts, step.AssistantKey);
-                    var stepSucceeded = trackedJob?.StepStates.TryGetValue(step.YunfanKey, out var existing) == true
-                        && existing.Status == PublishJobStepStatus.Succeeded;
-                    // 下载列失败时不能只看步骤曾经成功，否则会接着改写、海报和上传。
-                    var alreadyCompleted = step.AssistantKey == "download"
-                        ? artifactDone
-                        : artifactDone || stepSucceeded;
-                    if (!alreadyCompleted)
+                    if (!IsPreparedKuaishouStep(trackedJob, artifacts, step.YunfanKey, step.AssistantKey))
                         continue;
                     preserved.Add(step.YunfanKey);
                     if (trackedJob?.StepStates.TryGetValue(step.YunfanKey, out var running) == true

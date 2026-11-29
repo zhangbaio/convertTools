@@ -1,0 +1,127 @@
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using PlatformPublisher.Common.Models;
+using PlatformPublisher.Desktop.Services;
+using PlatformPublisher.Kuaishou.Publishing;
+using TikTokPublisher.Core.Drama;
+using TikTokPublisher.Core.Models;
+using TikTokPublisher.Ui.Views;
+
+namespace PlatformPublisher.Desktop.ViewModels;
+
+public sealed partial class MainWindowViewModel
+{
+    private async Task ShowKuaishouPreflightIssuesAsync(string account, IReadOnlyList<string> issues)
+    {
+        var message = $"账号「{account}」的队列尚未启动。请补全以下配置后重新执行：\n\n" +
+            string.Join("\n", issues.Distinct().Select(issue => $"• {issue}"));
+        StatusMessage = message;
+        AppendActivityLog(message);
+        if ((Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow is { } owner)
+            await InfoDialog.ShowAsync(owner, message, "快手队列配置检查", 600, 360);
+    }
+
+    internal static bool IsPreparedKuaishouStep(PublishJob? job, KuaishouArtifactColumnStatus? artifacts,
+        string key, string artifactKey) =>
+        KuaishouArtifactDone(artifacts, artifactKey) ||
+        (artifactKey != "download" && job?.StepStates.TryGetValue(key, out var state) == true &&
+            state.Status == PublishJobStepStatus.Succeeded);
+
+    private IReadOnlyList<string> CheckKuaishouQueueConfiguration(KuaishouPipelineRequest request,
+        KuaishouPersonalConfig config, IReadOnlyList<string> targets, PublishJob[] jobs, CancellationToken ct)
+    {
+        bool download = false, text = false, poster = false, upload = false, form = false, missingCommitment = false;
+        var enterprise = request.Platform == PublishPlatform.KuaishouEnterpriseRevenue;
+        var jobsByDir = jobs.ToLookup(j => Path.GetFullPath(j.ProjectDirectory), StringComparer.OrdinalIgnoreCase);
+        foreach (var directory in targets)
+        {
+            ct.ThrowIfCancellationRequested();
+            var job = jobsByDir[directory].FirstOrDefault();
+            var artifacts = request.Force ? null : KuaishouArtifactColumnStatusReader.Read(directory, enterprise);
+            bool Pending(string key, string artifactKey) => request.Force || !IsPreparedKuaishouStep(job, artifacts, key, artifactKey);
+            download |= request.Download && Pending("download", "download") && !KuaishouDownloadPolicy.ShouldSkip(directory);
+            text |= request.Rewrite && Pending("rewrite", "rewrite_info") || request.AutoFill && Pending("auto-fill-info", "auto_fill_info");
+            poster |= request.Poster && Pending("poster-rename", "generate_poster");
+            if (request.Upload)
+            {
+                var completed = job?.StepStates.TryGetValue("weixin-upload", out var state) == true &&
+                    state.Status == PublishJobStepStatus.Succeeded;
+                if (request.RunVideoDedup)
+                    completed = KuaishouAutoArchivePolicy.UploadCompleted(completed || artifacts?.HasSubmittedDedupBatch == true,
+                        artifacts?.UploadStatus);
+                if (!request.Force && completed && !WasKuaishouUploadStoppedBeforeReview(directory, request.Platform)) continue;
+                upload = true;
+                var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(directory).WorkflowDirectory;
+                var saved = new KuaishouPersonalUploadStateStore().Load(workflow, request.Platform);
+                if (request.Force || !saved.FirstPageCompleted || string.IsNullOrWhiteSpace(saved.MiniSeriesId))
+                {
+                    form = true;
+                    missingCommitment |= !File.Exists(KuaishouPersonalProjectDataService.ResolveCommitmentPdf(workflow, config)) &&
+                        !File.Exists(config.CommitmentTemplateDocxPath);
+                }
+            }
+        }
+
+        var issues = new List<string>();
+        if (text || poster)
+        {
+            var settings = KuaishouAccountAiSettings.Load(request.AccountId, AccountAiStore);
+            issues.AddRange(CheckKuaishouAiConfiguration(settings, text, poster));
+        }
+        if (download)
+        {
+            var source = DramaSourceConfigurationValidator.Check(_dramaSettings.LoadClientSettings());
+            if (!source.IsConfigured) issues.Add(source.Message);
+        }
+        if (upload)
+        {
+            issues.AddRange(KuaishouConfigurationValidator.Validate(config).Select(issue => "快手 → 发布配置：" + issue));
+            var needsIdentity = form || KuaishouUploadTransport.IsApi(config.UploadTransport);
+            if (missingCommitment)
+                issues.Add("上传资料：项目缺少承诺函，请在快手 → 发布配置选择有效的承诺函 PDF 或 Word 模板。");
+            if (needsIdentity && string.IsNullOrWhiteSpace(config.KuaishouNickname))
+                issues.Add("快手 → 发布配置 → 登录授权：缺少快手昵称。");
+            if (needsIdentity && string.IsNullOrWhiteSpace(config.AdvertiserId) && string.IsNullOrWhiteSpace(config.KuaishouId))
+                issues.Add("快手 → 发布配置 → 登录授权：缺少用户快手号 ID。");
+            if (needsIdentity && !enterprise && string.IsNullOrWhiteSpace(config.Username) && string.IsNullOrWhiteSpace(config.RealName))
+                issues.Add("快手 → 发布配置 → 分账配置：缺少个人版用户名。");
+            try
+            {
+                if (KuaishouUploadTransport.IsApi(config.UploadTransport))
+                    _ = KuaishouAuthCookies.Load(config.AuthStatePath);
+                else if (!File.Exists(config.AuthStatePath))
+                    throw new FileNotFoundException();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            {
+                issues.Add("快手登录态缺失或无法读取，请在当前账号打开经营者管理平台并扫码登录。");
+            }
+        }
+        return issues;
+    }
+
+    internal static IReadOnlyList<string> CheckKuaishouAiConfiguration(ClientSettings settings, bool text, bool poster)
+    {
+        var issues = new List<string>();
+        if (poster)
+        {
+            var image = CreateKuaishouPosterSettings(settings);
+            CheckModel("生成海报", "AI 图片", image.ImageModelEndpoint, image.ImageModelId, image.ImageModelApiKey);
+            text |= !image.EraseMode && image.TitleVerifyEnabled;
+        }
+        if (text)
+            CheckModel("改写、补齐字段或海报标题校验", "AI 文本", settings.AiTextEndpoint, settings.AiTextModel, settings.AiTextApiKey);
+        return issues;
+
+        void CheckModel(string step, string section, string endpoint, string model, string key)
+        {
+            var missing = new List<string>();
+            if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
+                missing.Add("有效接口地址");
+            if (string.IsNullOrWhiteSpace(model)) missing.Add("模型名称");
+            if (string.IsNullOrWhiteSpace(key)) missing.Add("API Key");
+            if (missing.Count > 0)
+                issues.Add($"{step}：缺少{string.Join("、", missing)}。请在快手 → 发布配置 → AI 生成 → {section}中填写；使用「本机默认」时也可补全对应的本机配置。");
+        }
+    }
+}

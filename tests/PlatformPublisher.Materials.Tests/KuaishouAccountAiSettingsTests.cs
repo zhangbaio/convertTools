@@ -1,5 +1,7 @@
 using System.Text;
 using PlatformPublisher.Desktop.Services;
+using PlatformPublisher.Desktop.ViewModels;
+using PlatformPublisher.Common.Models;
 using PlatformPublisher.Kuaishou.Publishing;
 using PlatformPublisher.Persistence;
 using TikTokPublisher.Core.Models;
@@ -10,6 +12,44 @@ namespace PlatformPublisher.Materials.Tests;
 
 public sealed class KuaishouAccountAiSettingsTests
 {
+    [Fact]
+    public void Queue_preflight_accepts_effective_machine_defaults_and_reports_each_missing_ai_section()
+    {
+        var ai = KuaishouAccountAiSettings.Apply(MakeDefaults(), new());
+        Assert.Empty(MainWindowViewModel.CheckKuaishouAiConfiguration(ai, true, true));
+        ai.AiTextApiKey = "";
+        ai.ImageModelApiKey = "";
+        var issues = MainWindowViewModel.CheckKuaishouAiConfiguration(ai, true, true);
+        Assert.Equal(2, issues.Count);
+        Assert.Contains(issues, issue => issue.Contains("AI 文本") && issue.Contains("API Key"));
+        Assert.Contains(issues, issue => issue.Contains("AI 图片") && issue.Contains("API Key"));
+        Assert.Empty(MainWindowViewModel.CheckKuaishouAiConfiguration(ai, false, false));
+    }
+
+    [Fact]
+    public void Poster_text_requirement_depends_on_title_verification_and_poster_mode()
+    {
+        var ai = MakeDefaults();
+        ai.PosterTitleVerifyEnabled = true;
+        ai.AiTextApiKey = "";
+        Assert.Empty(MainWindowViewModel.CheckKuaishouAiConfiguration(ai, false, true));
+        ai.PosterMode = ClientSettingsDefaults.PosterModeDirect;
+        Assert.Single(MainWindowViewModel.CheckKuaishouAiConfiguration(ai, false, true));
+        ai.PosterTitleVerifyEnabled = false;
+        Assert.Empty(MainWindowViewModel.CheckKuaishouAiConfiguration(ai, false, true));
+    }
+
+    [Fact]
+    public void Preflight_and_runner_share_the_completed_step_decision()
+    {
+        var job = new PublishJob();
+        job.StepStates["rewrite"] = new() { Status = PublishJobStepStatus.Succeeded };
+        job.StepStates["download"] = new() { Status = PublishJobStepStatus.Succeeded };
+        Assert.True(MainWindowViewModel.IsPreparedKuaishouStep(job, null, "rewrite", "rewrite_info"));
+        Assert.False(MainWindowViewModel.IsPreparedKuaishouStep(job, null, "download", "download"));
+        Assert.False(MainWindowViewModel.IsPreparedKuaishouStep(job, null, "auto-fill-info", "auto_fill_info"));
+    }
+
     [Fact]
     public void ExistingAccountsInheritTheMachinesEffectiveModelsAndPrompts()
     {
