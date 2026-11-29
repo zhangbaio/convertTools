@@ -133,7 +133,7 @@ public partial class WeixinSeriesPresetView : UserControl
                 var input = CreateInput(field, values.GetValueOrDefault(field.Key), "跟随项目", _editors);
                 editor.Children.Add(input);
                 _accountFieldContainers[field.Key] = editor;
-                if (input is ComboBox choice && field.Key is WeixinSeriesFields.GenerateCost or WeixinSeriesFields.Qualification)
+                if (input is ComboBox choice && field.Key == WeixinSeriesFields.Qualification)
                     choice.SelectionChanged += (_, _) => UpdateAccountFieldVisibility();
                 if (field.Kind is WeixinSeriesFieldKind.Multiline or WeixinSeriesFieldKind.Attachment or WeixinSeriesFieldKind.Attachments)
                 {
@@ -161,13 +161,10 @@ public partial class WeixinSeriesPresetView : UserControl
     {
         var qualification = _editors.GetValueOrDefault(WeixinSeriesFields.Qualification)?.Invoke();
         var useCostReport = qualification is not ("重点/普通微短剧" or "重点微短剧" or "普通微短剧");
-        var autoGenerate = useCostReport && _editors.GetValueOrDefault(WeixinSeriesFields.GenerateCost)?.Invoke() == "启用";
-        if (_accountFieldContainers.TryGetValue(WeixinSeriesFields.GenerateCost, out var generate))
-            generate.IsVisible = useCostReport;
         foreach (var key in new[] { WeixinSeriesFields.Ratio, WeixinSeriesFields.Seal,
                      WeixinSeriesFields.Signature, WeixinSeriesFields.Representative })
             if (_accountFieldContainers.TryGetValue(key, out var row))
-                row.IsVisible = autoGenerate;
+                row.IsVisible = useCostReport;
     }
 
     private void UpdateFieldColumns()

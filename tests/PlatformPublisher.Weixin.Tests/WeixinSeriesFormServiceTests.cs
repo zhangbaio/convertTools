@@ -35,6 +35,8 @@ public sealed class WeixinSeriesFormServiceTests
         Assert.Equal("本项目覆盖", PreviewValue(preview, Producer).Source);
         Assert.Equal("漫剧", PreviewValue(preview, DramaType).Value);
         Assert.Equal("4", PreviewValue(preview, FreeEpisodes).Value);
+        Assert.Equal("report.png", Path.GetFileName(PreviewValue(preview, Report).Value));
+        Assert.Equal(WeixinSeriesFieldStatus.Unused, PreviewValue(preview, Seal).Status);
         Assert.Contains("100 秒", preview.TrialSummary);
         Assert.All(preview.Episodes, item => Assert.True(item.Selected));
 
@@ -206,7 +208,7 @@ public sealed class WeixinSeriesFormServiceTests
         var original = JsonNode.Parse(File.ReadAllText(fixture.Config))!.AsObject();
         original["first_page"]!["include_ai_software_ownership_proof"] = false;
         File.WriteAllText(fixture.Config, original.ToJsonString());
-        fixture.Store.SaveAccountForm("first", new() { [DramaType] = "漫剧", [GenerateCost] = "启用" });
+        fixture.Store.SaveAccountForm("first", new() { [DramaType] = "漫剧" });
         var form = new WeixinSeriesProjectForm("", new()
         {
             [Identity] = "剧目发行方", [Qualification] = "普通微短剧", [Permit] = "备案0001",
@@ -230,6 +232,74 @@ public sealed class WeixinSeriesFormServiceTests
         Assert.DoesNotContain(api.Files, file => file.Label is AiProduction or AiOwnership or Qualification);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingCostReportIsGeneratedByDefaultEvenWhenTheOldSwitchWasOff(bool legacySwitch)
+    {
+        using var fixture = new Fixture(new CostReportProjectParser());
+        var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+        var root = JsonNode.Parse(File.ReadAllText(fixture.Config))!;
+        var actions = root["first_page"]!["actions"]!.AsArray();
+        actions.Remove(Assert.Single(actions, action => (string?)action?["type"] == "upload" &&
+            (string?)action?["label"] == Qualification));
+        if (legacySwitch)
+            actions.Add(new JsonObject
+            {
+                ["type"] = "upload", ["label"] = Qualification, ["paths"] = new JsonArray(JsonValue.Create("成本报表.png")),
+            });
+        Assert.Single(actions, action => (string?)action?["field_label"] == DramaType)!["option_text"] = "漫剧";
+        foreach (var (label, name) in new[] { (Seal, "seal.png"), (Signature, "sign.png") })
+        {
+            File.WriteAllBytes(Path.Combine(fixture.Directory, name), png);
+            actions.Add(new JsonObject { ["type"] = "upload", ["label"] = label, ["paths"] = new JsonArray(JsonValue.Create(name)) });
+        }
+        var original = root.ToJsonString();
+        File.WriteAllText(fixture.Config, original);
+        const string retired = "生成成本报表";
+        if (legacySwitch)
+        {
+            fixture.Store.SaveAccountForm("first", new() { [retired] = "关闭" });
+            fixture.Store.SaveProject("first", fixture.Directory, new("", new() { [retired] = "关闭" }));
+            Assert.Empty(fixture.Store.LoadAccountForm("first"));
+            Assert.Empty(fixture.Store.LoadProject("first", fixture.Directory)!.Values);
+        }
+
+        var job = fixture.NewJob(WeixinSeriesUploadMode.ApiSubmit);
+        var preview = await fixture.Service.PreviewAsync(job, null, CancellationToken.None);
+        Assert.Empty(preview.Errors);
+        Assert.Equal("自动生成", PreviewValue(preview, Report).Source);
+        Assert.DoesNotContain(preview.Fields, field => field.Key == retired);
+        var config = await fixture.Service.PrepareUploadAsync(job, null, CancellationToken.None);
+        var api = await WeixinSeriesApiProject.LoadAsync(config!, job.ProjectName, WeixinPublishOptions.FromJob(job),
+            job.PublishCount, CancellationToken.None);
+        var report = Assert.Single(api.Files, file => file.Label == Qualification);
+        Assert.Equal("成本报表.png", report.Name);
+        Assert.Equal(png[..8], (await File.ReadAllBytesAsync(report.Path))[..8]);
+        Assert.DoesNotContain(api.Files, file => file.Label is Seal or Signature);
+        Assert.Equal(original, await File.ReadAllTextAsync(fixture.Config));
+    }
+
+    [Fact]
+    public async Task ExistingProjectCostReportIsReusedWhenTheFormDoesNotReferenceIt()
+    {
+        using var fixture = new Fixture();
+        var root = JsonNode.Parse(File.ReadAllText(fixture.Config))!;
+        var actions = root["first_page"]!["actions"]!.AsArray();
+        actions.Remove(Assert.Single(actions, action => (string?)action?["type"] == "upload" &&
+            (string?)action?["label"] == Qualification));
+        Assert.Single(actions, action => (string?)action?["field_label"] == DramaType)!["option_text"] = "漫剧";
+        File.WriteAllText(fixture.Config, root.ToJsonString());
+        var existing = Path.Combine(fixture.Directory, "成本报表.png");
+        File.Copy(Path.Combine(fixture.Directory, "report.png"), existing);
+
+        var job = fixture.NewJob(WeixinSeriesUploadMode.ApiSubmit);
+        var config = await fixture.Service.PrepareUploadAsync(job, null, CancellationToken.None);
+        var api = await WeixinSeriesApiProject.LoadAsync(config!, job.ProjectName, WeixinPublishOptions.FromJob(job),
+            job.PublishCount, CancellationToken.None);
+        Assert.Equal(existing, Assert.Single(api.Files, file => file.Label == Qualification).Path);
+    }
+
     private static WeixinSeriesFormValue PreviewValue(WeixinSeriesFormPreview preview, string key) =>
         Assert.Single(preview.Fields, item => item.Key == key);
 
@@ -241,10 +311,10 @@ public sealed class WeixinSeriesFormServiceTests
         public WeixinSeriesPresetStore Store { get; }
         public WeixinSeriesFormService Service { get; }
 
-        public Fixture()
+        public Fixture(IProjectInfoParser? parser = null)
         {
             Store = new WeixinSeriesPresetStore(new AccountJsonSettingStore(new PlatformDatabase(Path.Combine(Directory, "app.db"))));
-            Service = new WeixinSeriesFormService(Store, new FakeProbe(), new UnusedProjectParser(), EmptyAiRuntimeSettingsProvider.Instance, Directory);
+            Service = new WeixinSeriesFormService(Store, new FakeProbe(), parser ?? new UnusedProjectParser(), EmptyAiRuntimeSettingsProvider.Instance, Directory);
             File.WriteAllText(Path.Combine(Directory, "简介.txt"), "剧集类型：漫剧\n");
             foreach (var file in new[] { "poster.jpg", "prove.png", "report.png", "第1集.mp4", "第2集.mp4", "第3集.mp4", "第4集.mp4" })
                 File.WriteAllText(Path.Combine(Directory, file), "fixture");
@@ -287,5 +357,11 @@ public sealed class WeixinSeriesFormServiceTests
     {
         public Task<ProjectInfo> ParseAsync(string projectDir, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
+    }
+
+    private sealed class CostReportProjectParser : IProjectInfoParser
+    {
+        public Task<ProjectInfo> ParseAsync(string projectDir, CancellationToken cancellationToken) =>
+            Task.FromResult(new ProjectInfo("原剧名", "测试剧", null, null, null, null, 4, 10, 12, "测试制作方", projectDir, ""));
     }
 }

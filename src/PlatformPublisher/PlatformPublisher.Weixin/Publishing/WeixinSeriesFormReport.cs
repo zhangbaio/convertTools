@@ -12,15 +12,11 @@ internal sealed record WeixinSeriesFormReportInputs(string ProjectDirectory, str
 
 internal static class WeixinSeriesFormReport
 {
-    public static WeixinSeriesFormReportInputs? Resolve(Func<string, string> field, bool usePermit,
+    public static WeixinSeriesFormReportInputs Resolve(Func<string, string> field,
         string projectDirectory, string sourceDirectory, List<string> errors)
     {
-        if (usePermit || field(GenerateCost) != "启用")
-            return null;
         var seal = WeixinSeriesFormService.ReadPaths(field(Seal), sourceDirectory, Seal, errors).FirstOrDefault();
         var signature = WeixinSeriesFormService.ReadPaths(field(Signature), sourceDirectory, Signature, errors).FirstOrDefault();
-        if (seal is null || signature is null)
-            errors.Add("生成成本报表需要有效的公章和法定代表人签名图片。");
         var ratio = field(Ratio).TrimEnd('%', '％').Trim();
         if (ratio.Length > 0 &&
             (!decimal.TryParse(ratio, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed) || parsed is < 0 or > 100))

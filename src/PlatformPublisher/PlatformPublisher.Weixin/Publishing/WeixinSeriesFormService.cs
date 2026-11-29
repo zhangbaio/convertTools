@@ -48,11 +48,18 @@ public sealed class WeixinSeriesFormService(
         if (!string.IsNullOrEmpty(form?.PresetId))
             throw new InvalidOperationException("旧项目配置缺少关联数据，请打开项目表单检查并重新保存。");
         var accountValues = store.LoadAccountForm(job.AccountId);
-        if (accountValues.Count == 0 && form is null)
+        var hasFormSettings = accountValues.Count > 0 || form is not null;
+        if (!hasFormSettings &&
+            (WeixinPublishOptions.FromJob(job).SeriesUploadMode == WeixinSeriesUploadMode.ApiUpload ||
+             WeixinSeriesConfigOverrideService.ResolveSourceConfigPath(job) is null))
             return null;
 
-        progress?.Report("正在合并账号发布配置和项目表单");
         var (root, preview, reportInputs) = await BuildAsync(job, accountValues, form, preview: false, cancellationToken);
+        if (!hasFormSettings && reportInputs is null &&
+            !preview.Fields.Any(field => field.Key == Report && field.Source == "项目文件"))
+            return null;
+
+        progress?.Report("正在准备剧集上传表单");
         if (preview.Errors.Count != 0)
             throw new InvalidOperationException("剧集上传表单校验失败：" + string.Join("；", preview.Errors.Take(6)));
 
@@ -233,14 +240,30 @@ public sealed class WeixinSeriesFormService(
         var isDistributor = Value(Identity) is "剧目发行方" or "版权方/授权播出方";
         var isLiveAction = Value(DramaType) == "真人";
         var useActorPhotos = isLiveAction || (uploadOnly && Value(DramaType) is ("" or "自动"));
-        var report = uploadOnly ? null : WeixinSeriesFormReport.Resolve(Value, qualified, job.ProjectDirectory, sourceDirectory, errors);
+        WeixinSeriesFormReportInputs? report = null;
+        if (!uploadOnly && !qualified)
+        {
+            var needsReport = Value(Report).Length == 0 ||
+                (fields[Report].Source == "项目" &&
+                 ReadPaths(Value(Report), sourceDirectory, fields[Report].Label, []).Length == 0);
+            if (needsReport)
+            {
+                var existing = new[] { sourceDirectory, job.ProjectDirectory }
+                    .Select(directory => new FileInfo(Path.Combine(directory, "成本报表.png")))
+                    .FirstOrDefault(file => file.Exists && file.Length > 0);
+                if (existing is not null)
+                    Set(Report, existing.FullName, "项目文件");
+                else
+                    report = WeixinSeriesFormReport.Resolve(Value, job.ProjectDirectory, sourceDirectory, errors);
+            }
+        }
         if (report is null) Unused(Ratio, Seal, Signature, Representative);
         else
         {
             if (report.Seal.Length == 0) Require(Seal, "生成成本报表需要可读取的公章图片。");
             if (report.Signature.Length == 0) Require(Signature, "生成成本报表需要可读取的法定代表人签名图片。");
         }
-        if (qualified) Unused(Cost, Report, GenerateCost);
+        if (qualified) Unused(Cost, Report);
         if (localQualification) Unused(Permit, QualificationFile);
         if (!isDistributor && Value(Identity).Length > 0) Unused(Authorization);
         var useAiProduction = Value(AiDeclared) == "是" || (uploadOnly && Value(AiDeclared) != "否");
@@ -252,7 +275,7 @@ public sealed class WeixinSeriesFormService(
         if (omitRecommendation) Unused(Recommendation);
         if (uploadOnly)
             Unused(Title, Intro, Recommendation, Total, FreeEpisodes, TrialSeconds, Producer, Cost, Permit,
-                Monetization, RecommendationMode, GenerateText, GenerateCost, Actors);
+                Monetization, RecommendationMode, GenerateText, Actors);
         if (Value(EpisodeMode) != "连续区间") Unused(EpisodeStart, EpisodeEnd);
         if (Value(EpisodeMode) != "指定集数") Unused(EpisodeIndexes);
 
@@ -348,6 +371,8 @@ public sealed class WeixinSeriesFormService(
             if (filePaths.Length > 0 && (fields[key].Source != "项目" || key == Report || !browser))
                 PutAction(actions, "upload", key == Report ? Qualification : key, filePaths);
         }
+        RemoveUploads(actions, Seal);
+        RemoveUploads(actions, Signature);
         if (browser || Value(AiOwnershipMode) == "关闭")
             RemoveUploads(actions, AiOwnership);
         if (!useAiProduction)

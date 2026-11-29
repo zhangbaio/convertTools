@@ -8,16 +8,22 @@ public sealed class WeixinSeriesPresetStore(AccountJsonSettingStore store)
 {
     private const string PresetsKey = "weixin.series.presets";
     private const string AccountFormKey = "weixin.series.account-form";
+    private const string RetiredCostReportSwitch = "生成成本报表";
 
     public Dictionary<string, string> LoadAccountForm(string accountId)
     {
         if (store.TryLoad<Dictionary<string, string>>(accountId, AccountFormKey, out var values) && values is not null)
+        {
+            values.Remove(RetiredCostReportSwitch);
             return values;
+        }
 
         var legacy = Load(accountId);
-        return legacy.DefaultId.Length == 0
+        var effective = legacy.DefaultId.Length == 0
             ? []
             : legacy.Presets.FirstOrDefault(preset => preset.Id == legacy.DefaultId)?.Values ?? [];
+        effective.Remove(RetiredCostReportSwitch);
+        return effective;
     }
 
     public void SaveAccountForm(string accountId, Dictionary<string, string> values)
@@ -45,11 +51,13 @@ public sealed class WeixinSeriesPresetStore(AccountJsonSettingStore store)
         var preset = projectForm.PresetSnapshot;
         if (preset is null && !string.IsNullOrEmpty(projectForm.PresetId))
             preset = Load(accountId).Presets.FirstOrDefault(item => item.Id == projectForm.PresetId);
+        projectForm.Values.Remove(RetiredCostReportSwitch);
         if (preset is null)
             return projectForm;
 
         // 已保存项目选用的旧方案转换为该项目的覆盖值，项目明确填写的字段优先。
         var values = new Dictionary<string, string>(preset.Values);
+        values.Remove(RetiredCostReportSwitch);
         foreach (var (key, value) in projectForm.Values)
         {
             if (!string.IsNullOrWhiteSpace(value))

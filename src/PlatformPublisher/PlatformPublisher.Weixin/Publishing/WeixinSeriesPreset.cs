@@ -60,7 +60,6 @@ public static class WeixinSeriesFields
     public const string EpisodeStart = "起始集数";
     public const string EpisodeEnd = "结束集数";
     public const string EpisodeIndexes = "指定集数";
-    public const string GenerateCost = "生成成本报表";
     public const string Ratio = "演员总片酬占比";
     public const string Seal = "公章图片";
     public const string Signature = "法定代表人签名图片";
@@ -70,7 +69,7 @@ public static class WeixinSeriesFields
     public const string Promotion = "推广海报";
 
     public static bool IsAccountDefault(string key) => key is DramaType or Monetization or FreeEpisodes or TrialSeconds
-        or RecommendationMode or GenerateText or Producer or Identity or Qualification or GenerateCost
+        or RecommendationMode or GenerateText or Producer or Identity or Qualification
         or Ratio or Seal or Signature or Representative;
 
     public static bool IsEpisodeField(string key) => key is EpisodeMode or EpisodeStart or EpisodeEnd or EpisodeIndexes;
@@ -92,7 +91,6 @@ public static class WeixinSeriesFields
         new(Producer, "制作方 / 报审机构", CostReport),
         new(Cost, "制作成本（万元）", CostReport),
         new(Report, "已有成本报表文件", CostReport, WeixinSeriesFieldKind.Attachment),
-        new(GenerateCost, GenerateCost, CostReport, WeixinSeriesFieldKind.Choice, ["启用", "关闭"]),
         new(Ratio, "演员总片酬占比（%）", CostReport),
         new(Seal, Seal, CostReport, WeixinSeriesFieldKind.Attachment),
         new(Signature, Signature, CostReport, WeixinSeriesFieldKind.Attachment),
