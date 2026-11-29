@@ -75,6 +75,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private readonly DramaTitleImportService _dramaTitleImportService;
     private readonly KuaishouScheduledShelfService _scheduledShelfService;
     private readonly KuaishouPersonalUploadService _kuaishouUploadService;
+    private readonly KuaishouPersonalSessionService _kuaishouSessionService;
     private readonly DramaSourceRouter _dramaDownloader;
     private readonly YunfanDramaSettingsProvider _dramaSettings;
     private int _scheduledShelfGate;
@@ -141,6 +142,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         DramaTitleImportService dramaTitleImportService,
         KuaishouScheduledShelfService scheduledShelfService,
         KuaishouPersonalUploadService kuaishouUploadService,
+        KuaishouPersonalSessionService kuaishouSessionService,
         DramaSourceRouter dramaDownloader,
         YunfanDramaSettingsProvider dramaSettings,
         KuaishouAccountAiStore accountAiStore,
@@ -169,6 +171,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         _dramaTitleImportService=dramaTitleImportService;
         _scheduledShelfService = scheduledShelfService;
         _kuaishouUploadService = kuaishouUploadService;
+        _kuaishouSessionService = kuaishouSessionService;
         _dramaDownloader = dramaDownloader;
         _dramaSettings = dramaSettings;
         AccountAiStore = accountAiStore;
@@ -2483,8 +2486,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         var counts = new int[3];
-        var loginDetail = "";
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var work = targets.Select(directory =>
         {
             var trackedJob = _jobs.FirstOrDefault(job =>
@@ -2585,19 +2586,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         AppendActivityLog(skipped, projectName);
                     }
                 }
-                catch (Exception ex) when (IsKuaishouLoginFailure(ex))
-                {
-                    Interlocked.Increment(ref counts[1]);
-                    lastError = ex.Message;
-                    loginDetail = ex.Message;
-                    SetKuaishouLogTone(item.directory, "failed");
-                    RememberKuaishouUploadReport(item.directory, request, succeeded: false, error: ex.Message);
-                    var stopped = $"共享项目流水线失败：{ex.Message}";
-                    ReportRunStatus(stopped);
-                    AppendActivityLog(stopped, projectName);
-                    stop.Cancel();
-                    throw new OperationCanceledException(ex.Message);
-                }
                 catch (Exception ex)
                 {
                     Interlocked.Increment(ref counts[1]);
@@ -2614,13 +2602,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     ActivityLogAccountScope.Value = null;
                     ActivityLogPlatformScope.Value = null;
                 }
-            }, stop.Token);
-        }
-        catch (OperationCanceledException) when (loginDetail.Length > 0)
-        {
-            ReportRunStatus(loginDetail);
-            AppendActivityLog(loginDetail);
-            return (counts[0], counts[1], loginDetail);
+            }, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -2637,7 +2619,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         var pending = counts[2] > 0 ? $"，待确认 {counts[2]}" : "";
-        var summary = $"勾选队列已停止：成功 {counts[0]}，失败 {counts[1]}{pending}。";
+        var summary = $"勾选队列执行结束：成功 {counts[0]}，失败 {counts[1]}{pending}。";
         ReportRunStatus(summary);
         AppendActivityLog(summary);
         return (counts[0], counts[1], lastError);
@@ -4373,17 +4355,19 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return Task.CompletedTask;
         }
 
-        StatusMessage = $"正在打开「{accountName}」的经营者管理平台，确认登录后自动保存登录态，不影响当前队列。";
+        StatusMessage = $"正在打开「{accountName}」的经营者管理平台。请等待内容列表加载完成，登录确认后会自动保存。";
         AppendActivityLog(StatusMessage);
         Task? task = null;
         task = Task.Run(async () =>
         {
             try
             {
-                await adapter.OpenLoginAsync(job, CancellationToken.None);
+                var saved = await _kuaishouSessionService.OpenLoginAsync(job, CancellationToken.None);
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    StatusMessage = $"「{accountName}」的经营者管理平台已关闭。";
+                    StatusMessage = saved
+                        ? $"「{accountName}」的经营者管理平台已关闭，登录态已保存。"
+                        : $"「{accountName}」的经营者管理平台已关闭，未确认登录，登录态未更新。";
                     AppendActivityLog(StatusMessage);
                 });
             }
