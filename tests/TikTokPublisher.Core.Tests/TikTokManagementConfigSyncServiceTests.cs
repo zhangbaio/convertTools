@@ -15,6 +15,50 @@ namespace TikTokPublisher.Core.Tests;
 
 public sealed class TikTokManagementConfigSyncServiceTests
 {
+    [Fact]
+    public async Task UploadSkipsKnownPDFAndSendsOnlyTheChangedAttachment()
+    {
+        var root = CreateRoot();
+        var config = Path.Combine(root, "configuration.zip");
+        var local = Path.Combine(root, "承诺函.pdf");
+        File.WriteAllBytes(config, [1, 2, 3]);
+        var known = new HashSet<string>();
+        var transfers = 0;
+        using var http = new HttpClient(new StubHandler(async request =>
+        {
+            var route = request.RequestUri!.AbsolutePath;
+            if (!route.Contains("/kuaishou-pdf/", StringComparison.Ordinal))
+                return Json(HttpStatusCode.OK, """{"ok":true}""");
+            var hash = route.Split('/')[^1];
+            if (request.Method == HttpMethod.Head)
+                return new HttpResponseMessage(known.Contains(hash) ? HttpStatusCode.OK : HttpStatusCode.NotFound);
+            var bytes = await request.Content!.ReadAsByteArrayAsync();
+            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant().Should().Be(hash);
+            known.Add(hash);
+            transfers++;
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }));
+        var service = CreateService(http);
+        try
+        {
+            foreach (var expected in new[] { 1, 0, 1 })
+            {
+                if (expected == 1)
+                    File.WriteAllText(local, $"%PDF-1.7\nversion {transfers}\n%%EOF\n");
+                var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(local))).ToLowerInvariant();
+                var package = new TikTokConfigUploadPackage(true, "", "", config, "{}"u8.ToArray())
+                {
+                    KuaishouPDFs = [new KuaishouCloudConfigPdf(hash, Path.GetFileName(local), local)]
+                };
+                var result = await service.UploadAsync(package);
+                result.Ok.Should().BeTrue(result.Message);
+                result.Message.Should().Contain($"上传 {expected} 份");
+            }
+            transfers.Should().Be(2);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

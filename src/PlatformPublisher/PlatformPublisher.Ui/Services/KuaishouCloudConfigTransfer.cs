@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Security.Cryptography;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Kuaishou.Publishing;
 using PlatformPublisher.Persistence;
@@ -72,11 +73,20 @@ public sealed class KuaishouCloudConfigTransfer(
             return null;
         var catalog = templates.Load();
         var entries = new List<CloudAccount>();
+        var pdfs = new Dictionary<string, KuaishouCloudConfigPdf>(StringComparer.Ordinal);
         foreach (var account in accounts)
         {
             if (!ValidAccountId(account.Id))
                 throw new InvalidOperationException("快手账号档案标识无效，请检查账号配置。");
             var config = ReadConfig(account);
+            PdfReference? commitment = null;
+            if (!string.IsNullOrWhiteSpace(config.CommitmentPdfPath))
+            {
+                var path = config.CommitmentPdfPath;
+                var sha = ReadPdfHash(path) ?? throw new InvalidDataException($"账号「{account.Name}」的固定承诺函 PDF 不可用或超过 8 MB。");
+                commitment = new PdfReference(sha, Path.GetFileName(path));
+                pdfs.TryAdd(sha, new KuaishouCloudConfigPdf(sha, commitment.FileName, path));
+            }
             var key = VideoDedupTemplateAccount.ForKuaishou(account.Id);
             entries.Add(new CloudAccount(
                 account.Id, account.Name, account.KuaishouAccountEdition.Trim().ToLowerInvariant(),
@@ -84,12 +94,20 @@ public sealed class KuaishouCloudConfigTransfer(
                 ConfigFields(config),
                 aiStore.HasSettings(account.Id) ? CaptureAi(aiStore.Load(account.Id)) : null,
                 _settings.TryLoad<bool>(account.Id, KuaishouVideoDedup.EnabledKey, out var enabled) && enabled,
-                catalog.SelectedTemplateId(key) is null ? null : catalog.DefaultFor(key)));
+                catalog.SelectedTemplateId(key) is null ? null : catalog.DefaultFor(key), commitment));
         }
-        return new KuaishouCloudConfigExport(JsonSerializer.SerializeToUtf8Bytes(new Package(Version, entries.ToArray()), WireJson), entries.Count);
+        return new KuaishouCloudConfigExport(JsonSerializer.SerializeToUtf8Bytes(new Package(Version, entries.ToArray()), WireJson), entries.Count)
+        {
+            PDFs = pdfs.Values.ToArray()
+        };
     }
 
-    public KuaishouCloudConfigRestore PrepareRestore(byte[] data)
+    public KuaishouCloudConfigRestore PrepareRestore(byte[] data) =>
+        PrepareRestoreAsync(data, (_, _) => Task.FromException<byte[]>(new IOException("需要从云端下载承诺函 PDF。")), CancellationToken.None)
+            .GetAwaiter().GetResult();
+
+    public async Task<KuaishouCloudConfigRestore> PrepareRestoreAsync(byte[] data,
+        Func<string, CancellationToken, Task<byte[]>> downloadPdf, CancellationToken ct)
     {
         var package = JsonSerializer.Deserialize<Package>(data, WireJson) ?? throw new JsonException("快手配置包为空。");
         if (package.Version != Version || package.Accounts is not { Length: > 0 })
@@ -102,9 +120,43 @@ public sealed class KuaishouCloudConfigTransfer(
                 entry.Edition is not ("personal" or "enterprise") || entry.Config is null)
                 throw new JsonException("快手配置包包含无效或重复的账号。");
             _ = MergeConfig(new Config(), entry.Config);
+            if (entry.CommitmentPdf is { } pdf && !ValidPdfHash(pdf.Sha256))
+                throw new JsonException("承诺函 PDF 校验值无效。");
             if (entry.Ai is not null) _ = PortableAi(entry.Ai);
         }
         var plan = Plan(package.Accounts);
+        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        var downloaded = 0;
+        var attachments = plan.Where(item => item.Kind != Change.Skip && item.Source.CommitmentPdf is not null)
+            .GroupBy(item => item.Source.CommitmentPdf!.Sha256, StringComparer.Ordinal);
+        foreach (var group in attachments)
+        {
+            ct.ThrowIfCancellationRequested();
+            var hash = group.Key;
+            var cache = Path.Combine(Path.GetDirectoryName(database.Path)!, "cloud-commitment-pdfs", hash + ".pdf");
+            var local = group.Where(item => item.Destination is not null)
+                .Select(item => ReadConfig(item.Destination!).CommitmentPdfPath)
+                .Append(cache)
+                .FirstOrDefault(path => ReadPdfHash(path) == hash);
+            if (local is null)
+            {
+                var bytes = await downloadPdf(hash, ct).ConfigureAwait(false);
+                if (bytes.Length > KuaishouCloudConfigPdf.MaxBytes || !bytes.AsSpan().StartsWith("%PDF-"u8) ||
+                    Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() != hash)
+                    throw new InvalidDataException("承诺函 PDF 下载校验失败。");
+                Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
+                var temp = cache + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    await File.WriteAllBytesAsync(temp, bytes, ct).ConfigureAwait(false);
+                    File.Move(temp, cache, overwrite: true);
+                }
+                finally { File.Delete(temp); }
+                local = cache;
+                downloaded++;
+            }
+            files[hash] = local;
+        }
         var preview = new List<string> { $"快手配置新增 {plan.Count(item => item.Kind == Change.Add)} 个，更新 {plan.Count(item => item.Kind == Change.Update)} 个。" };
         foreach (var item in plan)
         {
@@ -119,12 +171,33 @@ public sealed class KuaishouCloudConfigTransfer(
             preview.Add($"{item.Source.Name}（{edition}） · {result}");
         }
         preview.Add("恢复沿用本机工作目录、归档目录和登录授权。");
+        if (files.Count > 0)
+            preview.Add($"承诺函 PDF 下载 {downloaded} 份，复用 {files.Count - downloaded} 份。");
+        foreach (var item in plan.Where(item => item.Kind != Change.Skip && item.Source.CommitmentPdf is null))
+            if (item.Destination is null || ReadPdfHash(ReadConfig(item.Destination).CommitmentPdfPath) is null)
+                preview.Add($"「{item.Source.Name}」的云配置没有承诺函 PDF，需要时请在本机选择。");
         if (plan.Any(item => item.Kind == Change.Add))
             preview.Add("新增账号需要在本机选择目录并完成授权。");
-        return new KuaishouCloudConfigRestore(string.Join(Environment.NewLine, preview), () => Apply(package.Accounts, plan));
+        return new KuaishouCloudConfigRestore(string.Join(Environment.NewLine, preview), () =>
+            Apply(package.Accounts, plan, files) + (files.Count == 0 ? "" :
+                $" 承诺函 PDF 下载 {downloaded} 份，复用 {files.Count - downloaded} 份。"));
     }
 
-    private string Apply(CloudAccount[] source, ChangePlan[] reviewed)
+    private static bool ValidPdfHash(string? hash) => hash is { Length: 64 } &&
+        hash.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    private static string? ReadPdfHash(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        using var stream = File.OpenRead(path);
+        Span<byte> prefix = stackalloc byte[5];
+        if (stream.Length > KuaishouCloudConfigPdf.MaxBytes || stream.Read(prefix) != prefix.Length ||
+            !prefix.SequenceEqual("%PDF-"u8)) return null;
+        stream.Position = 0;
+        return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+    }
+
+    private string Apply(CloudAccount[] source, ChangePlan[] reviewed, IReadOnlyDictionary<string, string> files)
     {
         database.WriteGate.Wait();
         try
@@ -136,7 +209,9 @@ public sealed class KuaishouCloudConfigTransfer(
             if (selected.Length == 0)
                 return $"快手配置已检查，跳过 {current.Length} 个身份冲突的账号。";
             // Read local settings before starting the write transaction so existing per-machine fields and keys survive.
-            var updates = selected.Select(PrepareUpdate).ToArray();
+            if (files.Any(file => ReadPdfHash(file.Value) != file.Key))
+                throw new InvalidOperationException("本机承诺函 PDF 已变更，请重新下载配置。");
+            var updates = selected.Select(item => PrepareUpdate(item, files)).ToArray();
             using var connection = database.Open();
             using var transaction = connection.BeginTransaction();
             var bindings = new Dictionary<string, VideoDedupTemplateEntry?>(StringComparer.OrdinalIgnoreCase);
@@ -157,7 +232,7 @@ public sealed class KuaishouCloudConfigTransfer(
         finally { database.WriteGate.Release(); }
     }
 
-    private PendingUpdate PrepareUpdate(ChangePlan item)
+    private PendingUpdate PrepareUpdate(ChangePlan item, IReadOnlyDictionary<string, string> files)
     {
         var source = item.Source;
         var account = item.Destination ?? new Account
@@ -169,6 +244,11 @@ public sealed class KuaishouCloudConfigTransfer(
         var enterprise = Config.ReadEditionSettings(_settings, account.Id, PublishPlatform.KuaishouEnterpriseRevenue) ?? existing;
         personal = MergeConfig(personal, source.Config);
         enterprise = MergeConfig(enterprise, source.Config);
+        if (source.CommitmentPdf is { } pdf)
+        {
+            var config = source.Edition == "enterprise" ? enterprise : personal;
+            config.CommitmentPdfPath = files[pdf.Sha256];
+        }
         account.KuaishouAccountEdition = source.Edition;
         account.KuaishouRemovedFromWorkspace = false;
         if (!string.IsNullOrWhiteSpace(source.PersonalAccount)) account.KuaishouPersonalAccount = source.PersonalAccount;
@@ -335,8 +415,9 @@ public sealed class KuaishouCloudConfigTransfer(
 
     private enum Change { Add, Update, Skip }
     private sealed record Package(int Version, CloudAccount[] Accounts);
+    private sealed record PdfReference(string Sha256, string FileName);
     private sealed record CloudAccount(string Id, string Name, string Edition, string PersonalAccount, string EnterpriseAccount,
-        JsonObject Config, KuaishouAccountAiOptions? Ai, bool DedupEnabled, VideoDedupTemplateEntry? Dedup);
+        JsonObject Config, KuaishouAccountAiOptions? Ai, bool DedupEnabled, VideoDedupTemplateEntry? Dedup, PdfReference? CommitmentPdf);
     private sealed record ChangePlan(CloudAccount Source, Change Kind, Account? Destination, bool DuplicateName = false);
     private sealed record PendingUpdate(CloudAccount Source, Account Account, Config Personal, Config Enterprise, KuaishouAccountAiOptions? Ai);
 }
