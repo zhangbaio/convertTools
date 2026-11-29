@@ -4,7 +4,6 @@ using TikTokPublisher.Core.Media;
 
 namespace TikTokPublisher.Ui.Services;
 
-[SupportedOSPlatform("windows")]
 internal sealed class MachineResourceMonitor : IDisposable
 {
     private readonly CancellationTokenSource _cancellation = new();
@@ -15,9 +14,12 @@ internal sealed class MachineResourceMonitor : IDisposable
 
     public void Start()
     {
-        if (_loop is not null || !OperatingSystem.IsWindows())
+        if (_loop is not null)
             return;
-        _loop = Task.Run(LoopAsync);
+        if (OperatingSystem.IsMacOS())
+            _loop = Task.Run(MacLoopAsync);
+        else if (OperatingSystem.IsWindows())
+            _loop = Task.Run(LoopAsync);
     }
 
     public void Dispose()
@@ -36,6 +38,24 @@ internal sealed class MachineResourceMonitor : IDisposable
         _cancellation.Dispose();
     }
 
+    [SupportedOSPlatform("macos")]
+    private async Task MacLoopAsync()
+    {
+        var sampler = new MacMachineResources();
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            do
+            {
+                Updated?.Invoke(sampler.Read());
+            } while (await timer.WaitForNextTickAsync(_cancellation.Token).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested)
+        {
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
     private async Task LoopAsync()
     {
         using var gpu = GpuEngineQuery.TryCreate();

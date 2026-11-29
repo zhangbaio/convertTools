@@ -175,7 +175,7 @@ public partial class MainWindow : Window
 
     private void StartResourceMonitor()
     {
-        if (_resourceMonitor is not null || !OperatingSystem.IsWindows())
+        if (_resourceMonitor is not null || !(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()))
             return;
         _resourceMonitor = new MachineResourceMonitor();
         _resourceMonitor.Updated += OnMachineResourceUpdated;
@@ -184,7 +184,7 @@ public partial class MainWindow : Window
 
     private void StopResourceMonitor()
     {
-        if (!OperatingSystem.IsWindows() || _resourceMonitor is null)
+        if (_resourceMonitor is null)
             return;
         _resourceMonitor.Updated -= OnMachineResourceUpdated;
         _resourceMonitor.Dispose();
