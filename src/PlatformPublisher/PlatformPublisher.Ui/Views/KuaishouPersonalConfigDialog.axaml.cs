@@ -747,8 +747,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     private void UpdateLoginStatus()
     {
         LoginStatusText.Text = _account is null ? "请选择发布账号" : File.Exists(_config.AuthStatePath)
-            ? "已保存快手授权文件（可能已登录）"
-            : "尚未保存快手授权文件";
+            ? "检测到本地快手登录态文件（有效性待验证）"
+            : "没有本地快手登录态文件";
     }
 
     private IStorageProvider Files =>

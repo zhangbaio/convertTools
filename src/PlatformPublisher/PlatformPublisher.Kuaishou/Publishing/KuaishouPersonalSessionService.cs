@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Playwright;
 using PlatformPublisher.Common.Models;
 using ShortDrama.Infrastructure.Automation.Weixin;
@@ -9,25 +10,51 @@ public sealed class KuaishouPersonalSessionService
     private readonly WeixinBrowserRuntimeService _runtimeService;
     public KuaishouPersonalSessionService(WeixinBrowserRuntimeService runtimeService) => _runtimeService = runtimeService;
 
-    public async Task OpenLoginAsync(PublishJob job, CancellationToken cancellationToken)
+    public async Task<bool> OpenLoginAsync(PublishJob job, CancellationToken cancellationToken)
     {
         var config = KuaishouPersonalConfig.Load(job);
         var timeout = Math.Clamp(config.LoginTimeoutSeconds, 30, 900) * 1000;
+        var saved = false;
         await RunBrowserAsync(config, headless: false, async (page, context, ct) =>
         {
-            await page.GotoAsync(config.EntryUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = timeout });
+            saved = await OpenLoginInContextAsync(page, context, config.EntryUrl, config.AuthStatePath, timeout, ct);
+        }, cancellationToken, allowInvalidStateFallback: true, saveStorageState: false);
+        return saved;
+    }
+
+    internal static async Task<bool> OpenLoginInContextAsync(
+        IPage page, IBrowserContext context, string entryUrl, string authStatePath, int timeout,
+        CancellationToken cancellationToken)
+    {
+        using var confirmation = new ContentListConfirmation(page);
+        var saved = false;
+        try
+        {
+            await OpenEntryAsync(page, entryUrl, timeout);
             await page.BringToFrontAsync();
-            var saved = false;
-            while (!ct.IsCancellationRequested && context.Pages.Count > 0)
+            while (context.Pages.Count > 0)
             {
-                if (!saved && await IsLoggedInAsync(page))
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!saved && confirmation.Result.IsCompletedSuccessfully)
                 {
-                    await SaveStorageStateAsync(context, config.AuthStatePath);
+                    await SaveStorageStateAsync(context, authStatePath, cancellationToken);
                     saved = true;
                 }
-                await Task.Delay(500, ct);
+
+                var delay = Task.Delay(250, cancellationToken);
+                if (saved)
+                    await delay;
+                else
+                    await Task.WhenAny(confirmation.Result, delay);
             }
-        }, cancellationToken, allowInvalidStateFallback: true);
+        }
+        catch (PlaywrightException) when (context.Pages.Count == 0)
+        {
+            // 关窗时，导航或获取会话快照可能仍在等待浏览器响应。
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return saved;
     }
 
     public async Task ValidateLoginAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken)
@@ -38,11 +65,8 @@ public sealed class KuaishouPersonalSessionService
         await RunBrowserAsync(config, config.RevenueShareHeadless, async (page, _, ct) =>
         {
             progress?.Report($"{label}：正在打开经营者管理平台…");
-            await page.GotoAsync(config.EntryUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = timeout });
-            await page.WaitForTimeoutAsync(1500);
-            if (!await IsLoggedInAsync(page))
-                throw new InvalidOperationException($"{label}登录态无效，请先点击“登录 / 打开浏览器”扫码登录。");
-            progress?.Report($"{label}：经营者管理平台登录态有效。 ");
+            await RequireLoginAsync(page, config.EntryUrl, timeout, label, ct);
+            progress?.Report($"{label}：经营者管理平台登录态有效。");
         }, cancellationToken);
     }
 
@@ -59,10 +83,7 @@ public sealed class KuaishouPersonalSessionService
         var timeout = Math.Clamp(config.LoginTimeoutSeconds, 30, 900) * 1000;
         await RunBrowserAsync(config, headless ?? config.RevenueShareHeadless, async (page, context, ct) =>
         {
-            await page.GotoAsync(config.EntryUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = timeout });
-            await page.WaitForTimeoutAsync(1200);
-            if (!await IsLoggedInAsync(page))
-                throw new InvalidOperationException($"{label}登录态无效，请先扫码登录。");
+            await RequireLoginAsync(page, config.EntryUrl, timeout, label, ct);
             await action(page, config, ct);
             if (holdUntilClosed)
             {
@@ -87,10 +108,7 @@ public sealed class KuaishouPersonalSessionService
         progress?.Report($"{label}：正在打开上传浏览器。");
         await RunBrowserAsync(config, config.RevenueShareHeadless, async (page, _, ct) =>
         {
-            await page.GotoAsync(config.EntryUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = timeout });
-            await page.WaitForTimeoutAsync(1200);
-            if (!await IsLoggedInAsync(page))
-                throw new InvalidOperationException($"{label}登录态无效，请先扫码登录。");
+            await RequireLoginAsync(page, config.EntryUrl, timeout, label, ct);
             await action(page, config, ct);
         }, cancellationToken);
     }
@@ -152,8 +170,8 @@ public sealed class KuaishouPersonalSessionService
             {
                 try
                 {
-                    if (saveStorageState && succeeded && context.Pages.Count > 0)
-                        await SaveStorageStateAsync(context, config.AuthStatePath);
+                    if (saveStorageState && succeeded && !page.IsClosed && !IsLoginPage(page.Url))
+                        await SaveStorageStateAsync(context, config.AuthStatePath, cancellationToken);
                 }
                 catch { /* 登录态保存失败由下次校验暴露。 */ }
             }
@@ -171,14 +189,20 @@ public sealed class KuaishouPersonalSessionService
         }
     }
 
-    private static async Task SaveStorageStateAsync(IBrowserContext context, string path)
+    private static async Task SaveStorageStateAsync(IBrowserContext context, string path, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var state = await context.StorageStateAsync();
         var pending = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            await File.WriteAllTextAsync(pending, state);
+            await File.WriteAllTextAsync(pending, state, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(pending, path, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException("已确认快手登录，但登录态写入失败。", ex);
         }
         finally
         {
@@ -224,14 +248,85 @@ public sealed class KuaishouPersonalSessionService
         }
     }
 
-    private static async Task<bool> IsLoggedInAsync(IPage page)
+    private static Task<IResponse?> OpenEntryAsync(IPage page, string entryUrl, int timeout) =>
+        page.GotoAsync(entryUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = timeout });
+
+    internal static async Task RequireLoginAsync(
+        IPage page, string entryUrl, int timeout, string label, CancellationToken cancellationToken)
     {
-        if (page.Url.Contains("login", StringComparison.OrdinalIgnoreCase)) return false;
-        foreach (var text in new[] { "内容管理", "原生短剧", "内容上传", "经营者管理平台" })
+        using var confirmation = new ContentListConfirmation(page, stopAtLoginPage: true);
+        await OpenEntryAsync(page, entryUrl, timeout);
+        bool authenticated;
+        try
         {
-            var locator = page.GetByText(text, new PageGetByTextOptions { Exact = false }).First;
-            if (await locator.CountAsync() > 0 && await locator.IsVisibleAsync()) return true;
+            authenticated = await confirmation.Result.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
         }
-        return !page.Url.Contains("passport", StringComparison.OrdinalIgnoreCase) && page.Url.Contains("kdj.kuaishou.com", StringComparison.OrdinalIgnoreCase);
+        catch (TimeoutException ex)
+        {
+            throw new InvalidOperationException($"{label}未能通过内容列表接口确认登录，请检查网络或打开经营者管理平台查看。", ex);
+        }
+
+        if (!authenticated || IsLoginPage(page.Url))
+            throw new InvalidOperationException($"{label}登录态无效，请先扫码登录。");
+    }
+
+    private static bool IsLoginPage(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        uri.Host.Equals("passport.kuaishou.com", StringComparison.OrdinalIgnoreCase) &&
+        uri.AbsolutePath.TrimEnd('/').Equals("/pc/account/login", StringComparison.Ordinal);
+
+    private sealed class ContentListConfirmation : IDisposable
+    {
+        private static readonly Uri ContentListUri = new(KuaishouShelfApi.ListUrl);
+        private readonly IPage _page;
+        private readonly TaskCompletionSource<bool> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ContentListConfirmation(IPage page, bool stopAtLoginPage = false)
+        {
+            _page = page;
+            _page.Response += OnResponse;
+            if (stopAtLoginPage)
+                _page.FrameNavigated += OnFrameNavigated;
+        }
+
+        public Task<bool> Result => _result.Task;
+
+        private void OnResponse(object? sender, IResponse response)
+        {
+            if (!_result.Task.IsCompleted && response.Ok && Uri.TryCreate(response.Url, UriKind.Absolute, out var uri) &&
+                uri.Scheme == ContentListUri.Scheme && uri.Authority == ContentListUri.Authority &&
+                uri.AbsolutePath == ContentListUri.AbsolutePath)
+                _ = ReadResultAsync(response);
+        }
+
+        private async Task ReadResultAsync(IResponse response)
+        {
+            try
+            {
+                using var body = JsonDocument.Parse(await response.BodyAsync());
+                var root = body.RootElement;
+                if (root.ValueKind == JsonValueKind.Object &&
+                    root.TryGetProperty("result", out _) && KuaishouSeriesDraft.IsSuccess(root) &&
+                    root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object &&
+                    data.TryGetProperty("data", out var rows) && rows.ValueKind == JsonValueKind.Array)
+                    _result.TrySetResult(true);
+            }
+            catch (Exception ex) when (ex is PlaywrightException or JsonException)
+            {
+                // 空响应、非 JSON 和重定向期间不完整的响应均不能确认登录。
+            }
+        }
+
+        private void OnFrameNavigated(object? sender, IFrame frame)
+        {
+            if (frame.ParentFrame is null && IsLoginPage(frame.Url))
+                _result.TrySetResult(false);
+        }
+
+        public void Dispose()
+        {
+            _page.Response -= OnResponse;
+            _page.FrameNavigated -= OnFrameNavigated;
+        }
     }
 }

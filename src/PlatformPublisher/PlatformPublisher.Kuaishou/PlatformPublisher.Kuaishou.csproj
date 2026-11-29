@@ -11,6 +11,7 @@
     <PackageReference Include="DocumentFormat.OpenXml" Version="3.0.2" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="PlatformPublisher.Kuaishou.Tests" />
     <EmbeddedResource Include="Policies\kuaishou-title-policy.json" />
     <EmbeddedResource Include="Policies\kuaishou-synopsis-policy.json" />
     <EmbeddedResource Include="Policies\series_form_options.json" />

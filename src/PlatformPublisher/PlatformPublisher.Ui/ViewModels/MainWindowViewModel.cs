@@ -75,6 +75,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private readonly DramaTitleImportService _dramaTitleImportService;
     private readonly KuaishouScheduledShelfService _scheduledShelfService;
     private readonly KuaishouPersonalUploadService _kuaishouUploadService;
+    private readonly KuaishouPersonalSessionService _kuaishouSessionService;
     private readonly DramaSourceRouter _dramaDownloader;
     private readonly YunfanDramaSettingsProvider _dramaSettings;
     private int _scheduledShelfGate;
@@ -141,6 +142,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         DramaTitleImportService dramaTitleImportService,
         KuaishouScheduledShelfService scheduledShelfService,
         KuaishouPersonalUploadService kuaishouUploadService,
+        KuaishouPersonalSessionService kuaishouSessionService,
         DramaSourceRouter dramaDownloader,
         YunfanDramaSettingsProvider dramaSettings,
         KuaishouAccountAiStore accountAiStore,
@@ -169,6 +171,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         _dramaTitleImportService=dramaTitleImportService;
         _scheduledShelfService = scheduledShelfService;
         _kuaishouUploadService = kuaishouUploadService;
+        _kuaishouSessionService = kuaishouSessionService;
         _dramaDownloader = dramaDownloader;
         _dramaSettings = dramaSettings;
         AccountAiStore = accountAiStore;
@@ -4352,17 +4355,19 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return Task.CompletedTask;
         }
 
-        StatusMessage = $"已打开「{accountName}」的经营者管理平台。关闭该浏览器后保存登录态，不影响当前队列。";
+        StatusMessage = $"已打开「{accountName}」的经营者管理平台。请等待内容列表加载完成，登录确认后会自动保存。";
         AppendActivityLog(StatusMessage);
         Task? task = null;
         task = Task.Run(async () =>
         {
             try
             {
-                await adapter.OpenLoginAsync(job, CancellationToken.None);
+                var saved = await _kuaishouSessionService.OpenLoginAsync(job, CancellationToken.None);
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    StatusMessage = $"「{accountName}」的经营者管理平台已关闭，登录态已保存。";
+                    StatusMessage = saved
+                        ? $"「{accountName}」的经营者管理平台已关闭，登录态已保存。"
+                        : $"「{accountName}」的经营者管理平台已关闭，未确认登录，登录态未更新。";
                     AppendActivityLog(StatusMessage);
                 });
             }
