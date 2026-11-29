@@ -26,7 +26,9 @@ public sealed class SharedAiPresetEditor : UserControl
     private SharedAiPreset? _current;
     private bool _refreshing;
 
-    internal void Configure(SharedAiPresetKind kind)
+    public event Action<SharedAiPreset>? PresetSaved;
+
+    public void Configure(SharedAiPresetKind kind, string? initialSelection = null)
     {
         _kind = kind;
         _key.PasswordChar = '●';
@@ -64,6 +66,8 @@ public sealed class SharedAiPresetEditor : UserControl
             if (!_refreshing)
                 ShowPreset(_presets.SelectedItem as SharedAiPreset);
         };
+        if (initialSelection is not null)
+            Refresh(initialSelection);
     }
 
     internal void Refresh() => Refresh(_current?.Id);
@@ -112,6 +116,7 @@ public sealed class SharedAiPresetEditor : UserControl
                 (int)timeout, _ratio.SelectedItem as string ?? "3:4"), _key.Text);
             Refresh(preset.Id);
             _message.Text = "共享预设已保存。";
+            PresetSaved?.Invoke(preset);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException
             or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or PlatformNotSupportedException)

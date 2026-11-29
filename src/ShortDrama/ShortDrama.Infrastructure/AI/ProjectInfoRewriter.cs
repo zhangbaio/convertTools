@@ -170,6 +170,13 @@ public sealed partial class ProjectInfoRewriter : IProjectInfoRewriter
         var project = await _projectInfoParser.ParseAsync(request.ProjectDir, cancellationToken);
         var canonicalOriginalTitle = ResolveCanonicalOriginalTitle(project);
         var config = KeyValueConfigReader.Read(request.ConfigFile);
+        if (GetOptionalBool(config, "WeixinPublishCopyMode") == true)
+            return await RewriteWeixinCopyAsync(request, project, canonicalOriginalTitle,
+                FirstNonEmpty(GetOptional(config, "AiTextEndpoint"), GetOptional(config, "ChatModelEndpoint")) ?? "",
+                FirstNonEmpty(GetOptional(config, "AiTextApiKey"), GetOptional(config, "ChatModelApiKey")) ?? "",
+                FirstNonEmpty(GetOptional(config, "AiTextModel"), GetOptional(config, "ChatModelId")) ?? "",
+                GetOptionalInt(config, "AiTextTimeoutSeconds") ?? 120, GetOptional(config, "WeixinPublishCopyPrompt"),
+                cancellationToken);
 
         var endpoint = GetPreferred(config, "AiTextEndpoint", "ChatModelEndpoint").TrimEnd('/');
         var modelId = GetPreferred(config, "AiTextModel", "ChatModelId");

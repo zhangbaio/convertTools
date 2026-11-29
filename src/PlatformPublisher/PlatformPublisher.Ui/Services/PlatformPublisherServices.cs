@@ -63,6 +63,7 @@ internal static class PlatformPublisherServices
         services.AddSingleton<IDataProtector, WindowsDataProtector>();
         services.AddSingleton<KuaishouCredentialStore>();
         services.AddSingleton<KuaishouAccountAiStore>();
+        services.AddSingleton<WeixinSeriesAiSettings>();
         services.AddSingleton<AccountJsonSettingStore>();
         services.AddSingleton<DatabaseBackupService>();
         services.AddSingleton<LegacyDatabaseImporter>();

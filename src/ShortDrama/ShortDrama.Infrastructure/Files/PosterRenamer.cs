@@ -178,10 +178,14 @@ JSON 结构：
 
         var config = ReadConfig(request.ConfigFile);
         var posterMode = NormalizePosterMode(GetOptional(config, "PosterMode"));
+        if (bool.TryParse(GetOptional(config, "WeixinPosterMode"), out var weixinPoster) && weixinPoster)
+            request = request with { UseVisibleImagePrompt = true };
         var useVisiblePrompt = request.UseVisibleImagePrompt && PosterGenerationTemplates.IsSupportedMode(posterMode);
         var posterName = request.UseAi && !useVisiblePrompt
             ? await GeneratePosterNameAsync(project, request.ConfigFile, cancellationToken)
             : project.Title;
+        if (weixinPoster && GetOptional(config, "WeixinPosterTitle") is { Length: > 0 } confirmedTitle)
+            posterName = confirmedTitle;
         var outputPath = request.OutputFilePath
             ?? Path.Combine(request.ProjectDir, BuildFileName(posterName, request.NameTemplate, Path.GetExtension(inputPath)));
         var samePath = string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath),

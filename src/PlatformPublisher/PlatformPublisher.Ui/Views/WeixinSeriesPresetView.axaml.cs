@@ -8,6 +8,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Media;
 using ChannelsPublisher.Core.Services;
 using PlatformPublisher.Common.Models;
+using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Weixin.Publishing;
 using Account = ChannelsPublisher.Core.Models.PublishAccount;
 
@@ -21,6 +22,8 @@ public partial class WeixinSeriesPresetView : UserControl
     private readonly List<UniformGrid> _fieldRows = [];
     private WeixinSeriesPresetStore? _store;
     private WeixinSeriesFormService? _forms;
+    private WeixinSeriesAiSettings? _aiSettings;
+    private WeixinSeriesAiEditor? _aiEditor;
     private Account? _account;
     private CancellationTokenSource? _previewCancellation;
     private string? _loadedProject;
@@ -38,10 +41,11 @@ public partial class WeixinSeriesPresetView : UserControl
         UpdateActions();
     }
 
-    internal void Bind(WeixinSeriesPresetStore store, WeixinSeriesFormService forms)
+    internal void Bind(WeixinSeriesPresetStore store, WeixinSeriesFormService forms, WeixinSeriesAiSettings aiSettings)
     {
         _store = store;
         _forms = forms;
+        _aiSettings = aiSettings;
     }
 
     internal void SetAccount(Account? account, string workDirectory)
@@ -57,6 +61,7 @@ public partial class WeixinSeriesPresetView : UserControl
         ShowAccountForm();
         _editors.Clear();
         _accountFieldContainers.Clear();
+        _aiEditor = null;
         _fieldRows.Clear();
         AccountFields.Children.Clear();
         if (account is not null && _store is not null)
@@ -64,6 +69,15 @@ public partial class WeixinSeriesPresetView : UserControl
             try
             {
                 RenderAccountEditor(_store.LoadAccountForm(account.Id));
+                if (_aiSettings is not null)
+                {
+                    WeixinSeriesAiOptions options;
+                    try { options = _aiSettings.Load(account.Id); }
+                    catch (InvalidOperationException ex) { StatusText.Text = ex.Message; options = new(); }
+                    _aiEditor = new WeixinSeriesAiEditor(options);
+                    AccountFields.Children.Add(new Border { Height = 1, Background = Brush.Parse("#E4E9F0") });
+                    AccountFields.Children.Add(_aiEditor);
+                }
             }
             catch (Exception ex)
             {
@@ -192,7 +206,11 @@ public partial class WeixinSeriesPresetView : UserControl
         if (_account is null || _store is null || _editors.Count == 0) return;
         try
         {
-            _store.SaveAccountForm(_account.Id, ReadInputs(_editors, _store.LoadAccountForm(_account.Id)));
+            var form = ReadInputs(_editors, _store.LoadAccountForm(_account.Id));
+            if (_aiSettings is not null && _aiEditor is not null)
+                _aiSettings.SaveAccountConfiguration(_account.Id, _aiEditor.Read(), form);
+            else
+                _store.SaveAccountForm(_account.Id, form);
             StatusText.Text = "已保存当前账号的发布配置。";
         }
         catch (Exception ex)
@@ -267,7 +285,7 @@ public partial class WeixinSeriesPresetView : UserControl
             _projectOverrides = overrides;
             if (save && preview.Errors.Count == 0)
             {
-                foreach (var field in preview.Fields.Where(field => field.Source is "剧集类型 Agent" or "发布信息 Agent"))
+                foreach (var field in preview.Fields.Where(field => field.Source == "剧集类型 Agent"))
                     overrides[field.Key] = field.Value;
                 _store.SaveProject(account.Id, directory, draft);
             }
@@ -322,7 +340,7 @@ public partial class WeixinSeriesPresetView : UserControl
             };
             Grid.SetColumn(current, 1);
             row.Children.Add(current);
-            var proposed = field.Source is "剧集类型 Agent" or "发布信息 Agent" ? field.Value : null;
+            var proposed = field.Source == "剧集类型 Agent" ? field.Value : null;
             var input = CreateInput(definition, overrides.GetValueOrDefault(field.Key) ?? proposed,
                 "填写本项目覆盖值", _projectEditors);
             Grid.SetColumn(input, 2);

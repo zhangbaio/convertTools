@@ -5,6 +5,7 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using ShortDrama.Core.Models;
 using ShortDrama.Core.Posters;
+using ShortDrama.Core.Services;
 using ShortDrama.Infrastructure.Files;
 using ShortDrama.Infrastructure.Parsing;
 using ShortDrama.Infrastructure.Process;
@@ -18,6 +19,38 @@ public sealed class PosterVisiblePromptTests
 {
     private const string Title = "L’été, My Second Chance!";
     private static readonly Rgba32 GeneratedColor = new(175, 80, 40);
+
+    [Fact]
+    public async Task WeixinFixedTitleCreatesAThreeByFourPosterAndUsesTheConfirmedTitle()
+    {
+        using var project = new PosterProject(PosterGenerationTemplates.EraseMode, sourceWidth: 160, sourceHeight: 100, weixin: true);
+        var original = File.ReadAllBytes(project.InputPath);
+        using var handler = new RecordingImageHandler((_, _) => ImageResponse(CreatePng(160, 100, GeneratedColor)));
+        using var http = new HttpClient(handler);
+        var result = await CreateRenamer(http).RenameAsync(project.Request with { UseVisibleImagePrompt = false }, CancellationToken.None);
+
+        Assert.Equal("归来见春山", result.PosterName);
+        AssertImageRequest(handler.Requests.Single(), original,
+            WeixinAiPrompts.PosterRequest(true, "", "归来见春山"));
+        using var poster = Image.Load<Rgba32>(project.OutputPath);
+        (poster.Width, poster.Height).Should().Be((1200, 1600));
+        File.ReadAllBytes(project.InputPath).Should().Equal(original);
+    }
+
+    [Fact]
+    public async Task WeixinDirectTitleDoesNotReplaceThePosterWhenVerificationFailsTwice()
+    {
+        using var project = new PosterProject(PosterGenerationTemplates.DirectMode, weixin: true);
+        var existing = File.ReadAllBytes(project.OutputPath);
+        using var handler = new RecordingImageHandler((_, path) => path.EndsWith("/chat/completions", StringComparison.Ordinal)
+            ? TitleVerificationResponse(false) : ImageResponse(CreatePng(96, 128, GeneratedColor)));
+        using var http = new HttpClient(handler);
+
+        var run = () => CreateRenamer(http).RenameAsync(project.Request, CancellationToken.None);
+        await run.Should().ThrowAsync<InvalidOperationException>().WithMessage("*标题校验失败*");
+        Assert.Equal(2, handler.Requests.Count(request => request.Path.EndsWith("/chat/completions", StringComparison.Ordinal)));
+        File.ReadAllBytes(project.OutputPath).Should().Equal(existing);
+    }
 
     [Fact]
     public async Task Direct_mode_retries_the_exact_visible_prompt_and_original_image()
@@ -481,7 +514,7 @@ public sealed class PosterVisiblePromptTests
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("poster-visible-prompt-");
 
         public PosterProject(string mode, bool verifyTitle = false, int sourceWidth = 96, int sourceHeight = 128,
-            string? synopsis = null, string configuredSize = "96x128")
+            string? synopsis = null, string configuredSize = "96x128", bool weixin = false)
         {
             InputPath = Path.Combine(_directory.FullName, "海报原图.png");
             OutputPath = Path.Combine(_directory.FullName, "海报图片.png");
@@ -492,6 +525,8 @@ public sealed class PosterVisiblePromptTests
             File.WriteAllText(configPath, JsonSerializer.Serialize(new
             {
                 PosterMode = mode,
+                WeixinPosterMode = weixin,
+                WeixinPosterTitle = weixin ? "归来见春山" : "",
                 ImageModelEndpoint = "https://model.example/v1",
                 ImageEditPath = "/images/generations",
                 ImageModelId = "test-model",

@@ -38,7 +38,6 @@ public static class WeixinSeriesFields
     public const string AiOwnershipMode = "上传 AI 软件权属证明";
     public const string AiOwnership = "AI软件权属证明";
     public const string AiProduction = "AI制作证明";
-    public const string GenerateText = "生成简介和推荐语";
     public const string Title = "剧目名称";
     public const string Intro = "剧目简介";
     public const string Recommendation = "推荐语";
@@ -69,7 +68,7 @@ public static class WeixinSeriesFields
     public const string Promotion = "推广海报";
 
     public static bool IsAccountDefault(string key) => key is DramaType or Monetization or FreeEpisodes or TrialSeconds
-        or RecommendationMode or GenerateText or Producer or Identity or Qualification
+        or RecommendationMode or Producer or Identity or Qualification
         or Ratio or Seal or Signature or Representative;
 
     public static bool IsEpisodeField(string key) => key is EpisodeMode or EpisodeStart or EpisodeEnd or EpisodeIndexes;
@@ -87,7 +86,6 @@ public static class WeixinSeriesFields
         new(Total, Total, Drama),
         new(Poster, Poster, Drama, WeixinSeriesFieldKind.Attachment),
         new(Promotion, Promotion, Drama, WeixinSeriesFieldKind.Attachment),
-        new(GenerateText, "发布信息 Agent", Drama, WeixinSeriesFieldKind.Choice, ["启用", "关闭"]),
         new(Producer, "制作方 / 报审机构", CostReport),
         new(Cost, "制作成本（万元）", CostReport),
         new(Report, "已有成本报表文件", CostReport, WeixinSeriesFieldKind.Attachment),

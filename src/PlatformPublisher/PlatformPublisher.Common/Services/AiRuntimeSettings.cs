@@ -17,6 +17,7 @@ public sealed record AiRuntimeSettings(
 public interface IAiRuntimeSettingsProvider
 {
     AiRuntimeSettings Load();
+    AiRuntimeSettings LoadForAccount(string accountId) => Load();
 }
 
 public sealed class EmptyAiRuntimeSettingsProvider : IAiRuntimeSettingsProvider

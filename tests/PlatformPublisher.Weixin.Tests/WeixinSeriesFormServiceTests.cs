@@ -141,7 +141,7 @@ public sealed class WeixinSeriesFormServiceTests
             [{"type":"upload","label":"剧目海报","paths":["poster.jpg"]}]
             """);
         File.WriteAllText(fixture.Config, root.ToJsonString());
-        fixture.Store.SaveAccountForm("first", new() { [DramaType] = "自动", [GenerateText] = "启用", [TrialSeconds] = "bad" });
+        fixture.Store.SaveAccountForm("first", new() { [DramaType] = "自动", ["生成简介和推荐语"] = "启用", [TrialSeconds] = "bad" });
         fixture.Store.SaveProject("first", fixture.Directory, new("", new() { [EpisodeMode] = "指定集数", [EpisodeIndexes] = "2" }));
         var job = fixture.NewJob(WeixinSeriesUploadMode.ApiUpload);
         var preview = await fixture.Service.PreviewAsync(job, fixture.Store.LoadProject("first", fixture.Directory), CancellationToken.None);

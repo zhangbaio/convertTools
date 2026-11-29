@@ -111,6 +111,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private CancellationTokenSource? _episodeLoadCts;
     private WorkflowInteractionRequest? _currentInteractionRequest;
     private string _activeWeixinAccountId = string.Empty;
+    private readonly WeixinSeriesAiSettings? _weixinSeriesAiSettings;
     private string _activeWeixinAccountSessionDirectory = string.Empty;
     private GlobalAccount? _activeGlobalAccount;
     private readonly PublishJobScope _jobScope;
@@ -143,7 +144,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         DramaSourceRouter dramaDownloader,
         YunfanDramaSettingsProvider dramaSettings,
         KuaishouAccountAiStore accountAiStore,
-        PublishJobScope jobScope = PublishJobScope.All)
+        PublishJobScope jobScope = PublishJobScope.All,
+        WeixinSeriesAiSettings? weixinSeriesAiSettings = null)
     {
         _store = store;
         _jobScope = jobScope;
@@ -170,6 +172,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         _dramaDownloader = dramaDownloader;
         _dramaSettings = dramaSettings;
         AccountAiStore = accountAiStore;
+        _weixinSeriesAiSettings = weixinSeriesAiSettings;
         Platforms =
         [
             new(PublishPlatform.WeixinChannel, "视频号", "剧集上传、提交与断点恢复"),
@@ -1874,21 +1877,34 @@ public sealed partial class MainWindowViewModel : ObservableObject
         if (options.AutoRepair) stepNames.Add("一键修复");
         if (options.AutoFill) stepNames.Add("补齐字段");
         AppendActivityLog($"执行勾选步骤：{targets.Count} 个项目，步骤：{(stepNames.Count == 0 ? "无" : string.Join("、", stepNames))}。已完成的步骤会跳过。");
+        var selectedAccountId = _activeWeixinAccountId;
         foreach (var projectDirectory in targets)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var trackedJob = batchJobs is null ? _jobs.FirstOrDefault(job =>
                 (_jobScope != PublishJobScope.Weixin || (job.Platform == PublishPlatform.WeixinChannel &&
                     job.Kind == PublishJobKind.Series &&
-                    string.Equals(job.AccountId, _activeWeixinAccountId, StringComparison.OrdinalIgnoreCase))) &&
+                    string.Equals(job.AccountId, selectedAccountId, StringComparison.OrdinalIgnoreCase))) &&
                 !string.IsNullOrWhiteSpace(job.ProjectDirectory) &&
                 string.Equals(Path.GetFullPath(job.ProjectDirectory), projectDirectory, StringComparison.OrdinalIgnoreCase))
                 : batchJobs.GetValueOrDefault(projectDirectory);
             if (trackedJob is not null) EnsureStepStates(trackedJob);
             var trackedRow = trackedJob is null ? null : RowForJob(trackedJob);
-            string? runtimeConfigPath = null;
-            string RuntimeConfig() => runtimeConfigPath ??= PrepareWeixinRuntimeConfig(options.RuntimeSettings, projectDirectory, accountName);
+            var accountId = trackedJob?.AccountId ?? selectedAccountId;
+            var ai = new Lazy<WeixinSeriesAiOptions>(() => _weixinSeriesAiSettings?.Load(accountId) ?? new());
+            var runtimeConfigs = new Dictionary<string, string>(StringComparer.Ordinal);
+            string RuntimeConfig(string step = "")
+            {
+                var kind = step is "rewrite" or "poster-rename" ? step : "";
+                if (runtimeConfigs.TryGetValue(kind, out var cached)) return cached;
+                var path = PrepareWeixinRuntimeConfig(options.RuntimeSettings, projectDirectory, accountName,
+                    kind.Length > 0 ? ai.Value : null, kind,
+                    kind == "poster-rename" ? _weixinSeriesAiSettings?.ReadProjectTitle(accountId, projectDirectory) : null);
+                runtimeConfigs.Add(kind, path);
+                return path;
+            }
             _activityLogProject = trackedJob?.ProjectName ?? Path.GetFileName(projectDirectory);
+            var publishAssetsChanged = false;
             try
             {
                 foreach (var (key, label) in options.Steps)
@@ -1958,16 +1974,28 @@ public sealed partial class MainWindowViewModel : ObservableObject
                             return;
                         }
                         var result = await _workService.RunProjectStepAsync(
-                            projectDirectory, null, key, options.Force, progress, cancellationToken, RuntimeConfig());
+                            projectDirectory, null, key, options.Force, progress, cancellationToken, RuntimeConfig(key));
                         if (!result.Ok)
                             throw new InvalidOperationException(result.Message ?? $"{label}执行失败。");
+                        if (key == "rewrite")
+                            await UpdateStepStateAsync(trackedJob, trackedRow, "poster-rename", "海报",
+                                PublishJobStepStatus.Pending, "剧名已更新，待生成海报");
+                        if (key is "rewrite" or "poster-rename")
+                        {
+                            publishAssetsChanged = true;
+                            await UpdateStepStateAsync(trackedJob, trackedRow, "material-validate", "素材校验",
+                                PublishJobStepStatus.Pending, "发布素材已更新，待校验");
+                        }
                     });
                 }
 
                 if (options.AutoRepair)
                 {
                     await RunTrackedStepAsync(trackedJob, trackedRow, "material-auto-repair", "一键修复", options.Force,
-                        () => RunMaterialAutoRepairAsync(projectDirectory, RuntimeConfig(), progress, cancellationToken));
+                        async () =>
+                        {
+                            publishAssetsChanged |= await RunMaterialAutoRepairAsync(projectDirectory, RuntimeConfig, progress, cancellationToken);
+                        });
                 }
 
                 if (options.AutoFill)
@@ -1995,6 +2023,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
                             AppendActivityLog($"素材校验[{issue.Severity}]：{issue.Message}");
                     });
                 }
+                else if (publishAssetsChanged)
+                {
+                    var configPath = await _workService.EnsureWeixinUploadConfigAsync(projectDirectory, null, cancellationToken);
+                    if (trackedJob is not null && (string.IsNullOrWhiteSpace(trackedJob.ConfigPath) ||
+                        string.Equals(Path.GetFileName(trackedJob.ConfigPath), "weixin-channel-autogen.json", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        trackedJob.ConfigPath = configPath;
+                        await PersistAsync(cancellationToken);
+                    }
+                }
 
                 StatusMessage = $"共享项目流水线完成：{Path.GetFileName(projectDirectory)}";
                 AppendActivityLog(StatusMessage);
@@ -2009,9 +2047,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
             finally
             {
                 _activityLogProject = "";
-                try
+                foreach (var runtimeConfigPath in runtimeConfigs.Values)
                 {
-                    if (runtimeConfigPath is not null)
+                    try
                     {
                         var runtimeDir = Path.GetDirectoryName(runtimeConfigPath);
                         if (runtimeDir is not null && Path.GetFileName(runtimeDir).StartsWith("weixin-runtime-", StringComparison.Ordinal))
@@ -2019,8 +2057,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         else
                             File.Delete(runtimeConfigPath);
                     }
+                    catch { /* 临时配置清理由下次系统临时目录维护。 */ }
                 }
-                catch { /* 临时配置清理由下次系统临时目录维护。 */ }
             }
         }
 
@@ -2063,12 +2101,30 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private static string PrepareWeixinRuntimeConfig(
         TikTokPublisher.Core.Models.ClientSettings settings,
         string projectDirectory,
-        string accountName)
+        string accountName,
+        WeixinSeriesAiOptions? ai = null,
+        string aiStep = "",
+        string? posterTitle = null)
     {
+        if (ai is not null)
+        {
+            if (aiStep == "rewrite" || !ai.FixedTitle)
+                settings = WeixinSeriesAiSettings.ApplyText(settings, ai);
+            if (aiStep == "poster-rename")
+                settings = WeixinSeriesAiSettings.ApplyImage(settings, ai);
+        }
         var runtimeDir = Path.Combine(PlatformPublisherPaths.DataRoot, "runtime", "weixin-runtime-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(runtimeDir);
         var configPath = Path.Combine(runtimeDir, "config.json");
         var payload = JsonSerializer.SerializeToNode(ShortDramaWorkflowConfig.CreatePayload(settings))!.AsObject();
+        if (ai is not null)
+        {
+            payload["WeixinPublishCopyMode"] = aiStep == "rewrite";
+            payload["WeixinPublishCopyPrompt"] = ai.TextPrompt;
+            payload["WeixinPosterMode"] = aiStep == "poster-rename";
+            payload["WeixinPosterPrompt"] = ai.FixedTitle ? ai.FixedPosterPrompt : ai.DirectPosterPrompt;
+            payload["WeixinPosterTitle"] = posterTitle;
+        }
 
         var info = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var infoPath = Path.Combine(projectDirectory, "短剧信息.txt");
@@ -3536,9 +3592,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
     }
 
-    private async Task RunMaterialAutoRepairAsync(
+    private async Task<bool> RunMaterialAutoRepairAsync(
         string projectDirectory,
-        string runtimeConfigPath,
+        Func<string, string> runtimeConfig,
         IProgress<WorkRunEvent> progress,
         CancellationToken cancellationToken)
     {
@@ -3553,14 +3609,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
         if (codes.Count == 0)
         {
             AppendActivityLog("一键修复：未发现可自动修复的问题。");
-            return;
+            return false;
         }
 
+        var rewrite = codes.Contains("info-missing") || codes.Contains("info-invalid");
+        var poster = rewrite || codes.Contains("poster-missing");
         var repairSteps = new List<(bool Needed, string Key, string Label, bool Force)>
         {
-            (codes.Contains("info-missing") || codes.Contains("info-invalid"), "rewrite", "改写信息", true),
+            (rewrite, "rewrite", "改写信息", true),
             (codes.Contains("video-bitrate-low") || codes.Contains("videos-dir-missing") || codes.Contains("video-bitrate-unreadable"), "transcode", "素材转码", PipelineForceRerun),
-            (codes.Contains("poster-missing"), "poster-rename", "生成海报", true),
+            (poster, "poster-rename", "生成海报", true),
             (codes.Contains("project-images-missing"), "project-image", "生成工程图", true),
             (codes.Contains("material-video-title-mismatch"), "material-convert", "重建素材视频", true),
             (codes.Contains("cost-missing"), "cost-report", "生成成本报表", true),
@@ -3570,13 +3628,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             AppendActivityLog($"一键修复：{label}");
             var result = await _workService.RunProjectStepAsync(
-                projectDirectory, null, key, force, progress, cancellationToken, runtimeConfigPath);
+                projectDirectory, null, key, force, progress, cancellationToken, runtimeConfig(key));
             if (!result.Ok)
                 throw new InvalidOperationException(result.Message ?? $"一键修复步骤失败：{label}");
         }
 
-        if (codes.Contains("weixin-upload-config-missing"))
-            await _workService.EnsureWeixinUploadConfigAsync(projectDirectory, null, cancellationToken);
+        if (poster || codes.Contains("weixin-upload-config-missing"))
+            workflowDirectory = Path.GetDirectoryName(await _workService.EnsureWeixinUploadConfigAsync(projectDirectory, null, cancellationToken))
+                ?? throw new InvalidOperationException("一键修复无法定位工作项目目录。");
         if (codes.Contains("weixin-title-mismatch"))
             await _workService.RefreshWeixinConfigsAsync(projectDirectory, null, cancellationToken);
 
@@ -3587,6 +3646,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             throw new InvalidOperationException($"一键修复后仍有问题：{string.Join("；", remaining)}");
         }
         AppendActivityLog("一键修复完成。");
+        return poster;
     }
 
     private bool CanRunSelected() =>

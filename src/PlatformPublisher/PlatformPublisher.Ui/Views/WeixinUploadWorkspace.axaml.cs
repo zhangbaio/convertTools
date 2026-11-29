@@ -110,7 +110,8 @@ public partial class WeixinUploadWorkspace : UserControl
                 Publisher.PrepareSeriesSessionAsync);
             var seriesForm = new WeixinSeriesPresetView();
             seriesForm.Bind(workflowServices.GetRequiredService<WeixinSeriesPresetStore>(),
-                workflowServices.GetRequiredService<WeixinSeriesFormService>());
+                workflowServices.GetRequiredService<WeixinSeriesFormService>(),
+                workflowServices.GetRequiredService<WeixinSeriesAiSettings>());
             _series.BindSeriesForm((directory, config, options) =>
             {
                 seriesForm.OpenProject(directory, config, options.SeriesUploadMode, options);

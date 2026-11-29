@@ -3,11 +3,15 @@ using TikTokPublisher.Core.Services.Asr;
 
 namespace PlatformPublisher.Desktop.Services;
 
-public sealed class PlatformAiRuntimeSettingsProvider : IAiRuntimeSettingsProvider
+public sealed class PlatformAiRuntimeSettingsProvider(WeixinSeriesAiSettings? weixin = null) : IAiRuntimeSettingsProvider
 {
-    public AiRuntimeSettings Load()
+    public AiRuntimeSettings Load() => LoadForAccount("");
+
+    public AiRuntimeSettings LoadForAccount(string accountId)
     {
-        var settings = YunfanClientSettingsRepository.Shared.Load();
+        var defaults = YunfanClientSettingsRepository.Shared.Load();
+        var settings = weixin is not null && !string.IsNullOrWhiteSpace(accountId)
+            ? WeixinSeriesAiSettings.ApplyText(defaults, weixin.Load(accountId)) : defaults;
         var models = SherpaOnnxModelResolver.TryResolve(settings);
         return new AiRuntimeSettings(
             settings.AiTextEndpoint,

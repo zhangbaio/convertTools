@@ -752,6 +752,10 @@ public sealed class WorkService : IWorkService
                     if (string.Equals(stepType, "rewrite", StringComparison.Ordinal))
                     {
                         InvalidateStep(state, "batch-file-rename");
+                        if (!string.IsNullOrWhiteSpace(configOverridePath) &&
+                            bool.TryParse(KeyValueConfigReader.Read(configOverridePath).GetValueOrDefault("WeixinPublishCopyMode"), out var weixinCopy) &&
+                            weixinCopy)
+                            InvalidateStep(state, "poster-rename");
                         context = await ApplyRewriteTitleAsync(
                             context,
                             state,

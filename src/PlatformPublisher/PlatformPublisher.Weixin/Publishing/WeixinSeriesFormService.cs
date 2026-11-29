@@ -167,17 +167,13 @@ public sealed class WeixinSeriesFormService(
         }
 
         var omitRecommendation = Value(RecommendationMode) == "不填写";
-        var generateIntro = Value(GenerateText) == "启用" && fields[Intro].Source == "项目";
-        var generateRecommendation = !omitRecommendation && Value(GenerateText) == "启用" && fields[Recommendation].Source == "项目";
-        if (!uploadOnly && (classify || generateIntro || generateRecommendation))
+        if (!uploadOnly && classify)
         {
             try
             {
-                var generated = await WeixinSeriesFormAgent.GenerateAsync(aiSettings.Load(), Value(Title),
-                    Value(Intro), classify, generateIntro, generateRecommendation, cancellationToken);
-                if (classify) Set(DramaType, generated.DramaType, "剧集类型 Agent");
-                if (generateIntro) Set(Intro, generated.Intro, "发布信息 Agent");
-                if (generateRecommendation) Set(Recommendation, generated.Recommendation, "发布信息 Agent");
+                var generated = await WeixinSeriesFormAgent.ClassifyAsync(aiSettings.LoadForAccount(job.AccountId),
+                    Value(Title), Value(Intro), cancellationToken);
+                Set(DramaType, generated, "剧集类型 Agent");
             }
             catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException or TimeoutException)
             {
@@ -275,7 +271,7 @@ public sealed class WeixinSeriesFormService(
         if (omitRecommendation) Unused(Recommendation);
         if (uploadOnly)
             Unused(Title, Intro, Recommendation, Total, FreeEpisodes, TrialSeconds, Producer, Cost, Permit,
-                Monetization, RecommendationMode, GenerateText, Actors);
+                Monetization, RecommendationMode, Actors);
         if (Value(EpisodeMode) != "连续区间") Unused(EpisodeStart, EpisodeEnd);
         if (Value(EpisodeMode) != "指定集数") Unused(EpisodeIndexes);
 

@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using ShortDrama.Core.Models;
 using ShortDrama.Core.Posters;
+using ShortDrama.Core.Services;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 
@@ -33,19 +34,22 @@ public sealed partial class PosterRenamer
 
             using var original = await Image.LoadAsync<Rgba32>(requestInputPath, cancellationToken);
             var writeTitle = posterMode == PosterGenerationTemplates.EraseMode;
+            var weixinPoster = bool.TryParse(GetOptional(config, "WeixinPosterMode"), out var weixin) && weixin;
             var requireDifference = posterMode == PosterReferenceCover.Mode;
             var provider = NormalizeImageProvider(GetOptional(config, "ImageProvider"));
             var imageSize = NormalizeImageSize(GetOptional(config, "ImageSize"), provider);
             var hasConfiguredSize = PosterCoverFrameSizeHelper.TryParseSize(imageSize, out var configuredWidth, out var configuredHeight);
-            var ratio = !writeTitle && hasConfiguredSize
+            var ratio = weixinPoster ? "3:4" : !writeTitle && hasConfiguredSize
                 ? GetConfiguredAspectRatio(config, provider, configuredWidth, configuredHeight)
                 : FormatAspectRatio(original.Width, original.Height);
-            var prompt = request.PlainTextImagePrompt is { } plainText && PosterGenerationTemplates.SupportsPlainText(posterMode)
+            var prompt = weixinPoster
+                ? WeixinAiPrompts.PosterRequest(writeTitle, GetOptional(config, "WeixinPosterPrompt") ?? "", title)
+                : request.PlainTextImagePrompt is { } plainText && PosterGenerationTemplates.SupportsPlainText(posterMode)
                 ? PosterGenerationTemplates.ComposePlainText(posterMode, plainText, title)
                 : PosterGenerationTemplates.ForMode(posterMode)
                 .Replace("{ratio}", ratio, StringComparison.Ordinal)
                 .Replace("{title}", title, StringComparison.Ordinal);
-            var requestSize = writeTitle
+            var requestSize = weixinPoster ? GetEraseRequestSize(config, provider, 1200, 1600) : writeTitle
                 ? GetEraseRequestSize(config, provider, original.Width, original.Height)
                 : imageSize.Length == 0 ? "2K" : imageSize;
 
@@ -71,7 +75,9 @@ public sealed partial class PosterRenamer
 
                 using (image)
                 {
-                    if (writeTitle)
+                    if (weixinPoster)
+                        FitVisiblePoster(image, 1200, 1600);
+                    else if (writeTitle)
                         FitVisiblePoster(image, original.Width, original.Height);
                     else if (hasConfiguredSize)
                         FitVisiblePoster(image, configuredWidth, configuredHeight);
@@ -108,7 +114,18 @@ public sealed partial class PosterRenamer
                     }
                 }
 
-                if (bool.TryParse(GetOptional(config, "PosterTitleVerifyEnabled"), out var verify) && verify)
+                if (weixinPoster && !writeTitle)
+                {
+                    var result = await VerifyVisiblePosterTitleAsync(config, candidatePath, title, cancellationToken);
+                    if (!result.Ok)
+                    {
+                        if (attempt == maxAttempts)
+                            throw new InvalidOperationException($"视频号海报标题校验失败：{result.Reason}。");
+                        Log(request, "视频号海报标题校验未通过，将重新生成一次。");
+                        continue;
+                    }
+                }
+                else if (!weixinPoster && bool.TryParse(GetOptional(config, "PosterTitleVerifyEnabled"), out var verify) && verify)
                     await ReportVisiblePosterTitleAsync(config, candidatePath, title, request, cancellationToken);
 
                 cancellationToken.ThrowIfCancellationRequested();
