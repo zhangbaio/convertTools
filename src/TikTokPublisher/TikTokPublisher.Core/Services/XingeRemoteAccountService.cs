@@ -91,7 +91,6 @@ public sealed class XingeRemoteAccountService(HttpClient http)
                 device_name = Environment.MachineName,
                 app_name = "TikTokPublisher",
                 app_version = version,
-                force_login = true,
             },
             ct).ConfigureAwait(false);
 
