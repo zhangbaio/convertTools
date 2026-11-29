@@ -694,6 +694,7 @@ public sealed class BrowserSessionHost
 
     public async Task<bool> EnsureReadyAsync(TikTokAccountProfile account, CancellationToken ct)
     {
+        if (OperatingSystem.IsMacOS()) return false;
         var host = TryGetHost(account.Id);
         if (host is null) return false;
 
@@ -717,6 +718,8 @@ public sealed class BrowserSessionHost
         CancellationToken ct = default,
         Action<string>? log = null)
     {
+        if (OperatingSystem.IsMacOS())
+            return new EmbeddedPublishPrepareResult(false, null, "macOS 暂不支持内置浏览器上传，请在账号设置中选择外部浏览器。");
         account.Model.TiktokLoginBrowserMode = "embedded";
         if (bringToFront)
             ShowAccount(account);

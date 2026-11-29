@@ -35,6 +35,11 @@ internal static class PlaywrightBrowserRuntime
             options.Channel = "msedge";
             log?.Invoke("Playwright Chromium 不在已知目录，使用已安装的 Microsoft Edge。");
         }
+        else if (OperatingSystem.IsMacOS() && File.Exists("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"))
+        {
+            options.Channel = "chrome";
+            log?.Invoke("使用本机安装的 Google Chrome。");
+        }
     }
 
     private static string? ResolveBrowserRoot()
@@ -94,6 +99,20 @@ internal static class PlaywrightBrowserRuntime
         {
             if (OperatingSystem.IsWindows())
                 return FindWindowsExecutable(browserRoot, preferHeadlessShell);
+
+            if (OperatingSystem.IsMacOS())
+            {
+                var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture ==
+                    System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
+                var paths = preferHeadlessShell
+                    ? new[] { $"chrome-headless-shell-mac-{arch}/chrome-headless-shell", "chrome-mac/headless_shell" }
+                    : new[] { $"chrome-mac-{arch}/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+                        "chrome-mac/Chromium.app/Contents/MacOS/Chromium" };
+                return Directory.EnumerateDirectories(browserRoot, preferHeadlessShell ? "chromium_headless_shell-*" : "chromium-*")
+                    .OrderByDescending(Directory.GetLastWriteTimeUtc)
+                    .SelectMany(dir => paths.Select(path => Path.Combine(dir, path)))
+                    .FirstOrDefault(File.Exists);
+            }
 
             return Directory
                 .EnumerateDirectories(browserRoot, preferHeadlessShell ? "chromium_headless_shell-*" : "chromium-*")

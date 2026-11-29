@@ -68,7 +68,13 @@ public partial class MainWindow : Window
         };
         QueueView.Initialize(_viewModel, _browserHost, EnsureBrowserHostMounted);
         _browserHost.IsAccountInUse = QueueView.IsBrowserInUse;
-        BrowserView.Initialize(_browserHost, _viewModel);
+        if (OperatingSystem.IsMacOS())
+        {
+            BrowserHostMount.IsVisible = false;
+            BrowserView.InitializeMac(_viewModel, QueueView.OpenSelectedAccountExternalBrowserAsync);
+        }
+        else
+            BrowserView.Initialize(_browserHost, _viewModel);
         BrowserView.LayoutUpdated += (_, _) =>
         {
             if (IsTikTokBrowserActive)
@@ -600,7 +606,7 @@ public partial class MainWindow : Window
         _viewModel.AppendLog(_viewModel.StatusMessage);
         if (ReferenceEquals(_viewModel.SelectedAccount, account))
             _viewModel.BrowserAuthStatus = "等待浏览器登录";
-        if (string.Equals(profile.TiktokUploadBrowserMode, "playwright", StringComparison.OrdinalIgnoreCase))
+        if (OperatingSystem.IsMacOS() || string.Equals(profile.TiktokUploadBrowserMode, "playwright", StringComparison.OrdinalIgnoreCase))
         {
             await BeginExternalAccountLoginAsync(account, forceRelogin, ct);
             return;
@@ -967,10 +973,13 @@ public partial class MainWindow : Window
         {
             BrowserView.IsVisible = true;
             BrowserView.IsHitTestVisible = true;
-            _browserHost.ShowAccount(_viewModel.SelectedAccount);
-            SyncBrowserHostMountLayout();
-            _browserHost.SetPresentationVisible(true);
-            ScheduleBrowserHostMountLayout();
+            if (!OperatingSystem.IsMacOS())
+            {
+                _browserHost.ShowAccount(_viewModel.SelectedAccount);
+                SyncBrowserHostMountLayout();
+                _browserHost.SetPresentationVisible(true);
+                ScheduleBrowserHostMountLayout();
+            }
         }
         else
         {

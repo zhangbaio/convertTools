@@ -433,7 +433,7 @@ public partial class TikTokQueueView : UserControl
         await InfoDialog.ShowSaveSuccessAsync(owner, "账号设置已保存成功。");
     }
 
-    private async Task OpenSelectedAccountExternalBrowserAsync()
+    public async Task OpenSelectedAccountExternalBrowserAsync()
     {
         var vm = _vm;
         if (vm is null)

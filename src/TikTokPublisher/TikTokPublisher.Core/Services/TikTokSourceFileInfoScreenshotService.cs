@@ -1982,6 +1982,7 @@ public static class TikTokSourceFileInfoScreenshotService
 
     private static FontFamily? ResolveFontFamily()
     {
+        if (OperatingSystem.IsMacOS()) return MacProofScreenshotFont.Family.Value;
         string[] candidates =
         [
             "Microsoft YaHei", "Microsoft YaHei UI", "SimHei", "SimSun",

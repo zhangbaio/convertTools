@@ -3346,6 +3346,7 @@ face_visible 只有在眼睛、鼻子、嘴和整体脸型均清楚可辨时才�
 
     private static FontFamily ResolveFont()
     {
+        if (OperatingSystem.IsMacOS()) return MacProofScreenshotFont.Family.Value;
         foreach (var name in new[] { "Microsoft YaHei", "Microsoft YaHei UI", "SimHei", "Arial" })
             if (SystemFonts.TryGet(name, out var family)) return family;
         return SystemFonts.Collection.Families.First();
