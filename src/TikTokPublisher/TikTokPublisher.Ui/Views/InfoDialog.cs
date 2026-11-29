@@ -12,7 +12,9 @@ public sealed class InfoDialog : Window
         Title = title;
         Width = width;
         Height = height;
-        CanResize = false;
+        CanResize = true;
+        MinWidth = Math.Min(width, 240);
+        MinHeight = Math.Min(height, 140);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         if (showInfoIcon)
@@ -21,13 +23,12 @@ public sealed class InfoDialog : Window
             return;
         }
 
-        var root = new StackPanel { Margin = new Thickness(16), Spacing = 14 };
-        root.Children.Add(new TextBlock
+        var body = new TextBlock
         {
             Text = message,
             TextWrapping = TextWrapping.Wrap,
             Foreground = Brushes.Black,
-        });
+        };
 
         var ok = new Button
         {
@@ -36,8 +37,7 @@ public sealed class InfoDialog : Window
             HorizontalAlignment = HorizontalAlignment.Right,
         };
         ok.Click += (_, _) => Close();
-        root.Children.Add(ok);
-        Content = root;
+        Content = MessageDialogLayout.Create(body, ok);
     }
 
     private Grid CreateIconContent(string message)
@@ -78,9 +78,9 @@ public sealed class InfoDialog : Window
             Foreground = Brushes.Black,
             VerticalAlignment = VerticalAlignment.Top,
         };
-        Grid.SetRow(body, 0);
-        Grid.SetColumn(body, 1);
-        root.Children.Add(body);
+        var scroll = MessageDialogLayout.Scroll(body);
+        Grid.SetColumn(scroll, 1);
+        root.Children.Add(scroll);
 
         var ok = new Button
         {

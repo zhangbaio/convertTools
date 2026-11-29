@@ -226,8 +226,8 @@ public partial class SystemServicesView : UserControl
                 owner,
                 "从云端下载配置",
                 preparation.Summary,
-                560,
-                380);
+                640,
+                460);
             if (!confirmed)
                 return;
 

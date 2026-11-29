@@ -15,15 +15,16 @@ public sealed class ConfirmDialog : Window
         Title = title;
         Width = width;
         Height = height;
-        CanResize = false;
+        CanResize = true;
+        MinWidth = Math.Min(width, discardText is null ? 280 : 360);
+        MinHeight = Math.Min(height, 140);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        var root = new StackPanel { Margin = new Thickness(16), Spacing = 12 };
-        root.Children.Add(new TextBlock
+        var body = new TextBlock
         {
             Text = message,
             TextWrapping = TextWrapping.Wrap,
-        });
+        };
 
         var buttons = new StackPanel
         {
@@ -51,8 +52,7 @@ public sealed class ConfirmDialog : Window
             buttons.Children.Add(discard);
         }
         buttons.Children.Add(cancel);
-        root.Children.Add(buttons);
-        Content = root;
+        Content = MessageDialogLayout.Create(body, buttons);
     }
 
     public static async Task<bool> ShowAsync(
