@@ -17,6 +17,38 @@ public sealed class AccountAiDataRootCollection { }
 [Collection("Account AI data root")]
 public sealed class TikTokAccountAiSettingsTests
 {
+    [Theory]
+    [InlineData("AI 文本 API Key")]
+    [InlineData("AI 图片 API Key")]
+    public void Key_copy_is_available_only_for_a_revealed_nonempty_enabled_field(string label)
+    {
+        var editor = new AccountAiEditor();
+        var row = ((StackPanel)editor.Content!).Children.OfType<StackPanel>()
+            .Single(panel => panel.Children.OfType<TextBlock>().Any(block => block.Text == label));
+        var controls = row.Children.OfType<Grid>().Single().Children;
+        var box = controls.OfType<TextBox>().Single();
+        var toggle = controls.OfType<Button>().Single(b => Equals(b.Content, "显示"));
+        var copy = controls.OfType<Button>().Single(b => Equals(b.Content, "复制密钥"));
+        box.Text = "fixture-key";
+        copy.IsVisible.Should().BeFalse();
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        copy.IsVisible.Should().BeTrue();
+        copy.IsEnabled.Should().BeTrue();
+        box.Text = "";
+        copy.IsEnabled.Should().BeFalse();
+        box.Text = "another-fixture";
+        box.IsEnabled = false;
+        copy.IsVisible.Should().BeFalse();
+        box.IsEnabled = true;
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        copy.IsVisible.Should().BeFalse();
+        copy.IsEnabled.Should().BeFalse();
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        editor.Clear();
+        toggle.Content.Should().Be("显示");
+        copy.IsVisible.Should().BeFalse();
+    }
+
     [Fact]
     public void Local_english_publish_text_defaults_off_and_persists_for_each_account()
     {
