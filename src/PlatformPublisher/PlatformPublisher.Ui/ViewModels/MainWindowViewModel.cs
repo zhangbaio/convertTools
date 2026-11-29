@@ -4373,7 +4373,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return Task.CompletedTask;
         }
 
-        StatusMessage = $"已打开「{accountName}」的经营者管理平台。关闭该浏览器后保存登录态，不影响当前队列。";
+        StatusMessage = $"正在打开「{accountName}」的经营者管理平台，确认登录后自动保存登录态，不影响当前队列。";
         AppendActivityLog(StatusMessage);
         Task? task = null;
         task = Task.Run(async () =>
@@ -4383,7 +4383,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 await adapter.OpenLoginAsync(job, CancellationToken.None);
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    StatusMessage = $"「{accountName}」的经营者管理平台已关闭，登录态已保存。";
+                    StatusMessage = $"「{accountName}」的经营者管理平台已关闭。";
                     AppendActivityLog(StatusMessage);
                 });
             }

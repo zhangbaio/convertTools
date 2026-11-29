@@ -15,20 +15,45 @@ public sealed class KuaishouPersonalSessionService
         var timeout = Math.Clamp(config.LoginTimeoutSeconds, 30, 900) * 1000;
         await RunBrowserAsync(config, headless: false, async (page, context, ct) =>
         {
-            await page.GotoAsync(config.EntryUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = timeout });
-            await page.BringToFrontAsync();
-            var saved = false;
-            while (!ct.IsCancellationRequested && context.Pages.Count > 0)
+            try
             {
-                if (!saved && await IsLoggedInAsync(page))
-                {
-                    await SaveStorageStateAsync(context, config.AuthStatePath);
-                    saved = true;
-                }
+                await page.BringToFrontAsync();
+                await page.GotoAsync(config.EntryUrl, new PageGotoOptions { WaitUntil = WaitUntilState.Commit, Timeout = timeout });
+            }
+            catch (PlaywrightException ex) when (page.IsClosed || NavigationInterrupted(ex))
+            {
+                // A sign-in redirect or replacement tab may take over the initial navigation.
+            }
+            var saved = false;
+            while (context.Pages.LastOrDefault(p => !p.IsClosed) is { } current)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!saved)
+                    saved = await TrySaveManagementLoginAsync(
+                        () => IsLoggedInAsync(current, requireManagementContent: true),
+                        () => SaveStorageStateAsync(context, config.AuthStatePath), () => current.IsClosed);
                 await Task.Delay(500, ct);
             }
-        }, cancellationToken, allowInvalidStateFallback: true);
+        }, cancellationToken, allowInvalidStateFallback: true, saveStorageState: false);
     }
+
+    internal static async Task<bool> TrySaveManagementLoginAsync(Func<Task<bool>> check, Func<Task> save, Func<bool> pageClosed)
+    {
+        try
+        {
+            if (!await check()) return false;
+            await save();
+            return true;
+        }
+        catch (PlaywrightException ex) when (pageClosed() || NavigationInterrupted(ex))
+        {
+            return false;
+        }
+    }
+
+    private static bool NavigationInterrupted(PlaywrightException ex) =>
+        ex.Message.Contains("Execution context was destroyed", StringComparison.OrdinalIgnoreCase) ||
+        ex.Message.Contains("interrupted by another navigation", StringComparison.OrdinalIgnoreCase);
 
     public async Task ValidateLoginAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken)
     {
@@ -224,14 +249,17 @@ public sealed class KuaishouPersonalSessionService
         }
     }
 
-    private static async Task<bool> IsLoggedInAsync(IPage page)
+    private static async Task<bool> IsLoggedInAsync(IPage page, bool requireManagementContent = false)
     {
+        if (requireManagementContent && (!Uri.TryCreate(page.Url, UriKind.Absolute, out var uri)
+            || !uri.Host.Equals("kdj.kuaishou.com", StringComparison.OrdinalIgnoreCase))) return false;
         if (page.Url.Contains("login", StringComparison.OrdinalIgnoreCase)) return false;
         foreach (var text in new[] { "内容管理", "原生短剧", "内容上传", "经营者管理平台" })
         {
+            if (requireManagementContent && text == "经营者管理平台") continue;
             var locator = page.GetByText(text, new PageGetByTextOptions { Exact = false }).First;
             if (await locator.CountAsync() > 0 && await locator.IsVisibleAsync()) return true;
         }
-        return !page.Url.Contains("passport", StringComparison.OrdinalIgnoreCase) && page.Url.Contains("kdj.kuaishou.com", StringComparison.OrdinalIgnoreCase);
+        return !requireManagementContent && !page.Url.Contains("passport", StringComparison.OrdinalIgnoreCase) && page.Url.Contains("kdj.kuaishou.com", StringComparison.OrdinalIgnoreCase);
     }
 }
