@@ -2483,8 +2483,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         var counts = new int[3];
-        var loginDetail = "";
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var work = targets.Select(directory =>
         {
             var trackedJob = _jobs.FirstOrDefault(job =>
@@ -2585,19 +2583,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         AppendActivityLog(skipped, projectName);
                     }
                 }
-                catch (Exception ex) when (IsKuaishouLoginFailure(ex))
-                {
-                    Interlocked.Increment(ref counts[1]);
-                    lastError = ex.Message;
-                    loginDetail = ex.Message;
-                    SetKuaishouLogTone(item.directory, "failed");
-                    RememberKuaishouUploadReport(item.directory, request, succeeded: false, error: ex.Message);
-                    var stopped = $"共享项目流水线失败：{ex.Message}";
-                    ReportRunStatus(stopped);
-                    AppendActivityLog(stopped, projectName);
-                    stop.Cancel();
-                    throw new OperationCanceledException(ex.Message);
-                }
                 catch (Exception ex)
                 {
                     Interlocked.Increment(ref counts[1]);
@@ -2614,13 +2599,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     ActivityLogAccountScope.Value = null;
                     ActivityLogPlatformScope.Value = null;
                 }
-            }, stop.Token);
-        }
-        catch (OperationCanceledException) when (loginDetail.Length > 0)
-        {
-            ReportRunStatus(loginDetail);
-            AppendActivityLog(loginDetail);
-            return (counts[0], counts[1], loginDetail);
+            }, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -2637,7 +2616,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         var pending = counts[2] > 0 ? $"，待确认 {counts[2]}" : "";
-        var summary = $"勾选队列已停止：成功 {counts[0]}，失败 {counts[1]}{pending}。";
+        var summary = $"勾选队列执行结束：成功 {counts[0]}，失败 {counts[1]}{pending}。";
         ReportRunStatus(summary);
         AppendActivityLog(summary);
         return (counts[0], counts[1], lastError);
