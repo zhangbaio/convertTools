@@ -1,10 +1,16 @@
-﻿using TikTokPublisher.Core.Models;
+﻿using Avalonia.Media;
+using TikTokPublisher.Core.Models;
+using TikTokPublisher.Core.Queue;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace TikTokPublisher.Ui.ViewModels;
 
 public sealed partial class AccountItemViewModel : ViewModelBase
 {
+    private static readonly IBrush QueueRunningBrush = Brush.Parse("#117046");
+    private static readonly IBrush QueueWaitingBrush = Brush.Parse("#955800");
+    private static readonly IBrush QueueAttentionBrush = Brush.Parse("#B52934");
+
     public TikTokAccountProfile Model { get; }
 
     public AccountItemViewModel(TikTokAccountProfile model)
@@ -16,9 +22,36 @@ public sealed partial class AccountItemViewModel : ViewModelBase
 
     [ObservableProperty] private string _name;
     [ObservableProperty] private AccountStatus _status;
+    [ObservableProperty] private int _todayUploadCount;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasQueueActivity), nameof(QueueActivityText), nameof(QueueActivityBrush))]
+    private WorkspaceQueueActivity _queueActivity;
+
+    public bool HasQueueActivity => QueueActivity != WorkspaceQueueActivity.Idle;
+
+    public string QueueActivityText => QueueActivity switch
+    {
+        WorkspaceQueueActivity.Running => "执行中",
+        WorkspaceQueueActivity.WaitingForProjectSlot => "等名额",
+        WorkspaceQueueActivity.ManualIntervention => "待处理",
+        _ => "",
+    };
+
+    public IBrush QueueActivityBrush => QueueActivity switch
+    {
+        WorkspaceQueueActivity.Running => QueueRunningBrush,
+        WorkspaceQueueActivity.WaitingForProjectSlot => QueueWaitingBrush,
+        WorkspaceQueueActivity.ManualIntervention => QueueAttentionBrush,
+        _ => Brushes.Transparent,
+    };
 
     public string Id => Model.Id;
     public string DisplayName => Model.DisplayName;
+    public string SidebarNickname =>
+        new[] { Model.TiktokAccountNickname, Name }.Select(value => (value ?? "").Trim())
+            .FirstOrDefault(value => value.Length > 0 && !value.Contains('@') &&
+                                     !string.Equals(value, LoginEmail, StringComparison.OrdinalIgnoreCase))
+        ?? "未命名账号";
 
     public string LoginEmail =>
         Model.ResolveTikTokAccountName();
@@ -36,6 +69,7 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     partial void OnNameChanged(string value)
     {
         Model.Name = value;
+        OnPropertyChanged(nameof(SidebarNickname));
     }
 
     partial void OnStatusChanged(AccountStatus value)
@@ -48,6 +82,7 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     {
         Name = Model.Name;
         OnPropertyChanged(nameof(DisplayName));
+        OnPropertyChanged(nameof(SidebarNickname));
         OnPropertyChanged(nameof(Subtitle));
         OnPropertyChanged(nameof(LoginEmail));
         OnPropertyChanged(nameof(StatusText));

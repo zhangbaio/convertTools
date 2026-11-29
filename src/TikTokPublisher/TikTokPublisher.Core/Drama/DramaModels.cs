@@ -62,6 +62,8 @@ public sealed class DramaDownloadQueueState
 
     public int Version { get; set; } = CurrentVersion;
     public string WorkspacePath { get; set; } = "";
+    public string? LocalPageChain { get; set; }
+    public string? OverseasPageChain { get; set; }
     public List<DramaDownloadQueueItem> QueueItems { get; set; } = new();
     public bool AutoGenerateMaterials { get; set; } = true;
     public int DownloadConcurrent { get; set; } = 5;

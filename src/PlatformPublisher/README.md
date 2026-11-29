@@ -1,6 +1,6 @@
 # 云帆多平台发布助手
 
-这是与 `TikTokPublisher` 完全分离的桌面应用。它拥有独立的程序集、启动入口和任务存储，不读写 TikTok 助手的账号与队列数据库。
+`PlatformPublisher.Desktop` 是云帆的独立启动项目，授权状态和发布任务使用云帆的数据目录。TikTok 的快手工作区嵌入 `PlatformPublisher.Ui` 的控件和用例。两个桌面启动项目之间没有项目引用。
 
 平台助手使用独立的两级 SQLite：`%LocalAppData%\YunfanPlatformPublisher\app.db` 保存全局配置、平台账号、发布任务、逐素材事件和统计数据；项目目录中的 `.yunfan-platform.db` 保存快手上传断点、ADX批次等可随项目移动的状态。旧 JSON/旧数据库首次启动时幂等导入并保留为兼容备份。
 
@@ -23,13 +23,16 @@ PlatformPublisher.Kuaishou
 └─ 快手分账企业适配器
 
 PlatformPublisher.Desktop
-├─ 顶部平台导航与依赖组合
+└─ 应用启动、授权门与独立窗口
+
+PlatformPublisher.Ui
+├─ 平台界面与依赖组合
 ├─ 视频号页面直接承载 `ChannelsPublisher.Ui.MaterialPublishView`
 ├─ 快手个人/企业独立任务页面
 └─ 公共系统设置页面
 ```
 
-短剧下载、工程图、成本报表和数据链路继续由现有 `ShortDrama.Core` / `ShortDrama.Infrastructure` 提供。平台模块只能依赖公共模块；公共模块不反向引用视频号、快手或 TikTok。
+短剧下载、工程图、成本报表和数据链路继续由现有 `ShortDrama.Core` / `ShortDrama.Infrastructure` 提供。授权协议、登录对话框、调度规则和时间戳模板由 `PublisherShared` 提供。`PlatformPublisher.Ui` 仍复用部分界面和配置兼容规则，独立云帆和内嵌快手都使用云帆的配置库与任务库。`PlatformPublisher.Weixin` 使用视频号工作目录生成时间戳证书。
 
 视频号账号栏、WebView2 多账号会话、素材队列、并发发布和断点续传不再在 `PlatformPublisher.Desktop` 重复实现，统一复用 `ChannelsPublisher.Ui`。`PlatformPublisher.Weixin` 保留剧集上架、系统高光、高级配置覆盖和 AI/ASR 注入等扩展服务，后续通过适配层接入这套现有视频号页面。
 
@@ -51,6 +54,7 @@ PlatformPublisher.Desktop
 - 多账号档案：各平台账号分别保存；任务绑定稳定账号 ID，修改昵称不会切换授权目录，删除档案不会删除授权文件和历史任务。
 - 快手分账个人版：已接入独立经营者管理平台入口、账号级登录态、扫码登录、项目产物解析、第一页表单/封面/承诺函/工程图、单集数量与竖屏封面批量设置、分集视频批量上传、进度和失败检测，以及保持待审核/提交审核终态；提交审核后必须检测到平台“提交成功/审核中”等最终状态才会完成任务。默认先保存草稿，配置明确设为 `next` 后才继续视频上传。上传状态保存在 workflow 的 `.kuaishou-personal-upload-state.json`，记录 `miniSeriesId`、当前阶段和失败信息，重试时可直接进入编辑页并跳过已上传视频；编辑模式缺少短剧 ID 时会按剧名从内容管理列表查找，找不到则停止以避免重复创建。`runMode` 支持 `auto/create/edit`，`forceRerun=true` 可忽略旧状态。企业版仍保持独立“待接入”状态，不会错误调用个人版或其他平台。
 - 快手分账配置：个人版任务页提供账号级“登录授权、承诺函、基础字段、分账配置”四个可视化 TAB，覆盖人员、快手 ID、浏览器模式、固定承诺函 PDF、制作/播出字段、演员、售卖字段和提交/续传策略；配置保存到 `%LocalAppData%\YunfanPlatformPublisher\kuaishou-personal\accounts\<账号ID>`，旧任务未指定配置文件时也会读取对应账号默认配置，不写入 TikTok 助手设置库。
+- 快手工作目录与归档：在「快手 → 发布配置」为所选账号及版本保存上传工作目录和归档目录。归档目录留空时使用上传工作目录下的 `archive`。手动归档、自动归档、已归档列表及恢复均使用该路径。
 
 ## 启动
 
@@ -59,7 +63,7 @@ PlatformPublisher.Desktop
 ```
 
 源码启动、任务栏、发布 EXE、安装程序和安装后的快捷方式统一使用
-`PlatformPublisher.Desktop/Assets/yunfan-logo.ico`，窗口品牌区显示同源的 `yunfan-logo.png`。
+`PlatformPublisher.Ui/Assets/yunfan-logo.ico`，窗口品牌区显示同源的 `yunfan-logo.png`。
 
 ## 打包
 

@@ -174,6 +174,7 @@ public static class KuaishouLocalDramaImportService
                 var name = Path.GetFileName(child);
                 if (!name.StartsWith('.') && !IgnoredDirectories.Contains(name) &&
                     !name.Equals("material-videos", StringComparison.OrdinalIgnoreCase) &&
+                    !name.Equals(KuaishouSettlementEpisodeVideoService.DedupOutputDirectoryName, StringComparison.OrdinalIgnoreCase) &&
                     !name.Equals("素材剪辑输出", StringComparison.OrdinalIgnoreCase))
                     pending.Push(child);
             }

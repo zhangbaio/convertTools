@@ -32,15 +32,19 @@ public sealed class ProjectImageTemplate11Tests
             160,
             20,
             "fixed_width=1;text_overflow=clip_left;padding_x=0;font_size=11");
-        const string title = "这是一个非常长的新剧名称_第21集_993518";
+        const string tail = "_第21集_993518";
+        var title = new string('W', 80) + tail;
 
         ProjectImageGenerator.ExpandTopTitleRect(canvas, rect, title).Should().Be(rect);
 
         var font = SystemFonts.Families.First().CreateFont(11, FontStyle.Bold);
-        var suffix = ProjectImageGenerator.FitTextSuffix(title, font, 160);
+        var textOptions = new TextOptions(font);
+        TextMeasurer.MeasureBounds(title, textOptions).Width.Should().BeGreaterThan(rect.Width);
+        var suffix = ProjectImageGenerator.FitTextSuffix(title, font, rect.Width);
         suffix.Should().NotContain("...");
-        suffix.Should().EndWith("_第21集_993518");
+        suffix.Should().EndWith(tail);
         suffix.Length.Should().BeLessThan(title.Length);
+        TextMeasurer.MeasureBounds(suffix, textOptions).Width.Should().BeLessThanOrEqualTo(rect.Width);
     }
 
     [Fact]

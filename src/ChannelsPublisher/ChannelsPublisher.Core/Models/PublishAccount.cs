@@ -28,6 +28,9 @@ public sealed class PublishAccount
     public string KuaishouPersonalWorkRootDirectory { get; set; } = "";
     /// <summary>快手分账企业版工作目录。为空时沿用 <see cref="WorkRootDirectory"/>。</summary>
     public string KuaishouEnterpriseWorkRootDirectory { get; set; } = "";
+    /// <summary>未设置时沿用旧归档路径，空字符串表示跟随工作目录。</summary>
+    public string? KuaishouPersonalArchiveRootDirectory { get; set; }
+    public string? KuaishouEnterpriseArchiveRootDirectory { get; set; }
     public string DownloadDirectory { get; set; } = "";
     public string ArchiveRootDirectory { get; set; } = "";
     public string LegacyProfileId { get; set; } = "";

@@ -86,7 +86,7 @@ public sealed class TikTokSeriesIdentityIndex
         TikTokOriginalTitleIndex index;
         try
         {
-            index = TikTokOriginalTitleIndex.Load(TikTokExcelExportService.ResolveReportPath(account));
+            index = TikTokOriginalTitleIndex.Load(TikTokExcelExportService.ResolveReportPath());
         }
         catch (InvalidOperationException)
         {

@@ -7,6 +7,23 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class UploadTitleImportServiceTests
 {
     [Fact]
+    public void PreparedDispatchLookupOnlyAppliesToItsOriginalRequestAndSource()
+    {
+        var request = new UploadTitleImportRequest("Example", 52, SeriesId: "dramabox:9001");
+        var settings = new ClientSettings { DramaSourceChain = "dramabox", DramaBoxDeviceId = "device-one" };
+        var result = new UploadTitleImportService.ExactDramaLookupResult(null, "未找到");
+        var prepared = new UploadTitleImportService.PreparedLookup(request, settings, true, result);
+
+        Assert.Same(result, prepared.Match(request, settings.Clone(), true));
+        Assert.Null(prepared.Match(request with { ExpectedEpisodeTotal = 60 }, settings, true));
+        Assert.Null(prepared.Match(request with { SeriesId = "dramabox:9002" }, settings, true));
+        Assert.Null(prepared.Match(request, settings, false));
+        var changedSettings = settings.Clone();
+        changedSettings.DramaBoxDeviceId = "device-two";
+        Assert.Null(prepared.Match(request, changedSettings, true));
+    }
+
+    [Fact]
     public void StrictDispatchMatchRequiresUniqueOriginalTitleAndEpisodeTotal()
     {
         var first = new DramaSearchItem { BookId = "hongguoapp:1", Title = "The Child’s Story", EpisodeTotal = 52 };
@@ -126,66 +143,19 @@ public sealed class UploadTitleImportServiceTests
         item!.BookId.Should().Be("exact");
     }
 
-    [Fact]
-    public void ResolveEpisodeLimitError_blocks_over_limit_when_global_switch_is_off()
+    [Theory]
+    [InlineData(29, 30, 120, "小于最小限制 30")]
+    [InlineData(120, 30, 120, "")]
+    [InlineData(150, 30, 120, "大于最大限制 120")]
+    [InlineData(81, 30, 80, "大于最大限制 80")]
+    public void ResolveEpisodeLimitError_enforces_the_configured_range(int total, int minimum, int maximum, string expected)
     {
-        var item = new DramaSearchItem
-        {
-            Title = "超长短剧",
-            EpisodeTotal = 350,
-        };
-        var settings = new ClientSettings
-        {
-            TiktokAllowOverLimitUploadImport = false,
-        };
-
-        var error = UploadTitleImportService.ResolveEpisodeLimitError(item, settings);
-
-        error.Should().Contain("大于最大限制 300");
-    }
-
-    [Fact]
-    public void ResolveDownloadPlan_truncates_over_limit_items_when_global_switch_is_on()
-    {
-        var item = new DramaSearchItem
-        {
-            Title = "超长短剧",
-            EpisodeTotal = 350,
-        };
-        var settings = new ClientSettings
-        {
-            TiktokAllowOverLimitUploadImport = true,
-        };
-
-        var error = UploadTitleImportService.ResolveEpisodeLimitError(item, settings);
-        var plan = UploadTitleImportService.ResolveDownloadPlan(item, settings);
-
-        error.Should().BeEmpty();
-        plan.Truncated.Should().BeTrue();
-        plan.Episodes.Should().Be("1-300");
-        plan.EffectiveEpisodeCount.Should().Be(300);
-    }
-
-    [Fact]
-    public void ResolveDownloadPlan_truncates_to_configured_keep_count()
-    {
-        var item = new DramaSearchItem
-        {
-            Title = "超长短剧",
-            EpisodeTotal = 100,
-        };
-        var settings = new ClientSettings
-        {
-            TiktokAllowOverLimitUploadImport = true,
-            TiktokMaximumEpisodeCount = 80,
-            TiktokOverLimitDownloadEpisodeCount = 80,
-        };
-
-        var plan = UploadTitleImportService.ResolveDownloadPlan(item, settings);
-
-        plan.Truncated.Should().BeTrue();
-        plan.Episodes.Should().Be("1-80");
-        plan.EffectiveEpisodeCount.Should().Be(80);
+        var item = new DramaSearchItem { EpisodeTotal = total };
+        var error = UploadTitleImportService.ResolveEpisodeLimitError(item, minimum, maximum);
+        if (expected.Length == 0)
+            error.Should().BeEmpty();
+        else
+            error.Should().Contain(expected);
     }
 
     [Fact]

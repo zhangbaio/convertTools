@@ -199,7 +199,7 @@ public sealed class TikTokSourceFileInfoScreenshotServiceTests
     }
 
     [Fact]
-    public void Generate_handles_multiple_videos_when_only_one_fallback_frame_is_requested()
+    public void Generate_can_prepare_capture_from_multiple_video_files()
     {
         var workflow = Path.Combine(Path.GetTempPath(), $"tiktok-source-many-videos-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workflow);
@@ -208,8 +208,8 @@ public sealed class TikTokSourceFileInfoScreenshotServiceTests
             File.WriteAllText(Path.Combine(workflow, "短剧第1集.mp4"), "test video 1");
             File.WriteAllText(Path.Combine(workflow, "短剧第2集.mp4"), "test video 2");
 
-            var action = () => TikTokSourceFileInfoScreenshotService.Generate(
-                workflow, "多集短剧", "测试公司");
+            var action = () => TikTokSourceFileInfoScreenshotService.GenerateWithCapture(
+                workflow, CaptureTestImages);
 
             action.Should().NotThrow();
             TikTokSourceFileInfoScreenshotService.ListGeneratedImages(workflow).Should().HaveCount(2);
@@ -249,10 +249,9 @@ public sealed class TikTokSourceFileInfoScreenshotServiceTests
                 System.Text.Encoding.UTF8);
 
             var logs = new List<string>();
-            var outputs = TikTokSourceFileInfoScreenshotService.Generate(
+            var outputs = TikTokSourceFileInfoScreenshotService.GenerateWithCapture(
                 workflow,
-                "福生小店",
-                "测试公司",
+                CaptureTestImages,
                 logs.Add);
 
             outputs.Should().HaveCount(2);
@@ -274,7 +273,7 @@ public sealed class TikTokSourceFileInfoScreenshotServiceTests
     }
 
     [Fact]
-    public void Generate_creates_two_png_screenshots_with_drama_title()
+    public void Generate_keeps_two_captures_and_cleans_the_old_output_directory()
     {
         var workflow = Path.Combine(Path.GetTempPath(), $"tiktok-source-info-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workflow);
@@ -290,10 +289,9 @@ public sealed class TikTokSourceFileInfoScreenshotServiceTests
             }
 
             var logs = new List<string>();
-            var outputs = TikTokSourceFileInfoScreenshotService.Generate(
+            var outputs = TikTokSourceFileInfoScreenshotService.GenerateWithCapture(
                 workflow,
-                "测试短剧标题",
-                "测试公司",
+                CaptureTestImages,
                 logs.Add);
 
             outputs.Should().HaveCount(2);
@@ -336,7 +334,11 @@ public sealed class TikTokSourceFileInfoScreenshotServiceTests
             File.WriteAllBytes(
                 TikTokProofMaterialService.GetPdfPath(workflow),
                 "%PDF-1.7\nproof"u8.ToArray());
-            TikTokSourceFileInfoScreenshotService.Generate(workflow, "绑定测试剧", "公司A");
+            Directory.CreateDirectory(TikTokSourceFileInfoScreenshotService.GetOutputDirectory(workflow));
+            foreach (var path in TikTokSourceFileInfoScreenshotService.GetExpectedOutputPaths(workflow))
+            {
+                SaveSolidImage(path, new Rgba32(80, 110, 140));
+            }
 
             var account = new Models.TikTokAccountProfile
             {
@@ -364,6 +366,23 @@ public sealed class TikTokSourceFileInfoScreenshotServiceTests
         {
             Directory.Delete(workflow, recursive: true);
         }
+    }
+
+    private static bool CaptureTestImages(
+        IReadOnlyList<WindowsExplorerScreenshotService.CaptureRequest> requests,
+        Action<string>? log,
+        CancellationToken cancellationToken)
+    {
+        requests.Should().HaveCount(2);
+        using var image = new Image<Rgba32>(800, 500, new Rgba32(80, 110, 140));
+        foreach (var request in requests)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Directory.EnumerateFiles(request.Directory).Should().NotBeEmpty();
+            image.SaveAsPng(request.OutputPath);
+        }
+
+        return true;
     }
 
     private static void SaveSolidImage(string path, Rgba32 color)

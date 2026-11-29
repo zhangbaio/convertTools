@@ -49,7 +49,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     {
         InitializeComponent();
         Workflow.UseEmbeddedUploadLayout();
-        Configuration.UseWorkspaceNavigation(Workflow.DetachWorkDirectoryEditor());
+        Configuration.UseWorkspaceNavigation();
         Workflow.KuaishouConfigRequested += async (_, _) => await ShowPageAsync("config");
         Workflow.SettingsRequested += (_, _) => SettingsRequested?.Invoke();
         Workflow.ViewLogsRequested += async (_, _) => await ShowPageAsync("logs");
@@ -244,6 +244,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                 return;
             if (page == "dedup")
                 LoadDedupAccount();
+            if (page == "config" && !IsConfigurationPage(_page))
+                Configuration.LoadAccount(_selectedAccount, _viewModel.SelectedPlatform.Value);
             _page = page;
             ApplyPage();
         }

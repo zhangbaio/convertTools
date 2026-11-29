@@ -103,19 +103,21 @@ public sealed class ClientSettingsWorkflowConfigWriterTests
         }
     }
 
-    [Fact]
-    public void WriteTempConfig_writes_single_publish_info_prompt_with_account_genre_count()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(8)]
+    public void WriteTempConfig_writes_single_publish_info_prompt_with_system_genre_count(int legacyGenreCount)
     {
         var path = ClientSettingsWorkflowConfigWriter.WriteTempConfig(
             new ClientSettings { AiPublishInfoPrompt = "合并提示词" },
-            new TikTokAccountProfile { TiktokGenreCount = 5, TiktokTargetAudienceMode = "female" });
+            new TikTokAccountProfile { TiktokGenreCount = legacyGenreCount, TiktokTargetAudienceMode = "female" });
         try
         {
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             var root = document.RootElement;
             root.GetProperty("AiTextSystemPrompt").GetString().Should().Be("合并提示词");
             root.GetProperty("AiPublishInfoMode").GetBoolean().Should().BeTrue();
-            root.GetProperty("AiPublishThemeCount").GetInt32().Should().Be(5);
+            root.GetProperty("AiPublishThemeCount").GetInt32().Should().Be(3);
             root.GetProperty("AiPublishAskAudience").GetBoolean().Should().BeFalse();
             root.GetProperty("AiPublishThemeOptions").GetString().Should().Contain("|");
             root.TryGetProperty("AiTextBatchPrompt", out _).Should().BeFalse();

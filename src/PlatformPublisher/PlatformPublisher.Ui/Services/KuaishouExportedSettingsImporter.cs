@@ -145,8 +145,8 @@ public sealed class KuaishouExportedSettingsImporter
             var enterprise = LoadConfig(account, PublishPlatform.KuaishouEnterpriseRevenue, enterprisePath);
             var previousPersonalWorkspace = account.KuaishouPersonalWorkRootDirectory;
             var previousEnterpriseWorkspace = account.KuaishouEnterpriseWorkRootDirectory;
-            var previousArchive = account.ArchiveRootDirectory;
-            var previousEnterpriseArchive = enterprise.ArchiveRootDirectory;
+            var previousArchive = KuaishouAccountDirectories.ArchiveSetting(account, PublishPlatform.KuaishouPersonalRevenue, personal.ArchiveRootDirectory);
+            var previousEnterpriseArchive = KuaishouAccountDirectories.ArchiveSetting(account, PublishPlatform.KuaishouEnterpriseRevenue, enterprise.ArchiveRootDirectory);
             var previousWorkRoot = account.WorkRootDirectory;
 
             KuaishouExportedConfigMerger.Apply(package.Settings, profile, personal, PublishPlatform.KuaishouPersonalRevenue);
@@ -170,11 +170,20 @@ public sealed class KuaishouExportedSettingsImporter
                     KuaishouSettingsExportPackage.Text(profile, "kuaishou_personal_archive_root_dir"),
                     KuaishouSettingsExportPackage.Text(profile, "kuaishou_archive_root_dir")),
                 previousArchive,
-                value => account.ArchiveRootDirectory = value,
+                value =>
+                {
+                    account.ArchiveRootDirectory = value;
+                    if (Directory.Exists(value) || account.KuaishouPersonalArchiveRootDirectory is null)
+                        account.KuaishouPersonalArchiveRootDirectory = value;
+                },
                 value => personal.ArchiveRootDirectory = value,
                 missing);
             var enterpriseArchive = KuaishouSettingsExportPackage.Text(profile, "kuaishou_enterprise_archive_root_dir");
-            ApplyDirectory(enterpriseArchive, previousEnterpriseArchive, _ => { }, value => enterprise.ArchiveRootDirectory = value, missing);
+            ApplyDirectory(enterpriseArchive, previousEnterpriseArchive, value =>
+            {
+                if (Directory.Exists(value) || account.KuaishouEnterpriseArchiveRootDirectory is null)
+                    account.KuaishouEnterpriseArchiveRootDirectory = value;
+            }, value => enterprise.ArchiveRootDirectory = value, missing);
             if (string.IsNullOrWhiteSpace(previousWorkRoot))
             {
                 account.WorkRootDirectory = FirstExisting(

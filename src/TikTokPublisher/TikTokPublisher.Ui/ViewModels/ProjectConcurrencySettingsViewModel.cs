@@ -1,7 +1,6 @@
-using PublisherShared.Scheduling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using TikTokPublisher.Core.Queue;
+using PublisherShared.Scheduling;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
 using TikTokPublisher.Core.Services.VideoDedup;
@@ -9,14 +8,13 @@ using TikTokPublisher.Core.Services.VideoDedup;
 namespace TikTokPublisher.Ui.ViewModels;
 
 public sealed partial class ProjectConcurrencySettingsViewModel(
-    string? tikTokDatabasePath,
-    string? kuaishouDatabasePath,
-    bool showsTikTok) : ViewModelBase
+    IClientSettingsRepository? tikTokRepository,
+    IClientSettingsRepository? kuaishouRepository) : ViewModelBase
 {
     private VideoProcessingConcurrencySettings _savedVideoSettings = new();
 
-    public bool ShowsTikTok => showsTikTok;
-    public bool ShowsKuaishou => kuaishouDatabasePath is not null;
+    public bool ShowsTikTok => tikTokRepository is not null;
+    public bool ShowsKuaishou => kuaishouRepository is not null;
     public int Maximum => QueueProjectSlotCoordinator.MaxCapacity;
     public int VideoManualMaximum => VideoProcessingConcurrency.ManualMaximum;
 
@@ -54,12 +52,9 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
     public void Load()
     {
         var errors = new List<string>();
-        KuaishouProjectConcurrency = ShowsKuaishou
-            ? Read(kuaishouDatabasePath, "快手", settings => settings.KuaishouGlobalProjectConcurrency ?? settings.TiktokGlobalProjectConcurrency)
-            : null;
-        TikTokProjectConcurrency = ShowsTikTok
-            ? Read(tikTokDatabasePath, "TikTok", settings => settings.TiktokGlobalProjectConcurrency)
-            : null;
+        KuaishouProjectConcurrency = Read(kuaishouRepository, "快手",
+            settings => settings.KuaishouGlobalProjectConcurrency ?? settings.TiktokGlobalProjectConcurrency);
+        TikTokProjectConcurrency = Read(tikTokRepository, "TikTok", settings => settings.TiktokGlobalProjectConcurrency);
         _savedVideoSettings = VideoProcessingConcurrency.LoadSettings();
         VideoAutomatic = _savedVideoSettings.Automatic;
         VideoManualLimit = _savedVideoSettings.ManualLimit;
@@ -67,11 +62,13 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
         OnPropertyChanged(nameof(VideoProcessingStatus));
         SaveMessage = string.Join("。", errors);
 
-        decimal? Read(string? databasePath, string platform, Func<ClientSettings, int> select)
+        decimal? Read(IClientSettingsRepository? repository, string platform, Func<ClientSettings, int> select)
         {
+            if (repository is null)
+                return null;
             try
             {
-                return QueueProjectSlotCoordinator.NormalizeCapacity(select(ClientSettingsStore.Load(databasePath)));
+                return QueueProjectSlotCoordinator.NormalizeCapacity(select(repository.Load()));
             }
             catch (Exception ex)
             {
@@ -94,12 +91,12 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
     private Task SaveAsync() => SaveCoreAsync();
 
     internal Task<(bool Succeeded, ClientSettings? Settings)> SaveWithSystemSettingsAsync(
-        string systemDatabasePath,
+        IClientSettingsRepository systemRepository,
         Func<Action<ClientSettings>, ClientSettings> saveSystemSettings) =>
-        SaveCoreAsync(systemDatabasePath, saveSystemSettings);
+        SaveCoreAsync(systemRepository, saveSystemSettings);
 
     private async Task<(bool Succeeded, ClientSettings? Settings)> SaveCoreAsync(
-        string? systemDatabasePath = null,
+        IClientSettingsRepository? systemRepository = null,
         Func<Action<ClientSettings>, ClientSettings>? saveSystemSettings = null)
     {
         if ((ShowsKuaishou && !IsValid(KuaishouProjectConcurrency)) ||
@@ -123,8 +120,8 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
         void ApplyKuaishouLimit(ClientSettings settings) => settings.KuaishouGlobalProjectConcurrency = kuaishouLimit;
         void ApplyTikTokLimit(ClientSettings settings) => settings.TiktokGlobalProjectConcurrency = tikTokLimit;
 
-        var savesKuaishouWithSystem = ShowsKuaishou && SharesSystemDatabase(kuaishouDatabasePath);
-        var savesTikTokWithSystem = ShowsTikTok && SharesSystemDatabase(tikTokDatabasePath);
+        var savesKuaishouWithSystem = systemRepository is not null && ReferenceEquals(kuaishouRepository, systemRepository);
+        var savesTikTokWithSystem = systemRepository is not null && ReferenceEquals(tikTokRepository, systemRepository);
         ClientSettings? savedSystemSettings = null;
         if (saveSystemSettings is not null)
         {
@@ -170,28 +167,28 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
                 results.Add($"共享视频处理上限保存失败：{ex.Message}");
             }
         }
-        if (ShowsKuaishou && !savesKuaishouWithSystem)
-            Update("快手项目并发", kuaishouLimit, kuaishou: true, kuaishouDatabasePath);
-        if (ShowsTikTok && !savesTikTokWithSystem)
-            Update("TikTok 项目并发", tikTokLimit, kuaishou: false, tikTokDatabasePath);
+        if (kuaishouRepository is not null && !savesKuaishouWithSystem)
+            Update("快手项目并发", kuaishouRepository, ApplyKuaishouLimit);
+        if (tikTokRepository is not null && !savesTikTokWithSystem)
+            Update("TikTok 项目并发", tikTokRepository, ApplyTikTokLimit, TikTokLimitSaved);
 
         SaveMessage = results.Count == 0 ? "" : string.Join("。", results) + "。";
         return (succeeded, savedSystemSettings);
 
-        bool SharesSystemDatabase(string? databasePath) =>
-            systemDatabasePath is not null && string.Equals(systemDatabasePath,
-                string.IsNullOrWhiteSpace(databasePath) ? ClientSettingsStore.MainDatabasePath : Path.GetFullPath(databasePath),
-                StringComparison.OrdinalIgnoreCase);
-
-        void Update(string platform, int limit, bool kuaishou, string? databasePath)
+        void Update(
+            string platform,
+            IClientSettingsRepository repository,
+            Action<ClientSettings> edit,
+            Action<ClientSettings>? saved = null)
         {
-            var saved = kuaishou ? null : TikTokLimitSaved;
-            ClientSettings? settings = null;
+            ClientSettings? updated = null;
             try
             {
-                if (saved is not null)
-                    settings = ClientSettingsStore.Load(databasePath);
-                ClientSettingsStore.SaveProjectConcurrency(limit, kuaishou, databasePath);
+                repository.Update(settings =>
+                {
+                    edit(settings);
+                    updated = settings;
+                });
             }
             catch (Exception ex)
             {
@@ -200,11 +197,8 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
                 return;
             }
             results.Add($"{platform}已保存");
-            if (settings is not null)
-            {
-                settings.TiktokGlobalProjectConcurrency = limit;
-                saved?.Invoke(settings);
-            }
+            if (updated is not null)
+                saved?.Invoke(updated);
         }
     }
 

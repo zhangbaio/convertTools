@@ -137,7 +137,12 @@ public static class TikTokRemoteCommandParser
     }
 
     private static string NormalizeDownloadSource(string? value) =>
-        string.Equals((value ?? "").Trim(), "dramabox", StringComparison.OrdinalIgnoreCase) ? "dramabox" : "";
+        value?.Trim().ToLowerInvariant() switch
+        {
+            "dramabox" => "dramabox",
+            "client_configured" => "client_configured",
+            _ => "",
+        };
 
     private static string NormalizeLookupMode(string? value) =>
         string.Equals(value?.Trim(), "series_id", StringComparison.OrdinalIgnoreCase) ? "series_id" : "";
@@ -616,7 +621,7 @@ public static class TikTokRemoteCommandParser
             if (projectPath.Length == 0 || !seen.Add(projectPath))
                 continue;
             var episodeCount = GetPositiveLong(entry, "episode_cnt");
-            var migrate = string.Equals(GetString(entry, "download_source").Trim(), "client_configured", StringComparison.OrdinalIgnoreCase);
+            var migrate = NormalizeDownloadSource(GetString(entry, "download_source")) == "client_configured";
             var identity = migrate
                 ? new TikTokUploadSeriesSpec(GetString(entry, "title"), episodeCount <= int.MaxValue ? (int)episodeCount : 0, GetString(entry, "series_id"))
                 : null;

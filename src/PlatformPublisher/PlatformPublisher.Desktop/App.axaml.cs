@@ -5,7 +5,6 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Common.Publishing;
 using PlatformPublisher.Common.Services;
@@ -14,24 +13,12 @@ using PlatformPublisher.Weixin.Publishing;
 using PlatformPublisher.Desktop.ViewModels;
 using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Desktop.Views;
-using ShortDrama.Infrastructure.Automation;
-using ShortDrama.Infrastructure.DependencyInjection;
-using ShortDrama.Core.Interfaces;
-using ShortDrama.Infrastructure.Rendering;
 using TikTokPublisher.Core.Drama;
-using ClientSettingsStore = TikTokPublisher.Core.Services.ClientSettingsStore;
 using TikTokPublisher.Ui.ViewModels;
 using PlatformPublisher.Adx.Automation;
-using PlatformPublisher.Adx.Security;
 using PlatformPublisher.Adx.Storage;
-using PlatformPublisher.Analytics.Services;
 using PlatformPublisher.Analytics.Storage;
-using PlatformPublisher.Kuaishou.Analytics;
-using PlatformPublisher.Weixin.Analytics;
 using PlatformPublisher.Persistence;
-using PlatformPublisher.Materials;
-using PlatformPublisher.Publishing.Execution;
-using PlatformPublisher.Publishing.Storage;
 
 namespace PlatformPublisher.Desktop;
 
@@ -87,7 +74,7 @@ public partial class App : Application
     {
             var workspaceLease = KuaishouWorkspaceLease.Acquire();
             desktop.Exit += (_, _) => workspaceLease.Dispose();
-            ShortDramaDramaServices.UseSettingsDatabase(PlatformPublisherPaths.SettingsDatabasePath);
+            ShortDramaDramaServices.UseSettingsRepository(YunfanClientSettingsRepository.Shared);
             _services = PlatformPublisherServices.Build();
             _ = _services.GetRequiredService<AnalyticsRepository>();
             _services.GetRequiredService<LegacyDatabaseImporter>().Import(

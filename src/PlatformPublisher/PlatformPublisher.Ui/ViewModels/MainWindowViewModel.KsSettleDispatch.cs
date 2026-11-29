@@ -243,6 +243,7 @@ public sealed partial class MainWindowViewModel
                 return EnqueueExistingKsSettleProject(account, commandPlatform, key, located.Directory, command, reportAsync);
         }
 
+
         if (command.AssignmentId > 0 && (command.ExpectedEpisodes <= 0 ||
             string.IsNullOrWhiteSpace(command.Title) || command.Title.Trim().All(char.IsDigit)))
             return new YunfanRemoteCommandResult("failed", "派单缺少真实原剧名或预期总集数，请更新或重新下发派单。");
@@ -461,10 +462,6 @@ public sealed partial class MainWindowViewModel
             account.ProfileDir,
             platform,
             ResolveGlobalConfigPath(account, platform)).ConfigureAwait(true);
-        var keep = new HashSet<string>(LaneDirectories(key), StringComparer.OrdinalIgnoreCase) { directory };
-        UncheckKuaishouJobsExcept(account.Id, platform, keep);
-        await PersistAsync(cancellationToken).ConfigureAwait(true);
-        RefreshVisibleJobs();
         var saved = KsSettleMarker.Read(directory);
         var steps = saved?.Steps is { Length: > 0 } ? saved.Steps : DefaultKsSettleDispatchSteps;
         KsSettleMarker.WriteActive(directory, item.Id, string.IsNullOrWhiteSpace(item.SeriesId) ? item.Title : item.SeriesId, steps);
@@ -900,7 +897,7 @@ public sealed partial class MainWindowViewModel
             return false;
         try
         {
-            var (archiveRoot, _) = ReadKuaishouUploadCountSettings(new PublishJob
+            var (archiveRoot, _) = ReadKuaishouUploadCountSettings(account, new PublishJob
             {
                 AccountId = account.Id,
                 Platform = platform,

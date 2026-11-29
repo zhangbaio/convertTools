@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ShortDrama.Core.Models;
-using ShortDrama.Infrastructure.Imaging;
 using SixLabors.ImageSharp;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
@@ -86,7 +85,7 @@ public static class TikTokProjectImageService
         if (string.IsNullOrWhiteSpace(templateDir))
         {
             throw new DirectoryNotFoundException(
-                $"未找到工程图模板：{settings.TiktokProjectImageTemplateId}，请在系统设置里配置模板根目录。");
+                $"未找到工程图模板：{settings.TiktokProjectImageTemplateId}，请在「账号管理 → 发布配置 → 工程图」选择可用的截图模板。");
         }
 
         var resourceFingerprint = ComputeDirectoryFingerprint(templateDir);
@@ -370,34 +369,10 @@ public static class TikTokProjectImageService
         return string.Empty;
     }
 
-    private static string FindSelectedTemplateDirectory(string? root, string selectedId)
-    {
-        if (string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(selectedId))
-            return string.Empty;
-
-        string resolvedRoot;
-        try
-        {
-            resolvedRoot = Path.GetFullPath(root.Trim());
-            if (File.Exists(resolvedRoot) &&
-                string.Equals(Path.GetFileName(resolvedRoot), "template.json", StringComparison.OrdinalIgnoreCase))
-            {
-                resolvedRoot = Path.GetDirectoryName(resolvedRoot) ?? resolvedRoot;
-            }
-        }
-        catch
-        {
-            return string.Empty;
-        }
-
-        if (!Directory.Exists(resolvedRoot))
-            return string.Empty;
-
-        return ProjectImageTemplateCatalog.Discover(resolvedRoot)
-                   .FirstOrDefault(item => string.Equals(item.Id, selectedId, StringComparison.OrdinalIgnoreCase))
-                   ?.TemplateDirectory
-               ?? string.Empty;
-    }
+    private static string FindSelectedTemplateDirectory(string? root, string selectedId) =>
+        TikTokProjectImageTemplateCatalog.DiscoverExternal(root)
+            .FirstOrDefault(item => string.Equals(item.Id, selectedId, StringComparison.OrdinalIgnoreCase))
+            ?.TemplateDirectory ?? string.Empty;
 
     private static ClientSettings NormalizeProjectImageSettings(ClientSettings settings)
     {

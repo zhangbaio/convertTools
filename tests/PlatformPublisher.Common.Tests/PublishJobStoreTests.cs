@@ -69,6 +69,50 @@ public sealed class PublishJobStoreTests
         }
     }
 
+    [Theory]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue)]
+    public async Task KuaishouSelectionChangesSurviveRestart(PublishPlatform platform)
+    {
+        var tempRoot = Directory.CreateTempSubdirectory("kuaishou-selection-");
+        try
+        {
+            var path = Path.Combine(tempRoot.FullName, "jobs.json");
+            var store = new PublishJobStore(path);
+            var check = new PublishJob { Platform = platform, AccountId = "first" };
+            var uncheck = new PublishJob
+            {
+                Platform = platform,
+                AccountId = "first",
+                IsChecked = true,
+                Status = PublishJobStatus.Running,
+                StatusMessage = "保留任务进度",
+                StepStates = new()
+                {
+                    ["download"] = new() { Key = "download", Status = PublishJobStepStatus.Succeeded }
+                }
+            };
+            var otherAccount = new PublishJob { Platform = platform, AccountId = "second", IsChecked = true };
+            await store.SaveAsync([check, uncheck, otherAccount]);
+
+            await store.SaveCheckedAsync(check.Id, true);
+            await store.SaveCheckedAsync(uncheck.Id, false);
+
+            var restarted = new PublishJobStore(path);
+            var jobs = (await restarted.LoadAsync()).ToDictionary(job => job.Id);
+            Assert.True(jobs[check.Id].IsChecked);
+            Assert.False(jobs[uncheck.Id].IsChecked);
+            Assert.True(jobs[otherAccount.Id].IsChecked);
+            Assert.Equal(PublishJobStatus.Pending, jobs[uncheck.Id].Status);
+            Assert.Equal("保留任务进度", jobs[uncheck.Id].StatusMessage);
+            Assert.Equal(PublishJobStepStatus.Succeeded, jobs[uncheck.Id].StepStates["download"].Status);
+        }
+        finally
+        {
+            tempRoot.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task EmbeddedQueueRecoversAndSavesOnlyItsOwnPlatformJobs()
     {

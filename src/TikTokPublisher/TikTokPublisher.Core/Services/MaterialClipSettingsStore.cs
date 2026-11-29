@@ -22,7 +22,7 @@ public sealed class MaterialClipConnections
     public string StoryVisionEndpoint { get; set; } = "";
     public string StoryVisionApiKey { get; set; } = "";
     public string StoryVisionModel { get; set; } = "";
-    public string AsrEngine { get; set; } = "volcengine";
+    public string AsrEngine { get; set; } = "local";
     public string AsrProvider { get; set; } = "volcengine_stt";
     public string AsrLanguage { get; set; } = "";
     public string VolcAppId { get; set; } = "";

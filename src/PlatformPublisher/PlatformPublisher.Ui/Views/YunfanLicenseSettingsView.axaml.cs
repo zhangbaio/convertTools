@@ -2,8 +2,8 @@ using PublisherShared.Licensing.Ui;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using PlatformPublisher.Common.Services;
+using PlatformPublisher.Desktop.Services;
 using PublisherShared.Licensing;
-using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.Views;
 
 namespace PlatformPublisher.Desktop.Views;
@@ -80,9 +80,9 @@ public partial class YunfanLicenseSettingsView : UserControl
 
     private void OnSaveServerClick(object? sender, RoutedEventArgs e)
     {
-        var settings = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
+        var settings = YunfanClientSettingsRepository.Shared.Load();
         settings.AuthServerUrl = (ServerUrlBox.Text ?? "").Trim().TrimEnd('/');
-        ClientSettingsStore.Save(settings, PlatformPublisherPaths.SettingsDatabasePath);
+        YunfanClientSettingsRepository.Shared.Save(settings);
         LicenseStatusText.Text = "服务器地址已保存";
         Refresh();
     }

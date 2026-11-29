@@ -31,7 +31,9 @@ public sealed class LogProjectItem
 
     public string Title { get; init; } = "";
     public string ProjectPath { get; init; } = "";
+    public string? AccountId { get; init; }
     public string StatusTone { get; init; } = "none";
+    public string LastError { get; init; } = "";
     public IBrush Foreground => StatusTone switch
     {
         "ok" => SuccessForeground,
@@ -66,8 +68,9 @@ public sealed class LogService
     private bool _problemsOnly;
     private string? _accountId;
     private bool _scopeConfigured;
+    private (LogEntry Entry, string Reason)? _selectedFailure;
 
-    public ObservableCollection<LogProjectItem> Projects { get; } = new();
+    public IReadOnlyList<LogProjectItem> Projects { get; private set; } = [];
     public ObservableCollection<LogEntry> RenderedEntries { get; } = new();
 
     public string WorkspaceLabel { get; private set; } = "TikTok队列工作目录：未选择";
@@ -80,11 +83,12 @@ public sealed class LogService
         get => _selectedProjectPath;
         set
         {
-            var normalized = value ?? "";
+            var normalized = NormalizeProjectPath(value);
             if (string.Equals(_selectedProjectPath, normalized, StringComparison.OrdinalIgnoreCase))
                 return;
 
             _selectedProjectPath = normalized;
+            UpdateSelectedFailure();
             RefreshRendered();
             ScheduleChanged();
         }
@@ -114,11 +118,12 @@ public sealed class LogService
         _scopeConfigured = true;
         _accountId = accountId;
         _selectedProjectPath = "";
+        _selectedFailure = null;
         RefreshRendered();
         ScheduleChanged();
     }
 
-    public void Append(string text, string? accountId = null)
+    public void Append(string text, string? accountId = null, string? projectPath = null)
     {
         var line = (text ?? "").Replace("\r\n", "\n").TrimEnd();
         if (string.IsNullOrWhiteSpace(line)) return;
@@ -134,9 +139,11 @@ public sealed class LogService
             Text = normalizedLine,
             Level = level,
             ProjectName = project,
-            ProjectPath = !_scopeConfigured || accountId is null || string.Equals(accountId, _accountId, StringComparison.OrdinalIgnoreCase)
-                ? ResolveProjectPath(project)
-                : "",
+            ProjectPath = !string.IsNullOrWhiteSpace(projectPath)
+                ? NormalizeProjectPath(projectPath)
+                : (!_scopeConfigured || accountId is null || string.Equals(accountId, _accountId, StringComparison.OrdinalIgnoreCase))
+                    ? ResolveProjectPath(project)
+                    : "",
             AccountId = accountId,
             CreatedAt = now,
         };
@@ -148,7 +155,12 @@ public sealed class LogService
         if (shouldRefreshRendered)
             RefreshRendered();
         else if (EntryMatchesFilter(entry))
-            AppendRendered(entry);
+        {
+            if (_selectedFailure is null)
+                AppendRendered(entry);
+            else
+                RefreshRendered();
+        }
 
         ScheduleChanged();
     }
@@ -259,10 +271,22 @@ public sealed class LogService
         SummaryText =
             $"项目数：{list.Count} | 运行中：{running} | 下载中：0 | 上传已完成：{uploadDone} | 待后续：{pending} | 失败：{failed} | 已完成：{completed}";
 
-        _nameIndex = list
-            .Where(r => !string.IsNullOrWhiteSpace(r.Title))
-            .GroupBy(r => r.Title.Trim(), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First().Item.ProjectDir, StringComparer.OrdinalIgnoreCase);
+        var aliases = list.SelectMany(row =>
+        {
+            var path = NormalizeProjectPath(row.Item.ProjectDir);
+            return new[] { row.Title, row.Item.DisplayName, row.Item.NewTitle, row.Item.OriginalTitle }
+                .Where(name => !string.IsNullOrWhiteSpace(name) && path.Length > 0)
+                .Select(name => (Name: name.Trim(), Path: path));
+        });
+        var nameIndex = aliases.GroupBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(group => (Name: group.Key, Paths: group.Select(item => item.Path)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray()))
+            .Where(group => group.Paths.Length == 1)
+            .ToDictionary(group => group.Name, group => group.Paths[0], StringComparer.OrdinalIgnoreCase);
+        var aliasesChanged = nameIndex.Count != _nameIndex.Count || nameIndex.Any(pair =>
+            !_nameIndex.TryGetValue(pair.Key, out var oldPath) ||
+            !string.Equals(oldPath, pair.Value, StringComparison.OrdinalIgnoreCase));
+        _nameIndex = nameIndex;
 
         var targetProjects = new List<LogProjectItem>
         {
@@ -273,18 +297,18 @@ public sealed class LogService
             targetProjects.Add(new LogProjectItem
             {
                 Title = row.Title,
-                ProjectPath = row.Item.ProjectDir,
+                ProjectPath = NormalizeProjectPath(row.Item.ProjectDir),
+                AccountId = string.IsNullOrWhiteSpace(row.Item.AccountProfileId) ? _accountId : row.Item.AccountProfileId,
                 StatusTone = ToneForRow(row),
+                LastError = row.LastError,
             });
         }
 
-        // 项目列表内容未变化时不重建集合（每次 Clear+Add 会让左侧 ListBox 整体重建）。
-        if (!ProjectListEquals(targetProjects))
-        {
-            Projects.Clear();
-            foreach (var project in targetProjects)
-                Projects.Add(project);
-        }
+        var projectsChanged = !ProjectListEquals(targetProjects);
+        if (projectsChanged)
+            Projects = targetProjects;
+        if (_selectedProjectPath.Length > 0 && !Projects.Any(project => ProjectPathMatchesSelection(project.ProjectPath)))
+            SelectedProjectPath = "";
 
         if (AutoFollowActiveProject && (!_scopeConfigured || _accountId is not null))
         {
@@ -295,7 +319,11 @@ public sealed class LogService
                 SelectedProjectPath = active.Item.ProjectDir;
         }
 
-        // 渲染条目由 Append 增量维护；SelectedProjectPath/ProblemsOnly 变化时其 setter 已负责重建。
+        if (_selectedProjectPath.Length > 0 && (projectsChanged || aliasesChanged))
+        {
+            UpdateSelectedFailure();
+            RefreshRendered();
+        }
         ScheduleChanged();
     }
 
@@ -310,7 +338,9 @@ public sealed class LogService
             var b = Projects[i];
             if (!string.Equals(a.Title, b.Title, StringComparison.Ordinal) ||
                 !string.Equals(a.ProjectPath, b.ProjectPath, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(a.StatusTone, b.StatusTone, StringComparison.Ordinal))
+                !string.Equals(a.AccountId, b.AccountId, StringComparison.Ordinal) ||
+                !string.Equals(a.StatusTone, b.StatusTone, StringComparison.Ordinal) ||
+                !string.Equals(a.LastError, b.LastError, StringComparison.Ordinal))
                 return false;
         }
 
@@ -318,18 +348,20 @@ public sealed class LogService
     }
 
     public string BuildCopyText() =>
-        string.Join(Environment.NewLine, VisibleEntries().Select(entry => entry.Text));
+        string.Join(Environment.NewLine, RenderedEntries.Select(entry => entry.Text));
 
-    public async Task RestoreSeriesRequestHistoryAsync(string projectPath, string title)
+    internal async Task RestoreProjectHistoryAsync(LogProjectItem project, string? databasePath = null)
     {
+        var projectPath = project.ProjectPath;
         if (string.IsNullOrWhiteSpace(projectPath))
             return;
 
-        var accountId = _accountId;
+        var scope = _accountId;
+        var accountId = project.AccountId ?? scope;
         var history = await Task.Run(() => TikTokExecutionHistoryService.LoadRecentProjectEvents(
-            projectPath, accountProfileId: accountId));
-        if (!string.Equals(SelectedProjectPath, projectPath, StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(_accountId, accountId, StringComparison.OrdinalIgnoreCase))
+            projectPath, databasePath: databasePath, accountProfileId: accountId));
+        if (!ProjectPathMatchesSelection(projectPath) ||
+            !string.Equals(_accountId, scope, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
@@ -337,9 +369,8 @@ public sealed class LogService
         var added = false;
         foreach (var entry in history)
         {
-            if (!QueueStepLogFilters.IsSeriesRequestDiagnostic(entry.Message) ||
-                _entries.Any(live => string.Equals(live.AccountId, accountId, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(live.ProjectPath, projectPath, StringComparison.OrdinalIgnoreCase) &&
+            if (_entries.Any(live => string.Equals(live.AccountId, accountId, StringComparison.OrdinalIgnoreCase) &&
+                    MatchesProject(live, projectPath) &&
                     Math.Abs((live.CreatedAt - entry.CreatedAt).TotalSeconds) < 2 &&
                     live.Text.EndsWith(entry.Message, StringComparison.Ordinal)))
             {
@@ -349,10 +380,10 @@ public sealed class LogService
             var level = entry.Failed ? "error" : "warn";
             _entries.Add(new LogEntry
             {
-                Text = BuildHeaderLine(entry.CreatedAt.ToString("HH:mm:ss"), level, title, entry.Message),
+                Text = BuildHeaderLine(entry.CreatedAt.ToString("HH:mm:ss"), level, project.Title, entry.Message),
                 Level = level,
                 AccountId = accountId,
-                ProjectName = title,
+                ProjectName = project.Title,
                 ProjectPath = projectPath,
                 CreatedAt = entry.CreatedAt,
             });
@@ -373,7 +404,9 @@ public sealed class LogService
     private bool PruneExpiredEntries(DateTime now)
     {
         var cutoff = now - Retention;
-        return _entries.RemoveAll(entry => entry.CreatedAt < cutoff) > 0;
+        var failureCutoff = now.AddDays(-TikTokExecutionHistoryService.FailureRetentionDays);
+        return _entries.RemoveAll(entry =>
+            entry.CreatedAt < (IsProblemEntry(entry) ? failureCutoff : cutoff)) > 0;
     }
 
     private void AppendRendered(LogEntry entry)
@@ -400,8 +433,44 @@ public sealed class LogService
         return _entries.RemoveAll(entry => !keep.Contains(entry)) > 0;
     }
 
-    private IReadOnlyList<LogEntry> VisibleEntries() =>
-        FilterEntries().TakeLast(MaxRendered).ToArray();
+    private void UpdateSelectedFailure()
+    {
+        var project = Projects.FirstOrDefault(item => ProjectPathMatchesSelection(item.ProjectPath));
+        var reason = project?.LastError.Replace("\r\n", "\n").Trim() ?? "";
+        if (project is not { StatusTone: "failed" } || reason.Length == 0)
+        {
+            _selectedFailure = null;
+            return;
+        }
+
+        var summary = $"[{project.Title}] 队列保存的失败原因：{reason}";
+        if (_selectedFailure is not { } previous || previous.Entry.Text != summary ||
+            !string.Equals(previous.Entry.ProjectPath, project.ProjectPath, StringComparison.OrdinalIgnoreCase))
+        {
+            _selectedFailure = (new LogEntry
+            {
+                Text = summary,
+                Level = "error",
+                ProjectName = project.Title,
+                ProjectPath = project.ProjectPath,
+                AccountId = project.AccountId,
+            }, reason);
+        }
+    }
+
+    private IReadOnlyList<LogEntry> VisibleEntries()
+    {
+        var visible = FilterEntries().TakeLast(MaxRendered).ToList();
+        if (_selectedFailure is { } fallback)
+        {
+            if (!visible.Any(entry => IsProblemEntry(entry) && entry.Text.Contains(fallback.Reason, StringComparison.Ordinal)))
+            {
+                if (visible.Count == MaxRendered) visible.RemoveAt(0);
+                visible.Add(fallback.Entry);
+            }
+        }
+        return visible;
+    }
 
     private void RefreshRendered()
     {
@@ -440,11 +509,17 @@ public sealed class LogService
         if (string.IsNullOrWhiteSpace(SelectedProjectPath))
             return true;
 
-        return string.Equals(entry.ProjectPath, SelectedProjectPath, StringComparison.OrdinalIgnoreCase)
-               || (string.IsNullOrWhiteSpace(entry.ProjectPath)
-                   && !string.IsNullOrWhiteSpace(entry.ProjectName)
-                   && _nameIndex.TryGetValue(entry.ProjectName, out var path)
-                   && string.Equals(path, SelectedProjectPath, StringComparison.OrdinalIgnoreCase));
+        return MatchesProject(entry, SelectedProjectPath);
+    }
+
+    private bool ProjectPathMatchesSelection(string projectPath) =>
+        _selectedProjectPath.Length > 0 &&
+        string.Equals(_selectedProjectPath, projectPath, StringComparison.OrdinalIgnoreCase);
+
+    private bool MatchesProject(LogEntry entry, string projectPath)
+    {
+        var entryPath = entry.ProjectPath.Length > 0 ? entry.ProjectPath : ResolveProjectPath(entry.ProjectName);
+        return string.Equals(entryPath, projectPath, StringComparison.OrdinalIgnoreCase);
     }
 
     private IEnumerable<LogEntry> FilterEntries() => _entries.Where(EntryMatchesFilter);

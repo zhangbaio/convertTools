@@ -8,6 +8,36 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class MaterialClipSettingsTests
 {
     [Fact]
+    public void NewClipSettingsUseLocalParaformerWithStoredCloudCredentialsPresent()
+    {
+        var modelDirectory = Directory.CreateTempSubdirectory("material-clip-asr-");
+        try
+        {
+            File.WriteAllText(Path.Combine(modelDirectory.FullName, "model.int8.onnx"), "");
+            File.WriteAllText(Path.Combine(modelDirectory.FullName, "tokens.txt"), "");
+            var vadPath = Path.Combine(modelDirectory.FullName, "silero_vad.onnx");
+            File.WriteAllText(vadPath, "");
+            var client = new ClientSettings
+            {
+                TiktokAsrLocalModelDir = modelDirectory.FullName,
+                TiktokAsrAppId = "stored-app-id",
+                TiktokAsrAccessToken = "stored-token",
+            };
+
+            var options = MaterialClipSettingsStore.BuildOptions(new MaterialClipSettings(), client);
+
+            Assert.Equal("local", options.AsrEngine);
+            Assert.Equal("paraformer", options.LocalModel);
+            Assert.Equal(modelDirectory.FullName, options.LocalModelDir);
+            Assert.Equal(vadPath, options.LocalVadPath);
+        }
+        finally
+        {
+            modelDirectory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void LegacyImportMapsIndependentRangesAndServiceChoicesToEngine()
     {
         const string json = """

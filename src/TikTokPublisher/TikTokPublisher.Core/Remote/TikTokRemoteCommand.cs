@@ -32,6 +32,9 @@ public sealed record TikTokRemoteCommand(
     bool UseXingeProcessedHistory = false,
     string XingeConnectionScope = "")
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Drama.UploadTitleImportService.PreparedLookup? PreparedUploadLookup { get; init; }
+
     public bool IsRetryQueueCommand =>
         string.Equals(Command, TikTokRemoteCommandNames.RetryQueue, StringComparison.Ordinal);
 

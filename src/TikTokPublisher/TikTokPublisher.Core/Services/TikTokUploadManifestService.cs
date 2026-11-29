@@ -40,7 +40,7 @@ public static class TikTokUploadManifestService
             ["generated_at"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss"),
             ["project_dir"] = source,
             ["workflow_project_dir"] = workflow,
-            ["series_url"] = FirstNonEmpty(account?.TiktokSeriesUrl, TikTokUrls.DefaultSeriesDraftUrl),
+            ["series_url"] = TikTokApiSites.SeriesDraftUrl(account?.TiktokApiSite),
             ["display_title"] = title,
             ["original_title"] = originalTitle,
             ["description"] = description,
@@ -70,14 +70,13 @@ public static class TikTokUploadManifestService
         var options = TikTokPublishOptionsBuilder.FromAccount(account, workflowProjectDir);
         if (account is not null)
             TikTokNewTitleLanguageService.ApplyKnown(options, account, workflowProjectDir);
-        var submitAction = NormalizeSubmitAction(account?.TiktokSubmitAction, account?.TiktokSubmitEnabled);
         var snapshot = new Dictionary<string, object?>
         {
-            ["series_url"] = FirstNonEmpty(account?.TiktokSeriesUrl, TikTokUrls.DefaultSeriesDraftUrl),
+            ["series_url"] = TikTokApiSites.SeriesDraftUrl(account?.TiktokApiSite),
             ["storage_state_path"] = account?.TiktokStorageStatePath ?? "",
             ["upload_profile_path"] = account?.TiktokUploadProfilePath ?? "",
-            ["submit_action"] = submitAction,
-            ["submit_enabled"] = string.Equals(submitAction, "submit", StringComparison.Ordinal),
+            ["submit_action"] = "submit",
+            ["submit_enabled"] = true,
             ["contract_id_mode"] = options.ContractIdMode,
             ["contract_id"] = options.ContractId,
             ["anchor_promotion_enabled"] = options.AnchorPromotionEnabled,
@@ -112,17 +111,5 @@ public static class TikTokUploadManifestService
         }
 
         return "";
-    }
-
-    private static string NormalizeSubmitAction(string? value, bool? legacyEnabled = null)
-    {
-        var action = (value ?? "").Trim().ToLowerInvariant();
-        return action switch
-        {
-            "none" => "none",
-            "submit" => "submit",
-            "save" => "save",
-            _ => legacyEnabled.HasValue && !legacyEnabled.Value ? "none" : "submit",
-        };
     }
 }

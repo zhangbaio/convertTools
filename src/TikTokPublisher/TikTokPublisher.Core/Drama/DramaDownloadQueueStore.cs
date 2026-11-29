@@ -2,6 +2,18 @@ using TikTokPublisher.Core.Services;
 
 namespace TikTokPublisher.Core.Drama;
 
+public interface IDramaDownloadQueueRepository
+{
+    DramaDownloadQueueState Load();
+    void Save(DramaDownloadQueueState state);
+}
+
+public sealed class TikTokDramaDownloadQueueRepository(string? databasePath = null) : IDramaDownloadQueueRepository
+{
+    public DramaDownloadQueueState Load() => DramaDownloadQueueStore.Load(databasePath);
+    public void Save(DramaDownloadQueueState state) => DramaDownloadQueueStore.Save(state, databasePath);
+}
+
 public static class DramaDownloadQueueStore
 {
     public static DramaDownloadQueueState Load(string? databasePath = null)

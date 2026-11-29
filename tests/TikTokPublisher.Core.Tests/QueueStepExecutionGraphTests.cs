@@ -1,9 +1,14 @@
+using PublisherShared.Scheduling;
 using FluentAssertions;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
 
 namespace TikTokPublisher.Core.Tests;
 
+[CollectionDefinition("Queue resource scheduler", DisableParallelization = true)]
+public sealed class QueueResourceSchedulerCollection { }
+
+[Collection("Queue resource scheduler")]
 public sealed class QueueStepExecutionGraphTests
 {
     [Fact]
@@ -58,7 +63,7 @@ public sealed class QueueStepExecutionGraphTests
 
         await Task.WhenAll(tasks);
 
-        maximum.Should().Be(3);
+        maximum.Should().Be(QueueProjectSlotCoordinator.DefaultCapacity);
 
         void UpdateMaximum(int value)
         {
@@ -75,7 +80,7 @@ public sealed class QueueStepExecutionGraphTests
     [Fact]
     public async Task ResourceScheduler_Applies_Configured_Global_Limit()
     {
-        var settings = new ClientSettings { TiktokAiTextConcurrency = 1 };
+        var settings = new ClientSettings { TiktokGlobalProjectConcurrency = 1 };
         QueueWorkloadResourceScheduler.Configure(settings);
         var running = 0;
         var maximum = 0;
@@ -105,7 +110,7 @@ public sealed class QueueStepExecutionGraphTests
     [Fact]
     public async Task PosterStep_Uses_Global_Image_Generation_Limit()
     {
-        QueueWorkloadResourceScheduler.Configure(new ClientSettings { TiktokImageGenerationConcurrency = 1 });
+        QueueWorkloadResourceScheduler.Configure(new ClientSettings { TiktokGlobalProjectConcurrency = 1 });
         var running = 0;
         var maximum = 0;
         try
@@ -132,9 +137,77 @@ public sealed class QueueStepExecutionGraphTests
     }
 
     [Fact]
+    public async Task Reducing_Project_Concurrency_Preserves_Active_Resource_Slots()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var firstRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waitingEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        QueueWorkloadResourceScheduler.Configure(new ClientSettings { TiktokGlobalProjectConcurrency = 2 });
+        var first = Run(() => firstRelease.Task.WaitAsync(timeout.Token));
+        var second = Run(() => secondRelease.Task.WaitAsync(timeout.Token));
+        var waiting = Run(() =>
+        {
+            waitingEntered.TrySetResult();
+            return Task.CompletedTask;
+        });
+
+        try
+        {
+            QueueWorkloadResourceScheduler.Configure(new ClientSettings { TiktokGlobalProjectConcurrency = 1 });
+            var subsequent = Run(() =>
+            {
+                waitingEntered.TrySetResult();
+                return Task.CompletedTask;
+            });
+
+            waitingEntered.Task.IsCompleted.Should().BeFalse();
+            firstRelease.SetResult();
+            await first.WaitAsync(timeout.Token);
+            waitingEntered.Task.IsCompleted.Should().BeFalse();
+            secondRelease.SetResult();
+            await Task.WhenAll(second, waiting, subsequent).WaitAsync(timeout.Token);
+            waitingEntered.Task.IsCompletedSuccessfully.Should().BeTrue();
+        }
+        finally
+        {
+            firstRelease.TrySetResult();
+            secondRelease.TrySetResult();
+            QueueWorkloadResourceScheduler.Configure(new ClientSettings());
+        }
+
+        Task Run(Func<Task> action) => QueueWorkloadResourceScheduler.RunAsync(
+            QueueWorkloadResource.Visual, action, log: null, timeout.Token);
+    }
+
+    [Fact]
+    public void Project_Gate_Uses_The_Smaller_Of_Account_And_Global_Limits()
+    {
+        QueueWorkloadResourceScheduler.Configure(new ClientSettings { TiktokGlobalProjectConcurrency = 4 });
+        var gate = QueueWorkloadResourceScheduler.CreateProjectGate(accountLimit: 2);
+        try
+        {
+            gate.TryAcquire(CancellationToken.None).Should().BeTrue();
+            gate.TryAcquire(CancellationToken.None).Should().BeTrue();
+            gate.TryAcquire(CancellationToken.None).Should().BeFalse();
+
+            QueueWorkloadResourceScheduler.Configure(new ClientSettings { TiktokGlobalProjectConcurrency = 1 });
+            gate.Release();
+            gate.TryAcquire(CancellationToken.None).Should().BeFalse();
+            gate.Release();
+            gate.TryAcquire(CancellationToken.None).Should().BeTrue();
+            gate.Release();
+        }
+        finally
+        {
+            QueueWorkloadResourceScheduler.Configure(new ClientSettings());
+        }
+    }
+
+    [Fact]
     public async Task GenericResourceScheduler_DelegatesToNonGenericGateWithoutRecursion()
     {
-        var settings = new ClientSettings { TiktokAiTextConcurrency = 2 };
+        var settings = new ClientSettings { TiktokGlobalProjectConcurrency = 2 };
         QueueWorkloadResourceScheduler.Configure(settings);
         try
         {

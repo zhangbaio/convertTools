@@ -22,6 +22,8 @@ public partial class AccountSidebarView : UserControl
 
     internal void HideAccountRemoval() => RemoveAccountButton.IsVisible = false;
 
+    internal void HideCurrentAccountFooter() => CurrentAccountFooter.IsVisible = false;
+
     private void OnAccountSettingsClick(object? sender, RoutedEventArgs e) =>
         AccountSettingsRequested?.Invoke(this, EventArgs.Empty);
 }

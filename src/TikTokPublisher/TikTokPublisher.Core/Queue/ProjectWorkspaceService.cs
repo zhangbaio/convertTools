@@ -440,7 +440,6 @@ public static class ProjectWorkspaceService
     public static void RefreshQueueItemMetadata(QueueProjectItem item)
     {
         if (string.IsNullOrWhiteSpace(item.ProjectDir)) return;
-        OverLimitEpisodePolicy.EnsureTruncated(item.ProjectDir);
         var project = WorkspaceProjectScanner.BuildProject(item.ProjectDir);
         item.DisplayName = FirstNonEmpty(project.DisplayName, item.DisplayName, Path.GetFileName(item.ProjectDir));
         item.OriginalTitle = FirstNonEmpty(project.OriginalTitle, item.OriginalTitle);

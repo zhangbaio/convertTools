@@ -2,6 +2,7 @@ using ShortDrama.Core.Interfaces;
 using ShortDrama.Core.Models;
 using ShortDrama.Infrastructure.Automation;
 using TikTokPublisher.Core.Models;
+using TikTokPublisher.Core.Services;
 using System.Net;
 using CoreSearchItem = ShortDrama.Core.Models.DramaSearchItem;
 
@@ -25,8 +26,8 @@ public static class ShortDramaDramaServices
     public static IDramaSearchService Search => Router.Value;
     public static IDramaDownloader Downloader => Router.Value;
 
-    public static void UseSettingsDatabase(string? databasePath) =>
-        SettingsProvider.Value.UseDatabase(databasePath);
+    public static void UseSettingsRepository(IClientSettingsRepository repository) =>
+        SettingsProvider.Value.UseRepository(repository);
 
     private static readonly AsyncLocal<ClientSettings?> HeldSettings = new();
 

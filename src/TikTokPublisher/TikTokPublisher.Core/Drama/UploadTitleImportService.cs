@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
@@ -9,7 +7,6 @@ namespace TikTokPublisher.Core.Drama;
 
 public sealed record UploadTitleImportRequest(string Title, int ExpectedEpisodeTotal = 0, string RawText = "", string SeriesId = "");
 public sealed record UploadTitleImportFailure(string Title, string Reason);
-public sealed record UploadTitleImportDownloadPlan(string Episodes, int EffectiveEpisodeCount, bool Truncated);
 public sealed record UnknownAuthorConfirmationRequest(
     string RequestedTitle,
     string MatchedTitle,
@@ -36,11 +33,6 @@ public static class UploadTitleImportService
     public const string UnknownAuthorFailurePrefix = "作者信息为空，无法执行作者排除校验：";
     public const int DefaultEpisodeMin = TikTokAccountProfile.DefaultMinimumEpisodeCount;
     public const int DefaultEpisodeMax = TikTokAccountProfile.DefaultMaximumEpisodeCount;
-
-    private static readonly JsonSerializerOptions MetadataJsonOptions = new()
-    {
-        WriteIndented = true,
-    };
 
     private static readonly Regex TitleEpisodePattern = new(
         @"^(?<title>.+?)[\s　]+(?<count>\d{1,5})\s*集?\s*$",
@@ -76,6 +68,47 @@ public static class UploadTitleImportService
         return new ExactDramaLookupResult(null, reason);
     }
 
+    public sealed class PreparedLookup(
+        UploadTitleImportRequest request,
+        ClientSettings settings,
+        bool requireExactIdentity,
+        ExactDramaLookupResult result)
+    {
+        private readonly ShortDrama.Core.Models.DramaSourceSettings _source =
+            DramaSourceSettingsMapping.FromClientSettings(settings);
+
+        internal ExactDramaLookupResult? Match(
+            UploadTitleImportRequest candidate, ClientSettings current, bool strict) =>
+            request == candidate && requireExactIdentity == strict &&
+            _source == DramaSourceSettingsMapping.FromClientSettings(current) ? result : null;
+    }
+
+    public static async Task<PreparedLookup?> PrepareSingleLookupAsync(
+        string rawText, string matchMode, string seriesId, ClientSettings settings,
+        bool requireExactIdentity, CancellationToken ct)
+    {
+        var (requests, _) = ParseRequests(rawText, matchMode);
+        if (requests.Count != 1)
+            return null;
+
+        var request = requests[0] with { SeriesId = seriesId.Trim() };
+        var bookId = BookIdForSeries(settings.DramaSourceChain, request.SeriesId);
+        if (request.SeriesId.Length > 0 && bookId.Length == 0)
+            return null;
+
+        using var scope = ShortDramaDramaServices.HoldSettings(settings);
+        var result = await ResolveLookupAsync(request, bookId, requireExactIdentity, ct).ConfigureAwait(false);
+        return new PreparedLookup(request, settings, requireExactIdentity, result);
+    }
+
+    private static async Task<ExactDramaLookupResult> ResolveLookupAsync(
+        UploadTitleImportRequest request, string bookId, bool requireExactIdentity, CancellationToken ct) =>
+        bookId.Length == 0 && requireExactIdentity
+            ? PickStrictDispatchMatch(request.Title, request.ExpectedEpisodeTotal,
+                await ShortDramaDramaServices.SearchAsync(request.Title, 1, ct).ConfigureAwait(false))
+            : await FindExactDramaAsync(request.Title, request.ExpectedEpisodeTotal, ct, bookId: bookId)
+                .ConfigureAwait(false);
+
     public static async Task<UploadTitleImportResult> ImportAsync(
         string workspaceRoot,
         string rawText,
@@ -90,7 +123,8 @@ public static class UploadTitleImportService
         Func<UnknownAuthorConfirmationRequest, CancellationToken, Task<bool>>? confirmUnknownAuthor = null,
         string? seriesId = null,
         bool requireExactIdentity = false,
-        TikTokUploadTitleRoute? uploadTitleRoute = null)
+        TikTokUploadTitleRoute? uploadTitleRoute = null,
+        PreparedLookup? preparedLookup = null)
     {
         var workspace = Path.GetFullPath(workspaceRoot);
         if (!Directory.Exists(workspace))
@@ -165,14 +199,8 @@ public static class UploadTitleImportService
             log?.Invoke($"精确搜索短剧 {index + 1}/{requests.Count}：{label}");
             try
             {
-                var lookup = dispatchedBookId.Length == 0 && requireExactIdentity
-                    ? PickStrictDispatchMatch(request.Title, request.ExpectedEpisodeTotal,
-                        await ShortDramaDramaServices.SearchAsync(request.Title, 1, ct).ConfigureAwait(false))
-                    : await FindExactDramaAsync(
-                        request.Title,
-                        request.ExpectedEpisodeTotal,
-                        ct,
-                        bookId: dispatchedBookId).ConfigureAwait(false);
+                var lookup = preparedLookup?.Match(request, settings, requireExactIdentity)
+                    ?? await ResolveLookupAsync(request, dispatchedBookId, requireExactIdentity, ct).ConfigureAwait(false);
                 var matched = lookup.Item;
                 var reason = lookup.Reason;
 
@@ -220,7 +248,7 @@ public static class UploadTitleImportService
                     }
                 }
 
-                var episodeError = ResolveEpisodeLimitError(matched, settings, episodeMin, episodeMax);
+                var episodeError = ResolveEpisodeLimitError(matched, episodeMin, episodeMax);
                 if (!string.IsNullOrWhiteSpace(episodeError))
                 {
                     result.Failures.Add(new UploadTitleImportFailure(label, episodeError));
@@ -228,9 +256,6 @@ public static class UploadTitleImportService
                     continue;
                 }
 
-                var downloadPlan = requireExactIdentity
-                    ? new UploadTitleImportDownloadPlan("all", matched.EpisodeTotal, false)
-                    : ResolveDownloadPlan(matched, settings);
                 string projectDir;
                 await ProjectBootstrapGate.WaitAsync(ct).ConfigureAwait(false);
                 try
@@ -238,7 +263,7 @@ public static class UploadTitleImportService
                     projectDir = await ShortDramaDramaServices.BootstrapAsync(
                         workspace,
                         matched,
-                        downloadPlan.Episodes,
+                        "all",
                         quality,
                         concurrent,
                         episodeSelection,
@@ -246,15 +271,11 @@ public static class UploadTitleImportService
                         ct,
                         sourceDir => TikTokUploadTitleRoute.EnsureAccountOwnsProject(sourceDir, account?.Id)).ConfigureAwait(false);
                     uploadTitleRoute?.Save(projectDir, matched.BookId);
-                    if (downloadPlan.Truncated)
-                        UpdateTruncatedProjectMetadata(projectDir, matched.EpisodeTotal, downloadPlan);
                 }
                 finally
                 {
                     ProjectBootstrapGate.Release();
                 }
-                if (downloadPlan.Truncated)
-                    log?.Invoke($"超长剧已加入队列：{matched.Title} 原 {matched.EpisodeTotal} 集，仅下载前 {downloadPlan.EffectiveEpisodeCount} 集");
 
                 result.ProjectDirs.Add(projectDir);
                 log?.Invoke($"已创建/更新项目：{matched.Title}（{matched.EpisodeTotal} 集）");
@@ -431,54 +452,14 @@ public static class UploadTitleImportService
 
     public static string ResolveEpisodeLimitError(
         DramaSearchItem item,
-        ClientSettings settings,
         int episodeMin = DefaultEpisodeMin,
         int episodeMax = DefaultEpisodeMax)
     {
         if (episodeMin > 0 && item.EpisodeTotal < episodeMin)
             return $"集数 {item.EpisodeTotal}，小于最小限制 {episodeMin}";
-        if (episodeMax > 0 &&
-            item.EpisodeTotal > episodeMax &&
-            !settings.TiktokAllowOverLimitUploadImport)
+        if (episodeMax > 0 && item.EpisodeTotal > episodeMax)
             return $"集数 {item.EpisodeTotal}，大于最大限制 {episodeMax}";
         return "";
-    }
-
-    public static UploadTitleImportDownloadPlan ResolveDownloadPlan(
-        DramaSearchItem item,
-        ClientSettings settings,
-        int episodeMax = DefaultEpisodeMax)
-    {
-        _ = episodeMax;
-        if (!OverLimitEpisodePolicy.ShouldTruncate(item.EpisodeTotal, settings))
-            return new UploadTitleImportDownloadPlan("all", Math.Max(1, item.EpisodeTotal), Truncated: false);
-
-        var limit = OverLimitEpisodePolicy.ResolveKeepCount(settings);
-        return new UploadTitleImportDownloadPlan($"1-{limit}", limit, Truncated: true);
-    }
-
-    private static void UpdateTruncatedProjectMetadata(
-        string projectDir,
-        int originalEpisodeCount,
-        UploadTitleImportDownloadPlan plan)
-    {
-        var path = Path.Combine(projectDir, "shortdrama-project.json");
-        if (!File.Exists(path))
-            return;
-
-        var root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject();
-        root["originalEpisodeCount"] = Math.Max(originalEpisodeCount, plan.EffectiveEpisodeCount);
-        root["original_episode_count"] = Math.Max(originalEpisodeCount, plan.EffectiveEpisodeCount);
-        root["episodeCount"] = plan.EffectiveEpisodeCount;
-        root["episode_count"] = plan.EffectiveEpisodeCount;
-        root["effectiveEpisodeCount"] = plan.EffectiveEpisodeCount;
-        root["effective_episode_count"] = plan.EffectiveEpisodeCount;
-        root["downloadEpisodeLimit"] = plan.EffectiveEpisodeCount;
-        root["download_episode_limit"] = plan.EffectiveEpisodeCount;
-        root["episodes"] = plan.Episodes;
-        root["truncatedForTikTokUpload"] = true;
-        root["truncated_for_tiktok_upload"] = true;
-        File.WriteAllText(path, root.ToJsonString(MetadataJsonOptions));
     }
 
     private static IEnumerable<DramaSearchItem> Dedupe(IEnumerable<DramaSearchItem> items)

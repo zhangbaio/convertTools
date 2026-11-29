@@ -61,9 +61,9 @@ public sealed class WeixinTitleUploadWorkflowTests
             var providerType = typeof(MainWindowViewModel).Assembly.GetType("PlatformPublisher.Desktop.Services.PlatformPublisherServices")!;
             using var services = (ServiceProvider)providerType.GetMethod("Build", BindingFlags.Static | BindingFlags.NonPublic)!
                 .Invoke(null, [true, shared])!;
-            var settingsPath = Path.Combine(root.FullName, "settings.db");
-            ClientSettingsStore.Save(new TikTokPublisher.Core.Models.ClientSettings { DramaSourceChain = "hongguoapp" }, settingsPath);
-            var settings = new YunfanDramaSettingsProvider(settingsPath);
+            var settingsRepository = new TikTokClientSettingsRepository(Path.Combine(root.FullName, "settings.db"));
+            settingsRepository.Save(new TikTokPublisher.Core.Models.ClientSettings { DramaSourceChain = "hongguoapp" });
+            var settings = new YunfanDramaSettingsProvider(settingsRepository, pinDomesticChain: false);
             var adapter = new RecordingAdapter();
             var validator = new RecordingValidator { RejectAll = allInvalid };
             var work = new RecordingWork();

@@ -35,6 +35,44 @@ public sealed class SystemSettingsViewModelIsolationTests
     }
 
     [Fact]
+    public void SavingSystemSettingsPreservesStoredAsrOptions()
+    {
+        var tempRoot = Directory.CreateTempSubdirectory("system-settings-asr-");
+        var databasePath = Path.Combine(tempRoot.FullName, "settings.db");
+        var original = new ClientSettings
+        {
+            TiktokAsrLocalModelDir = Path.Combine(tempRoot.FullName, "models"),
+            TiktokAsrLocalVadPath = Path.Combine(tempRoot.FullName, "silero_vad.onnx"),
+            TiktokAsrLanguage = "en",
+            TiktokAsrConcurrency = 3,
+            TiktokAsrAppId = "stored-app-id",
+            TiktokAsrAccessToken = "stored-token",
+        };
+        try
+        {
+            ClientSettingsStore.Save(original, databasePath);
+            var settings = new SystemSettingsViewModel(databasePath);
+            settings.Load();
+            settings.AiTextModel = "updated-model";
+            settings.SaveSettingsCommand.Execute(null);
+
+            var saved = ClientSettingsStore.Load(databasePath);
+            Assert.Equal("updated-model", saved.AiTextModel);
+            Assert.Equal(original.TiktokAsrLocalModelDir, saved.TiktokAsrLocalModelDir);
+            Assert.Equal(original.TiktokAsrLocalVadPath, saved.TiktokAsrLocalVadPath);
+            Assert.Equal(original.TiktokAsrLanguage, saved.TiktokAsrLanguage);
+            Assert.Equal(original.TiktokAsrConcurrency, saved.TiktokAsrConcurrency);
+            Assert.Equal(original.TiktokAsrAppId, saved.TiktokAsrAppId);
+            Assert.Equal(original.TiktokAsrAccessToken, saved.TiktokAsrAccessToken);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            tempRoot.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task GeneralSettingsSaveCommitsProjectConcurrencyAndBusinessSettingsTogether()
     {
         var tempRoot = Directory.CreateTempSubdirectory("general-settings-");

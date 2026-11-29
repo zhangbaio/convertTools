@@ -238,7 +238,9 @@ public partial class MainWindow : Window
 
     public void BindWeixinDownload(MainWindowViewModel mainViewModel)
     {
-        var viewModel = new DramaDownloadViewModel(PlatformPublisherPaths.SettingsDatabasePath);
+        var repository = YunfanClientSettingsRepository.Shared;
+        var viewModel = new DramaDownloadViewModel(settingsRepository: repository,
+            queueRepository: new YunfanDramaDownloadQueueRepository(new PlatformDatabase(repository.DatabasePath)));
         viewModel.ConfigurePlatformQueues(DramaQueuePlatformKeys()
             .Select(key => (key, DramaQueuePlatformLabel(key)))
             .ToArray());

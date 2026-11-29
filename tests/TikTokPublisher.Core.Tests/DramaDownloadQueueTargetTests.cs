@@ -1,5 +1,7 @@
 using TikTokPublisher.Core.Drama;
+using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
+using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.ViewModels;
 using Xunit;
 
@@ -266,9 +268,84 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
         }
     }
 
+    [Fact]
+    public void DownloadPageChainsAreSeparateFromSystemChainsForBothMarkets()
+    {
+        ClientSettingsStore.Save(new ClientSettings
+        {
+            DramaSourceChain = "playlet",
+            OverseasDramaSourceChain = "dramabox",
+        }, _databasePath);
+
+        var page = new DramaDownloadViewModel(_databasePath);
+        page.LoadState();
+        Assert.Equal("playlet", page.SelectedChain?.Id);
+        page.UseAccountMarket(TikTokAccountProfile.DramaMarketOverseas);
+        Assert.Equal("dramabox", page.SelectedChain?.Id);
+
+        page.SelectedChain = page.ChainOptions.Single(chain => chain.Id == "foreign");
+        page.UseAccountMarket(TikTokAccountProfile.DramaMarketLocal);
+        page.SelectedChain = page.ChainOptions.Single(chain => chain.Id == "hongguoapp");
+        var savedSystemSettings = ClientSettingsStore.Load(_databasePath);
+        Assert.Equal("playlet", savedSystemSettings.DramaSourceChain);
+        Assert.Equal("dramabox", savedSystemSettings.OverseasDramaSourceChain);
+
+        savedSystemSettings.DramaSourceChain = "pikachu";
+        savedSystemSettings.OverseasDramaSourceChain = "hongguoapp";
+        savedSystemSettings.HongguoDownloadTimeoutSeconds = 77;
+        ClientSettingsStore.Save(savedSystemSettings, _databasePath);
+        page.ApplyClientSettings(ClientSettingsStore.Load(_databasePath));
+
+        Assert.Equal("hongguoapp", page.SelectedChain?.Id);
+        var runtime = page.CapturePageOperationSettings();
+        Assert.Equal("hongguoapp", runtime.DramaSourceChain);
+        Assert.Equal(77, runtime.HongguoDownloadTimeoutSeconds);
+        Assert.Equal("pikachu", ClientSettingsStore.Load(_databasePath).DramaSourceChain);
+
+        var restored = new DramaDownloadViewModel(_databasePath);
+        restored.LoadState();
+        Assert.Equal("hongguoapp", restored.SelectedChain?.Id);
+        restored.UseAccountMarket(TikTokAccountProfile.DramaMarketOverseas);
+        Assert.Equal("foreign", restored.SelectedChain?.Id);
+        Assert.Equal("foreign", restored.CapturePageOperationSettings().DramaSourceChain);
+        var systemQueueRoute = TikTokUploadTitleRoute.Capture(ClientSettingsStore.Load(_databasePath), new TikTokAccountProfile
+        {
+            Id = "upload-account",
+            TiktokDramaMarket = TikTokAccountProfile.DramaMarketOverseas,
+        });
+        Assert.Equal("hongguoapp", systemQueueRoute.DramaSourceChain);
+    }
+
+    [Fact]
+    public void ApplyingSystemSettingsBeforePageLoadDoesNotOverwriteSavedPageChainsOrQueue()
+    {
+        DramaDownloadQueueStore.Save(new DramaDownloadQueueState
+        {
+            LocalPageChain = "hongguoapp",
+            OverseasPageChain = "foreign",
+            QueueItems = [new DramaDownloadQueueItem { Title = "待下载的短剧", Status = "待下载" }],
+        }, _databasePath);
+        var settings = new ClientSettings
+        {
+            DramaSourceChain = "playlet",
+            OverseasDramaSourceChain = "dramabox",
+            DramaDownloadDefaultQuality = "720P",
+        };
+        ClientSettingsStore.Save(settings, _databasePath);
+
+        var page = new DramaDownloadViewModel(_databasePath);
+        page.ApplyClientSettings(settings);
+        page.LoadState();
+
+        Assert.Equal("hongguoapp", page.SelectedChain?.Id);
+        Assert.Equal("待下载的短剧", Assert.Single(page.QueueRows).Title);
+        page.UseAccountMarket(TikTokAccountProfile.DramaMarketOverseas);
+        Assert.Equal("foreign", page.SelectedChain?.Id);
+    }
 
     public void Dispose()
     {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         if (File.Exists(_databasePath)) File.Delete(_databasePath);
     }
 }

@@ -307,7 +307,12 @@ public sealed class PikachuDramaChainTests
         public IReadOnlyDictionary<string, string> SearchForm { get; private set; } =
             new Dictionary<string, string>(StringComparer.Ordinal);
         public int VideoRequestCount { get; private set; }
-        private readonly byte[] _cdnContent = cdnContent ?? [0, 0, 0, 24, 102, 116, 121, 112];
+        private readonly byte[] _cdnContent = cdnContent ??
+        [
+            0, 0, 0, 8, (byte)'f', (byte)'t', (byte)'y', (byte)'p',
+            0, 0, 0, 8, (byte)'m', (byte)'o', (byte)'o', (byte)'v',
+            0, 0, 0, 9, (byte)'m', (byte)'d', (byte)'a', (byte)'t', 0,
+        ];
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,

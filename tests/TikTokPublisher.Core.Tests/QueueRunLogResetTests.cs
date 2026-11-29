@@ -1,5 +1,6 @@
 using FluentAssertions;
 using TikTokPublisher.Core.Queue;
+using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.Services;
 using TikTokPublisher.Ui.ViewModels;
 using TikTokPublisher.Ui.Views;
@@ -63,7 +64,7 @@ public sealed class QueueRunLogResetTests
     }
 
     [Fact]
-    public void Selected_project_without_generated_logs_does_not_show_history()
+    public void Selected_failed_project_shows_its_saved_reason_without_live_logs()
     {
         var logs = new LogService();
         var item = new QueueProjectItem
@@ -79,8 +80,67 @@ public sealed class QueueRunLogResetTests
         logs.UpdateSnapshot([new QueueProjectRowViewModel(item)], @"E:\tiktok2", false);
         logs.SelectedProjectPath = item.ProjectDir;
 
-        logs.BuildCopyText().Should().BeEmpty();
-        logs.RenderedEntries.Should().BeEmpty();
+        logs.BuildCopyText().Should().Contain("队列保存的失败原因：简介与历史/原简介过于相似");
+        logs.ProblemsOnly = true;
+        logs.RenderedEntries.Should().ContainSingle().Which.Level.Should().Be("error");
+    }
+
+    [Fact]
+    public async Task Selecting_a_failed_project_restores_its_saved_error_for_the_right_account()
+    {
+        var root = Directory.CreateTempSubdirectory("project-failure-log-");
+        try
+        {
+            var projectDir = Path.Combine(root.FullName, "project");
+            var databasePath = Path.Combine(root.FullName, "app.db");
+            var item = new QueueProjectItem
+            {
+                ProjectDir = projectDir,
+                AccountProfileId = "a",
+                OriginalTitle = "原剧",
+                NewTitle = "新剧",
+                StatusText = QueueStepStatus.Failed,
+                LastError = "HTTP 500",
+            };
+            TikTokExecutionHistoryService.AppendEvent(
+                "queue_progress", "失败", root.FullName, item, QueueStepKeys.UploadSeries,
+                message: "上传失败：HTTP 500", error: "HTTP 500", databasePath: databasePath);
+            var otherAccountItem = new QueueProjectItem { ProjectDir = projectDir, AccountProfileId = "b", OriginalTitle = "原剧" };
+            TikTokExecutionHistoryService.AppendEvent(
+                "queue_progress", "失败", root.FullName, otherAccountItem, QueueStepKeys.UploadSeries,
+                error: "其他账号失败", databasePath: databasePath);
+            var logs = new LogService();
+            logs.SetAccountScope("a");
+            logs.UpdateSnapshot([new QueueProjectRowViewModel(item)], root.FullName, false);
+            var project = logs.Projects.Single(entry => entry.ProjectPath == projectDir);
+            logs.SelectedProjectPath = project.ProjectPath;
+
+            await logs.RestoreProjectHistoryAsync(project, databasePath);
+
+            logs.RenderedEntries.Should().ContainSingle().Which.Level.Should().Be("error");
+            logs.BuildCopyText().Should().Contain("上传失败：HTTP 500")
+                .And.NotContain("其他账号失败").And.NotContain("队列保存的失败原因");
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Structured_path_and_renamed_project_aliases_keep_same_account_logs_separate()
+    {
+        var logs = new LogService();
+        var first = new QueueProjectItem { ProjectDir = @"E:\demo\one", OriginalTitle = "原剧", NewTitle = "新剧", AccountProfileId = "a" };
+        var other = new QueueProjectItem { ProjectDir = @"E:\demo\two", NewTitle = "另一剧", AccountProfileId = "a" };
+        logs.SetAccountScope("a");
+        logs.Append("[10:00:00] ERROR [原剧] 早期失败", "a");
+        logs.UpdateSnapshot([new QueueProjectRowViewModel(first), new QueueProjectRowViewModel(other)], @"E:\demo", false);
+        logs.Append("[10:01:00] INFO [新剧] 另一项目进度", "a", other.ProjectDir);
+        logs.SelectedProjectPath = first.ProjectDir + Path.DirectorySeparatorChar;
+
+        logs.BuildCopyText().Should().Contain("早期失败").And.NotContain("另一项目进度");
     }
 
     [Fact]

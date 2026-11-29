@@ -325,13 +325,15 @@ public sealed class DramaChainChoice(string id, string label)
 
 public sealed partial class DramaDownloadViewModel : ViewModelBase
 {
-    private readonly string? _stateDatabasePath;
+    private readonly IClientSettingsRepository _settingsRepository;
+    private readonly IDramaDownloadQueueRepository _queueRepository;
     private readonly DramaDownloadRunner _runner = new();
     private readonly List<DramaSearchItem> _allSearchResults = new();
     private CancellationTokenSource? _downloadCts;
     private CancellationTokenSource? _newReleaseCts;
     private long _searchGeneration;
     private bool _isLoadingState;
+    private bool _hasLoadedState;
     private CancellationTokenSource? _existenceCancellation;
     private string _existenceSignature = "";
     private bool _rankReloadPending;
@@ -349,11 +351,14 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     private string _newReleaseSession = "";
     private string? _newReleaseChain;
     private string _accountMarket = TikTokAccountProfile.DramaMarketLocal;
+    private string? _localPageChain;
+    private string? _overseasPageChain;
     private bool _suppressChainSave;
 
-    public DramaDownloadViewModel(string? stateDatabasePath = null)
+    public DramaDownloadViewModel(string? stateDatabasePath = null, IClientSettingsRepository? settingsRepository = null, IDramaDownloadQueueRepository? queueRepository = null)
     {
-        _stateDatabasePath = stateDatabasePath;
+        _settingsRepository = settingsRepository ?? new TikTokClientSettingsRepository(stateDatabasePath);
+        _queueRepository = queueRepository ?? new TikTokDramaDownloadQueueRepository(stateDatabasePath);
         _suppressChainSave = true;
         SelectedChain = ChainOptions.First(item => item.Id == VisibleDramaSource.DefaultChain);
         _suppressChainSave = false;
@@ -469,12 +474,12 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         _isLoadingState = true;
         try
         {
-            var state = DramaDownloadQueueStore.Load(_stateDatabasePath);
+            var state = _queueRepository.Load();
             DownloadWorkspace = state.WorkspacePath;
             AutoGenerateMaterials = state.AutoGenerateMaterials;
             DownloadConcurrent = state.DownloadConcurrent;
             EpisodeNumberMode = state.DownloadEpisodeNumberMode;
-            DefaultQuality = ClientSettingsStore.NormalizeDramaDownloadQuality(state.DefaultQuality);
+            DefaultQuality = ClientSettingsPolicy.NormalizeDramaDownloadQuality(state.DefaultQuality);
             CategoryInclude = state.CategoryInclude;
             CategoryExclude = state.CategoryExclude;
             AuthorExclude = state.AuthorExclude;
@@ -484,8 +489,16 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                 QueueRows.Add(new DramaQueueRowViewModel(item));
             RefreshQueueStats();
 
-            var clientSettings = ClientSettingsStore.Load(_stateDatabasePath);
+            var clientSettings = _settingsRepository.Load();
+            // Old queue state uses the current system chains as its initial page selections.
+            _localPageChain = string.IsNullOrWhiteSpace(state.LocalPageChain)
+                ? VisibleDramaSource.ChainFor(clientSettings, TikTokAccountProfile.DramaMarketLocal)
+                : VisibleDramaSource.Normalize(state.LocalPageChain);
+            _overseasPageChain = string.IsNullOrWhiteSpace(state.OverseasPageChain)
+                ? VisibleDramaSource.ChainFor(clientSettings, TikTokAccountProfile.DramaMarketOverseas)
+                : VisibleDramaSource.NormalizeOverseas(state.OverseasPageChain);
             ApplyClientSettings(clientSettings, preferSavedWorkspace: string.IsNullOrWhiteSpace(DownloadWorkspace));
+            _hasLoadedState = true;
         }
         finally
         {
@@ -498,7 +511,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
     public void ApplyClientSettings(ClientSettings settings, bool preferSavedWorkspace = false)
     {
-        DefaultQuality = ClientSettingsStore.NormalizeDramaDownloadQuality(
+        DefaultQuality = ClientSettingsPolicy.NormalizeDramaDownloadQuality(
             string.IsNullOrWhiteSpace(settings.DramaDownloadDefaultQuality)
                 ? DefaultQuality
                 : settings.DramaDownloadDefaultQuality);
@@ -521,11 +534,10 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
     private void RefreshActiveChain(ClientSettings? settings = null)
     {
-        settings ??= ClientSettingsStore.Load(_stateDatabasePath);
-        var overseas = TikTokAccountProfile.NormalizeDramaMarket(_accountMarket) == TikTokAccountProfile.DramaMarketOverseas;
-        ActiveMarketText = overseas ? "海外剧" : "本土剧";
-        ActiveChainText = VisibleDramaSource.Describe(settings, _accountMarket);
-        var chain = VisibleDramaSource.ChainFor(settings, _accountMarket);
+        settings ??= _settingsRepository.Load();
+        ActiveMarketText = UsesOverseasPageChain ? "海外剧" : "本土剧";
+        var chain = ResolvePageChain(settings);
+        ActiveChainText = $"当前链路：{ActiveMarketText} · {VisibleDramaSource.Label(chain)}";
         var choice = ChainOptions.FirstOrDefault(item => string.Equals(item.Id, chain, StringComparison.OrdinalIgnoreCase))
                      ?? ChainOptions.First(item => item.Id == VisibleDramaSource.DefaultChain);
         if (!ReferenceEquals(SelectedChain, choice))
@@ -534,57 +546,47 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             SelectedChain = choice;
             _suppressChainSave = false;
         }
-
-        ShortDramaDramaServices.RefreshSettings(VisibleDramaSource.SettingsFor(settings, _accountMarket));
     }
+
+    private bool UsesOverseasPageChain => _accountMarket == TikTokAccountProfile.DramaMarketOverseas;
+
+    private string ResolvePageChain(ClientSettings settings) =>
+        (UsesOverseasPageChain ? _overseasPageChain : _localPageChain)
+        ?? VisibleDramaSource.ChainFor(settings, _accountMarket);
 
     partial void OnSelectedChainChanged(DramaChainChoice? value)
     {
-        if (_suppressChainSave || _isLoadingState || value is null)
+        if (_suppressChainSave || _isLoadingState || !_hasLoadedState || value is null)
             return;
-        PersistSelectedChain(value.Id);
-    }
 
-    private void PersistSelectedChain(string chainId)
-    {
-        var settings = ClientSettingsStore.Load(_stateDatabasePath);
-        var overseas = TikTokAccountProfile.NormalizeDramaMarket(_accountMarket) == TikTokAccountProfile.DramaMarketOverseas;
-        var normalized = overseas
-            ? VisibleDramaSource.NormalizeOverseas(chainId)
-            : VisibleDramaSource.Normalize(chainId);
-        var current = overseas ? settings.OverseasDramaSourceChain : settings.DramaSourceChain;
-        if (string.Equals(current, normalized, StringComparison.OrdinalIgnoreCase))
-        {
-            RefreshActiveChain(settings);
-            return;
-        }
-
-        if (overseas)
-            settings.OverseasDramaSourceChain = normalized;
+        var chain = UsesOverseasPageChain ? VisibleDramaSource.NormalizeOverseas(value.Id) : VisibleDramaSource.Normalize(value.Id);
+        if (UsesOverseasPageChain)
+            _overseasPageChain = chain;
         else
-            settings.DramaSourceChain = normalized;
-        ClientSettingsStore.Save(settings, _stateDatabasePath);
-        RefreshActiveChain(settings);
-        ChainPersisted?.Invoke(normalized, overseas);
-        LogRequested?.Invoke($"下载链路已保存：{ActiveMarketText} · {VisibleDramaSource.Label(normalized)}");
+            _localPageChain = chain;
+        SaveState();
+        RefreshActiveChain();
+        LogRequested?.Invoke($"短剧下载页链路已保存：{ActiveMarketText} · {VisibleDramaSource.Label(chain)}");
     }
 
-    public event Action<string, bool>? ChainPersisted;
-
-    private IDisposable HoldActiveChain()
+    internal ClientSettings CapturePageOperationSettings()
     {
-        var settings = ClientSettingsStore.Load(_stateDatabasePath);
-        ActiveChainText = VisibleDramaSource.Describe(settings, _accountMarket);
-        return ShortDramaDramaServices.HoldSettings(VisibleDramaSource.SettingsFor(settings, _accountMarket));
+        var settings = _settingsRepository.Load().Clone();
+        settings.DramaSourceChain = ResolvePageChain(settings);
+        return settings;
     }
+
+    private IDisposable HoldActiveChain() => ShortDramaDramaServices.HoldSettings(CapturePageOperationSettings());
 
     public void SaveState()
     {
-        if (_isLoadingState) return;
+        if (_isLoadingState || !_hasLoadedState) return;
 
         var state = new DramaDownloadQueueState
         {
             WorkspacePath = DownloadWorkspace,
+            LocalPageChain = _localPageChain,
+            OverseasPageChain = _overseasPageChain,
             AutoGenerateMaterials = AutoGenerateMaterials,
             DownloadConcurrent = DownloadConcurrent,
             DownloadEpisodeNumberMode = EpisodeNumberMode,
@@ -594,7 +596,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             AuthorExclude = AuthorExclude,
             QueueItems = QueueRows.Select(r => r.Item).ToList(),
         };
-        DramaDownloadQueueStore.Save(state, _stateDatabasePath);
+        _queueRepository.Save(state);
     }
 
     partial void OnDownloadConcurrentChanged(int value) => SaveState();
@@ -774,9 +776,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         if (append && (!_newReleaseActive || !_newReleaseHasMore))
             return;
 
-        var settings = ClientSettingsStore.Load(_stateDatabasePath);
-        ActiveChainText = VisibleDramaSource.Describe(settings, _accountMarket);
-        settings = VisibleDramaSource.SettingsFor(settings, _accountMarket);
+        var settings = CapturePageOperationSettings();
         if (append && !string.Equals(_newReleaseChain, settings.DramaSourceChain, StringComparison.OrdinalIgnoreCase))
         {
             _newReleaseHasMore = false;
@@ -1109,36 +1109,36 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             return;
         }
 
-        var profile = AccountProfileRequested?.Invoke(target.AccountProfileId);
-        var overLimitSettings = OverLimitEpisodePolicy.WithAccountBounds(ClientSettingsStore.Load(), profile);
+        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds(
+            AccountProfileRequested?.Invoke(target.AccountProfileId));
+        var accepted = new List<DramaSearchItem>();
         var dirs = new List<string>();
         foreach (var item in selected)
         {
-            var episodeError = ResolveQueueEpisodeLimitError(item, target, overLimitSettings);
+            var episodeError = ResolveQueueEpisodeLimitError(item, target, episodeBounds);
             if (episodeError.Length > 0)
             {
                 LogRequested?.Invoke($"未加入队列：《{item.Title}》 · {episodeError}");
                 continue;
             }
-            var itemEpisodes = ResolveOverLimitEpisodes(item, episodes, overLimitSettings);
             var queueEntryDramaType = ResolveQueueEntryDramaType(item);
             var projectDir = await Task.Run(() => ShortDramaDramaServices.BootstrapAsync(
                     uploadWorkspace,
                     item,
-                    itemEpisodes,
+                    episodes,
                     DefaultQuality,
                     DownloadConcurrent,
                     EpisodeNumberMode,
                     queueEntryDramaType,
                     CancellationToken.None))
                 .ConfigureAwait(true);
-            MarkOverLimitProject(projectDir, item, overLimitSettings);
             dirs.Add(projectDir);
+            accepted.Add(item);
             LogRequested?.Invoke($"已准备{platformLabel}队列项目：{item.Title}");
         }
 
         var importHandler = ImportToQueueRequested;
-        if (importHandler is null)
+        if (importHandler is null || dirs.Count == 0)
             return;
         try
         {
@@ -1149,7 +1149,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             LogRequested?.Invoke($"加入{platformLabel}队列失败：{ex.Message}");
             return;
         }
-        foreach (var item in selected)
+        foreach (var item in accepted)
             ClearSearchItemSelection(item);
         UpdateSelectedCount();
         LogRequested?.Invoke($"已加入 {dirs.Count} 个剧目到「{target.AccountProfileName}」{platformLabel}队列");
@@ -1248,8 +1248,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                 .Where(account => account.Items.Count > 0)
                 .ToArray();
             var skippedCount = (skipExisting == true ? duplicateCount : 0L) + unavailableCount;
-            var options = new QueueImportOptions(episodes, DefaultQuality, DownloadConcurrent, EpisodeNumberMode,
-                ClientSettingsStore.Load(_stateDatabasePath));
+            var options = new QueueImportOptions(episodes, DefaultQuality, DownloadConcurrent, EpisodeNumberMode);
             var addedCount = 0L;
 
             while (true)
@@ -1337,30 +1336,28 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
         var failed = new List<QueueImportItem>();
         var prepared = new List<QueueImportItem>();
-        var settings = OverLimitEpisodePolicy.WithAccountBounds(options.Settings, profile);
+        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds(profile);
         foreach (var item in account.Items)
         {
             try
             {
-                var episodeError = ResolveQueueEpisodeLimitError(item.Drama, account.Target, settings);
+                var episodeError = ResolveQueueEpisodeLimitError(item.Drama, account.Target, episodeBounds);
                 if (episodeError.Length > 0)
                 {
                     failed.Add(item);
                     errors.Add($"{account.Target.Label} · 《{item.Drama.Title}》 · {episodeError}");
                     continue;
                 }
-                var itemEpisodes = ResolveOverLimitEpisodes(item.Drama, options.Episodes, settings);
+
                 var dramaType = ResolveQueueEntryDramaType(item.Drama);
                 var projectDirectory = await Task.Run(async () =>
                 {
                     if (item.ProjectDirectory is { } path && WorkspaceProjectScanner.IsValidProjectDirectory(path))
                         return path;
 
-                    var directory = await ShortDramaDramaServices.BootstrapAsync(
-                        account.Target.WorkspaceRoot, item.Drama, itemEpisodes, options.Quality,
+                    return await ShortDramaDramaServices.BootstrapAsync(
+                        account.Target.WorkspaceRoot, item.Drama, options.Episodes, options.Quality,
                         options.DownloadConcurrent, options.EpisodeNumberMode, dramaType, CancellationToken.None);
-                    MarkOverLimitProject(directory, item.Drama, settings);
-                    return directory;
                 });
                 prepared.Add(item with { ProjectDirectory = projectDirectory });
             }
@@ -1427,7 +1424,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     private sealed record QueueImportItem(DramaSearchItem Drama, string? ProjectDirectory = null);
     private sealed record QueueImportAccount(TikTokQueueImportTarget Target, IReadOnlyList<QueueImportItem> Items);
     private sealed record QueueImportOptions(string Episodes, string Quality, int DownloadConcurrent,
-        string EpisodeNumberMode, ClientSettings Settings);
+        string EpisodeNumberMode);
 
     private async Task<QueueConflictReport> CollectQueueConflictsAsync(
         IReadOnlyList<TikTokQueueImportTarget> accounts,
@@ -1930,29 +1927,26 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             return 0;
         }
 
-        var overLimitSettings = ClientSettingsStore.Load();
         var added = 0;
         foreach (var item in selected)
         {
-            var itemEpisodes = ResolveOverLimitEpisodes(item, episodes, overLimitSettings);
             var queueEntryDramaType = ResolveQueueEntryDramaType(item);
             var projectDir = await ShortDramaDramaServices.BootstrapAsync(
                 DownloadWorkspace,
                 item,
-                itemEpisodes,
+                episodes,
                 DefaultQuality,
                 DownloadConcurrent,
                 EpisodeNumberMode,
                 queueEntryDramaType,
                 CancellationToken.None);
-            MarkOverLimitProject(projectDir, item, overLimitSettings);
 
             var queueItem = new DramaDownloadQueueItem
             {
                 Title = item.Title,
                 BookId = item.BookId,
                 ProjectDir = projectDir,
-                Episodes = itemEpisodes,
+                Episodes = episodes,
                 Quality = DefaultQuality,
                 EpisodeNumberMode = EpisodeNumberMode,
                 GenerateMaterials = generateMaterials,
@@ -1964,9 +1958,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                 SourceMode = item.SourceMode,
                 Author = item.Author,
                 Category = item.Category,
-                EpisodeTotal = OverLimitEpisodePolicy.ShouldTruncate(item.EpisodeTotal, overLimitSettings)
-                    ? OverLimitEpisodePolicy.ResolveKeepCount(overLimitSettings)
-                    : item.EpisodeTotal,
+                EpisodeTotal = item.EpisodeTotal,
                 FavoriteCount = item.FavoriteCount,
                 PlayCount = item.PlayCount,
                 PublishTime = item.PublishTime,
@@ -1984,7 +1976,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             {
                 CopyQueueItem(queueItem, existing.Item);
                 existing.Refresh();
-                LogRequested?.Invoke($"已更新下载队列：{item.Title}（集数 {itemEpisodes}）");
+                LogRequested?.Invoke($"已更新下载队列：{item.Title}（集数 {episodes}）");
             }
 
             ClearSearchItemSelection(item);
@@ -2331,32 +2323,11 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     }
 
     private static string ResolveQueueEpisodeLimitError(
-        DramaSearchItem item, TikTokQueueImportTarget target, ClientSettings settings)
+        DramaSearchItem item, TikTokQueueImportTarget target, (int Minimum, int Maximum) episodeBounds)
     {
         if (target.PlatformKey is not ("" or DramaQueuePlatforms.TikTok) || item.EpisodeTotal <= 0)
             return "";
-        var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds(settings);
-        return UploadTitleImportService.ResolveEpisodeLimitError(item, settings, minimum, maximum);
-    }
-
-    private string ResolveOverLimitEpisodes(DramaSearchItem item, string selection, ClientSettings settings)
-    {
-        var resolved = OverLimitEpisodePolicy.ResolveDownloadSelection(selection, item.EpisodeTotal, settings);
-        if (!string.Equals(resolved, selection, StringComparison.OrdinalIgnoreCase) &&
-            OverLimitEpisodePolicy.ShouldTruncate(item.EpisodeTotal, settings))
-        {
-            LogRequested?.Invoke(
-                $"超长剧只取前 {OverLimitEpisodePolicy.ResolveKeepCount(settings)} 集：{item.Title} 原 {item.EpisodeTotal} 集");
-        }
-
-        return resolved;
-    }
-
-    private static void MarkOverLimitProject(string projectDir, DramaSearchItem item, ClientSettings settings)
-    {
-        if (!OverLimitEpisodePolicy.ShouldTruncate(item.EpisodeTotal, settings))
-            return;
-        OverLimitEpisodePolicy.MarkTruncated(projectDir, item.EpisodeTotal, settings);
+        return UploadTitleImportService.ResolveEpisodeLimitError(item, episodeBounds.Minimum, episodeBounds.Maximum);
     }
 
     private string ResolveEpisodeSelection()

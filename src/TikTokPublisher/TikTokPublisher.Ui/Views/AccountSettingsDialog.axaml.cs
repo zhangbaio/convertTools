@@ -48,14 +48,11 @@ public partial class AccountSettingsDialog : Window
         NameBox.Text = p.Name;
         NicknameBox.Text = p.TiktokAccountNickname;
         LoginEmailBox.Text = p.TiktokLoginEmail;
-        SeriesUrlBox.Text = p.TiktokSeriesUrl;
         WorkspaceBox.Text = !string.IsNullOrWhiteSpace(p.TiktokUploadProfilePath) ? p.TiktokUploadProfilePath : p.LastWorkspace;
         ArchiveRootBox.Text = p.TiktokArchiveRootDir;
-        DownloadWorkspaceBox.Text = p.LastDownloadWorkspace;
+
         ContractIdBox.Text = p.TiktokContractId;
         RequestContractAutofill();
-        var submitAction = NormalizeSubmitAction(p.TiktokSubmitAction, p.TiktokSubmitEnabled);
-        SelectByTag(SubmitActionCombo, submitAction, "submit");
         var browserOption = string.Equals(p.TiktokUploadBrowserMode, "embedded", StringComparison.OrdinalIgnoreCase)
             ? "embedded"
             : p.TiktokPlaywrightUploadHeadless ? "playwright_headless" : "playwright";
@@ -78,7 +75,6 @@ public partial class AccountSettingsDialog : Window
         PaidAllModeBox.IsChecked = PaidRatioModeBox.IsChecked != true;
         var paidRatio = p.TiktokPaidRatioPercent;
         PaidRatioPercentBox.Value = double.IsFinite(paidRatio) ? (decimal)Math.Clamp(paidRatio, 0, 100) : 0;
-        AiDramaBox.IsChecked = p.TiktokIsAiDrama;
         SelectByTag(ContentCreationTypeCombo, p.TiktokContentCreationType, "original");
         OriginalRightsHolderBox.IsChecked = p.TiktokIsOriginalRightsHolder;
         SelectByTag(ContentOriginalityCombo, p.TiktokContentOriginalityType, "original");
@@ -121,7 +117,6 @@ public partial class AccountSettingsDialog : Window
         PublishAccounts.Load(p);
         ProfilePreviewBox.Value = p.TiktokProfilePreviewEpisodes > 0 ? p.TiktokProfilePreviewEpisodes : 3;
         FreePreviewBox.Value = p.TiktokFreePreviewEpisodes > 0 ? p.TiktokFreePreviewEpisodes : 3;
-        GenreCountBox.Value = TikTokPublishOptions.NormalizeGenreCount(p.TiktokGenreCount);
         ProjectConcurrencyBox.Value = p.TiktokProjectConcurrency;
         UploadBatchSizeBox.Value = p.TiktokUploadBatchSize;
         UploadBatchStallBox.Value = p.TiktokUploadBatchStallSeconds;
@@ -195,22 +190,14 @@ public partial class AccountSettingsDialog : Window
         p.TiktokAccountNickname = NicknameBox.Text?.Trim() ?? "";
         p.TiktokLoginEmail = LoginEmailBox.Text?.Trim() ?? "";
         p.TiktokApiSite = TikTokApiSites.Domestic;
-        p.TiktokSeriesUrl = TikTokApiSites.AlignConsoleUrl(
-            string.IsNullOrWhiteSpace(SeriesUrlBox.Text)
-                ? TikTokApiSites.SeriesDraftUrl(p.TiktokApiSite)
-                : SeriesUrlBox.Text.Trim(),
-            p.TiktokApiSite);
         var workspace = WorkspaceBox.Text?.Trim() ?? "";
         p.TiktokUploadProfilePath = workspace;
         p.LastWorkspace = workspace;
         p.TiktokArchiveRootDir = ArchiveRootBox.Text?.Trim() ?? "";
         p.TiktokArchiveRootConfigMigrated = true;
-        p.LastDownloadWorkspace = DownloadWorkspaceBox.Text?.Trim() ?? "";
 
         p.TiktokContractId = ContractIdBox.Text?.Trim() ?? "";
         p.TiktokContractIdMode = TikTokPublishConstants.ContractIdModeManual;
-        p.TiktokSubmitAction = NormalizeSubmitAction(TagOf(SubmitActionCombo, "submit"));
-        p.TiktokSubmitEnabled = string.Equals(p.TiktokSubmitAction, "submit", StringComparison.Ordinal);
         var browserOption = TagOf(UploadBrowserModeCombo, "playwright_headless");
         p.TiktokUploadBrowserMode = browserOption == "embedded" ? "embedded" : "playwright";
         if (browserOption != "embedded")
@@ -227,7 +214,6 @@ public partial class AccountSettingsDialog : Window
         p.TiktokPaidEnabled = PaidEnabledBox.IsChecked == true;
         p.TiktokPaidRatioEnabled = p.TiktokPaidEnabled && PaidRatioModeBox.IsChecked == true;
         p.TiktokPaidRatioPercent = (double)(PaidRatioPercentBox.Value ?? 20);
-        p.TiktokIsAiDrama = AiDramaBox.IsChecked == true;
         p.TiktokContentCreationType = TagOf(ContentCreationTypeCombo, "original");
         p.TiktokIsOriginalRightsHolder = OriginalRightsHolderBox.IsChecked == true;
         p.TiktokContentOriginalityType = TagOf(ContentOriginalityCombo, "original");
@@ -266,7 +252,6 @@ public partial class AccountSettingsDialog : Window
         PublishAccounts.WriteTo(p);
         p.TiktokProfilePreviewEpisodes = (int)(ProfilePreviewBox.Value ?? 3);
         p.TiktokFreePreviewEpisodes = (int)(FreePreviewBox.Value ?? 3);
-        p.TiktokGenreCount = TikTokPublishOptions.NormalizeGenreCount((int)(GenreCountBox.Value ?? TikTokPublishOptions.DefaultGenreCount));
         p.TiktokProjectConcurrency = (int)(ProjectConcurrencyBox.Value ?? 4);
         p.TiktokUploadBatchSize = (int)(UploadBatchSizeBox.Value ?? 3);
         p.TiktokUploadBatchStallSeconds = (int)(UploadBatchStallBox.Value ?? 75);
@@ -389,18 +374,6 @@ public partial class AccountSettingsDialog : Window
 
     private static string TagOf(ComboBox combo, string fallback)
         => (combo.SelectedItem as ComboBoxItem)?.Tag as string ?? fallback;
-
-    private static string NormalizeSubmitAction(string? value, bool? legacyEnabled = null)
-    {
-        var action = (value ?? "").Trim().ToLowerInvariant();
-        return action switch
-        {
-            "none" => "none",
-            "submit" => "submit",
-            "save" => "save",
-            _ => legacyEnabled.HasValue && !legacyEnabled.Value ? "none" : "submit",
-        };
-    }
 
     private void UploadStrategyCombo_SelectionChanged(object? sender, SelectionChangedEventArgs e) =>
         UpdateUploadChannelVisibility();

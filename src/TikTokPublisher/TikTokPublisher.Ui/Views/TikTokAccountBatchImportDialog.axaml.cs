@@ -171,7 +171,7 @@ public partial class TikTokAccountBatchImportDialog : Window
         PreviewSettings.Text = $"去重模板 · {template}　 本公司／声明人 · {company}　 印章 · {seal}";
         ShowRows(preview.Rows, showEditors: true);
         StatusText.Text = Describe(preview.Rows, preview: true)
-            + "。账号昵称和致贵方名称均取各行公司名。";
+            + "。账号昵称、致贵方名称和可信时间戳申请人均使用各行公司名。";
         InputPane.IsVisible = false;
         RowsPane.IsVisible = true;
         BackButton.IsVisible = true;

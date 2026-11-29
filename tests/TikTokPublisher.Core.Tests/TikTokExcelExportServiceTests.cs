@@ -1,12 +1,17 @@
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Spreadsheet;
 using FluentAssertions;
+using Microsoft.Data.Sqlite;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
 using TikTokPublisher.Core.Services;
 
 namespace TikTokPublisher.Core.Tests;
 
+[CollectionDefinition("Report data root", DisableParallelization = true)]
+public sealed class ReportDataRootCollection { }
+
+[Collection("Report data root")]
 public sealed class TikTokExcelExportServiceTests
 {
     [Fact]
@@ -22,7 +27,7 @@ public sealed class TikTokExcelExportServiceTests
             var item = BuildItem(workspace, "project-a", "原剧", account.Id, "账号一");
             item.NewTitle = "新剧";
             WorkspaceQueueDatabase.Save(workspace, [item]);
-            var reportPath = TikTokExcelExportService.ResolveReportPath(account);
+            var reportPath = TikTokExcelExportService.ResolveReportPath();
             File.Exists(reportPath).Should().BeFalse();
 
             var identity = TikTokSeriesIdentityIndex.Load(account).Find(item.NewTitle);
@@ -33,7 +38,7 @@ public sealed class TikTokExcelExportServiceTests
         finally
         {
             AppPaths.DataRootOverride = previousRoot;
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            SqliteConnection.ClearAllPools();
             directory.Delete(recursive: true);
         }
     }
@@ -46,8 +51,8 @@ public sealed class TikTokExcelExportServiceTests
 
         try
         {
-            var outputPath = Path.Combine(tempDir, "records.xlsx");
-            var account = new TikTokAccountProfile { TiktokExcelReportPath = outputPath };
+            var outputPath = Path.Combine(tempDir, "reports", "tiktok_upload_records.xlsx");
+            AppPaths.DataRootOverride = tempDir;
             var items = new[]
             {
                 BuildItem(tempDir, "project-a", "剧一", "acct-1", "账号/一"),
@@ -64,7 +69,7 @@ public sealed class TikTokExcelExportServiceTests
                 item => item.ProjectDir.Replace('\\', '/').ToLowerInvariant(),
                 item => item.AccountProfileId == "acct-2" ? accountTwoWorkspace : tempDir);
 
-            var exported = TikTokExcelExportService.Export(tempDir, items, account, new ClientSettings(), workspaceByProject, accountProfiles);
+            var exported = TikTokExcelExportService.Export(tempDir, items, new ClientSettings(), workspaceByProject, accountProfiles);
 
             exported.Should().Be(outputPath);
             using var document = SpreadsheetDocument.Open(exported, false);
@@ -82,6 +87,8 @@ public sealed class TikTokExcelExportServiceTests
         }
         finally
         {
+            AppPaths.DataRootOverride = null;
+            SqliteConnection.ClearAllPools();
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
         }
@@ -95,10 +102,10 @@ public sealed class TikTokExcelExportServiceTests
 
         try
         {
-            var outputPath = Path.Combine(tempDir, "records.xlsx");
-            var account = new TikTokAccountProfile { TiktokExcelReportPath = outputPath };
+            var outputPath = Path.Combine(tempDir, "reports", "tiktok_upload_records.xlsx");
+            AppPaths.DataRootOverride = tempDir;
             var items = new[] { BuildItem(tempDir, "project-a", "剧一", "acct-1", "账号一") };
-            TikTokExcelExportService.Export(tempDir, items, account, new ClientSettings());
+            TikTokExcelExportService.Export(tempDir, items, new ClientSettings());
 
             using var reportLock = File.Open(
                 outputPath,
@@ -106,7 +113,7 @@ public sealed class TikTokExcelExportServiceTests
                 FileAccess.ReadWrite,
                 FileShare.None);
             var exportTask = Task.Run(() =>
-                TikTokExcelExportService.Export(tempDir, items, account, new ClientSettings()));
+                TikTokExcelExportService.Export(tempDir, items, new ClientSettings()));
 
             await Task.Delay(250);
             reportLock.Dispose();
@@ -115,10 +122,12 @@ public sealed class TikTokExcelExportServiceTests
             exported.Should().Be(outputPath);
             using var document = SpreadsheetDocument.Open(exported, false);
             document.WorkbookPart.Should().NotBeNull();
-            Directory.GetFiles(tempDir, ".*.tmp.xlsx").Should().BeEmpty();
+            Directory.GetFiles(Path.GetDirectoryName(outputPath)!, ".*.tmp.xlsx").Should().BeEmpty();
         }
         finally
         {
+            AppPaths.DataRootOverride = null;
+            SqliteConnection.ClearAllPools();
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
         }
@@ -132,15 +141,15 @@ public sealed class TikTokExcelExportServiceTests
 
         try
         {
-            var outputPath = Path.Combine(tempDir, "records.xlsx");
-            var account = new TikTokAccountProfile { TiktokExcelReportPath = outputPath };
+            var outputPath = Path.Combine(tempDir, "reports", "tiktok_upload_records.xlsx");
+            AppPaths.DataRootOverride = tempDir;
             var items = Enumerable.Range(1, 12)
                 .Select(index => BuildItem(tempDir, $"project-{index}", $"剧{index}", "acct-1", "账号一"))
                 .ToArray();
 
             var exports = Enumerable.Range(0, 8)
                 .Select(_ => Task.Run(() =>
-                    TikTokExcelExportService.Export(tempDir, items, account, new ClientSettings())))
+                    TikTokExcelExportService.Export(tempDir, items, new ClientSettings())))
                 .ToArray();
 
             var exportedPaths = await Task.WhenAll(exports);
@@ -148,10 +157,12 @@ public sealed class TikTokExcelExportServiceTests
             exportedPaths.Should().OnlyContain(path => path == outputPath);
             using var document = SpreadsheetDocument.Open(outputPath, false);
             ReadRows(document.WorkbookPart!, "汇总").Should().HaveCount(items.Length + 1);
-            Directory.GetFiles(tempDir, ".*.tmp.xlsx").Should().BeEmpty();
+            Directory.GetFiles(Path.GetDirectoryName(outputPath)!, ".*.tmp.xlsx").Should().BeEmpty();
         }
         finally
         {
+            AppPaths.DataRootOverride = null;
+            SqliteConnection.ClearAllPools();
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
         }

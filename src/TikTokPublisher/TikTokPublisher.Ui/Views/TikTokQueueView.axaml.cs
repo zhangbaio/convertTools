@@ -485,7 +485,69 @@ public partial class TikTokQueueView : UserControl
         }
     }
 
+    private async void OnExportExcelClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not { } vm || sender is not Button button)
+            return;
+        button.IsEnabled = false;
+        try
+        {
+            vm.StatusMessage = "正在导出 Excel…";
+            var path = await vm.ExportQueueExcelAsync();
+            vm.StatusMessage = $"已导出 Excel：{path}";
+            vm.AppendLog(vm.StatusMessage);
+        }
+        catch (Exception ex)
+        {
+            vm.StatusMessage = $"导出 Excel 失败：{ex.Message}";
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
+    }
+
+    private void OnOpenExcelClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not { } vm)
+            return;
+        var path = TikTokExcelExportService.ResolveReportPath();
+        if (!File.Exists(path))
+        {
+            vm.StatusMessage = "尚未生成 Excel，请先点击「导出 Excel」。";
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+            vm.StatusMessage = $"已打开 Excel：{path}";
+        }
+        catch (Exception ex)
+        {
+            vm.StatusMessage = $"打开 Excel 失败：{ex.Message}";
+        }
+    }
+
     private void OnOpenLogsClick(object? sender, RoutedEventArgs e) => OpenLogsRequested?.Invoke(this, EventArgs.Empty);
+
+    private async void OnRetryCheckedFailedClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not { } vm || !RetryCheckedFailedButton.IsEnabled)
+            return;
+
+        RetryCheckedFailedButton.IsEnabled = false;
+        try
+        {
+            var projects = vm.QueueProjectRows.Where(row => row.IsEnabled && row.HasFailure && !row.IsUploadActive)
+                .Select(row => (row.Item.ProjectDir, (string?)row.Item.AccountProfileId)).ToArray();
+            await vm.RetryFailedQueueProjectsAsync(projects);
+        }
+        finally
+        {
+            RetryCheckedFailedButton.IsEnabled = true;
+        }
+    }
 
     private async void OnCreatePublishAccountsClick(object? sender, RoutedEventArgs e)
     {
@@ -502,66 +564,6 @@ public partial class TikTokQueueView : UserControl
         dialog.Bind(runner, [new(1, account.DisplayName)],
             () => new Dictionary<int, TikTokAccountProfile> { [1] = account.Model });
         await dialog.ShowDialog(owner);
-    }
-
-    private async void OnConfigureRoleMaterialClick(object? sender, RoutedEventArgs e)
-    {
-        var vm = _vm;
-        var owner = TopLevel.GetTopLevel(this) as Window;
-        if (vm is null || owner is null) return;
-
-        var selectedRows = GetSelectedQueueRows().ToArray();
-        var rows = selectedRows.Length == 1 ? selectedRows : GetCheckedOrSelectedQueueRows();
-        if (rows.Count != 1)
-        {
-            vm.StatusMessage = "请只勾选或选择一个项目，再配置角色素材";
-            await ShowMessageAsync(owner, "角色素材", "请只勾选或选择一个项目。", warning: true);
-            return;
-        }
-
-        var row = rows[0];
-        try
-        {
-            var context = ProjectWorkspaceService.LoadContext(row.Item.ProjectDir);
-            var existing = ManualRoleVectorMaterialService.Load(context.WorkflowProjectDir);
-            var result = await ManualRoleVectorDialog.ShowAsync(owner, row.NewTitle, existing);
-            if (result is null) return;
-
-            var saved = result.Mode switch
-            {
-                ManualRoleVectorMode.ReferencesOnly => ManualRoleVectorMaterialService.SaveReferences(
-                    context.WorkflowProjectDir,
-                    result.Characters,
-                    result.Locked),
-                ManualRoleVectorMode.Paired => ManualRoleVectorMaterialService.SavePaired(
-                    context.WorkflowProjectDir,
-                    result.Characters,
-                    result.Locked),
-                _ => SaveAutomaticRoleMode(context.WorkflowProjectDir),
-            };
-            vm.MarkManualRoleMaterialChanged(row.Item);
-            var modeLabel = saved.Mode switch
-            {
-                ManualRoleVectorMode.ReferencesOnly => $"已保存 {saved.Characters.Count} 张人物参考图，角色定妆图将在队列中自动生成",
-                ManualRoleVectorMode.Paired => $"已保存 {saved.Characters.Count} 组人工角色配对",
-                _ => "已恢复自动选择/生成角色素材",
-            };
-            vm.StatusMessage = $"{row.NewTitle}：{modeLabel}";
-            vm.AppendLog(vm.StatusMessage);
-            await InfoDialog.ShowAsync(owner, modeLabel + "。下次执行“角色图”时生效。", "角色素材已保存");
-        }
-        catch (Exception ex)
-        {
-            vm.StatusMessage = $"保存角色素材失败：{ex.Message}";
-            vm.AppendLog(vm.StatusMessage);
-            await ShowMessageAsync(owner, "保存角色素材失败", ex.Message, warning: true);
-        }
-    }
-
-    private static ManualRoleVectorConfiguration SaveAutomaticRoleMode(string workflowProjectDirectory)
-    {
-        ManualRoleVectorMaterialService.UseAutomaticMode(workflowProjectDirectory);
-        return ManualRoleVectorMaterialService.Load(workflowProjectDirectory);
     }
 
     private void OnOpenOriginalProjectFolderClick(object? sender, RoutedEventArgs e)
@@ -917,12 +919,6 @@ public partial class TikTokQueueView : UserControl
         MarkUploadStatus(row is null ? Array.Empty<QueueProjectRowViewModel>() : new[] { row }, completed: false);
     }
 
-    private void OnMarkSelectedUploadCompletedClick(object? sender, RoutedEventArgs e) =>
-        MarkUploadStatus(GetCheckedOrSelectedQueueRows(), completed: true);
-
-    private void OnMarkSelectedUploadFailedClick(object? sender, RoutedEventArgs e) =>
-        MarkUploadStatus(GetCheckedOrSelectedQueueRows(), completed: false);
-
     private void MarkUploadStatus(IReadOnlyList<QueueProjectRowViewModel> rows, bool completed)
     {
         var vm = _vm;
@@ -1053,11 +1049,8 @@ public partial class TikTokQueueView : UserControl
                 ?? UploadTitleImportService.MatchModeTitle;
             dialog.Close(new UploadTitlesDialogResult(titleBox.Text ?? "", mode));
         }, primary: true);
-        var settings = target.Settings;
         var episodeBounds = target.EpisodeBounds;
-        var episodeLimitText = settings.TiktokAllowOverLimitUploadImport
-            ? $"当前导入集数限制：最小 {episodeBounds.Minimum} 集。超过设定的 {episodeBounds.Maximum} 集仍会加入队列，下载和本地导入都只使用前 {episodeBounds.Maximum} 集。"
-            : $"当前导入集数限制：最小 {episodeBounds.Minimum} 集，最大 {episodeBounds.Maximum} 集。超出范围的短剧会自动过滤，不加入队列。";
+        var episodeLimitText = $"当前导入集数限制：最小 {episodeBounds.Minimum} 集，最大 {episodeBounds.Maximum} 集。超出范围的短剧会自动过滤，不加入队列。";
 
         dialog.Content = new StackPanel
         {
@@ -1896,12 +1889,6 @@ public partial class TikTokQueueView : UserControl
         options.ForceRerunCompletedSteps = true;
         options.UploadEntryMode = "edit";
         await StartQueueRunAsync(options, dirs);
-    }
-
-    private async void OnBackfillOriginalSynopsisClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is { } vm)
-            await vm.BackfillOriginalSynopsesAsync(GetCheckedOrSelectedQueueRows());
     }
 
     private async void OnReplaceDraftClick(object? sender, RoutedEventArgs e)
@@ -3597,68 +3584,13 @@ public partial class TikTokQueueView : UserControl
             owner,
             "删除勾选项目",
             $"将删除勾选项目的源目录和 workflow 目录，共 {rows.Count} 个项目。此操作不可撤销，是否继续？");
-        if (!ok) return;
+        if (!ok)
+        {
+            vm.StatusMessage = "已取消删除项目";
+            return;
+        }
 
         await vm.DeleteSelectedQueueProjectsAsync(rows, confirmedWorkspace, confirmedAccountId);
-    }
-
-    private async void OnExportExcelClick(object? sender, RoutedEventArgs e)
-    {
-        var vm = _vm;
-        if (vm is null) return;
-        var button = sender as Button;
-        if (button is not null) button.IsEnabled = false;
-        try
-        {
-            vm.StatusMessage = "正在导出 Excel...";
-            var path = await vm.ExportQueueExcelAsync();
-            vm.StatusMessage = $"已导出 Excel：{path}";
-            vm.AppendLog(vm.StatusMessage);
-        }
-        catch (Exception ex)
-        {
-            vm.StatusMessage = $"导出 Excel 失败：{ex.Message}";
-        }
-        finally
-        {
-            if (button is not null) button.IsEnabled = true;
-        }
-    }
-
-    private void OnOpenExcelClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not { } vm)
-            return;
-        var path = TikTokExcelExportService.ResolveReportPath(account: null);
-        if (!File.Exists(path))
-        {
-            vm.StatusMessage = "尚未生成 Excel，请先点击「导出 Excel」。";
-            return;
-        }
-
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
-            vm.StatusMessage = $"已打开 Excel：{path}";
-        }
-        catch (Exception ex)
-        {
-            vm.StatusMessage = $"打开 Excel 失败：{ex.Message}";
-        }
-    }
-
-    private async void OnSyncSelectedManagementClick(object? sender, RoutedEventArgs e)
-    {
-        var vm = _vm;
-        if (vm is null) return;
-        try
-        {
-            await vm.SyncSelectedManagementAsync(GetCheckedOrSelectedQueueRows(), CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            vm.StatusMessage = $"同步管理系统失败：{ex.Message}";
-        }
     }
 
     private async void OnStartQueueClick(object? sender, RoutedEventArgs e)
@@ -4518,16 +4450,14 @@ public partial class TikTokQueueView : UserControl
             return PublishResult.Fail("项目没有可用视频");
 
         ApplyConfigDefaults(item);
-        // 队列上传按账号配置的「提交动作」决定最终动作（对齐 Python submit_action 行为）。
-        var effectiveAction = ResolveAccountFinalAction(account, finalAction);
-        log($"最终动作：{FinalActionLabel(effectiveAction)}（来自账号「{account.DisplayName}」的提交动作配置）");
+        log($"最终动作：{FinalActionLabel(finalAction)}");
         var attemptSignature = UploadAttemptSignature(project.ProjectDir);
         var result = item.CopyrightProofOnly
             ? await TikTokCopyrightProofEditService
-                .UpdateAsync(account, item, browser, effectiveAction, log, ct, options.IsAiOutlineSupplementRun())
+                .UpdateAsync(account, item, browser, finalAction, log, ct, options.IsAiOutlineSupplementRun())
                 .ConfigureAwait(false)
             : await _automation
-                .PublishPreflightedAsync(account, item, browser, effectiveAction, log, ct, publishSettings)
+                .PublishPreflightedAsync(account, item, browser, finalAction, log, ct, publishSettings)
                 .ConfigureAwait(false);
         if (!result.Ok && IsUploadLoginFailure(result.Message))
         {
@@ -4556,10 +4486,10 @@ public partial class TikTokQueueView : UserControl
 
                 result = item.CopyrightProofOnly
                     ? await TikTokCopyrightProofEditService
-                        .UpdateAsync(account, item, browser, effectiveAction, log, ct, options.IsAiOutlineSupplementRun())
+                        .UpdateAsync(account, item, browser, finalAction, log, ct, options.IsAiOutlineSupplementRun())
                         .ConfigureAwait(false)
                     : await _automation
-                        .PublishPreflightedAsync(account, item, browser, effectiveAction, log, ct, publishSettings)
+                        .PublishPreflightedAsync(account, item, browser, finalAction, log, ct, publishSettings)
                         .ConfigureAwait(false);
             }
             else
@@ -4577,9 +4507,7 @@ public partial class TikTokQueueView : UserControl
             if (accountVm is not null && _browserHost is not null)
             {
                 log($"检测到内置浏览器连接异常，自动重建账号「{account.DisplayName}」浏览器并重试一次：{result.Message}");
-                var targetUrl = string.IsNullOrWhiteSpace(account.TiktokSeriesUrl)
-                    ? TikTokUrls.DefaultSeriesDraftUrl
-                    : account.TiktokSeriesUrl.Trim();
+                var targetUrl = TikTokApiSites.SeriesDraftUrl(account.TiktokApiSite);
                 await _browserHost.RecreateHostAsync(accountVm, ct, log, targetUrl).ConfigureAwait(false);
                 browser = await RequireBrowserProvider()
                     .GetBrowserAsync(account, ct, EmbeddedBrowserAccessOptions.Background)
@@ -4589,10 +4517,10 @@ public partial class TikTokQueueView : UserControl
 
                 result = item.CopyrightProofOnly
                     ? await TikTokCopyrightProofEditService
-                        .UpdateAsync(account, item, browser, effectiveAction, log, ct, options.IsAiOutlineSupplementRun())
+                        .UpdateAsync(account, item, browser, finalAction, log, ct, options.IsAiOutlineSupplementRun())
                         .ConfigureAwait(false)
                     : await _automation
-                        .PublishPreflightedAsync(account, item, browser, effectiveAction, log, ct, publishSettings)
+                        .PublishPreflightedAsync(account, item, browser, finalAction, log, ct, publishSettings)
                         .ConfigureAwait(false);
             }
         }
@@ -4633,15 +4561,6 @@ public partial class TikTokQueueView : UserControl
             return "";
         }
     }
-
-    private static FinalAction ResolveAccountFinalAction(TikTokAccountProfile account, FinalAction fallback) =>
-        (account.TiktokSubmitAction ?? "").Trim().ToLowerInvariant() switch
-        {
-            "submit" => FinalAction.Publish,
-            "save" or "draft" => FinalAction.Draft,
-            "none" => FinalAction.None,
-            _ => fallback,
-        };
 
     private static string FinalActionLabel(FinalAction action) => action switch
     {

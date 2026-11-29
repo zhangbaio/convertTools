@@ -355,7 +355,6 @@ public static class VideoDedupService
 
                     try
                     {
-                        var clock = Stopwatch.StartNew();
                         if (!force && !renumber && reusableEpisodes?.Count == jobs.Count &&
                             reusableEpisodes[entry.index] is { } reusablePath && File.Exists(reusablePath))
                         {
@@ -371,8 +370,28 @@ public static class VideoDedupService
                             Write($"第 {episode}/{totalEpisodes} 集复用已校验成片。");
                             return;
                         }
-                        Write($"第 {episode}/{totalEpisodes} 集开始去重：{DescribeJob(clips, entry.job.Slices, entry.job.Destination, preset)}");
+                        WriteEpisode($"去重准备：{DescribeJob(clips, entry.job.Slices, entry.job.Destination, preset)}");
                         var slices = entry.job.Slices;
+                        var encodingTime = new Stopwatch();
+                        async Task<double> RunHardwareAsync(
+                            IReadOnlyList<string> args, TimeSpan? timeout, CancellationToken cancellation)
+                        {
+                            // Hardware capability probes use a timeout; full encoding attempts do not.
+                            var fullEncode = timeout is null;
+                            if (fullEncode)
+                                encodingTime.Start();
+                            try
+                            {
+                                return await VideoDedupHardwareTranscoder.RunTimedAsync(
+                                    FfmpegLocator.ResolveFfmpeg(), args, timeout, cancellation).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                if (fullEncode)
+                                    encodingTime.Stop();
+                            }
+                        }
+
                         if (VideoDedupPlanner.UsesSourceVideoBitrate(preset))
                         {
                             var (target, fallback) = VideoDedupPlanner.ResolveVideoBitrate(preset, clips, slices);
@@ -388,8 +407,7 @@ public static class VideoDedupService
                                 await hardwareTranscoder.TryRenderAsync(
                                     clips[slices[0].ClipIndex], slices[0], frame, temp,
                                     static () => VideoProcessingConcurrency.Current,
-                                    (args, timeout, cancellation) => VideoDedupHardwareTranscoder.RunTimedAsync(
-                                        FfmpegLocator.ResolveFfmpeg(), args, timeout, cancellation),
+                                    RunHardwareAsync,
                                     cancellation => CheckHardwareOutputAsync(temp, clips[slices[0].ClipIndex].Probe,
                                         frame, preset, cancellation),
                                     message => Write($"第 {episode}/{totalEpisodes} 集 {message}"), token)
@@ -403,7 +421,7 @@ public static class VideoDedupService
                                 var arguments = VideoDedupPlanner.BuildArguments(preset, clips, slices, temp, jobEncoder, seed);
                                 try
                                 {
-                                    await RunFfmpegAsync(arguments, token).ConfigureAwait(false);
+                                    await RunFfmpegAsync(arguments, encodingTime, token).ConfigureAwait(false);
                                     if (!File.Exists(temp) || new FileInfo(temp).Length == 0)
                                         throw new InvalidOperationException($"去重未生成有效文件：{Path.GetFileName(entry.job.Destination)}");
                                     return;
@@ -415,7 +433,7 @@ public static class VideoDedupService
                                     Write($"第 {episode}/{totalEpisodes} 集改用 {jobEncoder} 重新去重。");
                                 }
                             }
-                        }, token, RecordEncodeFailure).ConfigureAwait(false);
+                        }, token, WriteEpisode, RecordEncodeFailure).ConfigureAwait(false);
 
                         var length = new FileInfo(temp).Length;
                         if (directOutput is null)
@@ -429,13 +447,15 @@ public static class VideoDedupService
 
                         entry.job.TempPath = temp;
                         progress?.Invoke(Interlocked.Increment(ref processedCount), jobs.Count);
-                        Write($"第 {episode}/{totalEpisodes} 集去重完成，输出 {Path.GetFileName(entry.job.Destination)}，{FormatSize(length)}，耗时 {Num(clock.Elapsed.TotalSeconds)} 秒。");
+                        WriteEpisode($"去重完成，输出 {Path.GetFileName(entry.job.Destination)}，{FormatSize(length)}，转码耗时 {Num(encodingTime.Elapsed.TotalSeconds)} 秒。");
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         Write($"第 {episode}/{totalEpisodes} 集去重失败：{ex.Message}");
                         RecordEncodeFailure(ex);
                     }
+
+                    void WriteEpisode(string message) => Write($"第 {episode}/{totalEpisodes} 集{message}");
                 }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (encodeFailure is not null || ct.IsCancellationRequested)
@@ -1039,20 +1059,25 @@ public static class VideoDedupService
         return works;
     }
 
-    private static async Task RunFfmpegAsync(IReadOnlyList<string> arguments, CancellationToken ct)
+    private static async Task RunFfmpegAsync(IReadOnlyList<string> arguments, Stopwatch encodingTime, CancellationToken ct)
     {
-        if (RunProcessForTests is not null)
+        encodingTime.Start();
+        try
         {
-            await RunProcessForTests(arguments, ct).ConfigureAwait(false);
-            return;
-        }
+            if (RunProcessForTests is not null)
+            {
+                await RunProcessForTests(arguments, ct).ConfigureAwait(false);
+                return;
+            }
 
-        await FfmpegRunner.RunAsync(FfmpegLocator.ResolveFfmpeg(), arguments, ct, belowNormal: true)
-            .ConfigureAwait(false);
+            await FfmpegRunner.RunAsync(FfmpegLocator.ResolveFfmpeg(), arguments, ct, belowNormal: true)
+                .ConfigureAwait(false);
+        }
+        finally { encodingTime.Stop(); }
     }
 
     private static async Task WithEncodeSlotAsync(VideoDedupEncodeGate.Series series, Func<Task> action,
-        CancellationToken ct, Action<Exception> stopSeries)
+        CancellationToken ct, Action<string> report, Action<Exception> stopSeries)
     {
         if (RunProcessForTests is not null)
         {
@@ -1064,6 +1089,8 @@ public static class VideoDedupService
         try
         {
             ct.ThrowIfCancellationRequested();
+            var usage = VideoDedupEncodeGate.ReadUsage();
+            report($"已获得共享转码名额（占用 {usage.Active} 路，上限 {usage.Limit} 路）。");
             await action().ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

@@ -100,7 +100,8 @@ public sealed class WeixinTitleUploadImportTests
         public string Root => _directory.FullName;
 
         public DramaTitleImportService CreateService(Func<string, CancellationToken, IReadOnlyList<DramaSearchItem>> search) =>
-            new(new FakeSearch(search), new YunfanDramaSettingsProvider(Path.Combine(Root, "settings.db")));
+            new(new FakeSearch(search), new YunfanDramaSettingsProvider(
+                new TikTokClientSettingsRepository(Path.Combine(Root, "settings.db")), pinDomesticChain: false));
 
         public void Dispose() => _directory.Delete(recursive: true);
     }

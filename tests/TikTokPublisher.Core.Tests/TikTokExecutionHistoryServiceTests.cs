@@ -104,6 +104,22 @@ public sealed class TikTokExecutionHistoryServiceTests : IDisposable
     }
 
     [Fact]
+    public void LoadRecentProjectEvents_prioritizes_real_failures_over_newer_progress()
+    {
+        var now = DateTime.Now;
+        InsertEvent("failure", now.AddMinutes(-1).ToString("yyyy-MM-ddTHH:mm:ss"),
+            ProjectPayload("queue_progress", "失败", "HTTP 500", message: "上传步骤已结束"));
+        InsertEvent("progress", now.ToString("yyyy-MM-ddTHH:mm:ss"),
+            ProjectPayload("project_started", "执行中", "", message: "普通进度"));
+
+        var entry = TikTokExecutionHistoryService.LoadRecentProjectEvents(
+            @"E:\tiktok\demo", limit: 1, databasePath: _databasePath).Should().ContainSingle().Which;
+
+        entry.Failed.Should().BeTrue();
+        entry.Message.Should().Be("HTTP 500");
+    }
+
+    [Fact]
     public void LoadRecentProjectEvents_restores_series_retry_diagnostics_for_the_selected_account()
     {
         const string projectDir = @"E:\tiktok\demo";

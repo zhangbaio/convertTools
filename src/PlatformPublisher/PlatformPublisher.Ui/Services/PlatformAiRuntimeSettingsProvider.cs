@@ -1,5 +1,5 @@
 using PlatformPublisher.Common.Services;
-using TikTokPublisher.Core.Services;
+using TikTokPublisher.Core.Services.Asr;
 
 namespace PlatformPublisher.Desktop.Services;
 
@@ -7,16 +7,20 @@ public sealed class PlatformAiRuntimeSettingsProvider : IAiRuntimeSettingsProvid
 {
     public AiRuntimeSettings Load()
     {
-        var settings = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
+        var settings = YunfanClientSettingsRepository.Shared.Load();
+        var models = SherpaOnnxModelResolver.TryResolve(settings);
         return new AiRuntimeSettings(
             settings.AiTextEndpoint,
             settings.AiTextApiKey,
             settings.AiTextModel,
             settings.AiTextTimeoutSeconds,
-            settings.TiktokAsrLocalModelDir,
-            settings.TiktokAsrLocalVadPath,
+            models is null ? string.Empty : Path.GetDirectoryName(models.ModelPath)!,
+            models?.VadPath ?? string.Empty,
             settings.TiktokAsrAppId,
             settings.TiktokAsrAccessToken,
-            settings.TiktokAsrLanguage);
+            settings.TiktokAsrLanguage)
+        {
+            AsrLocalModel = "paraformer",
+        };
     }
 }

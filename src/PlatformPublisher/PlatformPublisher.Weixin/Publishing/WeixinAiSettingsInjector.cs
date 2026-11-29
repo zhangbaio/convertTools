@@ -12,14 +12,13 @@ internal static class WeixinAiSettingsInjector
         videoPublish["ai_text_endpoint"] = settings.Endpoint;
         videoPublish["ai_text_api_key"] = settings.ApiKey;
         videoPublish["ai_text_model"] = settings.Model;
-        videoPublish["ai_description_asr_engine"] = string.IsNullOrWhiteSpace(settings.AsrLocalModelDirectory)
-            ? "volcengine"
-            : "local";
+        videoPublish["ai_description_asr_engine"] = "local";
         videoPublish["ai_description_asr_language"] = string.IsNullOrWhiteSpace(settings.AsrLanguage)
             ? "zh-CN"
             : settings.AsrLanguage;
         videoPublish["ai_description_volcengine_app_id"] = settings.AsrAppId;
         videoPublish["ai_description_volcengine_access_token"] = settings.AsrAccessToken;
+        videoPublish["ai_description_local_model"] = settings.AsrLocalModel;
         videoPublish["ai_description_local_model_dir"] = settings.AsrLocalModelDirectory;
         videoPublish["ai_description_local_vad_path"] = settings.AsrVadPath;
         videoPublish["ai_description_fallback_to_original"] = true;

@@ -1,6 +1,7 @@
+using TikTokPublisher.Core.Licensing;
 using PublisherShared.Licensing.Ui;
 using PlatformPublisher.Common.Services;
-using TikTokPublisher.Core.Licensing;
+using PlatformPublisher.Desktop.Services;
 using PublisherShared.Licensing;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
@@ -90,10 +91,10 @@ internal static class YunfanLicenseGate
     }
 
     private static ClientSettings LoadSettings() =>
-        ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
+        YunfanClientSettingsRepository.Shared.Load();
 
     private static void SaveSettings(ClientSettings settings) =>
-        ClientSettingsStore.Save(settings, PlatformPublisherPaths.SettingsDatabasePath);
+        YunfanClientSettingsRepository.Shared.Save(settings);
 
     private static string FirstNonEmpty(params string?[] values) =>
         values.Select(value => value?.Trim() ?? "")

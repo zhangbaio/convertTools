@@ -8,18 +8,8 @@ public static class EmbeddedBrowserLoginHelper
 
   public static bool IsLoginUrl(string? url) => TikTokApiSites.IsLoginUrl(url);
 
-  public static string ResolveHomeUrl(TikTokAccountProfile profile)
-  {
-    var site = profile.TiktokApiSite;
-    var configured = (profile.TiktokSeriesUrl ?? "").Trim();
-    var normalized = string.IsNullOrEmpty(configured)
-      ? TikTokApiSites.SeriesListUrl(site)
-      : TikTokApiSites.AlignConsoleUrl(NormalizeUrl(configured), site);
-    var lowered = normalized.ToLowerInvariant();
-    if (lowered.Contains("/login") || lowered.Contains("/series/draft"))
-      return TikTokApiSites.SeriesListUrl(site);
-    return normalized;
-  }
+  public static string ResolveHomeUrl(TikTokAccountProfile profile) =>
+    TikTokApiSites.SeriesListUrl(profile.TiktokApiSite);
 
   public static string NormalizeUrl(string value)
   {

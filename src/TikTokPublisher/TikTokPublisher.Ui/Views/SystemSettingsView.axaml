@@ -70,7 +70,7 @@
                         </Grid>
 
                         <TextBlock Text="数据链路与下载参数" FontWeight="Bold" />
-                        <TextBlock Text="快手下载使用本土剧数据链路，TikTok 按账号的剧集类型使用对应链路。清晰度、并发和超时设置共用。" Classes="pageSummary" TextWrapping="Wrap" />
+                        <TextBlock Text="快手发布队列使用本土剧链路，TikTok 发布队列按账号的剧集类型选用链路。短剧下载页单独选择链路，清晰度、并发和超时设置共用。" Classes="pageSummary" TextWrapping="Wrap" />
                         <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
                             <TextBlock Grid.Row="0" Grid.Column="0" Text="本土剧数据链路" VerticalAlignment="Center" />
                             <ComboBox Classes="configurationInput" Grid.Row="0" Grid.Column="1" x:Name="DramaSourceCombo" HorizontalAlignment="Stretch" />
@@ -430,7 +430,7 @@
 
                         <StackPanel Spacing="14">
                             <TextBlock Text="TikTok 业务设置" FontWeight="Bold" />
-                            <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
+                            <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Excel 自动导出" VerticalAlignment="Center" />
                                 <ToggleSwitch Grid.Row="0" Grid.Column="1" IsChecked="{Binding TiktokExcelAutoExportEnabled}" OnContent="队列状态变化后自动导出 Excel" OffContent="队列状态变化后自动导出 Excel" />
 
@@ -439,14 +439,7 @@
 
                                 <TextBlock Grid.Row="2" Grid.Column="0" Text="去重范围" VerticalAlignment="Center" />
                                 <ComboBox Classes="configurationInput" Grid.Row="2" Grid.Column="1" x:Name="ManagementDedupScopeCombo" Width="220" HorizontalAlignment="Left" />
-
-                                <TextBlock Grid.Row="3" Grid.Column="0" Text="超长剧入队" VerticalAlignment="Center" />
-                                <ToggleSwitch Grid.Row="3" Grid.Column="1" IsChecked="{Binding TiktokAllowOverLimitUploadImport}" OnContent="超过设定集数仍加入队列，下载和本地导入都只使用前 N 集" OffContent="超过设定集数仍加入队列，下载和本地导入都只使用前 N 集" />
-
                             </Grid>
-
-                            <TextBlock Text="账号数据统计" FontWeight="Bold" />
-                            <ToggleSwitch IsChecked="{Binding TiktokAccountAnalyticsEnabled}" OnContent="在顶栏显示数据统计，并允许拉取账号播放数据" OffContent="在顶栏显示数据统计，并允许拉取账号播放数据" />
                         </StackPanel>
 
                         <StackPanel Spacing="14">
@@ -454,45 +447,6 @@
                             <TextBox Classes="configurationInput" Text="{Binding MainDatabasePath, Mode=OneWay}" IsReadOnly="True"
                                      AutomationProperties.Name="主数据库路径" />
                         </StackPanel>
-                    </StackPanel>
-                </ScrollViewer>
-            </TabItem>
-
-            <TabItem Header="ASR配置">
-                <ScrollViewer>
-                    <StackPanel Spacing="14" Margin="4" MaxWidth="1080">
-                        <TextBlock Text="ASR 配置" FontWeight="Bold" />
-                        <TextBlock Text="系统默认使用本地 Paraformer ASR。火山 ASR 凭据仅用于视频翻译。"
-                                   TextWrapping="Wrap" />
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="测试本地模型" Command="{Binding ProbeLocalAsrCommand}" />
-                            <Button Content="测试火山 ASR" Command="{Binding ProbeVolcengineAsrCommand}" />
-                            <TextBlock Text="{Binding AsrProbeStatus}" VerticalAlignment="Center" Classes="pageSummary" TextWrapping="Wrap" />
-                        </StackPanel>
-                        <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="本地模型目录" VerticalAlignment="Center" />
-                            <TextBox Classes="configurationInput" Grid.Row="0" Grid.Column="1" Text="{Binding TiktokAsrLocalModelDir}" />
-
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="本地VAD路径" VerticalAlignment="Center" />
-                            <TextBox Classes="configurationInput" Grid.Row="1" Grid.Column="1" Text="{Binding TiktokAsrLocalVadPath}" />
-
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="识别语言" VerticalAlignment="Center" />
-                            <TextBox Classes="configurationInput" Grid.Row="2" Grid.Column="1" Text="{Binding TiktokAsrLanguage}" Width="140" HorizontalAlignment="Left" />
-                        </Grid>
-
-                        <TextBlock Text="ASR 凭据" FontWeight="Bold" />
-                        <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto" RowSpacing="10" ColumnSpacing="10">
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="ASR AppID" VerticalAlignment="Center" />
-                            <TextBox Classes="configurationInput" Grid.Row="0" Grid.Column="1" Text="{Binding TiktokAsrAppId}" />
-
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="ASR AccessToken" VerticalAlignment="Center" />
-                            <TextBox Classes="configurationInput" Grid.Row="1" Grid.Column="1" Text="{Binding TiktokAsrAccessToken}" PasswordChar="●" RevealPassword="False" />
-                        </Grid>
-
-                        <Grid ColumnDefinitions="140,*" ColumnSpacing="10">
-                            <TextBlock Grid.Column="0" Text="ASR并发" VerticalAlignment="Center" />
-                            <NumericUpDown Classes="configurationInput" Grid.Column="1" Value="{Binding TiktokAsrConcurrency}" Minimum="1" Maximum="8" Width="120" HorizontalAlignment="Left" />
-                        </Grid>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
@@ -705,31 +659,22 @@
                 </ScrollViewer>
             </TabItem>
 
-            <TabItem Header="工程图">
+            <TabItem Header="快手账号配置" IsVisible="{Binding ShowsKuaishouPublishPrompt}">
                 <ScrollViewer>
                     <StackPanel Spacing="14" Margin="4" MaxWidth="1080">
-                        <TextBlock Text="TikTok 工程图" FontWeight="Bold" />
-                        <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="模板根目录" VerticalAlignment="Center" />
-                            <TextBox Classes="configurationInput" Grid.Row="0" Grid.Column="1" Text="{Binding TiktokProjectImageTemplateRoot}" Watermark="留空使用内置模板" />
+                        <TextBlock Text="全局步骤配置" FontWeight="Bold" />
+                        <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto" RowSpacing="10" ColumnSpacing="10">
+                            <TextBlock Text="同时生成工程图" VerticalAlignment="Center" />
+                            <NumericUpDown Grid.Column="1" Classes="configurationInput" Value="{Binding KuaishouProjectImageConcurrency}"
+                                           Minimum="1" Maximum="8" Width="120" HorizontalAlignment="Left" />
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="截图模板" VerticalAlignment="Center" />
-                            <ComboBox Classes="configurationInput" Grid.Row="1" Grid.Column="1" x:Name="ProjectImageTemplateCombo"
-                                      Width="460" HorizontalAlignment="Left" />
-
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="工程图AI台词" VerticalAlignment="Center" />
-                            <ComboBox Classes="configurationInput" Grid.Row="2" Grid.Column="1" x:Name="ProjectImageSubtitleAiModeCombo" Width="180" HorizontalAlignment="Left" />
-
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="工程图数量" VerticalAlignment="Center" />
-                            <NumericUpDown Classes="configurationInput" Grid.Row="3" Grid.Column="1" Value="{Binding TiktokProjectImageCount}" Minimum="1" Maximum="20" Width="120" HorizontalAlignment="Left" />
-
-                            <TextBlock Grid.Row="4" Grid.Column="0" Text="工程图导入集数" VerticalAlignment="Center" />
-                            <NumericUpDown Classes="configurationInput" Grid.Row="4" Grid.Column="1" Value="{Binding TiktokProjectImageRenderEpisodeLimit}" Minimum="1" Maximum="200" Width="120" HorizontalAlignment="Left" />
+                            <TextBlock Grid.Row="1" Text="同时上传剧集" VerticalAlignment="Center" />
+                            <NumericUpDown Grid.Row="1" Grid.Column="1" Classes="configurationInput" Value="{Binding KuaishouUploadConcurrency}"
+                                           Minimum="1" Maximum="8" Width="120" HorizontalAlignment="Left" />
                         </Grid>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
-
                 <TabItem x:Name="SoftwareLicenseTab" Header="软件授权" IsVisible="False">
                     <views:SystemServicesView x:Name="SoftwareLicenseHost" />
                 </TabItem>

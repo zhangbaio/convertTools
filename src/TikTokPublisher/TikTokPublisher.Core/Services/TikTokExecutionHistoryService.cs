@@ -116,12 +116,22 @@ public static class TikTokExecutionHistoryService
                 WHERE created_at >= $cutoff
                   AND lower(COALESCE(json_extract(payload_json, '$.project_dir'), '')) = lower($dir)
                   AND ($account IS NULL OR COALESCE(json_extract(payload_json, '$.account_profile_id'), '') = $account COLLATE NOCASE)
+                  AND (
+                    trim(COALESCE(json_extract(payload_json, '$.error'), '')) <> ''
+                    OR trim(COALESCE(json_extract(payload_json, '$.last_error'), '')) <> ''
+                    OR lower(json_extract(payload_json, '$.status_text')) IN ($failed, 'failed')
+                    OR lower(json_extract(payload_json, '$.status')) IN ($failed, 'failed')
+                    OR instr(json_extract(payload_json, '$.message'), $failed) > 0
+                    OR substr(json_extract(payload_json, '$.message'), 1, length($diagnostic)) = $diagnostic
+                  )
                 ORDER BY created_at DESC
                 LIMIT $limit
                 """;
             cmd.Parameters.AddWithValue("$cutoff", cutoff);
             cmd.Parameters.AddWithValue("$dir", normalized);
             cmd.Parameters.AddWithValue("$account", (object?)accountProfileId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$failed", QueueStepStatus.Failed);
+            cmd.Parameters.AddWithValue("$diagnostic", QueueStepLogFilters.SeriesRequestDiagnosticPrefix);
             cmd.Parameters.AddWithValue("$limit", Math.Clamp(limit, 1, 200));
 
             var events = new List<TikTokProjectHistoryEvent>();
@@ -129,15 +139,15 @@ public static class TikTokExecutionHistoryService
             while (reader.Read())
             {
                 var payload = Deserialize(reader.GetString(0));
-                var message = FirstNonEmpty(GetString(payload, "message"), GetString(payload, "last_error"), GetString(payload, "error"));
-                if (string.IsNullOrWhiteSpace(message))
-                    continue;
-                var status = FirstNonEmpty(GetString(payload, "status_text"), GetString(payload, "status"));
-                var failed = !string.IsNullOrWhiteSpace(GetString(payload, "error")) ||
-                             !string.IsNullOrWhiteSpace(GetString(payload, "last_error")) ||
-                             string.Equals(status, QueueStepStatus.Failed, StringComparison.Ordinal) ||
-                             message.Contains("失败", StringComparison.Ordinal);
-                if (!failed && !QueueStepLogFilters.IsSeriesRequestDiagnostic(message))
+                var message = GetString(payload, "message");
+                var reason = FirstNonEmpty(GetString(payload, "error"), GetString(payload, "last_error"));
+                var failed = reason.Length > 0 || IsFailedStatus(GetString(payload, "status_text")) ||
+                             IsFailedStatus(GetString(payload, "status")) ||
+                             message.Contains(QueueStepStatus.Failed, StringComparison.Ordinal);
+                var diagnostic = QueueStepLogFilters.IsSeriesRequestDiagnostic(message);
+                if (!diagnostic && reason.Length > 0 && !message.Contains(reason, StringComparison.Ordinal))
+                    message = reason;
+                if (message.Length == 0 || (!failed && !diagnostic))
                     continue;
                 var createdAt = DateTime.TryParse(reader.GetString(1), out var parsed)
                     ? parsed
@@ -722,6 +732,10 @@ public static class TikTokExecutionHistoryService
             item.DisplayName);
         return $"{account}|{project}";
     }
+
+    private static bool IsFailedStatus(string status) =>
+        string.Equals(status, QueueStepStatus.Failed, StringComparison.Ordinal) ||
+        string.Equals(status, "failed", StringComparison.OrdinalIgnoreCase);
 
     private static string NormalizeProjectKey(string? value)
     {

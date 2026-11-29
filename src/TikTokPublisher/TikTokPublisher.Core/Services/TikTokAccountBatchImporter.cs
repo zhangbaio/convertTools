@@ -210,6 +210,7 @@ public sealed class TikTokAccountBatchImporter(AccountStore store, VideoDedupTem
         profile.TiktokImportedCompanyName = candidate.Row.Company;
         profile.TiktokAccountNickname = candidate.Row.Company;
         profile.TiktokProofCopyrightCompanyName = candidate.Row.Company;
+        profile.TiktokTimestampApplicantName = candidate.Row.Company;
         profile.TiktokLoginEmail = candidate.Email;
         profile.TiktokProofDeclarantCompanyName = options.Declarant.Trim();
         profile.TiktokProofSealPath = options.SealPath.Trim();

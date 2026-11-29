@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using TikTokPublisher.Core.Models;
 
 namespace TikTokPublisher.Core.Queue;
@@ -92,31 +93,41 @@ internal static class QueueWorkloadResourceScheduler
 {
     private static readonly object ConfigurationLock = new();
     private static readonly object ThrottleLock = new();
-    private static IReadOnlyDictionary<QueueWorkloadResource, SemaphoreSlim> _gates = CreateGates(
-        aiText: 3, asr: 2, ffmpeg: 2, image: 2, visual: 2, document: 2);
-    private static string _configurationSignature = "3|2|2|2|2|2";
+    private static int _projectLimit = QueueProjectSlotCoordinator.DefaultCapacity;
+    private static TaskCompletionSource _configurationChanged = CreateSignal();
+    private static readonly IReadOnlyDictionary<QueueWorkloadResource, ConcurrencyGate> Gates =
+        new Dictionary<QueueWorkloadResource, ConcurrencyGate>
+        {
+            [QueueWorkloadResource.AiText] = new(() => _projectLimit),
+            [QueueWorkloadResource.ImageGeneration] = new(() => _projectLimit),
+            [QueueWorkloadResource.Visual] = new(() => _projectLimit),
+            [QueueWorkloadResource.Asr] = new(2),
+            [QueueWorkloadResource.Ffmpeg] = new(2),
+            [QueueWorkloadResource.Document] = new(2),
+        };
     private static readonly Dictionary<QueueWorkloadResource, (int Failures, DateTimeOffset BlockedUntil)>
         ThrottleStates = new();
 
     public static void Configure(ClientSettings settings)
     {
-        var limits = new[]
-        {
-            Math.Clamp(settings.TiktokAiTextConcurrency, 1, 12),
-            Math.Clamp(settings.TiktokAsrConcurrency, 1, 8),
-            2,
-            Math.Clamp(settings.TiktokImageGenerationConcurrency, 1, 8),
-            Math.Clamp(settings.TiktokVisualConcurrency, 1, 8),
-            Math.Clamp(settings.TiktokDocumentConcurrency, 1, 8),
-        };
-        var signature = string.Join('|', limits);
+        var projectLimit = QueueProjectSlotCoordinator.NormalizeCapacity(settings.TiktokGlobalProjectConcurrency);
         lock (ConfigurationLock)
         {
-            if (string.Equals(signature, _configurationSignature, StringComparison.Ordinal)) return;
-            _gates = CreateGates(limits[0], limits[1], limits[2], limits[3], limits[4], limits[5]);
-            _configurationSignature = signature;
+            var changed = projectLimit != _projectLimit;
+            _projectLimit = projectLimit;
+            changed |= Gates[QueueWorkloadResource.Asr].SetLimit(Math.Clamp(settings.TiktokAsrConcurrency, 1, 8));
+            changed |= Gates[QueueWorkloadResource.Document].SetLimit(Math.Clamp(settings.TiktokDocumentConcurrency, 1, 8));
+            if (changed)
+            {
+                var previous = _configurationChanged;
+                _configurationChanged = CreateSignal();
+                previous.SetResult();
+            }
         }
     }
+
+    public static ConcurrencyGate CreateProjectGate(int accountLimit) =>
+        new(() => Math.Min(Math.Max(1, accountLimit), _projectLimit));
 
     public static async Task RunAsync(
         QueueWorkloadResource resource,
@@ -125,22 +136,24 @@ internal static class QueueWorkloadResourceScheduler
         CancellationToken ct)
     {
         await WaitForThrottleBackoffAsync(resource, log, ct).ConfigureAwait(false);
-        SemaphoreSlim gate;
-        lock (ConfigurationLock)
-            gate = _gates[resource];
-        var acquired = gate.Wait(0);
-        if (!acquired)
+        var gate = Gates[resource];
+        var waited = !gate.TryAcquire(ct);
+        var waitStarted = DateTimeOffset.UtcNow;
+        if (waited)
         {
             log?.Invoke($"等待全局{LabelOf(resource)}并发槽…");
-            var waitStarted = DateTimeOffset.UtcNow;
             await gate.WaitAsync(ct).ConfigureAwait(false);
-            acquired = true;
-            var waited = DateTimeOffset.UtcNow - waitStarted;
-            log?.Invoke($"已获得全局{LabelOf(resource)}并发槽，等待 {waited.TotalSeconds:0.00} 秒。");
         }
 
         try
         {
+            ct.ThrowIfCancellationRequested();
+            if (waited)
+            {
+                var duration = DateTimeOffset.UtcNow - waitStarted;
+                log?.Invoke($"已获得全局{LabelOf(resource)}并发槽，等待 {duration.TotalSeconds:0.00} 秒。");
+            }
+
             await action().ConfigureAwait(false);
             RegisterSuccess(resource);
         }
@@ -151,7 +164,7 @@ internal static class QueueWorkloadResourceScheduler
         }
         finally
         {
-            if (acquired) gate.Release();
+            gate.Release();
         }
     }
 
@@ -184,21 +197,71 @@ internal static class QueueWorkloadResourceScheduler
         _ => resource.ToString(),
     };
 
-    private static IReadOnlyDictionary<QueueWorkloadResource, SemaphoreSlim> CreateGates(
-        int aiText,
-        int asr,
-        int ffmpeg,
-        int image,
-        int visual,
-        int document) => new Dictionary<QueueWorkloadResource, SemaphoreSlim>
+    private static TaskCompletionSource CreateSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal sealed class ConcurrencyGate
     {
-        [QueueWorkloadResource.AiText] = new(aiText, aiText),
-        [QueueWorkloadResource.Asr] = new(asr, asr),
-        [QueueWorkloadResource.Ffmpeg] = new(ffmpeg, ffmpeg),
-        [QueueWorkloadResource.ImageGeneration] = new(image, image),
-        [QueueWorkloadResource.Visual] = new(visual, visual),
-        [QueueWorkloadResource.Document] = new(document, document),
-    };
+        private readonly Func<int> _getLimit;
+        private TaskCompletionSource _released = CreateSignal();
+        private int _active;
+        private int _limit;
+
+        public ConcurrencyGate(int limit)
+        {
+            _limit = limit;
+            _getLimit = () => _limit;
+        }
+
+        public ConcurrencyGate(Func<int> getLimit) => _getLimit = getLimit;
+
+        internal bool SetLimit(int limit)
+        {
+            if (limit == _limit)
+                return false;
+            _limit = limit;
+            return true;
+        }
+
+        public bool TryAcquire(CancellationToken ct)
+        {
+            lock (ConfigurationLock)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_active >= _getLimit())
+                    return false;
+                _active++;
+                return true;
+            }
+        }
+
+        public async Task WaitAsync(CancellationToken ct)
+        {
+            while (true)
+            {
+                Task changed;
+                lock (ConfigurationLock)
+                {
+                    if (TryAcquire(ct))
+                        return;
+
+                    changed = Task.WhenAny(_released.Task, _configurationChanged.Task);
+                }
+                await changed.WaitAsync(ct).ConfigureAwait(false);
+            }
+        }
+
+        public void Release()
+        {
+            lock (ConfigurationLock)
+            {
+                _active--;
+                var previous = _released;
+                _released = CreateSignal();
+                previous.SetResult();
+            }
+        }
+    }
 
     private static async Task WaitForThrottleBackoffAsync(
         QueueWorkloadResource resource,

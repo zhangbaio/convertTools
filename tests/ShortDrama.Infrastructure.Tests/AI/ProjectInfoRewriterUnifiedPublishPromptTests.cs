@@ -186,17 +186,41 @@ public sealed class ProjectInfoRewriterUnifiedPublishPromptTests
     public async Task Invalid_length_after_repair_reports_each_field_and_keeps_existing_output()
     {
         using var fixture = new RewriteFixture(true, false,
-            [Reply("Ledger", new string('a', 1028)), Reply(new string('b', 81), new string('a', 951))], useEnglish: true);
+            [Reply("Ledger", new string('a', 1028)), Reply(new string('b', 81), new string('a', 951)),
+                Reply(new string('b', 81), new string('a', 951))], useEnglish: true);
         var previous = await File.ReadAllBytesAsync(fixture.InfoPath);
         var run = () => fixture.RunAsync();
 
         await run.Should().ThrowAsync<InvalidOperationException>()
-            .WithMessage("*修正不合规字段一次后仍然失败*英文新剧名 81 个字符*8–80*英文简介 951 个字符*900 个字符*");
+            .WithMessage("*修正不合规字段2 次后仍然失败*英文新剧名 81 个字符*8–80*英文简介 951 个字符*900 个字符*");
 
-        fixture.Requests.Should().HaveCount(2);
+        fixture.Requests.Should().HaveCount(3);
         var fields = ReadRequestInput(fixture.Requests[1]).GetProperty("repair_fields");
         fields.EnumerateObject().Select(field => field.Name).Should().BeEquivalentTo(new[] { "title", "description" });
         (await File.ReadAllBytesAsync(fixture.InfoPath)).Should().Equal(previous);
+    }
+
+    [Fact]
+    public async Task Overlong_english_title_gets_a_second_targeted_repair_with_the_valid_synopsis_unchanged()
+    {
+        const string synopsis = "Two siblings bring a secret ledger to court.";
+        using var fixture = new RewriteFixture(true, false,
+            [Reply(new string('a', 92), synopsis), Reply(new string('b', 85), "Changed synopsis.", "zh"),
+                JsonSerializer.Serialize(new { title = "The Secret Ledger" })], useEnglish: true);
+
+        var result = await fixture.RunAsync();
+
+        fixture.Requests.Should().HaveCount(3);
+        foreach (var call in fixture.Requests.Skip(1))
+        {
+            using var envelope = JsonDocument.Parse(call);
+            envelope.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()
+                .Should().Contain("50–70 个字符");
+            ReadRequestInput(call).GetProperty("repair_fields").EnumerateObject().Select(field => field.Name)
+                .Should().Equal("title");
+        }
+        result.Title.Should().Be("The Secret Ledger");
+        result.Synopsis.Should().Be(synopsis);
     }
 
     [Theory]
@@ -225,12 +249,12 @@ public sealed class ProjectInfoRewriterUnifiedPublishPromptTests
         string title, string synopsis, string language)
     {
         var invalidResponse = Reply(title, synopsis, language);
-        using var fixture = new RewriteFixture(false, false, [invalidResponse, invalidResponse], useEnglish: true);
+        using var fixture = new RewriteFixture(false, false, [invalidResponse, invalidResponse, invalidResponse], useEnglish: true);
         var previous = await File.ReadAllBytesAsync(fixture.InfoPath);
 
         var run = () => fixture.RunAsync();
         await run.Should().ThrowAsync<InvalidOperationException>();
-        fixture.Requests.Should().HaveCount(2);
+        fixture.Requests.Should().HaveCount(3);
         (await File.ReadAllBytesAsync(fixture.InfoPath)).Should().Equal(previous);
     }
 

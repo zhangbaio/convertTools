@@ -91,7 +91,6 @@
                             </StackPanel>
                         </StackPanel>
                     </Border>
-
                 </StackPanel>
             </Border>
 
@@ -191,6 +190,17 @@
                                            Classes="materialHint" IsVisible="{Binding IsChecked, ElementName=UploadSourceInfoRoleVectorBox}" />
                                 <ToggleSwitch x:Name="UploadSourceInfoRoleSceneScreenshotBox"
                                           OnContent="同时上传 02_角色场景或项目素材.png（可选）" OffContent="同时上传 02_角色场景或项目素材.png（可选）" AutomationProperties.Name="同时上传 02_角色场景或项目素材.png（可选）" />
+                                <StackPanel x:Name="RoleReferenceSettingsPanel" Spacing="5" IsVisible="False">
+                                    <TextBlock Classes="materialFieldLabel" Text="角色参考图筛选" />
+                                    <ComboBox Classes="configurationInput" x:Name="RoleReferenceModeBox"
+                                              HorizontalAlignment="Stretch" AutomationProperties.Name="角色参考图筛选"
+                                              SelectedIndex="0" SelectionChanged="OnRoleReferenceModeChanged">
+                                        <ComboBoxItem Tag="local">本地链路</ComboBoxItem>
+                                        <ComboBoxItem Tag="ai_full_review">AI 全量优选</ComboBoxItem>
+                                    </ComboBox>
+                                    <CheckBox x:Name="RoleReferenceFallbackBox" IsChecked="True" IsVisible="False"
+                                              Content="全量优选失败时回退本地链路" />
+                                </StackPanel>
                             </StackPanel>
                         </StackPanel>
                     </Border>

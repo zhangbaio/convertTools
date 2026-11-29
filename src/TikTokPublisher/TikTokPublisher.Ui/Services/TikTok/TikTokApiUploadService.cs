@@ -308,7 +308,7 @@ public static partial class TikTokApiUploadService
         return orderNums;
     }
 
-    internal readonly record struct AddVideoResult(bool Succeeded, bool Retryable, string Error);
+    internal readonly record struct AddVideoResult(bool Succeeded, bool Retryable, string Error, bool RetryOnce = false);
 
     /// <summary>挂载接口也可能用 HTTP 200 返回临时业务错误。</summary>
     internal static AddVideoResult InspectAddVideoResponse(int status, string? body)
@@ -332,9 +332,13 @@ public static partial class TikTokApiUploadService
             }
 
             var message = root.ValueKind == JsonValueKind.Object ? ReadString(root, "message") : "";
-            if (message.Length == 0 && root.ValueKind == JsonValueKind.Object)
+            if (string.IsNullOrWhiteSpace(message) && root.ValueKind == JsonValueKind.Object)
                 message = ReadString(root, "msg");
-            return new AddVideoResult(false, retryable, $"失败（HTTP {status}，code {code}）：{Truncate(message)}");
+            if (string.IsNullOrWhiteSpace(message) && root.ValueKind == JsonValueKind.Object)
+                message = ReadString(root, "statusMessage");
+            var retryOnce = status == 200 && code == 400 && string.IsNullOrWhiteSpace(message);
+            var detail = string.IsNullOrWhiteSpace(message) ? "平台未返回错误说明" : Truncate(message);
+            return new AddVideoResult(false, retryable || retryOnce, $"失败（HTTP {status}，code {code}）：{detail}", retryOnce);
         }
         catch (JsonException)
         {
@@ -446,13 +450,23 @@ public static partial class TikTokApiUploadService
     /// 按剧集详情里已经挂上的集号，先删掉重复和读不出集号的正片，再只直传缺少的集，最后按集号排序。
     /// 删除失败、删完仍在、或正片不是 1 到总集数各一条，都直接失败，不改走网页，也不提交。
     /// </summary>
-    public static async Task<bool> SyncEpisodesAsync(
+    public static Task<bool> SyncEpisodesAsync(
         IPage? page,
         string seriesId,
         IReadOnlyList<string> uploadPaths,
         TikTokPublishOptions options,
         Action<string>? log,
-        CancellationToken ct)
+        CancellationToken ct) =>
+        SyncEpisodesAsync(page, seriesId, uploadPaths, options, log, ct, checkpoint: null);
+
+    internal static async Task<bool> SyncEpisodesAsync(
+        IPage? page,
+        string seriesId,
+        IReadOnlyList<string> uploadPaths,
+        TikTokPublishOptions options,
+        Action<string>? log,
+        CancellationToken ct,
+        EpisodeUploadCheckpoint? checkpoint)
     {
         ct.ThrowIfCancellationRequested();
         var local = ResolveLocalEpisodes(uploadPaths)
@@ -473,7 +487,7 @@ public static partial class TikTokApiUploadService
 
         var present = usable.Select(video => video.Episode!.Value).ToHashSet();
         var missing = local.Where(item => !present.Contains(item.Episode)).ToList();
-        var failures = new List<string>();
+        var failures = new Dictionary<int, string>();
         if (missing.Count == 0)
         {
             log?.Invoke($"接口直传：草稿已有 {existing.Count} 集，本地 {local.Count} 集都已挂上，无需上传。");
@@ -522,11 +536,19 @@ public static partial class TikTokApiUploadService
                             return;
 
                         var item = missing[index];
+                        EpisodeUploadCheckpoint.SourceStamp? source = null;
                         try
                         {
-                            var committed = await UploadEpisodeOnceAsync();
-                            uploadedVideos[index] = committed;
-                            ready.Writer.TryWrite(index);
+                            source = checkpoint is null ? null : EpisodeUploadCheckpoint.SourceStamp.Read(item.Path);
+                            if (checkpoint?.Load(item.Episode, source) is { } saved)
+                            {
+                                log?.Invoke($"接口直传：复用第 {item.Episode} 集已上传的视频，补挂到当前草稿。");
+                                EnqueueMount(saved, saveCheckpoint: false);
+                            }
+                            else
+                            {
+                                EnqueueMount(await UploadEpisodeOnceAsync(), saveCheckpoint: true);
+                            }
                         }
                         catch (Exception ex) when (ex is OperationCanceledException &&
                                                    (ct.IsCancellationRequested || uploadCts.IsCancellationRequested))
@@ -540,9 +562,7 @@ public static partial class TikTokApiUploadService
                                 : $"接口直传：第 {item.Episode} 集上传失败，重新申请上传地址后再传一次。");
                             try
                             {
-                                var committed = await UploadEpisodeOnceAsync();
-                                uploadedVideos[index] = committed;
-                                ready.Writer.TryWrite(index);
+                                EnqueueMount(await UploadEpisodeOnceAsync(), saveCheckpoint: true);
                             }
                             catch (Exception retryEx) when (retryEx is OperationCanceledException &&
                                                              (ct.IsCancellationRequested || uploadCts.IsCancellationRequested))
@@ -553,14 +573,28 @@ public static partial class TikTokApiUploadService
                             {
                                 log?.Invoke($"接口直传：第 {item.Episode} 集上传失败：{retryEx.Message}");
                                 lock (failureLock)
-                                    failures.Add($"第 {item.Episode} 集（{retryEx.Message}）");
+                                    failures[item.Episode] = retryEx.Message;
                             }
                         }
                         catch (Exception ex)
                         {
                             log?.Invoke($"接口直传：第 {item.Episode} 集上传失败：{ex.Message}");
                             lock (failureLock)
-                                failures.Add($"第 {item.Episode} 集（{ex.Message}）");
+                                failures[item.Episode] = ex.Message;
+                        }
+
+                        void EnqueueMount(CommittedVideo video, bool saveCheckpoint)
+                        {
+                            if (saveCheckpoint && checkpoint is not null)
+                            {
+                                try { checkpoint.Save(item.Episode, source, video); }
+                                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                                {
+                                    log?.Invoke($"接口直传：第 {item.Episode} 集续传记录保存失败，继续挂载：{ex.Message}");
+                                }
+                            }
+                            uploadedVideos[index] = video;
+                            ready.Writer.TryWrite(index);
                         }
 
                         Task<CommittedVideo> UploadEpisodeOnceAsync() =>
@@ -622,7 +656,7 @@ public static partial class TikTokApiUploadService
                 lock (failureLock)
                 {
                     foreach (var failure in unresolved)
-                        failures.Add($"第 {failure.Request.Episode} 集（挂载{failure.Result.Error}）");
+                        failures[failure.Request.Episode] = $"挂载{failure.Result.Error}";
                 }
             }
             catch
@@ -656,8 +690,17 @@ public static partial class TikTokApiUploadService
         if (changed && page is not null)
             await ReloadEditPageAsync(page, ct);
 
+        foreach (var episode in SelectUsableExisting(after).Select(video => video.Episode!.Value))
+        {
+            if (failures.Remove(episode))
+                log?.Invoke($"接口直传：最终复查确认第 {episode} 集已挂载。");
+        }
         if (failures.Count > 0)
-            throw new InvalidOperationException($"接口直传有 {failures.Count} 集未完成：{string.Join("；", failures)}");
+        {
+            var details = failures.OrderBy(failure => failure.Key)
+                .Select(failure => $"第 {failure.Key} 集（{failure.Value}）");
+            throw new InvalidOperationException($"接口直传有 {failures.Count} 集未完成：{string.Join("；", details)}");
+        }
 
         if (DescribeEpisodeMismatch(after, local.Count) is { } mismatch)
             throw new InvalidOperationException(mismatch);
@@ -1470,16 +1513,23 @@ public static partial class TikTokApiUploadService
         maxAttempts = Math.Clamp(maxAttempts, 1, 10);
         var rejected = failures.Where(failure => !failure.Result.Retryable).ToList();
         var pending = failures.Where(failure => failure.Result.Retryable).ToList();
+        var limitedEpisodes = pending.Where(failure => failure.Result.RetryOnce)
+            .Select(failure => failure.Request.Episode).ToHashSet();
         for (var attempt = 1; pending.Count > 0; attempt++)
         {
             ct.ThrowIfCancellationRequested();
-            if (attempt < maxAttempts)
+            bool CanRetry(EpisodeMountFailure failure) =>
+                attempt < maxAttempts && (attempt == 1 || !limitedEpisodes.Contains(failure.Request.Episode));
+
+            var retryable = pending.Where(CanRetry).ToArray();
+            if (retryable.Length > 0)
             {
                 var backoff = TimeSpan.FromSeconds(Math.Min(30, 2d * Math.Pow(2, attempt - 1)));
-                var delay = pending.Max(failure => failure.RetryAfter ?? backoff);
-                var episodes = FormatEpisodes(pending.Select(failure => failure.Request.Episode));
+                var delay = retryable.Max(failure => failure.RetryAfter ?? backoff);
+                var episodes = FormatEpisodes(retryable.Select(failure => failure.Request.Episode));
+                var maxRetries = retryable.All(failure => limitedEpisodes.Contains(failure.Request.Episode)) ? 1 : maxAttempts - 1;
                 log?.Invoke(
-                    $"接口直传：第 {episodes} 集已上传，{delay.TotalSeconds:0.##} 秒后复查并补挂缺失集（重试 {attempt}/{maxAttempts - 1}）。");
+                    $"接口直传：第 {episodes} 集已上传，{delay.TotalSeconds:0.##} 秒后复查并补挂缺失集（重试 {attempt}/{maxRetries}）。");
                 await waitAsync(delay, ct);
             }
 
@@ -1498,7 +1548,7 @@ public static partial class TikTokApiUploadService
                     log?.Invoke($"接口直传：复查确认第 {episode} 集已挂载，跳过补挂。");
                     markMounted(episode);
                 }
-                else if (attempt < maxAttempts)
+                else if (CanRetry(failure))
                 {
                     missing.Add(failure.Request);
                 }
@@ -1514,6 +1564,8 @@ public static partial class TikTokApiUploadService
                 var retryFailures = await MountEpisodeBatchAsync(page, batch, markMounted, ct);
                 foreach (var failure in retryFailures)
                 {
+                    if (failure.Result.RetryOnce)
+                        limitedEpisodes.Add(failure.Request.Episode);
                     if (failure.Result.Retryable)
                         pending.Add(failure);
                     else

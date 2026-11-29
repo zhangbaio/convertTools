@@ -145,8 +145,6 @@ public partial class VideoDedupPresetEditor : UserControl
         HighGainBox.Value = (decimal)value.AudioHighGainDb;
     }
 
-    internal void SetReadOnly(bool readOnly) => DedupForm.IsEnabled = !readOnly;
-
     public VideoDedupPreset Read()
     {
         var preset = CaptureDraft();

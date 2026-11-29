@@ -42,6 +42,7 @@ public sealed class HongguoHighApiService
     };
 
     private readonly HttpClient _httpClient;
+    private readonly Func<HongguoClientProfile, HongguoHighDevice> _detectDevice;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _loginGate = new(1, 1);
     private readonly HongguoHighSession _session = new();
@@ -69,8 +70,16 @@ public sealed class HongguoHighApiService
     }
 
     public HongguoHighApiService(HttpClient httpClient)
+        : this(httpClient, HongguoHighDeviceStore.DetectDevice)
+    {
+    }
+
+    internal HongguoHighApiService(
+        HttpClient httpClient,
+        Func<HongguoClientProfile, HongguoHighDevice> detectDevice)
     {
         _httpClient = httpClient;
+        _detectDevice = detectDevice;
     }
 
     internal IDisposable RegisterBatchParsePlan(
@@ -2581,7 +2590,7 @@ public sealed class HongguoHighApiService
                 _activeProfile = profile;
             }
 
-            _device ??= HongguoHighDeviceStore.DetectDevice(profile);
+            _device ??= _detectDevice(profile);
             return _device;
         }
     }

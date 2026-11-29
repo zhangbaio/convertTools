@@ -83,18 +83,28 @@
                         <NumericUpDown Value="{Binding QueryDays}" Minimum="1" Maximum="30" Width="64" Margin="0,0,4,8" />
                         <TextBlock Text="天" VerticalAlignment="Center" Margin="0,0,8,8" />
                         <Button Content="历史上新" Command="{Binding LoadHistoryCommand}" Margin="0,0,8,8" />
-                        <Button Content="◀ 上页" Command="{Binding PreviousPageCommand}" Margin="0,0,8,8" />
-                        <Button Content="下页 ▶" Command="{Binding NextPageCommand}" Margin="0,0,8,8" />
-                        <ComboBox Width="120" ItemsSource="{Binding SearchViewModeOptions}" SelectedItem="{Binding SearchViewMode}" SelectionChanged="OnSearchViewModeChanged" Margin="0,0,8,8" />
-                        <TextBlock Text="{Binding SearchPageText}" VerticalAlignment="Center" Classes="pageSummary" Margin="0,0,8,8" />
                     </WrapPanel>
 
                     <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                        <TextBlock Text="最小集数" VerticalAlignment="Center" Margin="0,0,6,8" />
-                        <NumericUpDown Classes="episodeFilter" Value="{Binding MinEpisodeFilter}" Minimum="0" Maximum="10000" Increment="1" FormatString="0" Width="148" MinWidth="148" TextAlignment="Left" Margin="0,0,8,8" />
-                        <TextBlock Text="最大集数" VerticalAlignment="Center" Margin="0,0,6,8" />
-                        <NumericUpDown Classes="episodeFilter" Value="{Binding MaxEpisodeFilter}" Minimum="0" Maximum="10000" Increment="1" FormatString="0" Width="148" MinWidth="148" TextAlignment="Left" Margin="0,0,8,8" />
+                        <Button Content="◀ 上页" Command="{Binding PreviousPageCommand}" Margin="0,0,8,8" />
+                        <Button Content="下页 ▶" Command="{Binding NextPageCommand}" Margin="0,0,8,8" />
+                        <ComboBox Width="120" ItemsSource="{Binding SearchViewModeOptions}" SelectedItem="{Binding SearchViewMode}" SelectionChanged="OnSearchViewModeChanged" Margin="0,0,8,8" />
+                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,8,8">
+                            <TextBlock Text="最小集数" VerticalAlignment="Center" />
+                            <NumericUpDown Classes="episodeFilter" Value="{Binding MinEpisodeFilter}" Minimum="0" Maximum="10000" Increment="1" FormatString="0" Width="148" MinWidth="148" TextAlignment="Left" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,8,8">
+                            <TextBlock Text="最大集数" VerticalAlignment="Center" />
+                            <NumericUpDown Classes="episodeFilter" Value="{Binding MaxEpisodeFilter}" Minimum="0" Maximum="10000" Increment="1" FormatString="0" Width="148" MinWidth="148" TextAlignment="Left" />
+                        </StackPanel>
                         <Button Content="应用筛选" Click="OnApplyEpisodeFilterClick" Margin="0,0,8,8" />
+                        <TextBlock Text="{Binding SearchPageText}"
+                                   VerticalAlignment="Center"
+                                   Classes="pageSummary"
+                                   MaxWidth="360"
+                                   TextTrimming="CharacterEllipsis"
+                                   ToolTip.Tip="{Binding SearchPageText}"
+                                   Margin="0,0,8,8" />
                     </WrapPanel>
 
                     <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">

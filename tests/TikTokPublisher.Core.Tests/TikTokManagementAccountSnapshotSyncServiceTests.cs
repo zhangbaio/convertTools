@@ -11,13 +11,14 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class TikTokManagementAccountSnapshotSyncServiceTests
 {
     [Fact]
-    public void BuildSnapshot_UsesOnlyTikTokUsernameAndSkipsBlankProfiles()
+    public void BuildSnapshot_IncludesDeviceTableFieldsAndSkipsBlankProfiles()
     {
         var profiles = new[]
         {
             new TikTokAccountProfile
             {
                 Id = "acct-a",
+                Name = "测试账号",
                 TiktokAccountNickname = "昵称不能上传",
                 TiktokLoginEmail = " 2720937754@qq.com ",
                 TiktokLoginPassword = "secret-a",
@@ -46,8 +47,9 @@ public sealed class TikTokManagementAccountSnapshotSyncServiceTests
                     "acct-a",
                     "2720937754@qq.com",
                     "武汉速视科技有限公司",
-                    ["武汉速视科技有限公司", "武汉思语行科技有限公司"]),
-                new TikTokClientAccountSnapshotItem("acct-b", "15327086817@163.com"),
+                    ["武汉速视科技有限公司", "武汉思语行科技有限公司"], "测试账号", "2720937754@qq.com",
+                    "武汉速视科技有限公司", "武汉思语行科技有限公司"),
+                new TikTokClientAccountSnapshotItem("acct-b", "15327086817@163.com", Email: "15327086817@163.com"),
             ],
             options => options.WithStrictOrdering());
     }
@@ -103,7 +105,7 @@ public sealed class TikTokManagementAccountSnapshotSyncServiceTests
         account.EnumerateObject().Select(item => item.Name).Should().BeEquivalentTo(
             "client_account_id",
             "tiktok_username",
-            "subject_company");
+            "subject_company", "display_name", "email", "declarant_company", "recipient");
         account.GetProperty("client_account_id").GetString().Should().Be("acct-a");
         account.GetProperty("tiktok_username").GetString().Should().Be("2720937754@qq.com");
         account.GetProperty("subject_company").GetString().Should().Be("武汉速视科技有限公司");

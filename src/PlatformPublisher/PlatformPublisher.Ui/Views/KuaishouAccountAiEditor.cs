@@ -6,7 +6,6 @@ using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Layout;
 using Avalonia.Media;
-using PlatformPublisher.Common.Services;
 using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Kuaishou.Publishing;
 using TikTokPublisher.Core.Models;
@@ -80,7 +79,7 @@ public sealed class KuaishouAccountAiEditor : UserControl
         _draft = new();
         _sharedPresets = IsEnabled ? ReadSharedPresets() : [];
         _needsExplicitPosterMode = false;
-        _defaults = IsEnabled ? ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath) : new();
+        _defaults = IsEnabled ? YunfanClientSettingsRepository.Shared.Load() : new();
         if (IsEnabled)
         {
             try
@@ -103,7 +102,7 @@ public sealed class KuaishouAccountAiEditor : UserControl
             var promptSettings = _defaults.Clone();
             if (_draft.PublishPrompt.Length > 0)
                 promptSettings.KuaishouPublishInfoPrompt = _draft.PublishPrompt;
-            _publish.Text = _shownPublish = ClientSettingsStore.ResolveKuaishouPublishInfoPrompt(promptSettings);
+            _publish.Text = _shownPublish = ClientSettingsPolicy.ResolveKuaishouPublishInfoPrompt(promptSettings);
             ShowKeys();
         }
         finally { _loading = false; }
@@ -233,7 +232,7 @@ public sealed class KuaishouAccountAiEditor : UserControl
     }
 
     private string EffectivePrompt(string own, bool horizontal) =>
-        ClientSettingsStore.ResolveKuaishouPosterPrompt(_defaults, horizontal, _shownMode, own);
+        ClientSettingsPolicy.ResolveKuaishouPosterPrompt(_defaults, horizontal, _shownMode, own);
 
     private void CapturePoster()
     {

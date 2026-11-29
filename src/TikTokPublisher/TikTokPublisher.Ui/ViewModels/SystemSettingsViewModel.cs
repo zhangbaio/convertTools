@@ -9,28 +9,25 @@ using ShortDrama.Infrastructure.Automation;
 using TikTokPublisher.Core.Drama;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
-using TikTokPublisher.Core.Services.Asr;
 
 namespace TikTokPublisher.Ui.ViewModels;
 
 public sealed partial class SystemSettingsViewModel : ViewModelBase
 {
     private static readonly HttpClient ProbeHttp = CreateProbeHttpClient();
-    private readonly string? _settingsDatabasePath;
+    private readonly IClientSettingsRepository _settingsRepository;
 
     public SystemSettingsViewModel(string? settingsDatabasePath = null, bool kuaishouPublishPrompts = false,
-        string? kuaishouConcurrencyDatabasePath = null)
+        IClientSettingsRepository? settingsRepository = null,
+        IClientSettingsRepository? kuaishouConcurrencyRepository = null)
     {
-        _settingsDatabasePath = string.IsNullOrWhiteSpace(settingsDatabasePath)
-            ? null
-            : Path.GetFullPath(settingsDatabasePath);
-        MainDatabasePath = _settingsDatabasePath ?? ClientSettingsStore.MainDatabasePath;
+        _settingsRepository = settingsRepository ?? new TikTokClientSettingsRepository(settingsDatabasePath);
+        MainDatabasePath = _settingsRepository.DatabasePath;
         ShowsKuaishouPublishPrompt = kuaishouPublishPrompts;
         ShowsTikTokPublishPrompt = !kuaishouPublishPrompts;
         ProjectConcurrencySettings = new ProjectConcurrencySettingsViewModel(
-            _settingsDatabasePath,
-            kuaishouPublishPrompts ? _settingsDatabasePath : kuaishouConcurrencyDatabasePath,
-            showsTikTok: !kuaishouPublishPrompts);
+            kuaishouPublishPrompts ? null : _settingsRepository,
+            kuaishouPublishPrompts ? _settingsRepository : kuaishouConcurrencyRepository);
     }
 
     public bool ShowsKuaishouPublishPrompt { get; }
@@ -47,7 +44,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     [ObservableProperty] private string _loginSettingsHint =
         "本土剧和海外剧数据链路是全局配置，账号按剧集类型选用；TikTok 登录信息请到账号管理的登录设置中维护。";
     [ObservableProperty] private string _hgnewProbeStatus = "";
-    [ObservableProperty] private string _mainDatabasePath = ClientSettingsStore.MainDatabasePath;
+    [ObservableProperty] private string _mainDatabasePath = "";
 
     [ObservableProperty] private string _dramaSourceChain = VisibleDramaSource.DefaultChain;
     [ObservableProperty] private string _overseasDramaSourceChain = VisibleDramaSource.DefaultOverseasChain;
@@ -199,14 +196,9 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     [ObservableProperty] private bool _isForeignBusy;
     [ObservableProperty] private string _aiTextProbeStatus = "";
 
-    [ObservableProperty] private string _tiktokAsrLocalModelDir = "";
-    [ObservableProperty] private string _tiktokAsrLocalVadPath = "";
-    [ObservableProperty] private string _tiktokAsrAppId = "";
-    [ObservableProperty] private string _tiktokAsrAccessToken = "";
-    [ObservableProperty] private int _tiktokAsrConcurrency = 2;
-    [ObservableProperty] private string _tiktokAsrLanguage = "zh-CN";
+    [ObservableProperty] private int _kuaishouUploadConcurrency = 2;
+    [ObservableProperty] private int _kuaishouProjectImageConcurrency = 3;
     [ObservableProperty] private bool _tiktokManualInterventionOnSingleFailure = true;
-    [ObservableProperty] private string _asrProbeStatus = "";
 
     [ObservableProperty] private string _aiTextEndpoint = ClientSettingsDefaults.AiTextEndpoint;
     [ObservableProperty] private string _aiTextApiKey = "";
@@ -243,11 +235,6 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     [ObservableProperty] private string _posterAgentPrompt = ClientSettingsDefaults.PosterAgentDirectPrompt;
     private string _posterAgentDirectPrompt = ClientSettingsDefaults.PosterAgentDirectPrompt;
     private string _posterAgentErasePrompt = ClientSettingsDefaults.PosterAgentErasePrompt;
-    [ObservableProperty] private string _tiktokProjectImageTemplateRoot = "";
-    [ObservableProperty] private string _tiktokProjectImageTemplateId = ClientSettingsDefaults.TiktokProjectImageTemplateId;
-    [ObservableProperty] private int _tiktokProjectImageCount = ClientSettingsDefaults.TiktokProjectImageCount;
-    [ObservableProperty] private int _tiktokProjectImageRenderEpisodeLimit = ClientSettingsDefaults.TiktokProjectImageRenderEpisodeLimit;
-    [ObservableProperty] private string _tiktokProjectImageSubtitleAiMode = ClientSettingsDefaults.TiktokProjectImageSubtitleAiMode;
     [ObservableProperty] private string _tiktokProofTemplateDocxPath = ClientSettingsDefaults.TiktokProofTemplateDocxPath;
     [ObservableProperty] private string _tiktokProofTemplateLanguage = ClientSettingsDefaults.TiktokProofTemplateLanguage;
     [ObservableProperty] private string _tiktokProofWpsPath = ClientSettingsDefaults.TiktokProofWpsPath;
@@ -255,11 +242,9 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     [ObservableProperty] private string _tiktokProofSealPath = "";
     [ObservableProperty] private bool _tiktokProofKeepDocx = ClientSettingsDefaults.TiktokProofKeepDocx;
     [ObservableProperty] private bool _tiktokExcelAutoExportEnabled;
-    [ObservableProperty] private bool _tiktokAccountAnalyticsEnabled = ClientSettingsDefaults.TiktokAccountAnalyticsEnabled;
     [ObservableProperty] private string _tiktokSyncWorkspaceRoot = "";
     [ObservableProperty] private bool _managementDedupEnabled;
     [ObservableProperty] private string _managementDedupScope = "tiktok_username";
-    [ObservableProperty] private bool _tiktokAllowOverLimitUploadImport = ClientSettingsDefaults.TiktokAllowOverLimitUploadImport;
 
     public IReadOnlyList<string> DramaSourceOptions { get; } =
     [
@@ -278,9 +263,9 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
 
     public void Load()
     {
-        ApplyFromSettings(ClientSettingsStore.Load(_settingsDatabasePath));
+        ApplyFromSettings(_settingsRepository.Load());
         ProjectConcurrencySettings.Load();
-        MainDatabasePath = _settingsDatabasePath ?? ClientSettingsStore.MainDatabasePath;
+        MainDatabasePath = _settingsRepository.DatabasePath;
     }
 
     private int _hongguoPlaybackIdentityStarted;
@@ -301,7 +286,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     {
         try
         {
-            var loaded = ClientSettingsStore.Load(_settingsDatabasePath);
+            var loaded = _settingsRepository.Load();
             if (HongguoAppPlaybackIdentity.IsComplete(loaded.HongguoAppDeviceId, loaded.HongguoAppInstallId))
             {
                 PublishHongguoAppPlaybackIdentity(loaded.HongguoAppDeviceId, loaded.HongguoAppInstallId);
@@ -312,10 +297,9 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
             if (!HongguoAppPlaybackIdentity.IsComplete(created.DeviceId, created.InstallId))
                 return;
 
-            ClientSettingsStore.PatchHongguoAppPlaybackIdentity(
+            _settingsRepository.PatchHongguoAppPlaybackIdentity(
                 created.DeviceId,
-                created.InstallId,
-                _settingsDatabasePath);
+                created.InstallId);
             PublishHongguoAppPlaybackIdentity(created.DeviceId, created.InstallId);
         }
         catch (Exception)
@@ -351,7 +335,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     {
         settings.DramaSourceChain = DramaSourceChain;
         settings.OverseasDramaSourceChain = OverseasDramaSourceChain;
-        settings.DramaDownloadDefaultQuality = ClientSettingsStore.NormalizeDramaDownloadQuality(DramaDownloadDefaultQuality);
+        settings.DramaDownloadDefaultQuality = ClientSettingsPolicy.NormalizeDramaDownloadQuality(DramaDownloadDefaultQuality);
         settings.DramaDownloadConcurrent = DramaDownloadConcurrent;
         settings.DramaDownloadMaxParallelProjects = DramaDownloadMaxParallelProjects;
         settings.DownloadFileSegments = DownloadFileSegments;
@@ -361,7 +345,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         settings.HongguoEpisodeDownloadAttempts = HongguoEpisodeDownloadAttempts;
         settings.HgnewAccount = HgnewAccount.Trim();
         settings.HgnewPassword = HgnewPassword;
-        settings.HgnewUdid = ClientSettingsStore.NormalizeUdid(HgnewUdid);
+        settings.HgnewUdid = ClientSettingsPolicy.NormalizeUdid(HgnewUdid);
         settings.HgnewClientVersion = HongguoClientVersion.Normalize(HgnewClientVersion);
         settings.HghighAccount = HghighAccount.Trim();
         settings.HghighPassword = HghighPassword;
@@ -396,12 +380,12 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         settings.ForeignLanguage = ForeignPlayletClient.NormalizeLanguage(ForeignLanguage);
         settings.DramaBoxApiBaseUrl = string.IsNullOrWhiteSpace(DramaBoxApiBaseUrl) ? DramaBoxApiService.DefaultBaseUrl : DramaBoxApiBaseUrl.Trim().TrimEnd('/');
         settings.DramaBoxDeviceId = string.IsNullOrWhiteSpace(DramaBoxDeviceId) ? DramaBoxApiService.DefaultDeviceId : DramaBoxDeviceId.Trim();
-        settings.TiktokAsrLocalModelDir = TiktokAsrLocalModelDir.Trim();
-        settings.TiktokAsrLocalVadPath = TiktokAsrLocalVadPath.Trim();
-        settings.TiktokAsrAppId = TiktokAsrAppId.Trim();
-        settings.TiktokAsrAccessToken = TiktokAsrAccessToken;
-        settings.TiktokAsrConcurrency = TiktokAsrConcurrency;
-        settings.TiktokAsrLanguage = TiktokAsrLanguage.Trim();
+        if (ShowsKuaishouPublishPrompt)
+        {
+            // The separate Kuaishou database keeps the legacy concurrency keys.
+            settings.TiktokUploadConcurrency = KuaishouUploadConcurrency;
+            settings.KuaishouProjectImageConcurrency = KuaishouProjectImageConcurrency;
+        }
         settings.TiktokManualInterventionOnSingleFailure = TiktokManualInterventionOnSingleFailure;
         settings.AiTextEndpoint = AiTextEndpoint.Trim();
         settings.AiTextApiKey = AiTextApiKey;
@@ -427,33 +411,28 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         settings.FrameExtractTime = FrameExtractTime;
         settings.FrameExtractNeighborOffsetsSeconds = FrameExtractNeighborOffsetsSeconds;
         settings.FrameExtractFallbackPercents = FrameExtractFallbackPercents;
-        settings.PosterAgentDirectPrompt = ClientSettingsStore.StoredPosterAgentPrompt(
+        settings.PosterAgentDirectPrompt = ClientSettingsPolicy.StoredPosterAgentPrompt(
             _posterAgentDirectPrompt,
             ClientSettingsDefaults.PosterModeDirect);
-        settings.PosterAgentErasePrompt = ClientSettingsStore.StoredPosterAgentPrompt(
+        settings.PosterAgentErasePrompt = ClientSettingsPolicy.StoredPosterAgentPrompt(
             _posterAgentErasePrompt,
             ClientSettingsDefaults.PosterModeEraseFixedTitle);
-        settings.KuaishouPosterVerticalDirectPrompt = ClientSettingsStore.StoredKuaishouPosterPrompt(
+        settings.KuaishouPosterVerticalDirectPrompt = ClientSettingsPolicy.StoredKuaishouPosterPrompt(
             _kuaishouPosterVerticalDirectPrompt,
             horizontal: false,
             ClientSettingsDefaults.PosterModeDirect);
-        settings.KuaishouPosterVerticalErasePrompt = ClientSettingsStore.StoredKuaishouPosterPrompt(
+        settings.KuaishouPosterVerticalErasePrompt = ClientSettingsPolicy.StoredKuaishouPosterPrompt(
             _kuaishouPosterVerticalErasePrompt,
             horizontal: false,
             ClientSettingsDefaults.PosterModeEraseFixedTitle);
-        settings.KuaishouPosterHorizontalDirectPrompt = ClientSettingsStore.StoredKuaishouPosterPrompt(
+        settings.KuaishouPosterHorizontalDirectPrompt = ClientSettingsPolicy.StoredKuaishouPosterPrompt(
             _kuaishouPosterHorizontalDirectPrompt,
             horizontal: true,
             ClientSettingsDefaults.PosterModeDirect);
-        settings.KuaishouPosterHorizontalErasePrompt = ClientSettingsStore.StoredKuaishouPosterPrompt(
+        settings.KuaishouPosterHorizontalErasePrompt = ClientSettingsPolicy.StoredKuaishouPosterPrompt(
             _kuaishouPosterHorizontalErasePrompt,
             horizontal: true,
             ClientSettingsDefaults.PosterModeEraseFixedTitle);
-        settings.TiktokProjectImageTemplateRoot = TiktokProjectImageTemplateRoot.Trim();
-        settings.TiktokProjectImageTemplateId = TiktokProjectImageTemplateId.Trim();
-        settings.TiktokProjectImageCount = TiktokProjectImageCount;
-        settings.TiktokProjectImageRenderEpisodeLimit = TiktokProjectImageRenderEpisodeLimit;
-        settings.TiktokProjectImageSubtitleAiMode = TiktokProjectImageSubtitleAiMode;
         settings.TiktokProofTemplateDocxPath = TiktokProofTemplateDocxPath.Trim();
         settings.TiktokProofTemplateLanguage = TiktokProofTemplateLanguage.Trim();
         settings.TiktokProofWpsPath = TiktokProofWpsPath.Trim();
@@ -461,11 +440,9 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         settings.TiktokProofSealPath = TiktokProofSealPath.Trim();
         settings.TiktokProofKeepDocx = TiktokProofKeepDocx;
         settings.TiktokExcelAutoExportEnabled = TiktokExcelAutoExportEnabled;
-        settings.TiktokAccountAnalyticsEnabled = TiktokAccountAnalyticsEnabled;
         settings.TiktokSyncWorkspaceRoot = TiktokSyncWorkspaceRoot.Trim();
         settings.ManagementDedupEnabled = ManagementDedupEnabled;
         settings.ManagementDedupScope = ManagementDedupScope;
-        settings.TiktokAllowOverLimitUploadImport = TiktokAllowOverLimitUploadImport;
         return settings;
     }
 
@@ -492,10 +469,9 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
                     PikachuDeviceId = result.DeviceId;
                 }
 
-                ClientSettingsStore.PatchPikachuRuntimeFields(
+                _settingsRepository.PatchPikachuRuntimeFields(
                     result.FanqieCookie,
-                    result.DeviceId,
-                    _settingsDatabasePath);
+                    result.DeviceId);
                 PikachuProbeStatus = "已从红果客户端读取番茄 Cookie，保存设置后即可生效。";
                 StatusRequested?.Invoke("已从红果读取番茄 Cookie");
                 return;
@@ -675,7 +651,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
             ClientSettings? saved;
             if (includeConcurrency == true)
             {
-                var result = await ProjectConcurrencySettings.SaveWithSystemSettingsAsync(MainDatabasePath, PersistSystemSettings);
+                var result = await ProjectConcurrencySettings.SaveWithSystemSettingsAsync(_settingsRepository, PersistSystemSettings);
                 saved = result.Settings;
                 LastSaveSucceeded = result.Succeeded;
                 SaveMessage = result.Succeeded
@@ -708,7 +684,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     private ClientSettings PersistSystemSettings(Action<ClientSettings>? applyProjectLimits)
     {
         PersistHghighMastersFromForm();
-        ClientSettingsStore.Update(settings =>
+        _settingsRepository.Update(settings =>
         {
             var storedDeviceId = settings.HongguoAppDeviceId;
             var storedInstallId = settings.HongguoAppInstallId;
@@ -723,8 +699,8 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
                 settings.HongguoAppDeviceId = storedDeviceId;
                 settings.HongguoAppInstallId = storedInstallId;
             }
-        }, _settingsDatabasePath);
-        return ClientSettingsStore.Load(_settingsDatabasePath);
+        });
+        return _settingsRepository.Load();
     }
 
     [RelayCommand]
@@ -1132,31 +1108,11 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         }
     }
 
-    [RelayCommand]
-    private void ProbeLocalAsr()
-    {
-        var settings = ToSettings();
-        var (ok, reason) = SherpaOnnxModelResolver.CheckAvailable(settings);
-        AsrProbeStatus = ok ? "本地 Paraformer 配置可用" : reason;
-        StatusRequested?.Invoke(AsrProbeStatus);
-    }
-
-    [RelayCommand]
-    private void ProbeVolcengineAsr()
-    {
-        var settings = ToSettings();
-        var ok = !string.IsNullOrWhiteSpace(settings.TiktokAsrAppId) &&
-                 !string.IsNullOrWhiteSpace(settings.TiktokAsrAccessToken);
-        var reason = ok ? "" : "未配置火山 ASR（AppID / AccessToken）";
-        AsrProbeStatus = ok ? "火山 ASR 凭据已配置" : reason;
-        StatusRequested?.Invoke(AsrProbeStatus);
-    }
-
     private void ApplyFromSettings(ClientSettings settings)
     {
         DramaSourceChain = settings.DramaSourceChain;
         OverseasDramaSourceChain = settings.OverseasDramaSourceChain;
-        DramaDownloadDefaultQuality = ClientSettingsStore.NormalizeDramaDownloadQuality(settings.DramaDownloadDefaultQuality);
+        DramaDownloadDefaultQuality = ClientSettingsPolicy.NormalizeDramaDownloadQuality(settings.DramaDownloadDefaultQuality);
         DramaDownloadConcurrent = settings.DramaDownloadConcurrent;
         DramaDownloadMaxParallelProjects = settings.DramaDownloadMaxParallelProjects;
         DownloadFileSegments = settings.DownloadFileSegments;
@@ -1216,12 +1172,11 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         DramaBoxDeviceId = string.IsNullOrWhiteSpace(settings.DramaBoxDeviceId)
             ? DramaBoxApiService.DefaultDeviceId
             : settings.DramaBoxDeviceId;
-        TiktokAsrLocalModelDir = settings.TiktokAsrLocalModelDir;
-        TiktokAsrLocalVadPath = settings.TiktokAsrLocalVadPath;
-        TiktokAsrAppId = settings.TiktokAsrAppId;
-        TiktokAsrAccessToken = settings.TiktokAsrAccessToken;
-        TiktokAsrConcurrency = settings.TiktokAsrConcurrency;
-        TiktokAsrLanguage = settings.TiktokAsrLanguage;
+        if (ShowsKuaishouPublishPrompt)
+        {
+            KuaishouUploadConcurrency = settings.TiktokUploadConcurrency;
+            KuaishouProjectImageConcurrency = settings.KuaishouProjectImageConcurrency;
+        }
         TiktokManualInterventionOnSingleFailure = settings.TiktokManualInterventionOnSingleFailure;
         AiTextEndpoint = settings.AiTextEndpoint;
         AiTextApiKey = settings.AiTextApiKey;
@@ -1230,8 +1185,8 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         TiktokRoleReferenceSelectionMode = settings.TiktokRoleReferenceSelectionMode;
         TiktokRoleReferenceAiFallbackEnabled = settings.TiktokRoleReferenceAiFallbackEnabled;
         TiktokRoleVectorViewMode = settings.TiktokRoleVectorViewMode;
-        AiPublishInfoPrompt = ClientSettingsStore.ResolvePublishInfoPrompt(settings);
-        KuaishouPublishInfoPrompt = ClientSettingsStore.ResolveKuaishouPublishInfoPrompt(settings);
+        AiPublishInfoPrompt = ClientSettingsPolicy.ResolvePublishInfoPrompt(settings);
+        KuaishouPublishInfoPrompt = ClientSettingsPolicy.ResolveKuaishouPublishInfoPrompt(settings);
         PosterMode = settings.PosterMode;
         PosterLayoutRequestMode = settings.PosterLayoutRequestMode;
         ImageModelId = settings.ImageModelId;
@@ -1246,27 +1201,22 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         FrameExtractTime = settings.FrameExtractTime;
         FrameExtractNeighborOffsetsSeconds = settings.FrameExtractNeighborOffsetsSeconds;
         FrameExtractFallbackPercents = settings.FrameExtractFallbackPercents;
-        _posterAgentDirectPrompt = ClientSettingsStore.ResolvePosterAgentPrompt(
+        _posterAgentDirectPrompt = ClientSettingsPolicy.ResolvePosterAgentPrompt(
             settings,
             ClientSettingsDefaults.PosterModeDirect);
-        _posterAgentErasePrompt = ClientSettingsStore.ResolvePosterAgentPrompt(
+        _posterAgentErasePrompt = ClientSettingsPolicy.ResolvePosterAgentPrompt(
             settings,
             ClientSettingsDefaults.PosterModeEraseFixedTitle);
         ShowPosterAgentPromptForCurrentMode();
-        _kuaishouPosterVerticalDirectPrompt = ClientSettingsStore.ResolveKuaishouPosterPrompt(
+        _kuaishouPosterVerticalDirectPrompt = ClientSettingsPolicy.ResolveKuaishouPosterPrompt(
             settings, horizontal: false, ClientSettingsDefaults.PosterModeDirect);
-        _kuaishouPosterVerticalErasePrompt = ClientSettingsStore.ResolveKuaishouPosterPrompt(
+        _kuaishouPosterVerticalErasePrompt = ClientSettingsPolicy.ResolveKuaishouPosterPrompt(
             settings, horizontal: false, ClientSettingsDefaults.PosterModeEraseFixedTitle);
-        _kuaishouPosterHorizontalDirectPrompt = ClientSettingsStore.ResolveKuaishouPosterPrompt(
+        _kuaishouPosterHorizontalDirectPrompt = ClientSettingsPolicy.ResolveKuaishouPosterPrompt(
             settings, horizontal: true, ClientSettingsDefaults.PosterModeDirect);
-        _kuaishouPosterHorizontalErasePrompt = ClientSettingsStore.ResolveKuaishouPosterPrompt(
+        _kuaishouPosterHorizontalErasePrompt = ClientSettingsPolicy.ResolveKuaishouPosterPrompt(
             settings, horizontal: true, ClientSettingsDefaults.PosterModeEraseFixedTitle);
         ShowKuaishouPosterPromptsForCurrentMode();
-        TiktokProjectImageTemplateRoot = settings.TiktokProjectImageTemplateRoot;
-        TiktokProjectImageTemplateId = settings.TiktokProjectImageTemplateId;
-        TiktokProjectImageCount = settings.TiktokProjectImageCount;
-        TiktokProjectImageRenderEpisodeLimit = settings.TiktokProjectImageRenderEpisodeLimit;
-        TiktokProjectImageSubtitleAiMode = settings.TiktokProjectImageSubtitleAiMode;
         TiktokProofTemplateDocxPath = settings.TiktokProofTemplateDocxPath;
         TiktokProofTemplateLanguage = settings.TiktokProofTemplateLanguage;
         TiktokProofWpsPath = settings.TiktokProofWpsPath;
@@ -1274,11 +1224,9 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         TiktokProofSealPath = settings.TiktokProofSealPath;
         TiktokProofKeepDocx = settings.TiktokProofKeepDocx;
         TiktokExcelAutoExportEnabled = settings.TiktokExcelAutoExportEnabled;
-        TiktokAccountAnalyticsEnabled = settings.TiktokAccountAnalyticsEnabled;
         TiktokSyncWorkspaceRoot = settings.TiktokSyncWorkspaceRoot;
         ManagementDedupEnabled = settings.ManagementDedupEnabled;
         ManagementDedupScope = settings.ManagementDedupScope;
-        TiktokAllowOverLimitUploadImport = settings.TiktokAllowOverLimitUploadImport;
     }
 
     private static string NormalizeHghighClientVersion(string? value, string fallback)

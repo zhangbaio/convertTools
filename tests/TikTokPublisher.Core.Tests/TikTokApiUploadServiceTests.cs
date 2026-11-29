@@ -346,8 +346,10 @@ public sealed class TikTokApiUploadServiceTests
                 return PageUrl;
             if (targetMethod?.Name != nameof(IPage.EvaluateAsync))
                 throw new NotSupportedException(targetMethod?.Name);
+            if (args![0] as string == "() => navigator.userAgent")
+                return Task.FromResult("Test user agent");
 
-            var request = (object[])args![1]!;
+            var request = (object[])args[1]!;
             if (request is [string path, string[] bodies])
             {
                 var results = bodies.Select(body =>
@@ -868,8 +870,101 @@ public sealed class TikTokApiUploadServiceTests
         TikTokApiUploadService.InspectAddVideoResponse(429, "Too Many Requests").Retryable.Should().BeTrue();
         TikTokApiUploadService.InspectAddVideoResponse(200, """{"code":500,"message":""}""").Retryable.Should().BeTrue();
         TikTokApiUploadService.InspectAddVideoResponse(200, """{"code":"500"}""").Retryable.Should().BeTrue();
+        TikTokApiUploadService.InspectAddVideoResponse(200, """{"code":400,"message":""}""").RetryOnce.Should().BeTrue();
+        TikTokApiUploadService.InspectAddVideoResponse(200, """{"code":400,"msg":"Invalid video"}""").Retryable.Should().BeFalse();
+        TikTokApiUploadService.InspectAddVideoResponse(200, """{"code":400,"statusMessage":"Invalid video"}""").Retryable.Should().BeFalse();
         TikTokApiUploadService.InspectAddVideoResponse(403, """{"code":500}""").Retryable.Should().BeFalse();
         TikTokApiUploadService.InspectAddVideoResponse(200, "<html>").Retryable.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Sync_after_restart_only_mounts_the_missing_episode_with_the_saved_vid()
+    {
+        var directory = Directory.CreateTempSubdirectory("episode-mount-resume-");
+        try
+        {
+            var first = Path.Combine(directory.FullName, "第1集.mp4");
+            var second = Path.Combine(directory.FullName, "第2集.mp4");
+            File.WriteAllBytes(first, [1]);
+            File.WriteAllBytes(second, [2]);
+            new TikTokApiUploadService.EpisodeUploadCheckpoint(directory.FullName, "acct-one", "domestic", MountSeriesId)
+                .Save(2, TikTokApiUploadService.EpisodeUploadCheckpoint.SourceStamp.Read(second), new("saved-vid", 16000, "cover"));
+            var resumed = new TikTokApiUploadService.EpisodeUploadCheckpoint(directory.FullName, "acct-one", "domestic", MountSeriesId);
+            var page = CreateSaveSeriesPage((200, DraftEpisodes(1), null),
+                (200, """{"code":400,"message":"Invalid video"}""", null),
+                (200, DraftEpisodes(1), null));
+            var run = () => TikTokApiUploadService.SyncEpisodesAsync(page, MountSeriesId, [first, second],
+                new TikTokPublishOptions(), log: null, CancellationToken.None, resumed);
+
+            await run.Should().ThrowAsync<InvalidOperationException>().WithMessage("*第 2 集*Invalid video*");
+            var requests = ((SaveSeriesPage)(object)page).Requests;
+            requests.Select(request => request.Method).Should().Equal("GET", "POST", "GET");
+            requests[1].Body.Should().Contain("saved-vid");
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Blank_code_400_rechecks_the_draft_and_allows_only_one_remount_even_if_the_retry_is_transient(bool alreadyMounted)
+    {
+        const string blank400 = """{"code":400,"message":""}""";
+        var page = alreadyMounted
+            ? CreateSaveSeriesPage((200, blank400, null), (200, DraftEpisodes(55), null))
+            : CreateSaveSeriesPage((200, blank400, null), (200, DraftEpisodes(), null),
+                (200, MountBusy, null), (200, DraftEpisodes(), null));
+        var original = CreateEpisodeMount(55);
+        var mounted = new List<int>();
+        var failed = await TikTokApiUploadService.MountEpisodeBatchAsync(page,
+            [original], mounted.Add, CancellationToken.None);
+        var unresolved = await TikTokApiUploadService.RetryEpisodeMountsAsync(page, MountSeriesId, failed,
+            3, 5, mounted.Add, null, CancellationToken.None, (_, _) => Task.CompletedTask);
+
+        var requests = ((SaveSeriesPage)(object)page).Requests;
+        if (alreadyMounted)
+        {
+            unresolved.Should().BeEmpty();
+            mounted.Should().Equal(55);
+            requests.Select(request => request.Method).Should().Equal("POST", "GET");
+        }
+        else
+        {
+            unresolved.Should().ContainSingle().Which.Request.Should().Be(original);
+            requests.Select(request => request.Method).Should().Equal("POST", "GET", "POST", "GET");
+            requests[2].Body.Should().Be(original.Body);
+        }
+    }
+
+    [Fact]
+    public void Episode_checkpoint_reuses_saved_vid_only_for_the_same_account_site_draft_and_source()
+    {
+        var directory = Directory.CreateTempSubdirectory("episode-checkpoint-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "第55集.mp4");
+            File.WriteAllBytes(path, [1, 2, 3]);
+            TikTokApiUploadService.EpisodeUploadCheckpoint Checkpoint(string account = "account", string site = "domestic", string draft = MountSeriesId) =>
+                new(directory.FullName, account, site, draft);
+            var stamp = TikTokApiUploadService.EpisodeUploadCheckpoint.SourceStamp.Read(path);
+            var video = new TikTokApiUploadService.CommittedVideo("uploaded-vid", 16000, "poster");
+            Checkpoint().Save(55, stamp, video);
+
+            Checkpoint().Load(55, stamp).Should().Be(video);
+            Checkpoint().Load(54, stamp).Should().BeNull();
+            Checkpoint(account: "different-account").Load(55, stamp).Should().BeNull();
+            Checkpoint(site: "international").Load(55, stamp).Should().BeNull();
+            Checkpoint(draft: "1234567890123456790").Load(55, stamp).Should().BeNull();
+            File.WriteAllBytes(path, [3, 2, 1, 0]);
+            Checkpoint().Load(55, TikTokApiUploadService.EpisodeUploadCheckpoint.SourceStamp.Read(path)).Should().BeNull();
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     [Theory]

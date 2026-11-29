@@ -24,7 +24,6 @@ public static class TikTokSourceVideoCleanupService
         ct.ThrowIfCancellationRequested();
         var source = Path.GetFullPath(sourceProjectDir);
         var workflow = Path.GetFullPath(workflowProjectDir);
-        OverLimitEpisodePolicy.EnsureTruncated(source, log: log);
         var sourceVideoPaths = CollectSourceVideoPaths(source);
         if (sourceVideoPaths.Count == 0)
         {

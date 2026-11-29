@@ -114,6 +114,35 @@ public sealed class QueueWorkerRunner
     private Action<IReadOnlyList<QueueProjectItem>>? _runPersist;
     private readonly HashSet<string> _removedProjectDirs = new(StringComparer.OrdinalIgnoreCase);
     public ManualInterventionCoordinator ManualIntervention { get; } = new();
+    private volatile bool _isWaitingForProjectSlot;
+    internal bool IsWaitingForProjectSlot => _isWaitingForProjectSlot;
+    internal event Action? ProjectSlotWaitChanged;
+
+    private void SetWaitingForProjectSlot(bool waiting)
+    {
+        if (_isWaitingForProjectSlot == waiting)
+            return;
+        _isWaitingForProjectSlot = waiting;
+        ProjectSlotWaitChanged?.Invoke();
+    }
+
+    internal static bool IsQueueWaitingForProjectSlot(
+        bool hasActiveProjects, IEnumerable<QueueProjectItem> pendingProjects, IReadOnlySet<QueueProjectItem> blockedProjects)
+    {
+        if (hasActiveProjects || blockedProjects.Count == 0)
+            return false;
+
+        var hasPending = false;
+        foreach (var item in pendingProjects)
+        {
+            if (!item.Enabled)
+                continue;
+            if (!blockedProjects.Contains(item))
+                return false;
+            hasPending = true;
+        }
+        return hasPending;
+    }
 
     /// <param name="sharedProjectSlots">
     /// 本机所有账号队列共享的剧集名额。传入后，同时运行剧集、账号顺序和全机上传上限按系统设置生效。
@@ -652,7 +681,7 @@ public sealed class QueueWorkerRunner
         IReadOnlyDictionary<string, VideoDedupPreset?> dedupPresets =
             preUploadSteps.Contains(QueueStepRegistry.VideoDedup)
                 ? VideoDedupTemplateCatalog.OpenDefault().CaptureRunPresets(accountStore.Accounts.ToArray(),
-                    message => Report(onProgress, workspace, null, message, QueueStepRegistry.VideoDedup))
+                    message => System.Diagnostics.Trace.TraceWarning(message))
                 : new Dictionary<string, VideoDedupPreset?>(StringComparer.OrdinalIgnoreCase);
 
         var candidates = BuildInitialCandidates(items, options, accountStore, filterOrder, orderedSteps);
@@ -672,6 +701,7 @@ public sealed class QueueWorkerRunner
         var preUploadStepsByTask = new Dictionary<Task, IReadOnlyList<string>>();
         var uploadTasks = new Dictionary<Task<bool>, (QueueProjectItem Item, string AccountKey, TikTokAccountProfile Account)>();
         var waitingProjectSlotReported = new HashSet<QueueProjectItem>(ReferenceEqualityComparer.Instance);
+        var blockedProjectSlots = new HashSet<QueueProjectItem>(ReferenceEqualityComparer.Instance);
         var limitsRefreshTimer = new Stopwatch();
 
         var runActionLabel = IsReplaceDraftRun(options)
@@ -710,7 +740,10 @@ public sealed class QueueWorkerRunner
 
         void ReportWaitingProjectSlot(QueueProjectItem item)
         {
-            if (_projectSlots is null || !waitingProjectSlotReported.Add(item))
+            if (_projectSlots is null)
+                return;
+            blockedProjectSlots.Add(item);
+            if (!waitingProjectSlotReported.Add(item))
                 return;
             Report(
                 onProgress,
@@ -1051,9 +1084,24 @@ public sealed class QueueWorkerRunner
                 onPersist);
         }
 
+        void ScheduleAvailableProjects()
+        {
+            blockedProjectSlots.Clear();
+            FillPreUploadSlots();
+            StartReadyUploads();
+
+            bool waiting;
+            lock (stateLock)
+            {
+                waiting = !ct.IsCancellationRequested && IsQueueWaitingForProjectSlot(
+                    preUploadTasks.Count > 0 || uploadTasks.Count > 0,
+                    pendingPreUpload.Select(entry => entry.Item).Concat(readyForUpload), blockedProjectSlots);
+            }
+            SetWaitingForProjectSlot(waiting);
+        }
+
         RefreshSharedLimits();
-        FillPreUploadSlots();
-        StartReadyUploads();
+        ScheduleAvailableProjects();
 
         while (true)
         {
@@ -1079,8 +1127,7 @@ public sealed class QueueWorkerRunner
             if (!stopped)
             {
                 DrainIncoming();
-                FillPreUploadSlots();
-                StartReadyUploads();
+                ScheduleAvailableProjects();
             }
             else if (preUploadTasks.Count == 0 && uploadTasks.Count == 0)
             {
@@ -1374,15 +1421,10 @@ public sealed class QueueWorkerRunner
         var parallelDependencies = QueueStepExecutionGraph.BuildDependencies(preUploadSteps);
         var parallelSteps = parallelDependencies.Keys.ToHashSet(StringComparer.Ordinal);
         var parallelGroupStarted = false;
-        var generationSettings = ClientSettingsStore.Load();
+        QueueWorkloadResourceScheduler.Configure(ClientSettingsStore.Load());
         var projectAccount = QueueAccountBindingResolver.Resolve(accountStore, item);
-        var perProjectGenerationConcurrency = Math.Clamp(
-            generationSettings.TiktokGenerationPerProjectConcurrency,
-            1,
-            4);
-        using var projectGenerationSlots = new SemaphoreSlim(
-            perProjectGenerationConcurrency,
-            perProjectGenerationConcurrency);
+        var accountLimit = projectAccount?.TiktokProjectConcurrency ?? options.ProjectConcurrency;
+        var projectGenerationSlots = QueueWorkloadResourceScheduler.CreateProjectGate(accountLimit);
         var checkExistingDedup = !item.IsUploadCompleted && !options.IsCopyrightProofWorkflowRun() &&
             !(options.ForceRerunCompletedSteps && preUploadSteps.Contains(QueueStepRegistry.VideoDedup));
 
@@ -1590,8 +1632,7 @@ public sealed class QueueWorkerRunner
                 TikTokMaterialValidationService.EnsureEpisodeCountBounds(
                     item.ProjectDir,
                     episodeBounds.Minimum,
-                    episodeBounds.Maximum,
-                    OverLimitEpisodePolicy.WithAccountBounds(ClientSettingsStore.Load(), account));
+                    episodeBounds.Maximum);
             }
             catch (InvalidOperationException ex)
             {
@@ -1854,8 +1895,8 @@ public sealed class QueueWorkerRunner
                         }
                     }
                     Report(onProgress, workspace, item, result.Message, QueueStepRegistry.UploadSeries);
-                    await SyncManagementAfterUploadIfEnabledAsync(
-                        options, workspace, item, account, onProgress, ct).ConfigureAwait(false);
+                    if (!copyrightProofOnly)
+                        await SyncManagementAfterUploadAsync(workspace, item, account, onProgress).ConfigureAwait(false);
                     return true;
                 }
                 failureMessage = result.Message;
@@ -1966,8 +2007,8 @@ public sealed class QueueWorkerRunner
                         }
                     }
                     Report(onProgress, workspace, item, "人工介入：已标记上传成功", QueueStepRegistry.UploadSeries);
-                    await SyncManagementAfterUploadIfEnabledAsync(
-                        options, workspace, item, account, onProgress, ct).ConfigureAwait(false);
+                    if (!copyrightProofOnly)
+                        await SyncManagementAfterUploadAsync(workspace, item, account, onProgress).ConfigureAwait(false);
                     return true;
                 case ManualInterventionResult.Failed:
                     mutate(() => MarkFailed(item, QueueStepRegistry.UploadSeries, failureMessage));
@@ -2175,20 +2216,17 @@ public sealed class QueueWorkerRunner
         };
     }
 
-    private static async Task SyncManagementAfterUploadIfEnabledAsync(
-        QueueRunOptions options,
+    private static async Task SyncManagementAfterUploadAsync(
         string workspace,
         QueueProjectItem item,
         TikTokAccountProfile account,
-        Action<QueueWorkerProgress>? onProgress,
-        CancellationToken ct)
+        Action<QueueWorkerProgress>? onProgress)
     {
-        if (!options.SyncManagementAfterUpload) return;
 
         try
         {
             var result = await TikTokManagementUploadRecordSyncService
-                .SyncUploadRecordAsync(item, account, ct)
+                .SyncUploadRecordAsync(item, account, CancellationToken.None)
                 .ConfigureAwait(false);
             Report(
                 onProgress,
@@ -2196,16 +2234,12 @@ public sealed class QueueWorkerRunner
                 item,
                 result.Ok
                     ? $"已同步管理系统：{result.Message}"
-                    : $"同步管理系统失败：{result.Message}",
+                    : $"上传成功，管理系统待同步：{result.Message}",
                 QueueStepRegistry.UploadSeries);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
         }
         catch (Exception ex)
         {
-            Report(onProgress, workspace, item, $"同步管理系统异常：{ex.Message}", QueueStepRegistry.UploadSeries);
+            Report(onProgress, workspace, item, $"上传成功，管理系统同步未完成：{ex.Message}", QueueStepRegistry.UploadSeries);
         }
     }
 

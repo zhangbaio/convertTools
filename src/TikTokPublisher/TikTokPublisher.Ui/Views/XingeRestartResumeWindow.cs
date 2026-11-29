@@ -6,16 +6,21 @@ using TikTokPublisher.Core.Remote;
 
 namespace TikTokPublisher.Ui.Views;
 
+public enum RestartResumeDecision { Dismiss, Execute, PauseToday }
+
 public static class XingeRestartResumePrompt
 {
-    public static Task<bool> ConfirmAsync(DispatchConfirmSession session)
+    public static async Task<bool> ConfirmAsync(DispatchConfirmSession session) =>
+        await ChooseAsync(session, allowPauseToday: false) == RestartResumeDecision.Execute;
+
+    public static Task<RestartResumeDecision> ChooseAsync(DispatchConfirmSession session, bool allowPauseToday)
     {
-        var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = new TaskCompletionSource<RestartResumeDecision>(TaskCreationOptions.RunContinuationsAsynchronously);
         void Open()
         {
             if (done.Task.IsCompleted)
                 return;
-            var window = new XingeRestartResumeWindow(session, done);
+            var window = new XingeRestartResumeWindow(session, done, allowPauseToday);
             window.Show();
         }
 
@@ -30,13 +35,13 @@ public static class XingeRestartResumePrompt
 public sealed class XingeRestartResumeWindow : Window
 {
     private readonly DispatchConfirmSession _session;
-    private readonly TaskCompletionSource<bool> _done;
+    private readonly TaskCompletionSource<RestartResumeDecision> _done;
     private readonly TextBlock _body;
     private readonly TextBlock _countdown;
     private readonly DispatcherTimer _timer;
     private bool _decided;
 
-    public XingeRestartResumeWindow(DispatchConfirmSession session, TaskCompletionSource<bool> done)
+    public XingeRestartResumeWindow(DispatchConfirmSession session, TaskCompletionSource<RestartResumeDecision> done, bool allowPauseToday)
     {
         _session = session;
         _done = done;
@@ -52,15 +57,17 @@ public sealed class XingeRestartResumeWindow : Window
         _countdown = new TextBlock { FontSize = 16, Margin = new Avalonia.Thickness(0, 12, 0, 12) };
         var execute = new Button { Content = "立即执行", MinWidth = 110 };
         var dismiss = new Button { Content = "暂不执行", MinWidth = 110 };
-        execute.Click += (_, _) => Finish(true);
-        dismiss.Click += (_, _) => Finish(false);
+        execute.Click += (_, _) => Finish(RestartResumeDecision.Execute);
+        dismiss.Click += (_, _) => Finish(RestartResumeDecision.Dismiss);
+        var pause = new Button { Content = "今日不再执行", MinWidth = 110, IsVisible = allowPauseToday };
+        pause.Click += (_, _) => Finish(RestartResumeDecision.PauseToday);
 
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { dismiss, execute },
+            Children = { dismiss, pause, execute },
         };
 
         Content = new StackPanel
@@ -79,7 +86,7 @@ public sealed class XingeRestartResumeWindow : Window
         {
             Refresh();
             if (!_decided && _session.IsExpired(DateTimeOffset.Now))
-                Finish(true);
+                Finish(RestartResumeDecision.Execute);
         };
         _timer.Start();
         Closed += (_, _) => _timer.Stop();
@@ -88,7 +95,7 @@ public sealed class XingeRestartResumeWindow : Window
             if (_decided)
                 return;
             _decided = true;
-            _done.TrySetResult(false);
+            _done.TrySetResult(RestartResumeDecision.Dismiss);
         };
         Refresh();
     }
@@ -103,12 +110,12 @@ public sealed class XingeRestartResumeWindow : Window
         _countdown.Text = left <= 0 ? "即将自动执行" : $"{left} 秒后自动执行";
     }
 
-    private void Finish(bool execute)
+    private void Finish(RestartResumeDecision decision)
     {
         if (_decided)
             return;
         _decided = true;
-        _done.TrySetResult(execute);
+        _done.TrySetResult(decision);
         Close();
     }
 }

@@ -26,8 +26,12 @@ public static class SherpaOnnxModelResolver
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var modelDir in dirCandidates)
         {
-            var key = Path.GetFullPath(Environment.ExpandEnvironmentVariables(modelDir));
-            if (!seen.Add(key) || !Directory.Exists(key))
+            var expandedDir = Environment.ExpandEnvironmentVariables(modelDir);
+            if (!Directory.Exists(expandedDir))
+                continue;
+
+            var key = Path.GetFullPath(expandedDir);
+            if (!seen.Add(key))
                 continue;
 
             var model = Path.Combine(key, "model.int8.onnx");
@@ -62,7 +66,7 @@ public static class SherpaOnnxModelResolver
     {
         return TryResolve(settings) is not null
             ? (true, "")
-            : (false, "未找到本地 Paraformer 模型（请在 ASR 配置里设置模型目录，或放到 models/ 下；需 model.int8.onnx、tokens.txt、silero_vad.onnx）。");
+            : (false, "未找到本地 Paraformer 模型（请将 model.int8.onnx 或 model.onnx、tokens.txt、silero_vad.onnx 放到应用的 models 目录）。");
     }
 
     public static string ToAsciiSafePath(string path)

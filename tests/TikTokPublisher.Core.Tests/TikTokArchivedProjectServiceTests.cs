@@ -176,6 +176,38 @@ public sealed class TikTokArchivedProjectServiceTests : IDisposable
     }
 
     [Fact]
+    public void Sidebar_counts_isolate_accounts_and_deduplicate_queue_and_history_for_today()
+    {
+        var now = new DateTimeOffset(DateTime.Today.AddHours(12));
+        var stamp = now.ToString("o");
+        var otherWorkspace = Path.Combine(_tempRoot, "other-workspace");
+        var project = Path.Combine(_workspaceRoot, "first");
+        var queued = new QueueProjectItem
+        {
+            AccountProfileId = "one",
+            ProjectDir = project,
+            OriginalTitle = "first",
+            DisplayName = "first",
+            UploadCompletedAt = stamp,
+        };
+        var counts = TikTokTodayUploadCountService.CountTodayUploadsByAccount(
+            [
+                new("one", _workspaceRoot, _archiveRoot, [queued]),
+                new("two", otherWorkspace, "", [queued]),
+                new("three", otherWorkspace, "", []),
+            ],
+            [
+                new(_workspaceRoot, stamp, "one", "", project, "first", "", "first"),
+                new(_workspaceRoot, stamp, "two", "", project, "wrong workspace", "", ""),
+                new(otherWorkspace, now.AddDays(-1).ToString("o"), "two", "", "", "yesterday", "", ""),
+                new(otherWorkspace, stamp, "two", "", "", "today", "", ""),
+            ], now);
+        Assert.Equal(1, counts["one"]);
+        Assert.Equal(1, counts["two"]);
+        Assert.Equal(0, counts["three"]);
+    }
+
+    [Fact]
     public async Task TodayUploadCount_includes_completed_archived_projects()
     {
         var (sourceDir, _) = CreateProjectDirs("today-completed");
@@ -687,6 +719,23 @@ public sealed class TikTokArchivedProjectServiceTests : IDisposable
         File.Exists(firstMetadata).Should().BeFalse();
         TikTokArchivedProjectService.List(_workspaceRoot, _archiveRoot)
             .Should().ContainSingle(item => item.ProjectKey == "file-backed");
+    }
+
+    [Fact]
+    public async Task Platform_archive_and_restore_use_file_metadata_without_creating_a_TikTok_queue_database()
+    {
+        var (sourceDir, workflowDir) = CreateProjectDirs("platform-archive");
+        var archiveRoot = Path.Combine(_workspaceRoot, "kuaishou-archive");
+        await TikTokArchivedProjectService.ArchiveQueueProjectAsync(
+            _workspaceRoot, sourceDir, archiveRoot, source: "kuaishou_personal", useQueueState: false);
+        var archived = TikTokArchivedProjectService.ListBySource(_workspaceRoot, archiveRoot, "kuaishou_personal")
+            .Should().ContainSingle().Which;
+
+        TikTokArchivedProjectService.Restore(_workspaceRoot, archived.ArchiveProjectDir, archiveRoot, useQueueState: false);
+
+        Directory.Exists(sourceDir).Should().BeTrue();
+        Directory.Exists(workflowDir).Should().BeTrue();
+        File.Exists(WorkspaceQueuePaths.QueueDatabasePath(_workspaceRoot)).Should().BeFalse();
     }
 
     private (string SourceDir, string WorkflowDir) CreateProjectDirs(string name)

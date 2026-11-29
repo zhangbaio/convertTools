@@ -56,6 +56,7 @@ public static class KsSettleAutoPublishRecovery
     }
 }
 
+
 public sealed class KsSettleRecoverySession(DateTimeOffset processStartedAt)
 {
     private static readonly TimeSpan StartupDelay = TimeSpan.FromMinutes(1);

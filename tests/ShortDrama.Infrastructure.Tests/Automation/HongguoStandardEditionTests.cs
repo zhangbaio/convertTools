@@ -8,6 +8,7 @@ using Xunit;
 
 namespace ShortDrama.Infrastructure.Tests.Automation;
 
+[Collection("Hongguo device cache")]
 public sealed class HongguoStandardEditionTests
 {
     [Fact]
@@ -80,6 +81,7 @@ public sealed class HongguoStandardEditionTests
     public void Startup_Masters_Are_Shared_By_Edition()
     {
         var root = Path.Combine(Path.GetTempPath(), "hongguo-editions-" + Guid.NewGuid().ToString("N"));
+        var previous = HongguoHighDeviceStore.CacheDirectoryOverride;
         HongguoHighDeviceStore.CacheDirectoryOverride = root;
         try
         {
@@ -93,7 +95,7 @@ public sealed class HongguoStandardEditionTests
         }
         finally
         {
-            HongguoHighDeviceStore.CacheDirectoryOverride = null;
+            HongguoHighDeviceStore.CacheDirectoryOverride = previous;
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }

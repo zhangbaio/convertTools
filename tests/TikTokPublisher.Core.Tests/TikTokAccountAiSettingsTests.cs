@@ -80,6 +80,8 @@ public sealed class TikTokAccountAiSettingsTests
             AssertSelectedMode(ClientSettingsDefaults.PosterModeDirect);
             label.Text.Should().Contain("AI 直接生成");
             promptBox.Text.Should().Be(PosterGenerationTemplates.PlainTextDirectPrompt).And.NotContain("{");
+            promptBox.Text!.ReplaceLineEndings("\n").Split('\n').Should().HaveCount(6)
+                .And.NotContain(line => string.IsNullOrWhiteSpace(line));
             fields.SelectMany(panel => panel.Children.OfType<TextBlock>())
                 .Should().NotContain(field => field.Text == "标题校验提示词（仅报告）");
             ((StackPanel)editor.Content!).Children.OfType<TextBlock>()
@@ -91,7 +93,8 @@ public sealed class TikTokAccountAiSettingsTests
             SelectMode(ClientSettingsDefaults.PosterModeEraseFixedTitle);
             AssertSelectedMode(ClientSettingsDefaults.PosterModeEraseFixedTitle);
             label.Text.Should().Contain("去字后固定字体写入");
-            promptBox.Text.Should().Be(PosterGenerationTemplates.ErasePrompt);
+            promptBox.Text.Should().Be(PosterGenerationTemplates.ErasePrompt)
+                .And.NotContain("新剧名由程序在出图后写入");
             account.AiOptions.Should().Be(initialOptions);
             promptBox.Text = erase;
             SelectMode(ClientSettingsDefaults.PosterModeDirect);
@@ -201,11 +204,15 @@ public sealed class TikTokAccountAiSettingsTests
             .Should().Be(ClientSettingsDefaults.TikTokUnifiedPublishInfoPrompt);
         TikTokAccountAiSettings.ResolvePublishPrompt(" \r\n ")
             .Should().Be(ClientSettingsDefaults.TikTokUnifiedPublishInfoPrompt);
+        var formattedDefault = ClientSettingsDefaults.TikTokUnifiedPublishInfoPrompt.ReplaceLineEndings("\n");
+        formattedDefault.Should().Contain("【语言】\n按 output_language").And.NotContain("\n\n");
+        TikTokAccountAiSettings.ResolvePublishPrompt(formattedDefault.ReplaceLineEndings(""))
+            .Should().Be(ClientSettingsDefaults.TikTokUnifiedPublishInfoPrompt);
         TikTokAccountAiSettings.ResolvePublishPrompt(ClientSettingsDefaults.AiPublishInfoPrompt.ReplaceLineEndings("\n"))
             .Should().Be(ClientSettingsDefaults.AiPublishInfoPrompt.ReplaceLineEndings("\n"));
         TikTokAccountAiSettings.ResolvePublishPrompt(ClientSettingsDefaults.AiFullInfoSystemPrompt)
             .Should().Be(ClientSettingsDefaults.AiFullInfoSystemPrompt);
-        const string custom = "使用账号自己的文字约定。";
+        const string custom = "使用账号自己的文字约定。\n\n自定义第二段。";
         TikTokAccountAiSettings.ResolvePublishPrompt(custom).Should().Be(custom);
         TikTokAccountAiOptions.FromSettings(new ClientSettings()).PublishPrompt
             .Should().Be(ClientSettingsDefaults.TikTokUnifiedPublishInfoPrompt);

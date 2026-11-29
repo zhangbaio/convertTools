@@ -2,7 +2,6 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:views="clr-namespace:TikTokPublisher.Ui.Views"
              xmlns:controls="using:TikTokPublisher.Ui.Controls"
-             xmlns:converters="using:Avalonia.Data.Converters"
              x:Class="TikTokPublisher.Ui.Views.AccountProfileEditor"
              Background="{StaticResource PythonPageBgBrush}">
 
@@ -70,8 +69,6 @@
             </Grid>
         </Border>
 
-        <TextBlock DockPanel.Dock="Top" Text="账号配置" Classes="pageTitle" Margin="0,0,0,10" />
-
         <Border Classes="configurationPanel">
             <TabControl x:Name="AccountTabs" Classes="accountTabs">
             <TabItem Header="发布配置">
@@ -92,6 +89,36 @@
                                     <Setter Property="HorizontalAlignment" Value="Stretch" />
                                 </Style>
                             </StackPanel.Styles>
+                            <TextBlock Classes="configurationHeading" Text="内容生成" />
+
+                            <WrapPanel Orientation="Horizontal">
+                                <ToggleSwitch x:Name="AiRewriteSynopsisBox" OnContent="AI 改写简介" OffContent="AI 改写简介" AutomationProperties.Name="AI 改写简介" Margin="0,0,24,4" />
+                            </WrapPanel>
+
+                            <Border Height="1" Background="#E4E9F0" Margin="0,8,12,0" />
+
+                            <TextBlock Classes="configurationHeading" Text="工作目录" />
+
+                            <UniformGrid x:Name="DirectoryPathsRow" Classes="publishRow" Columns="2" ColumnSpacing="12" RowSpacing="10">
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="上传工作目录" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBox Classes="configurationInput" x:Name="WorkspaceBox" Watermark="上传工作目录" />
+                                        <Button Grid.Column="1" Content="浏览…" Click="OnBrowseWorkspaceClick" />
+                                    </Grid>
+                                </StackPanel>
+
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="归档目录" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBox Classes="configurationInput" x:Name="ArchiveRootBox" Watermark="留空时默认使用上传工作目录下的 archive" />
+                                        <Button Grid.Column="1" Content="浏览…" Click="OnBrowseArchiveRootClick" />
+                                    </Grid>
+                                </StackPanel>
+                            </UniformGrid>
+
+                            <Border Height="1" Background="#E4E9F0" Margin="0,8,0,0" />
+
                             <TextBlock Text="账号登录" FontSize="15" FontWeight="SemiBold" Margin="0,8,0,0" />
                             <StackPanel Classes="publishField" Spacing="4">
                                 <TextBlock Classes="formLabel" Text="登录状态" />
@@ -213,21 +240,15 @@
 
                             <controls:PublishFormGrid>
                                 <StackPanel Classes="publishField" Spacing="5">
-                                    <ToggleSwitch x:Name="PaidEnabledBox" OnContent="付费模式" OffContent="付费模式" AutomationProperties.Name="付费模式" />
-                                    <StackPanel Spacing="5" IsVisible="{Binding IsChecked, ElementName=PaidEnabledBox}">
-                                        <WrapPanel>
-                                            <RadioButton x:Name="PaidRatioModeBox" GroupName="ProfilePaidStrategy" Content="按比例付费" IsChecked="True" Margin="0,0,16,0" />
-                                            <RadioButton x:Name="PaidAllModeBox" GroupName="ProfilePaidStrategy" Content="全部付费" />
-                                        </WrapPanel>
-                                    </StackPanel>
+                                    <TextBlock Classes="formLabel" Text="付费模式" />
+                                    <ComboBox x:Name="PaidModeCombo" SelectedIndex="1"
+                                              AutomationProperties.Name="付费模式" SelectionChanged="OnPaidModeChanged">
+                                        <ComboBoxItem Tag="paid">付费</ComboBoxItem>
+                                        <ComboBoxItem Tag="free">不付费</ComboBoxItem>
+                                        <ComboBoxItem Tag="ratio">按比例付费</ComboBoxItem>
+                                    </ComboBox>
                                 </StackPanel>
-                                <StackPanel Classes="publishField" Spacing="5">
-                                    <StackPanel.IsVisible>
-                                        <MultiBinding Converter="{x:Static converters:BoolConverters.And}">
-                                            <Binding Path="IsChecked" ElementName="PaidEnabledBox" />
-                                            <Binding Path="IsChecked" ElementName="PaidRatioModeBox" />
-                                        </MultiBinding>
-                                    </StackPanel.IsVisible>
+                                <StackPanel x:Name="PaidRatioPanel" Classes="publishField" Spacing="5" IsVisible="False">
                                     <TextBlock Classes="formLabel" Text="付费比例（按剧计算）" />
                                     <NumericUpDown Classes="configurationInput" x:Name="PaidRatioPercentBox" Minimum="0" Maximum="100" Value="20"
                                                    AutomationProperties.Name="付费比例 %" FormatString="0.##'%'" />
@@ -262,21 +283,6 @@
                             </controls:PublishFormGrid>
 
                             <Border Height="1" Background="#E4E9F0" Margin="0,8,12,0" />
-                            <TextBlock Text="内容生成" FontSize="15" FontWeight="SemiBold" Margin="0,8,0,0" />
-
-                            <WrapPanel Orientation="Horizontal">
-                                <ToggleSwitch x:Name="AiDramaBox" OnContent="AI 短剧" OffContent="AI 短剧" AutomationProperties.Name="AI 短剧" IsChecked="True" Margin="0,0,24,4" />
-                                <ToggleSwitch x:Name="AiRewriteSynopsisBox" OnContent="AI 改写简介" OffContent="AI 改写简介" AutomationProperties.Name="AI 改写简介" Margin="0,0,24,4" />
-                            </WrapPanel>
-
-                            <UniformGrid Classes="publishRow" Columns="2">
-                                <StackPanel Classes="publishField" Spacing="5">
-                                    <TextBlock Classes="formLabel" Text="题材数量" TextWrapping="Wrap" />
-                                    <NumericUpDown Classes="configurationInput" x:Name="GenreCountBox" Minimum="1" Maximum="8" Value="3" />
-                                </StackPanel>
-                            </UniformGrid>
-
-                            <Border Height="1" Background="#E4E9F0" Margin="0,8,12,0" />
                             <TextBlock Text="上传与提交" FontSize="15" FontWeight="SemiBold" Margin="0,8,0,0" />
 
                             <controls:PublishFormGrid>
@@ -300,14 +306,6 @@
                                     <TextBlock Classes="formLabel" Text="项目并发数" TextWrapping="Wrap" />
                                     <NumericUpDown Classes="configurationInput" x:Name="ProjectConcurrencyBox" Minimum="1" Maximum="8" Value="4" />
                                 </StackPanel>
-                                <StackPanel Classes="publishField" Spacing="5">
-                                    <TextBlock Classes="formLabel" Text="提交动作" TextWrapping="Wrap" />
-                                    <ComboBox Classes="configurationInput" x:Name="SubmitActionCombo" HorizontalAlignment="Stretch">
-                                        <ComboBoxItem Tag="none">不提交</ComboBoxItem>
-                                        <ComboBoxItem Tag="save">保存</ComboBoxItem>
-                                        <ComboBoxItem Tag="submit">提交</ComboBoxItem>
-                                    </ComboBox>
-                                </StackPanel>
                                 <StackPanel x:Name="PlaywrightDeliveryPanel" Orientation="Vertical" Classes="publishField" Spacing="8">
                                     <TextBlock Classes="formLabel" Text="正片投递" />
                                     <ComboBox Classes="configurationInput" x:Name="PlaywrightDeliveryCombo">
@@ -328,6 +326,8 @@
                                     <NumericUpDown Classes="configurationInput" x:Name="UploadBatchRetriesBox" Minimum="1" Maximum="10" Value="3" />
                                 </StackPanel>
                             </controls:PublishFormGrid>
+
+                            <Border Height="1" Background="#E4E9F0" Margin="0,8,0,0" />
 
                             <views:AccountAiEditor x:Name="AccountAi" />
 
@@ -401,59 +401,6 @@
                                                    AutomationProperties.Name="剧集最大集数" />
                                 </StackPanel>
                             </WrapPanel>
-                        </StackPanel>
-                    </Grid>
-                </ScrollViewer>
-            </TabItem>
-
-            <TabItem Header="基础设置">
-                <TabItem.Styles>
-                    <StyleInclude Source="avares://TikTokPublisher.Ui/Themes/ConfigurationFormStyles.axaml" />
-                </TabItem.Styles>
-                <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-                    <Grid Margin="2,4,14,8" SizeChanged="OnBasicFormSizeChanged">
-                        <StackPanel x:Name="BasicForm" MaxWidth="1080" HorizontalAlignment="Left" Spacing="10">
-                            <TextBlock Classes="configurationHeading" Text="目录与报表" />
-
-                            <StackPanel Spacing="5">
-                                <TextBlock Classes="configurationLabel" Text="短剧中心地址" />
-                                <TextBox Classes="configurationInput" x:Name="SeriesUrlBox" />
-                            </StackPanel>
-
-                            <UniformGrid x:Name="DirectoryPathsRow" Classes="publishRow" Columns="2" ColumnSpacing="12" RowSpacing="10">
-                                <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="上传工作目录" />
-                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                        <TextBox Classes="configurationInput" x:Name="WorkspaceBox" Watermark="上传工作目录" />
-                                        <Button Grid.Column="1" Content="浏览…" Click="OnBrowseWorkspaceClick" />
-                                    </Grid>
-                                </StackPanel>
-
-                                <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="归档目录" />
-                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                        <TextBox Classes="configurationInput" x:Name="ArchiveRootBox" Watermark="留空时默认使用上传工作目录下的 archive" />
-                                        <Button Grid.Column="1" Content="浏览…" Click="OnBrowseArchiveRootClick" />
-                                    </Grid>
-                                </StackPanel>
-                            </UniformGrid>
-
-                            <StackPanel Spacing="5">
-                                <TextBlock Classes="configurationLabel" Text="下载工作目录" />
-                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                    <TextBox Classes="configurationInput" x:Name="DownloadWorkspaceBox" Watermark="下载工作目录" />
-                                    <Button Grid.Column="1" Content="浏览…" Click="OnBrowseDownloadWorkspaceClick" />
-                                </Grid>
-                            </StackPanel>
-
-                            <StackPanel Spacing="5">
-                                <TextBlock Classes="configurationLabel" Text="Excel 报表路径" />
-                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                    <TextBox Classes="configurationInput" x:Name="ExcelReportBox" Watermark="Excel 报表路径" />
-                                    <Button Grid.Column="1" Content="浏览…" Click="OnBrowseExcelReportClick" />
-                                </Grid>
-                            </StackPanel>
-
                         </StackPanel>
                     </Grid>
                 </ScrollViewer>

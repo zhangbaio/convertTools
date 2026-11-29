@@ -2,6 +2,7 @@ using System.Text.Json;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Common.Services;
 using PlatformPublisher.Weixin.Publishing;
+using ShortDrama.Infrastructure.Automation.Weixin;
 using Xunit;
 
 namespace PlatformPublisher.Weixin.Tests;
@@ -33,7 +34,7 @@ public sealed class WeixinSeriesConfigOverrideServiceTests
     }
 
     [Fact]
-    public void PrepareSelectsEpisodesInjectsAiAndPreservesSourceConfig()
+    public async Task PrepareSelectsEpisodesInjectsAiAndPreservesSourceConfig()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), "weixin-series-override-tests", Guid.NewGuid().ToString("N"));
         var projectRoot = Path.Combine(tempRoot, "project");
@@ -107,6 +108,10 @@ public sealed class WeixinSeriesConfigOverrideServiceTests
             Assert.StartsWith(Path.GetFullPath(accountSessionDirectory), root.GetProperty("auth_file").GetString(), StringComparison.OrdinalIgnoreCase);
             Assert.Equal("https://ai.example/v1", root.GetProperty("video_publish").GetProperty("ai_text_endpoint").GetString());
             Assert.Equal("local", root.GetProperty("video_publish").GetProperty("ai_description_asr_engine").GetString());
+            var config = await new WeixinAutomationConfigLoader().LoadAsync(
+                plan.OverrideConfigPath, projectRoot, CancellationToken.None);
+            Assert.Equal("local", config.VideoPublish.AiDescriptionAsrEngine);
+            Assert.Equal("paraformer", config.VideoPublish.AiDescriptionLocalModel);
         }
         finally
         {
@@ -125,6 +130,9 @@ public sealed class WeixinSeriesConfigOverrideServiceTests
             @"D:\models\vad.onnx",
             "app-id",
             "token",
-            "zh-CN");
+            "zh-CN")
+        {
+            AsrLocalModel = "paraformer",
+        };
     }
 }

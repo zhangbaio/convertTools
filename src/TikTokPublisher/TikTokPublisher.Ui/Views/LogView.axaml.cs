@@ -14,6 +14,7 @@ public partial class LogView : UserControl
     private LogService? _logs;
     private MainViewModel? _vm;
     private bool _syncingProjectSelection;
+    private bool _retrying;
     private string _renderedText = "";
     private readonly List<LogEntry> _renderedEntries = [];
     private readonly List<int> _renderedInlineCounts = [];
@@ -43,7 +44,9 @@ public partial class LogView : UserControl
                 AutoFollowBox.IsChecked = false;
             _logs.SelectedProjectPath = item.ProjectPath;
             RefreshView();
-            await _logs.RestoreSeriesRequestHistoryAsync(item.ProjectPath, item.Title);
+            await _logs.RestoreProjectHistoryAsync(item);
+            if (string.Equals(_logs.SelectedProjectPath, item.ProjectPath, StringComparison.OrdinalIgnoreCase))
+                Dispatcher.UIThread.Post(LogScrollViewer.ScrollToEnd, DispatcherPriority.Background);
         };
     }
 
@@ -69,9 +72,41 @@ public partial class LogView : UserControl
         WorkspaceLabel.Text = _logs.WorkspaceLabel;
         SummaryLabel.Text = _logs.SummaryText;
         StopButton.IsEnabled = _logs.IsRunning;
-        ProjectList.ItemsSource = _logs.Projects;
+        _syncingProjectSelection = true;
+        try
+        {
+            if (!ReferenceEquals(ProjectList.ItemsSource, _logs.Projects))
+                ProjectList.ItemsSource = _logs.Projects;
+            SyncProjectSelection();
+        }
+        finally
+        {
+            _syncingProjectSelection = false;
+        }
         RefreshLogText();
-        SyncProjectSelection();
+        UpdateRetryButton();
+    }
+
+    private void UpdateRetryButton() =>
+        RetryProjectButton.IsEnabled = !_retrying && ProjectList.SelectedItem is LogProjectItem { StatusTone: "failed" };
+
+    private async void OnRetryProjectClick(object? sender, RoutedEventArgs e)
+    {
+        if (_vm is not { } vm || _retrying ||
+            ProjectList.SelectedItem is not LogProjectItem { StatusTone: "failed" } project)
+            return;
+
+        _retrying = true;
+        UpdateRetryButton();
+        try
+        {
+            await vm.RetryFailedQueueProjectsAsync([(project.ProjectPath, project.AccountId)]);
+        }
+        finally
+        {
+            _retrying = false;
+            UpdateRetryButton();
+        }
     }
 
     private void RefreshLogText()
@@ -246,15 +281,7 @@ public partial class LogView : UserControl
         if (selected is null || ReferenceEquals(ProjectList.SelectedItem, selected))
             return;
 
-        _syncingProjectSelection = true;
-        try
-        {
-            ProjectList.SelectedItem = selected;
-        }
-        finally
-        {
-            _syncingProjectSelection = false;
-        }
+        ProjectList.SelectedItem = selected;
     }
 
     private void OnReturnClick(object? sender, RoutedEventArgs e) => ReturnRequested?.Invoke(this, EventArgs.Empty);

@@ -118,23 +118,39 @@ public class BusinessLicenseTranslatorTests
         };
         var docx = Path.Combine(Path.GetTempPath(), "yunfan-license-style-" + Guid.NewGuid().ToString("N") + ".docx");
         var pdf = Path.ChangeExtension(docx, ".pdf");
-        BusinessLicenseDocumentWriter.Write(docx, draft);
-        BusinessLicensePdfWriter.Write(pdf, draft);
+        try
+        {
+            BusinessLicenseDocumentWriter.Write(docx, draft);
+            BusinessLicensePdfWriter.Write(pdf, draft);
 
-        using var zip = ZipFile.OpenRead(docx);
-        Assert.Contains(zip.Entries, entry => entry.FullName == "word/media/image1.png");
-        using var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open());
-        var xml = reader.ReadToEnd();
-        Assert.Contains("Business License", xml);
-        Assert.Contains("91420106MA4F5DDT0E", xml);
-        Assert.Contains("Wuhan Jingchuan Digital Technology Co., Ltd.", xml);
-        Assert.Contains("Registered capital", xml);
-        Assert.Contains("Date of establishment", xml);
-        Assert.Contains("(Sealed)", xml);
-        Assert.DoesNotContain("{{", xml);
-        Assert.Equal("%PDF-", Encoding.ASCII.GetString(File.ReadAllBytes(pdf).AsSpan(0, 5)));
-        File.Delete(docx);
-        File.Delete(pdf);
+            using var zip = ZipFile.OpenRead(docx);
+            Assert.Contains(zip.Entries, entry => entry.FullName == "word/media/image1.png");
+            using var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open());
+            var xml = reader.ReadToEnd();
+            Assert.Contains("Business License", xml);
+            Assert.Contains("91420106MA4F5DDT0E", xml);
+            Assert.Contains("Wuhan Jingchuan Digital Technology Co., Ltd.", xml);
+            Assert.Contains("Registered capital", xml);
+            Assert.Contains("Date of establishment", xml);
+            Assert.DoesNotContain("{{", xml);
+
+            using var relationshipsReader = new StreamReader(zip.GetEntry("word/_rels/document.xml.rels")!.Open());
+            var relationships = relationshipsReader.ReadToEnd();
+            foreach (var (id, fileName) in new[] { ("rIdSealLeft", "seal-left.png"), ("rIdSealRight", "seal-right.png") })
+            {
+                Assert.Contains($"r:embed=\"{id}\"", xml);
+                Assert.Contains($"Id=\"{id}\"", relationships);
+                Assert.Contains($"Target=\"media/{fileName}\"", relationships);
+                Assert.Contains(zip.Entries, entry => entry.FullName == $"word/media/{fileName}");
+            }
+
+            Assert.Equal("%PDF-", Encoding.ASCII.GetString(File.ReadAllBytes(pdf).AsSpan(0, 5)));
+        }
+        finally
+        {
+            File.Delete(docx);
+            File.Delete(pdf);
+        }
     }
 
     [Fact]
@@ -150,15 +166,21 @@ public class BusinessLicenseTranslatorTests
             EnglishPersonName = "Lyu Bin",
         };
         var docx = Path.Combine(Path.GetTempPath(), "yunfan-license-individual-" + Guid.NewGuid().ToString("N") + ".docx");
-        BusinessLicenseDocumentWriter.Write(docx, draft);
-        using var zip = ZipFile.OpenRead(docx);
-        using var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open());
-        var xml = reader.ReadToEnd();
-        Assert.Contains("Form of Organization", xml);
-        Assert.Contains("Registration Date", xml);
-        Assert.Contains("Individual Operation", xml);
-        Assert.DoesNotContain("Registered capital", xml);
-        File.Delete(docx);
+        try
+        {
+            BusinessLicenseDocumentWriter.Write(docx, draft);
+            using var zip = ZipFile.OpenRead(docx);
+            using var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open());
+            var xml = reader.ReadToEnd();
+            Assert.Contains("Form of Organization", xml);
+            Assert.Contains("Registration Date", xml);
+            Assert.Contains("Individual Operation", xml);
+            Assert.DoesNotContain("Registered capital", xml);
+        }
+        finally
+        {
+            File.Delete(docx);
+        }
     }
 
     [Fact]

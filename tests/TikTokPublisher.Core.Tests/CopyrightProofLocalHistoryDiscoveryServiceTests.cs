@@ -1,11 +1,13 @@
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.Data.Sqlite;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
 using TikTokPublisher.Core.Services;
 
 namespace TikTokPublisher.Core.Tests;
 
+[Collection("Report data root")]
 public sealed class CopyrightProofLocalHistoryDiscoveryServiceTests : IDisposable
 {
     private readonly string _tempRoot;
@@ -17,18 +19,20 @@ public sealed class CopyrightProofLocalHistoryDiscoveryServiceTests : IDisposabl
             Path.GetTempPath(),
             "copyright-history-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempRoot);
+        AppPaths.DataRootOverride = _tempRoot;
         _account = new TikTokAccountProfile
         {
             Id = "account-1",
             Name = "测试账号",
             LastWorkspace = _tempRoot,
             TiktokUploadProfilePath = _tempRoot,
-            TiktokExcelReportPath = Path.Combine(_tempRoot, "history.xlsx"),
         };
     }
 
     public void Dispose()
     {
+        AppPaths.DataRootOverride = null;
+        SqliteConnection.ClearAllPools();
         try
         {
             if (Directory.Exists(_tempRoot))
@@ -82,8 +86,7 @@ public sealed class CopyrightProofLocalHistoryDiscoveryServiceTests : IDisposabl
                     AccountProfileId = _account.Id,
                     AccountProfileName = _account.DisplayName,
                 },
-            ],
-            _account);
+            ]);
 
         var snapshot = CopyrightProofLocalHistoryDiscoveryService
             .Discover(

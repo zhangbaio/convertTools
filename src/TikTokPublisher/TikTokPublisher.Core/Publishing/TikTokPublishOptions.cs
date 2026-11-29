@@ -12,6 +12,7 @@ public static class TikTokPublishConstants
     public const string EditingProjectFilesMaterialType = "editing_project_files";
     public const string ContractIdModeManual = "manual";
     public const string ContractIdModeFirstAvailable = "first_available";
+    public const FinalAction DefaultQueueFinalAction = FinalAction.Publish;
 
     public static readonly IReadOnlyDictionary<string, string> CopyrightMaterialLabels = new Dictionary<string, string>
     {
@@ -257,8 +258,7 @@ public static class TikTokPublishConstants
             account.TiktokSourceLanguage,
             account.TiktokDramaMarket);
         var contentCreationType = NormalizeContentCreationType(account.TiktokContentCreationType);
-        if (account.TiktokIsAiDrama &&
-            string.Equals(sourceLanguage, "zh", StringComparison.OrdinalIgnoreCase) &&
+        if (string.Equals(sourceLanguage, "zh", StringComparison.OrdinalIgnoreCase) &&
             string.Equals(contentCreationType, "remake", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
@@ -464,7 +464,7 @@ public sealed class TikTokPublishOptions
     public string TargetAudienceMode { get; set; } = "ai_recommend";
     public int GenreCount { get; set; } = DefaultGenreCount;
     public string SourceLanguage { get; set; } = "zh";
-    public bool IsAiDrama { get; set; } = true;
+    public bool IsAiDrama => true;
     public string ContentCreationType { get; set; } = "original";
     public bool IsOriginalRightsHolder { get; set; } = true;
     public string ContentOriginalityType { get; set; } = "original";
@@ -584,11 +584,9 @@ public sealed class TikTokPublishOptions
         ContractId = account.TiktokContractId,
         ContractIdMode = TikTokPublishConstants.ContractIdModeManual,
         TargetAudienceMode = string.IsNullOrWhiteSpace(account.TiktokTargetAudienceMode) ? "ai_recommend" : account.TiktokTargetAudienceMode,
-        GenreCount = NormalizeGenreCount(account.TiktokGenreCount),
         SourceLanguage = TikTokAccountProfile.NormalizeStoredSourceLanguage(
             account.TiktokSourceLanguage,
             account.TiktokDramaMarket),
-        IsAiDrama = account.TiktokIsAiDrama,
         ContentCreationType = TikTokPublishConstants.NormalizeContentCreationType(
             account.TiktokContentCreationType),
         IsOriginalRightsHolder = account.TiktokIsOriginalRightsHolder,

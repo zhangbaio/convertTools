@@ -822,10 +822,11 @@ public sealed class VideoDedupTests
             (await File.ReadAllBytesAsync(archived)).Should().Equal([1, 2, 3, 4]);
             logs.Should().Contain(line => line.Contains("使用内置默认方案", StringComparison.Ordinal));
             logs.Should().Contain(line => line.Contains("去重操作：上裁边 0%，下裁边 0%，左裁边 0%，右裁边 0%", StringComparison.Ordinal) && line.Contains("编码器自动选择", StringComparison.Ordinal) && line.Contains("H.264", StringComparison.Ordinal) && line.Contains("VBR 2 Mbps", StringComparison.Ordinal));
-            logs.Should().Contain(line => line.Contains("第 1/1 集开始去重：01.mp4（8 秒，720x1280） → 01.mp4，成片 1080×1920。", StringComparison.Ordinal));
-            logs.Should().NotContain(line => line.Contains("集开始去重", StringComparison.Ordinal) && line.Contains("裁边", StringComparison.Ordinal));
+            logs.Should().Contain(line => line.Contains("第 1/1 集去重准备：01.mp4（8 秒，720x1280） → 01.mp4，成片 1080×1920。", StringComparison.Ordinal));
+            logs.Should().NotContain(line => line.Contains("集去重准备", StringComparison.Ordinal) && line.Contains("裁边", StringComparison.Ordinal));
             logs.Count(line => line.Contains("去重操作：", StringComparison.Ordinal)).Should().Be(1);
-            logs.Should().Contain(line => line.Contains("第 1/1 集去重完成", StringComparison.Ordinal));
+            logs.Single(line => line.Contains("第 1/1 集去重完成", StringComparison.Ordinal))
+                .Should().Contain("转码耗时").And.NotContain("含排队");
             logs.Should().Contain(line => line.Contains("已清除旧的上传副本", StringComparison.Ordinal));
             Directory.Exists(staging).Should().BeFalse();
 
@@ -996,7 +997,7 @@ public sealed class VideoDedupTests
             (await File.ReadAllBytesAsync(first)).Should().Equal([1, 1]);
             (await File.ReadAllBytesAsync(second)).Should().Equal([2, 2, 2]);
             logs.Should().NotContain(line => line.Contains("分集计算通过", StringComparison.Ordinal));
-            logs.Should().NotContain(line => line.Contains("集开始去重", StringComparison.Ordinal));
+            logs.Should().NotContain(line => line.Contains("集去重准备", StringComparison.Ordinal));
         }
         finally
         {
@@ -1588,6 +1589,7 @@ public sealed class VideoDedupTests
             var first = await VideoDedupEncodeGate.WaitAsync(preferred, cancellation.Token);
             var second = await VideoDedupEncodeGate.WaitAsync(other, cancellation.Token);
             VideoDedupEncodeGate.Configure(1);
+            VideoDedupEncodeGate.ReadUsage().Should().Be((2, 1));
             VideoDedupEncodeGate.Release(first);
             var waiting = VideoDedupEncodeGate.WaitAsync(other, cancellation.Token);
             var preferredNext = VideoDedupEncodeGate.WaitAsync(preferred, cancellation.Token);

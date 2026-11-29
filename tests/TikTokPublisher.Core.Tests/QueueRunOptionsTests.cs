@@ -26,6 +26,24 @@ public sealed class QueueRunOptionsTests
         QueueStepRegistry.UserSelectable.Should().NotContain(step => step.Key == QueueStepKeys.SmallVideoRepair);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Legacy_upload_priority_does_not_change_the_upload_step_or_get_saved(bool uploadEnabled)
+    {
+        var options = QueueRunOptions.FromDictionary(new()
+        {
+            ["prefer_upload_when_ready"] = true,
+            ["enabled_steps"] = uploadEnabled
+                ? new[] { QueueStepKeys.VideoDedup, QueueStepKeys.UploadSeries }
+                : new[] { QueueStepKeys.VideoDedup },
+        });
+
+        options.IsStepEnabled(QueueStepKeys.UploadSeries).Should().Be(uploadEnabled);
+        options.IsStepEnabled(QueueStepKeys.VideoDedup).Should().BeTrue();
+        options.ToPersistentDictionary().Should().NotContainKey("prefer_upload_when_ready");
+    }
+
     [Fact]
     public void NormalizeStepStates_RecoversStepsSkippedByRemovedLiveActionDetection()
     {
@@ -223,6 +241,14 @@ public sealed class QueueRunOptionsTests
     }
 
     [Fact]
+    public void FromDictionary_uses_default_steps_when_option_is_missing()
+    {
+        var options = QueueRunOptions.FromDictionary(new Dictionary<string, object?>());
+
+        options.EnabledSteps.Should().BeEmpty();
+    }
+
+    [Fact]
     public void Legacy_timestamp_selection_enables_only_the_combined_proof_step()
     {
         var options = QueueRunOptions.FromDictionary(new()
@@ -234,14 +260,6 @@ public sealed class QueueRunOptionsTests
         options.IsStepEnabled(QueueStepKeys.GenerateProofMaterial).Should().BeTrue();
         options.IsStepEnabled(QueueStepKeys.GenerateTimestampCertificate).Should().BeFalse();
         options.ToDictionary()["enabled_steps"].Should().BeEquivalentTo(new[] { QueueStepKeys.GenerateProofMaterial });
-    }
-
-    [Fact]
-    public void FromDictionary_uses_default_steps_when_option_is_missing()
-    {
-        var options = QueueRunOptions.FromDictionary(new Dictionary<string, object?>());
-
-        options.EnabledSteps.Should().BeEmpty();
     }
 
     [Fact]

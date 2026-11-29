@@ -20,8 +20,6 @@ public sealed partial class MainWindowViewModel
         PipelineGenerateTimestampCertificateEnabled, PipelineMaterialValidateEnabled,
     }.Count(value => value)} 项";
 
-    public string WeixinQueueSummary =>
-        $"显示 {VisibleJobs.Count} 个项目 · 勾选 {VisibleJobs.Count(row => row.IsChecked)} 个 · 待上传 {VisibleJobs.Count(row => row.IsReadyForWeixinUpload)} 个";
     public bool HasWeixinQueueResults => VisibleJobs.Count > 0;
 
     partial void OnShowOnlyWeixinPendingUploadChanged(bool value) => RefreshVisibleJobs(SelectedJob?.Id);
@@ -29,7 +27,6 @@ public sealed partial class MainWindowViewModel
     private void RefreshWeixinQueueIndicators()
     {
         if (!IsWeixinPlatform) return;
-        OnPropertyChanged(nameof(WeixinQueueSummary));
         OnPropertyChanged(nameof(HasWeixinQueueResults));
         RunSharedPipelineCommand.NotifyCanExecuteChanged();
         RunCheckedCommand.NotifyCanExecuteChanged();

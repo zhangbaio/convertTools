@@ -46,14 +46,16 @@ public sealed class TikTokProofMaterialServiceTests
             ["tiktok_proof_wps_path"] = wpsPath,
             ["tiktok_proof_keep_docx"] = true,
         };
-        var settings = legacy.Deserialize<ClientSettings>(
-            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower })!;
+        var settings = ClientSettingsPolicy.Decode(legacy);
         var request = TikTokProofMaterialService.CreateQueueRequest(
             new QueueProjectItem { NewTitle = "测试剧名" }, settings, new TikTokAccountProfile(), fixture.DirectoryPath);
 
         request.PreferredPdfRenderer.Should().Be(TikTokProofMaterialPdfRendererPreference.Wps);
         request.WpsExecutablePath.Should().Be(wpsPath);
         request.KeepIntermediateDocx.Should().BeTrue();
+
+        ClientSettingsPolicy.Merge(legacy, settings);
+        legacy.ContainsKey("tiktok_proof_pdf_renderer").Should().BeFalse();
     }
 
     [Fact]

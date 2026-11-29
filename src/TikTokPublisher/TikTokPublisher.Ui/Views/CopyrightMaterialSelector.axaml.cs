@@ -16,6 +16,25 @@ public partial class CopyrightMaterialSelector : UserControl
         UpdateMinimumStatus();
     }
 
+    public string RoleReferenceMode =>
+        (RoleReferenceModeBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "local";
+
+    public bool RoleReferenceFallback => RoleReferenceFallbackBox.IsChecked == true;
+
+    public void LoadRoleReferenceSettings(string? mode, bool fallback)
+    {
+        RoleReferenceSettingsPanel.IsVisible = true;
+        RoleReferenceModeBox.SelectedIndex = string.Equals(mode, "ai_full_review", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        RoleReferenceFallbackBox.IsChecked = fallback;
+        RoleReferenceFallbackBox.IsVisible = RoleReferenceMode == "ai_full_review";
+    }
+
+    private void OnRoleReferenceModeChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (RoleReferenceFallbackBox is { } fallback)
+            fallback.IsVisible = RoleReferenceMode == "ai_full_review";
+    }
+
     public bool UploadAiScriptOutlineWithScreenshots
     {
         get => AiScreenshotsMaterialBox.IsChecked == true &&

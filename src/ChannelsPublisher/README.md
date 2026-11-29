@@ -59,6 +59,8 @@ $dotnet = "..\.dotnet\dotnet.exe"
   驱动该账号 WebView2，跑 P1 全流程（上传→描述→短标题→封面→挂载视频号剧集→原创声明→FinalAction）。
   `FinalAction` 默认 `None`（只填不发，安全）/`Draft`/`Publish`。
 - UI：工具栏「发布测试」→ 选视频 → 发到当前账号（`FinalAction.None`），进度进状态栏。
+- 续传：保存草稿或正式发表前先写入待确认记录，收到平台成功提示后写入完成状态。续传模式跳过完成项，待确认项在所有提交策略下都需要先到平台核对。填写预览不会写入提交记录。
+- 状态文件仍位于 `%LocalAppData%\ChannelsPublisher\publish-run-state.json`，兼容旧成功记录。状态文件损坏时停止该批次的提交。恢复有效记录或清除续传记录前，先核对平台作品和草稿。
 
 试用：先给某账号扫码登录（点账号→登录→在内嵌 WebView2 里扫码），再点「发布测试」选个视频。
 

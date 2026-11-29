@@ -3,6 +3,7 @@ using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Microsoft.Extensions.Logging;
 using PlatformPublisher.Common.Services;
+using PlatformPublisher.Desktop.Services;
 using LicenseTranslate.Core;
 using ShortDrama.Infrastructure.Process;
 using ShortDrama.Infrastructure.Rendering;
@@ -224,7 +225,7 @@ public partial class BusinessLicenseTranslateView : UserControl
 
     private static BusinessLicenseTranslationOptions CreateOptions()
     {
-        var settings = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
+        var settings = YunfanClientSettingsRepository.Shared.Load();
         return new BusinessLicenseTranslationOptions
         {
             ApiKey = settings.AiTextApiKey,

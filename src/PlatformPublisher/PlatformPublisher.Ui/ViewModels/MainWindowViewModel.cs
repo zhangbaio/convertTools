@@ -771,15 +771,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private string ResolveKuaishouWorkRoot(GlobalAccount? account) =>
         ResolveKuaishouWorkRoot(account, SelectedPlatform.Value);
 
-    private static string ResolveKuaishouWorkRoot(GlobalAccount? account, PublishPlatform platform)
-    {
-        if (account is null)
-            return string.Empty;
-        var editionRoot = platform == PublishPlatform.KuaishouEnterpriseRevenue
-            ? account.KuaishouEnterpriseWorkRootDirectory
-            : account.KuaishouPersonalWorkRootDirectory;
-        return string.IsNullOrWhiteSpace(editionRoot) ? account.WorkRootDirectory ?? string.Empty : editionRoot;
-    }
+    private static string ResolveKuaishouWorkRoot(GlobalAccount? account, PublishPlatform platform) =>
+        KuaishouAccountDirectories.WorkRoot(account, platform);
 
     private async Task EnsureWorkspaceProjectsLoadedAsync()
     {
@@ -972,6 +965,17 @@ public sealed partial class MainWindowViewModel : ObservableObject
             account.KuaishouEnterpriseAccount = account.Name;
         _globalAccountStore.Update(account);
         StatusMessage = $"快手分账配置已保存到账号「{account.Name}」。";
+        RefreshKuaishouSidebarUploadCounts();
+        if (!IsKuaishouPlatform || SelectedPlatform.Value != platform ||
+            !string.Equals(_activeGlobalAccount?.Id, accountId, StringComparison.OrdinalIgnoreCase))
+            return;
+        if (!string.Equals(DraftProjectDirectory, ResolveKuaishouWorkRoot(account, platform), StringComparison.OrdinalIgnoreCase))
+        {
+            _ = EnsureWorkspaceProjectsLoadedAsync();
+            ActiveAccountWorkRootDirectoryChanged?.Invoke();
+        }
+        RefreshKuaishouArchivedProjects();
+        RefreshKuaishouTodayUploadCount();
     }
 
     public async Task UpdateSelectedAccountConfigPathAsync(string configPath)
@@ -1108,9 +1112,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
             if (recovered > 0 || recoveredSteps > 0 || recoveredRemuxFailures > 0 || restoredChecks > 0)
             {
                 await PersistAsync();
-                StatusMessage = restoredChecks > 0
-                    ? $"已勾选今日分发和今日执行的 {restoredChecks} 部剧。"
-                    : $"已恢复 {recovered + recoveredRemuxFailures} 条任务、{recoveredSteps} 个中断步骤。";
+                if (restoredChecks > 0)
+                    StatusMessage = $"已勾选今日分发和今日执行的 {restoredChecks} 部剧。";
+                else if (recoveredRemuxFailures > 0)
+                    StatusMessage = $"已恢复 {recovered + recoveredRemuxFailures} 条任务、{recoveredSteps} 个中断步骤（含 {recoveredRemuxFailures} 条旧重封装失败任务）。";
+                else
+                    StatusMessage = $"已恢复 {recovered} 条任务、{recoveredSteps} 个中断步骤。";
             }
             if (_jobScope == PublishJobScope.Kuaishou)
             {
@@ -1833,7 +1840,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        var options = CaptureWeixinPreparationOptions(ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath));
+        var options = CaptureWeixinPreparationOptions(YunfanClientSettingsRepository.Shared.Load());
         await RunBusyAsync(async cancellationToken =>
         {
             try
@@ -2058,12 +2065,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         string projectDirectory,
         string accountName)
     {
-        var generated = ClientSettingsWorkflowConfigWriter.WriteTempConfig(settings);
         var runtimeDir = Path.Combine(PlatformPublisherPaths.DataRoot, "runtime", "weixin-runtime-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(runtimeDir);
         var configPath = Path.Combine(runtimeDir, "config.json");
-        var payload = JsonNode.Parse(File.ReadAllText(generated))?.AsObject() ?? new JsonObject();
-        try { File.Delete(generated); } catch { }
+        var payload = JsonSerializer.SerializeToNode(ShortDramaWorkflowConfig.CreatePayload(settings))!.AsObject();
 
         var info = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var infoPath = Path.Combine(projectDirectory, "短剧信息.txt");
@@ -2676,8 +2681,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private static KuaishouPosterSettings CreateKuaishouPosterSettings(ClientSettings settings)
     {
         var erase = ClientSettingsDefaults.IsEraseFixedTitlePosterMode(settings.PosterMode);
-        var vertical = ClientSettingsStore.ResolveKuaishouPosterPrompt(settings, horizontal: false, settings.PosterMode);
-        var horizontal = ClientSettingsStore.ResolveKuaishouPosterPrompt(settings, horizontal: true, settings.PosterMode);
+        var vertical = ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settings, horizontal: false, settings.PosterMode);
+        var horizontal = ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settings, horizontal: true, settings.PosterMode);
 
         const string safePrefix = "这是合规的短剧海报设计。人物着装和动作保持得体，画面避免暴力、血腥、裸露或低俗暗示。\n\n";
         var provider = PosterImageConfigHelper.NormalizeImageProvider(settings.ImageProvider);
@@ -3010,7 +3015,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                             ai.AiTextApiKey,
                             ai.AiTextModel,
                             ai.AiTextTimeoutSeconds,
-                            ClientSettingsStore.ResolveKuaishouPublishInfoPrompt(ai)),
+                            ClientSettingsPolicy.ResolveKuaishouPublishInfoPrompt(ai)),
                         request.Rewrite && !preserved.Contains("rewrite"),
                         request.AutoFill && !preserved.Contains("auto-fill-info"),
                         request.Platform == PublishPlatform.KuaishouEnterpriseRevenue,
@@ -3296,15 +3301,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 throw new InvalidOperationException("无法确定快手分账工作目录，未自动归档。");
             if (!Directory.Exists(job.ProjectDirectory))
                 throw new InvalidOperationException("项目目录不存在，未自动归档。");
-            var config = KuaishouPersonalConfig.Load(job);
-            if (string.IsNullOrWhiteSpace(config.ArchiveRootDirectory))
-                throw new InvalidOperationException($"请先在已归档项目中为快手分账{(job.Platform == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版")}配置归档目录。");
+            var account = FindKuaishouArchiveAccount(job.AccountId);
+            var configuredWorkspace = ResolveKuaishouWorkRoot(account, job.Platform);
+            var archiveRoot = KuaishouAccountDirectories.ArchiveRoot(
+                account, job, configuredWorkspace.Length > 0 ? configuredWorkspace : workspace);
             AppendActivityLog($"上传完成，开始自动归档：{job.ProjectName}", job.ProjectName);
             KuaishouWorkspaceProjects.Invalidate(job.ProjectDirectory);
             await TikTokArchivedProjectService.ArchiveQueueProjectAsync(
                 workspace,
                 job.ProjectDirectory,
-                config.ArchiveRootDirectory,
+                archiveRoot,
                 preserveWorkflowEpisodes: null,
                 deleteSourceVideos: true,
                 deleteWorkflowVideos: true,
@@ -3315,7 +3321,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     Id = job.AccountId,
                     Name = job.AccountName,
                 },
-                ct: cancellationToken);
+                queuedAt: job.CreatedAt.ToString("O"),
+                uploadCompletedAt: job.LastCompletedAt?.ToString("O"),
+                ct: cancellationToken,
+                useQueueState: false);
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
                 _jobs.Remove(job);
@@ -3379,7 +3388,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             () => AppendActivityLog($"等待全局工程图名额：{title}", title));
         await UpdateStepStateAsync(job, row, "project-image", "生成工程图", PublishJobStepStatus.Running, "正在生成工程图");
 
-        var settings = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath).Clone();
+        var settings = YunfanClientSettingsRepository.Shared.Load().Clone();
         var selectedPlatform = platform ?? SelectedPlatform.Value;
         var config = KuaishouPersonalConfig.Load(new PublishJob
         {
@@ -3692,7 +3701,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         await UpdateStepStateAsync(job, row, "management-sync", "管理同步", PublishJobStepStatus.Running, "正在同步");
         try
         {
-            var settings = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
+            var settings = YunfanClientSettingsRepository.Shared.Load();
             var credentials = new WeixinManagementCredentials(
                 settings.AuthServerUrl,
                 settings.AuthAccount,
@@ -5177,10 +5186,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    var config = KuaishouPersonalConfig.Load(row.Model);
-                    if (string.IsNullOrWhiteSpace(config.ArchiveRootDirectory))
-                        throw new InvalidOperationException($"请先在已归档项目中为快手分账{(row.Model.Platform == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版")}配置归档目录。");
-                    var archiveRoot = config.ArchiveRootDirectory;
+                    var account = FindKuaishouArchiveAccount(row.Model.AccountId);
+                    var archiveRoot = KuaishouAccountDirectories.ArchiveRoot(account, row.Model, workspace);
                     AppendActivityLog($"准备归档：{row.ProjectName}");
                     KuaishouWorkspaceProjects.Invalidate(row.Model.ProjectDirectory);
                     await TikTokArchivedProjectService.ArchiveQueueProjectAsync(
@@ -5197,7 +5204,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
                             Id = _activeGlobalAccount?.Id ?? row.Model.AccountId,
                             Name = _activeGlobalAccount?.Name ?? row.Model.AccountName,
                         },
-                        ct: cancellationToken);
+                        queuedAt: row.Model.CreatedAt.ToString("O"),
+                        uploadCompletedAt: row.Model.LastCompletedAt?.ToString("O"),
+                        ct: cancellationToken,
+                        useQueueState: false);
                     _jobs.Remove(row.Model);
                     succeeded++;
                     AppendActivityLog($"已归档：{row.ProjectName}");
@@ -5228,7 +5238,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     public void SelectKuaishouArchiveEdition(bool personal) => KuaishouArchiveIsPersonal = personal;
 
-    public async Task SaveKuaishouArchiveRootAsync(string directory)
+    public void SaveKuaishouArchiveRoot(string directory)
     {
         if (KuaishouArchiveAllAccounts)
             return;
@@ -5245,13 +5255,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         var platform = KuaishouArchivePlatform();
         var normalized = Path.GetFullPath(directory);
-        var config = KuaishouPersonalConfig.Load(CreateKuaishouArchiveJob(platform, "归档目录"));
-        config.ArchiveRootDirectory = normalized;
-        await config.SaveAsync(KuaishouPersonalConfig.DefaultConfigPath(_activeGlobalAccount.Id, platform));
+        var previous = KuaishouAccountDirectories.SavedPaths(_activeGlobalAccount, platform);
+        KuaishouAccountDirectories.SetPaths(_activeGlobalAccount, platform, previous.Workspace, normalized);
+        try { _globalAccountStore.Update(_activeGlobalAccount); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            KuaishouAccountDirectories.SetPaths(_activeGlobalAccount, platform, previous.Workspace, previous.Archive);
+            StatusMessage = $"保存归档目录失败：{ex.Message}";
+            return;
+        }
         KuaishouArchiveRootText = normalized;
         StatusMessage = $"已保存账号「{_activeGlobalAccount.Name}」的{(KuaishouArchiveIsPersonal ? "个人版" : "企业版")}归档目录：{normalized}";
         AppendActivityLog(StatusMessage);
         RefreshKuaishouArchivedProjects();
+        RefreshKuaishouSidebarUploadCounts();
+        RefreshKuaishouTodayUploadCount();
     }
 
     public void RefreshKuaishouArchivedProjects()
@@ -5260,7 +5278,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var selectedKey = SelectedArchivedProject?.ProjectKey;
         var account = _activeGlobalAccount;
         var platform = KuaishouArchivePlatform();
-        var workspaceDraft = DraftProjectDirectory;
         var all = KuaishouArchiveAllAccounts;
         var scoped = UseKuaishouArchiveAccountScope;
         if (account is null && !all)
@@ -5275,7 +5292,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
             .Where(target => target.Platform.HasValue)
             .Select(target => CreateArchiveTarget(target.Account, target.Platform!.Value,
                 ResolveKuaishouWorkRoot(target.Account, target.Platform.Value))).ToArray();
-        var current = account is null ? null : CreateArchiveTarget(account, platform, workspaceDraft);
+        var current = account is null ? null :
+            CreateArchiveTarget(account, platform, ResolveKuaishouWorkRoot(account, platform));
         if (scoped)
         {
             _kuaishouArchivedRows = [];
@@ -5316,7 +5334,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         });
     }
 
-    private sealed record KuaishouArchiveTarget(PublishJob Job, string Name);
+    private GlobalAccount? FindKuaishouArchiveAccount(string accountId) =>
+        _globalAccounts.FirstOrDefault(account => string.Equals(account.Id, accountId, StringComparison.OrdinalIgnoreCase));
+
+    private sealed record KuaishouArchiveTarget(PublishJob Job, GlobalAccount Account);
 
     private KuaishouArchiveTarget CreateArchiveTarget(GlobalAccount account, PublishPlatform platform, string workspace) =>
         new(new PublishJob
@@ -5326,10 +5347,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
             ConfigPath = ResolveGlobalConfigPath(account, platform),
             ProjectDirectory = workspace,
             ProjectName = "已归档",
-        }, account.Name);
+        }, account);
 
     private static string ReadArchiveRoot(KuaishouArchiveTarget target) =>
-        KuaishouPersonalConfig.Load(target.Job).ArchiveRootDirectory?.Trim() ?? "";
+        KuaishouAccountDirectories.ArchiveRoot(target.Account, target.Job, target.Job.ProjectDirectory);
 
     private static IEnumerable<ArchivedProjectRowViewModel> ReadArchiveRows(
         KuaishouArchiveTarget target, string root, bool scoped, bool allowUnassigned)
@@ -5340,14 +5361,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var source = target.Job.Platform == PublishPlatform.KuaishouEnterpriseRevenue ? "kuaishou_enterprise" : "kuaishou_personal";
         foreach (var item in TikTokArchivedProjectService.ListBySource(workspace, root, source))
         {
-            if (scoped && !TikTokArchivedProjectService.MatchesAccount(item, target.Job.AccountId, target.Name, allowUnassigned))
+            if (scoped && !TikTokArchivedProjectService.MatchesAccount(item, target.Job.AccountId, target.Account.Name, allowUnassigned))
                 continue;
             DateTimeOffset? archivedAt = DateTimeOffset.TryParse(item.ArchivedAt, out var parsed) ? parsed : null;
             var title = FirstArchiveTitle(item);
             yield return new ArchivedProjectRowViewModel(item.ProjectKey, title, item.MetadataPath,
                 item.ArchivedSourceDir, item.ArchivedWorkflowDir, archivedAt, 0, 0, item.OriginalTitle,
                 string.IsNullOrWhiteSpace(item.NewTitle) ? title : item.NewTitle,
-                string.IsNullOrWhiteSpace(item.AccountProfileName) ? target.Name : item.AccountProfileName);
+                string.IsNullOrWhiteSpace(item.AccountProfileName) ? target.Account.Name : item.AccountProfileName);
         }
     }
 
@@ -5400,7 +5421,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         Platform = platform,
         AccountId = _activeGlobalAccount?.Id ?? string.Empty,
         ConfigPath = ResolveGlobalConfigPath(_activeGlobalAccount, platform),
-        ProjectDirectory = Directory.Exists(DraftProjectDirectory) ? DraftProjectDirectory : string.Empty,
+        ProjectDirectory = ResolveKuaishouWorkRoot(_activeGlobalAccount, platform),
         ProjectName = projectName,
     };
 
@@ -5412,24 +5433,19 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return;
         }
 
-        if (!Directory.Exists(DraftProjectDirectory))
-        {
-            StatusMessage = "请先选择当前账号的工作目录，再回退归档项目。";
-            return;
-        }
-        var workspace = Path.GetFullPath(DraftProjectDirectory);
         var platform = KuaishouArchivePlatform();
-        var config = KuaishouPersonalConfig.Load(CreateKuaishouArchiveJob(platform, row.DisplayName));
-        if (string.IsNullOrWhiteSpace(config.ArchiveRootDirectory))
+        var job = CreateKuaishouArchiveJob(platform, row.DisplayName);
+        if (!Directory.Exists(job.ProjectDirectory))
         {
-            StatusMessage = "请先配置当前版本的归档目录。";
+            StatusMessage = "请先配置当前版本的上传工作目录，再回退归档项目。";
             return;
         }
-        var archiveRoot = config.ArchiveRootDirectory;
+        var workspace = Path.GetFullPath(job.ProjectDirectory);
+        var archiveRoot = KuaishouAccountDirectories.ArchiveRoot(_activeGlobalAccount, job, workspace);
         await RunBusyAsync(cancellationToken =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            TikTokArchivedProjectService.Restore(workspace, row.ArchiveProjectDirectory, archiveRoot);
+            TikTokArchivedProjectService.Restore(workspace, row.ArchiveProjectDirectory, archiveRoot, useQueueState: false);
             StatusMessage = $"已回退归档项目：{row.DisplayName}";
             AppendActivityLog(StatusMessage);
             return Task.CompletedTask;

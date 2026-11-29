@@ -20,9 +20,9 @@ public sealed class KuaishouAccountAiSettingsTests
         Assert.Equal(defaults.AiTextApiKey, settings.AiTextApiKey);
         Assert.Equal(defaults.ImageModelApiKey, settings.ImageModelApiKey);
         Assert.Equal(defaults.PosterMode, settings.PosterMode);
-        Assert.Equal(defaults.KuaishouPublishInfoPrompt, ClientSettingsStore.ResolveKuaishouPublishInfoPrompt(settings));
+        Assert.Equal(defaults.KuaishouPublishInfoPrompt, ClientSettingsPolicy.ResolveKuaishouPublishInfoPrompt(settings));
         Assert.Equal(defaults.KuaishouPosterHorizontalErasePrompt,
-            ClientSettingsStore.ResolveKuaishouPosterPrompt(settings, true, settings.PosterMode));
+            ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settings, true, settings.PosterMode));
     }
 
     [Fact]
@@ -68,10 +68,10 @@ public sealed class KuaishouAccountAiSettingsTests
         Assert.Equal("text-b", settingsB.AiTextModel);
         Assert.Empty(settingsB.AiTextApiKey);
         Assert.Empty(settingsB.OfoxImage2ApiKey);
-        Assert.Equal("账号 A 发布提示词", ClientSettingsStore.ResolveKuaishouPublishInfoPrompt(settingsA));
-        Assert.Equal("竖屏 A", ClientSettingsStore.ResolveKuaishouPosterPrompt(settingsA, false, settingsA.PosterMode));
-        Assert.Equal("横屏 A", ClientSettingsStore.ResolveKuaishouPosterPrompt(settingsA, true, settingsA.PosterMode));
-        Assert.Equal("横屏去字 B", ClientSettingsStore.ResolveKuaishouPosterPrompt(settingsB, true, settingsB.PosterMode));
+        Assert.Equal("账号 A 发布提示词", ClientSettingsPolicy.ResolveKuaishouPublishInfoPrompt(settingsA));
+        Assert.Equal("竖屏 A", ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settingsA, false, settingsA.PosterMode));
+        Assert.Equal("横屏 A", ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settingsA, true, settingsA.PosterMode));
+        Assert.Equal("横屏去字 B", ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settingsB, true, settingsB.PosterMode));
         Assert.Empty(store.Load("other-account").TextPresets);
         Assert.Equal("system-text", defaults.AiTextModel);
     }

@@ -63,11 +63,7 @@ public sealed class ClientSettings
     public string TiktokAsrAppId { get; set; } = "";
     public string TiktokAsrAccessToken { get; set; } = "";
     public int TiktokMaterialValidateConcurrency { get; set; } = 4;
-    public int TiktokGenerationPerProjectConcurrency { get; set; } = 2;
-    public int TiktokAiTextConcurrency { get; set; } = 3;
     public int TiktokAsrConcurrency { get; set; } = 2;
-    public int TiktokImageGenerationConcurrency { get; set; } = 2;
-    public int TiktokVisualConcurrency { get; set; } = 2;
     public int TiktokDocumentConcurrency { get; set; } = 2;
     public int TiktokGlobalProjectConcurrency { get; set; } = 4;
     public int? KuaishouGlobalProjectConcurrency { get; set; }
@@ -186,17 +182,8 @@ public sealed class ClientSettings
     // A new key keeps the old default-on setting from becoming an explicit opt-in.
     [JsonPropertyName("tiktok_excel_auto_export_opt_in")]
     public bool TiktokExcelAutoExportEnabled { get; set; }
-    public bool TiktokAccountAnalyticsEnabled { get; set; } = ClientSettingsDefaults.TiktokAccountAnalyticsEnabled;
     public bool ManagementDedupEnabled { get; set; } = true;
     public string ManagementDedupScope { get; set; } = "tiktok_username";
-    public bool TiktokAllowOverLimitUploadImport { get; set; } = ClientSettingsDefaults.TiktokAllowOverLimitUploadImport;
-    // Runtime limits used by the existing download truncation flow.
-    [System.Text.Json.Serialization.JsonIgnore]
-    public int TiktokMinimumEpisodeCount { get; set; } = ClientSettingsDefaults.TiktokMinimumEpisodeCount;
-    [System.Text.Json.Serialization.JsonIgnore]
-    public int TiktokMaximumEpisodeCount { get; set; } = ClientSettingsDefaults.TiktokMaximumEpisodeCount;
-    [System.Text.Json.Serialization.JsonIgnore]
-    public int TiktokOverLimitDownloadEpisodeCount { get; set; } = ClientSettingsDefaults.TiktokOverLimitDownloadEpisodeCount;
     public bool XingeRemoteEnabled { get; set; }
     public string XingeConnectionMode { get; set; } = "";
     public string XingeServerUrl { get; set; } = "";
@@ -257,11 +244,7 @@ public sealed class ClientSettings
         TiktokAsrAppId = TiktokAsrAppId,
         TiktokAsrAccessToken = TiktokAsrAccessToken,
         TiktokMaterialValidateConcurrency = TiktokMaterialValidateConcurrency,
-        TiktokGenerationPerProjectConcurrency = TiktokGenerationPerProjectConcurrency,
-        TiktokAiTextConcurrency = TiktokAiTextConcurrency,
         TiktokAsrConcurrency = TiktokAsrConcurrency,
-        TiktokImageGenerationConcurrency = TiktokImageGenerationConcurrency,
-        TiktokVisualConcurrency = TiktokVisualConcurrency,
         TiktokDocumentConcurrency = TiktokDocumentConcurrency,
         TiktokGlobalProjectConcurrency = TiktokGlobalProjectConcurrency,
         KuaishouGlobalProjectConcurrency = KuaishouGlobalProjectConcurrency,
@@ -361,13 +344,8 @@ public sealed class ClientSettings
         AuthLastUsername = AuthLastUsername,
         AuthLastLoginAt = AuthLastLoginAt,
         TiktokExcelAutoExportEnabled = TiktokExcelAutoExportEnabled,
-        TiktokAccountAnalyticsEnabled = TiktokAccountAnalyticsEnabled,
         ManagementDedupEnabled = ManagementDedupEnabled,
         ManagementDedupScope = ManagementDedupScope,
-        TiktokAllowOverLimitUploadImport = TiktokAllowOverLimitUploadImport,
-        TiktokMinimumEpisodeCount = TiktokMinimumEpisodeCount,
-        TiktokMaximumEpisodeCount = TiktokMaximumEpisodeCount,
-        TiktokOverLimitDownloadEpisodeCount = TiktokOverLimitDownloadEpisodeCount,
         XingeRemoteEnabled = XingeRemoteEnabled,
         XingeConnectionMode = XingeConnectionMode,
         XingeServerUrl = XingeServerUrl,

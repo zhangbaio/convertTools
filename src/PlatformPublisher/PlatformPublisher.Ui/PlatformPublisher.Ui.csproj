@@ -8,8 +8,6 @@
     <AssemblyName>PlatformPublisher.Ui</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-  </ItemGroup>
-  <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
   </ItemGroup>
   <ItemGroup>
@@ -23,8 +21,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\PublisherShared\PublisherShared.Licensing.Ui\PublisherShared.Licensing.Ui.csproj" />
-    <ProjectReference Include="..\..\LicenseTranslate\LicenseTranslate.Core\LicenseTranslate.Core.csproj" />
     <ProjectReference Include="..\..\PublisherShared\PublisherShared.Scheduling\PublisherShared.Scheduling.csproj" />
+    <ProjectReference Include="..\..\LicenseTranslate\LicenseTranslate.Core\LicenseTranslate.Core.csproj" />
     <ProjectReference Include="..\PlatformPublisher.Common\PlatformPublisher.Common.csproj" />
     <ProjectReference Include="..\PlatformPublisher.Adx\PlatformPublisher.Adx.csproj" />
     <ProjectReference Include="..\PlatformPublisher.Analytics\PlatformPublisher.Analytics.csproj" />

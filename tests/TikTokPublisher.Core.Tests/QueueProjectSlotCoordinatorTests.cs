@@ -100,6 +100,23 @@ public sealed class QueueProjectSlotCoordinatorTests
     }
 
     [Fact]
+    public void A_project_using_its_slot_for_dedup_does_not_take_the_ready_projects_upload_slot()
+    {
+        var projects = new QueueProjectSlotCoordinator();
+        projects.Configure(2, QueueProjectSlotCoordinator.RoundRobinMode);
+        var uploads = new UploadSlotCoordinator();
+        uploads.Configure(1);
+
+        projects.TryAcquire("dedup-account", 0).Should().BeTrue();
+        projects.TryAcquire("ready-account", 1).Should().BeTrue();
+        uploads.SetReady(_runnerA, [new UploadReadyDemand("ready-account", 1)]);
+
+        uploads.TryAcquire("ready-account").Should().BeTrue();
+        projects.ActiveFor("dedup-account").Should().Be(1);
+        uploads.ActiveFor("dedup-account").Should().Be(0);
+    }
+
+    [Fact]
     public void UploadSlots_SameAccountFillsRemainingCapacityBeforeAnotherBrowser()
     {
         var uploads = new UploadSlotCoordinator();

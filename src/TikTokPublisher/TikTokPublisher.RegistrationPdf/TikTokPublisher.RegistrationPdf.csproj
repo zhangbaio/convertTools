@@ -18,8 +18,10 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
   </ItemGroup>
   <ItemGroup>
+    <!-- This variant must not reuse the full Core assembly in the intermediate directory. -->
+    <ProjectReference Include="..\TikTokPublisher.Core\TikTokPublisher.Core.csproj"
+                      AdditionalProperties="ExcludeRegistrationPdfAssets=true;BaseOutputPath=obj\registration-pdf\;IntermediateOutputPath=obj\registration-pdf\intermediate\$(Configuration)\$(TargetFramework)\$(RuntimeIdentifier)\" />
     <ProjectReference Include="..\..\PublisherShared\PublisherShared.Licensing.Ui\PublisherShared.Licensing.Ui.csproj" />
-    <ProjectReference Include="..\TikTokPublisher.Core\TikTokPublisher.Core.csproj" AdditionalProperties="ExcludeRegistrationPdfAssets=true;BaseOutputPath=obj\registration-pdf\" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\TikTokPublisher.Ui\Views\ArticlesOfIncorporationDialog.cs" Link="Views\ArticlesOfIncorporationDialog.cs" />

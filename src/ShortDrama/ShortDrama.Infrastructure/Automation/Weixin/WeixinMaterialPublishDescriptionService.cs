@@ -944,6 +944,7 @@ public sealed class WeixinMaterialPublishDescriptionService
                 : options.AiDescriptionAsrLanguage,
             VolcAppId = options.AiDescriptionVolcengineAppId,
             VolcAccessToken = options.AiDescriptionVolcengineAccessToken,
+            LocalModel = options.AiDescriptionLocalModel,
             LocalModelDir = options.AiDescriptionLocalModelDir,
             LocalVadPath = options.AiDescriptionLocalVadPath,
             LocalUseItn = options.AiDescriptionLocalUseItn,

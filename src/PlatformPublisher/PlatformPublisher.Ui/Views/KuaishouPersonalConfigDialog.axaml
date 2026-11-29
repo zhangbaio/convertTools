@@ -18,26 +18,46 @@
         </Style>
     </UserControl.Styles>
 
-    <Grid RowDefinitions="Auto,*,Auto" Margin="12,10,12,0" RowSpacing="10">
-        <TextBlock x:Name="AccountHeading" Text="快手分账配置" FontSize="18" FontWeight="SemiBold" />
-
-        <TabControl x:Name="ConfigurationTabs" Grid.Row="1" Classes="publishTabs">
+    <Grid RowDefinitions="*,Auto" Margin="12,10,12,0" RowSpacing="10">
+        <TabControl x:Name="ConfigurationTabs" Classes="publishTabs">
             <TabItem Header="发布配置">
                 <ScrollViewer HorizontalScrollBarVisibility="Disabled">
                     <Grid Margin="2,4,14,12" SizeChanged="PublishViewport_SizeChanged">
                         <StackPanel Spacing="10" x:Name="PublishForm" MaxWidth="1080" HorizontalAlignment="Left">
+                            <TextBlock Classes="configurationHeading" Text="工作目录" />
+                            <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="上传工作目录" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBox x:Name="WorkDirectoryBox" Classes="configurationInput" Watermark="上传工作目录"
+                                                 AutomationProperties.Name="上传工作目录" />
+                                        <Button Grid.Column="1" Content="浏览…" Click="BrowseWorkDirectory_Click"
+                                                AutomationProperties.Name="浏览上传工作目录" />
+                                    </Grid>
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="归档目录" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBox x:Name="ArchiveDirectoryBox" Classes="configurationInput" Watermark="留空时使用上传工作目录下的 archive"
+                                                 AutomationProperties.Name="归档目录" />
+                                        <Button Grid.Column="1" Content="浏览…" Click="BrowseArchiveDirectory_Click"
+                                                AutomationProperties.Name="浏览归档目录" />
+                                    </Grid>
+                                </StackPanel>
+                            </UniformGrid>
+                            <Border Height="1" Background="#E4E9F0" Margin="0,4" />
+
                             <TextBlock Classes="configurationHeading" Text="账号与上传" />
-                            <ContentControl x:Name="WorkDirectoryHost" IsVisible="False" />
                             <TextBlock x:Name="LoginStatusText" Foreground="#64748B" TextWrapping="Wrap" />
                             <StackPanel Spacing="5">
                                 <TextBlock Classes="configurationLabel" Text="账号类型" />
                                 <StackPanel Spacing="18" Orientation="Horizontal">
-                                    <RadioButton x:Name="EditionPersonalBox" Content="个人版" GroupName="KuaishouAccountEdition" />
-                                    <RadioButton x:Name="EditionEnterpriseBox" Content="企业版" GroupName="KuaishouAccountEdition" />
+                                    <RadioButton x:Name="EditionPersonalBox" Content="个人版" GroupName="KuaishouAccountEdition" IsCheckedChanged="EditionBox_IsCheckedChanged" />
+                                    <RadioButton x:Name="EditionEnterpriseBox" Content="企业版" GroupName="KuaishouAccountEdition" IsCheckedChanged="EditionBox_IsCheckedChanged" />
                                 </StackPanel>
                             </StackPanel>
                             <TextBlock Text="切换账号类型时，需要确认是否删除另一版本的任务记录。" Foreground="#64748B" TextWrapping="Wrap" />
-                            <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
+                            <UniformGrid Classes="compactPublishFields" Columns="3" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="快手昵称" />
                                     <TextBox x:Name="NicknameBox" Classes="configurationInput" AutomationProperties.Name="快手昵称" Watermark="个人版制作机构使用快手昵称和快手号 ID" />
@@ -46,18 +66,10 @@
                                     <TextBlock Classes="configurationLabel" Text="用户快手号 ID" />
                                     <TextBox x:Name="AdvertiserIdBox" Classes="configurationInput" AutomationProperties.Name="用户快手号 ID" />
                                 </StackPanel>
-                            </UniformGrid>
-                            <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="上传方式" />
                                     <ComboBox x:Name="UploadTransportBox" Classes="configurationInput" AutomationProperties.Name="上传方式" SelectionChanged="UploadTransportBox_SelectionChanged" />
                                 </StackPanel>
-                                <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="任务执行到" />
-                                    <TextBlock Text="提交审核" AutomationProperties.Name="任务执行到：提交审核" Margin="0,6,0,0" />
-                                </StackPanel>
-                            </UniformGrid>
-                            <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="任务队列并发数" />
                                     <TextBox x:Name="QueueParallelBox" Classes="configurationInput" AutomationProperties.Name="任务队列并发数" ToolTip.Tip="当前账号同时执行的项目数，范围 1 到 5" />
@@ -79,7 +91,7 @@
                             <Border Height="1" Background="#E4E9F0" Margin="0,4" />
 
                             <TextBlock Classes="configurationHeading" Text="剧集与售卖" />
-                            <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
+                            <UniformGrid Classes="compactPublishFields" Columns="3" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="出品年份" />
                                     <TextBox x:Name="ProductionYearBox" Classes="configurationInput" AutomationProperties.Name="出品年份" />
@@ -93,7 +105,7 @@
                                     <TextBox x:Name="AverageDurationBox" Classes="configurationInput" AutomationProperties.Name="单集平均时长" />
                                 </StackPanel>
                             </UniformGrid>
-                            <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
+                            <UniformGrid Classes="compactPublishFields" Columns="3" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="售卖类型" />
                                     <ComboBox x:Name="SaleTypeBox" Classes="configurationInput" AutomationProperties.Name="售卖类型" SelectionChanged="SaleTypeBox_SelectionChanged" />
@@ -246,7 +258,7 @@
             </TabItem>
         </TabControl>
 
-        <Border Grid.Row="2" BorderBrush="#E5E7EB" BorderThickness="1,1,1,0" CornerRadius="8,8,0,0" Padding="12,10"
+        <Border Grid.Row="1" BorderBrush="#E5E7EB" BorderThickness="1,1,1,0" CornerRadius="8,8,0,0" Padding="12,10"
                 IsVisible="{Binding !IsSelected, ElementName=StandaloneDedupTab}">
             <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
                 <Button x:Name="ImportConfigButton" Content="导入配置">

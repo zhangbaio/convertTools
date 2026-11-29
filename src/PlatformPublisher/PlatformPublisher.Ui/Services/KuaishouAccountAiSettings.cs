@@ -1,4 +1,3 @@
-using PlatformPublisher.Common.Services;
 using PlatformPublisher.Kuaishou.Publishing;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
@@ -9,7 +8,7 @@ internal static class KuaishouAccountAiSettings
 {
     internal static ClientSettings Load(string accountId, KuaishouAccountAiStore store)
     {
-        var defaults = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
+        var defaults = YunfanClientSettingsRepository.Shared.Load();
         return string.IsNullOrWhiteSpace(accountId) ? defaults : Apply(defaults, store.Load(accountId));
     }
 

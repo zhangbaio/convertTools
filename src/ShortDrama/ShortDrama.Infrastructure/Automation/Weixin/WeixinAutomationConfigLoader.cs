@@ -221,6 +221,8 @@ public sealed class WeixinAutomationConfigLoader : IWeixinAutomationConfigLoader
                     ?? ResolveString(videoPublishElement, "material_clip_volcengine_access_token")
                     ?? ResolveConfigString(globalConfig, "MaterialClipVolcengineAccessToken")
                     ?? string.Empty,
+                AiDescriptionLocalModel = ResolveString(videoPublishElement, "ai_description_local_model")
+                    ?? "sensevoice",
                 AiDescriptionLocalModelDir = ResolveOptionalPath(
                     configDirectory,
                     ResolveString(videoPublishElement, "ai_description_local_model_dir")

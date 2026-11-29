@@ -172,6 +172,7 @@ public sealed record WeixinVideoPublishOptions(
     public string AiDescriptionAsrLanguage { get; init; } = "zh-CN";
     public string AiDescriptionVolcengineAppId { get; init; } = string.Empty;
     public string AiDescriptionVolcengineAccessToken { get; init; } = string.Empty;
+    public string AiDescriptionLocalModel { get; init; } = "sensevoice";
     public string AiDescriptionLocalModelDir { get; init; } = string.Empty;
     public string AiDescriptionLocalVadPath { get; init; } = string.Empty;
     public bool AiDescriptionLocalUseItn { get; init; }

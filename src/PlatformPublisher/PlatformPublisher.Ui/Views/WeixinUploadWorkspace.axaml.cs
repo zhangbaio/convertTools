@@ -95,7 +95,6 @@ public partial class WeixinUploadWorkspace : UserControl
             var adapter = (WeixinChannelPublishAdapter)workflowServices.GetRequiredService<PlatformPublishCoordinator>()
                 .GetAdapter(PublishPlatform.WeixinChannel);
             var workflow = new WeixinWorkflowView { DataContext = viewModel };
-            workflow.BindWorkspaceAccountActions(Publisher.ShowAccountSettings);
             workflow.SettingsRequested += (_, _) => SettingsRequested?.Invoke();
             workflow.ViewLogsRequested += (_, _) => Publisher.ShowRuntimeLog();
             viewModel.BindEmbeddedWeixinWork(() => !Publisher.HasActivePublish && !_series.IsRunning,

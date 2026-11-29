@@ -47,10 +47,8 @@ public sealed partial class WeixinSmartRecutService
         }
 
         var settings = _runtimeSettingsProvider.Load();
-        var hasLocalAsr = !string.IsNullOrWhiteSpace(settings.AsrLocalModelDirectory) && Directory.Exists(settings.AsrLocalModelDirectory);
-        var hasOnlineAsr = !string.IsNullOrWhiteSpace(settings.AsrAppId) && !string.IsNullOrWhiteSpace(settings.AsrAccessToken);
-        if (!hasLocalAsr && !hasOnlineAsr)
-            throw new InvalidOperationException("智能重剪需要可用的本地 ASR 模型或火山 ASR AppId/Token。");
+        if (!Directory.Exists(settings.AsrLocalModelDirectory))
+            throw new InvalidOperationException("智能重剪未找到本地 ASR 模型，请检查应用的 models 目录。");
 
         var episodes = videos.Select((path, index) => new EpisodeSource(ResolveEpisodeIndex(path, index + 1), path)).ToArray();
         var options = new ClipEngineOptions
@@ -65,12 +63,11 @@ public sealed partial class WeixinSmartRecutService
             RenderSpeed = "balanced",
             AudioEnergy = true,
             EnableLlmScore = !string.IsNullOrWhiteSpace(settings.Endpoint) && !string.IsNullOrWhiteSpace(settings.Model),
-            AsrEngine = hasLocalAsr && hasOnlineAsr ? "hybrid" : hasLocalAsr ? "local" : "volcengine",
+            AsrEngine = "local",
             AsrLanguage = settings.AsrLanguage,
+            LocalModel = settings.AsrLocalModel,
             LocalModelDir = settings.AsrLocalModelDirectory,
             LocalVadPath = settings.AsrVadPath,
-            VolcAppId = settings.AsrAppId,
-            VolcAccessToken = settings.AsrAccessToken,
             AiEndpoint = settings.Endpoint,
             AiApiKey = settings.ApiKey,
             AiModel = settings.Model,

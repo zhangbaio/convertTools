@@ -357,14 +357,13 @@ public sealed partial class MainWindowViewModel
         cancellationToken.ThrowIfCancellationRequested();
         var workspace = Path.GetFullPath(DraftProjectDirectory);
         var platform = SelectedPlatform.Value;
-        var config = KuaishouPersonalConfig.Load(CreateKuaishouArchiveJob(platform, title));
-        if (string.IsNullOrWhiteSpace(config.ArchiveRootDirectory))
-            throw new InvalidOperationException("请先配置当前版本的归档目录。");
+        var archiveRoot = KuaishouAccountDirectories.ArchiveRoot(
+            _activeGlobalAccount, CreateKuaishouArchiveJob(platform, title), workspace);
         var planned = FirstExistingProject(archived.SourceProjectDir, archived.WorkflowProjectDir)
             ?? FirstText(archived.SourceProjectDir, archived.WorkflowProjectDir);
         var projectName = string.IsNullOrWhiteSpace(planned) ? title : AttachRepairLog(title, planned, running: true);
         LogRepair(projectName, $"视频补传：正在回退归档《{title}》。");
-        TikTokArchivedProjectService.Restore(workspace, archived.ArchiveProjectDir, config.ArchiveRootDirectory);
+        TikTokArchivedProjectService.Restore(workspace, archived.ArchiveProjectDir, archiveRoot, useQueueState: false);
         restored();
         var source = FirstExistingProject(archived.SourceProjectDir, archived.WorkflowProjectDir);
         if (source is null)
@@ -552,15 +551,16 @@ public sealed partial class MainWindowViewModel
         if (!Directory.Exists(DraftProjectDirectory))
             return null;
         var platform = SelectedPlatform.Value;
-        var config = KuaishouPersonalConfig.Load(CreateKuaishouArchiveJob(platform, title));
-        if (string.IsNullOrWhiteSpace(config.ArchiveRootDirectory) || !Directory.Exists(config.ArchiveRootDirectory))
+        var archiveRoot = KuaishouAccountDirectories.ArchiveRoot(
+            _activeGlobalAccount, CreateKuaishouArchiveJob(platform, title), DraftProjectDirectory);
+        if (!Directory.Exists(archiveRoot))
             return null;
         var source = platform == PublishPlatform.KuaishouEnterpriseRevenue
             ? "kuaishou_enterprise"
             : "kuaishou_personal";
         var accountId = _activeGlobalAccount?.Id ?? "";
         return TikTokArchivedProjectService
-            .ListBySource(Path.GetFullPath(DraftProjectDirectory), config.ArchiveRootDirectory, source)
+            .ListBySource(Path.GetFullPath(DraftProjectDirectory), archiveRoot, source)
             .FirstOrDefault(item =>
                 string.Equals((item.NewTitle ?? "").Trim(), title, StringComparison.OrdinalIgnoreCase) &&
                 (string.IsNullOrWhiteSpace(item.AccountProfileId) ||

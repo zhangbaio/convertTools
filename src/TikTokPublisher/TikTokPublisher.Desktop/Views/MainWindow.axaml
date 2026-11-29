@@ -75,15 +75,6 @@
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
-        <Style Selector="Button.titleBarMenuToggle">
-            <Setter Property="Width" Value="36" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="6" />
-        </Style>
-        <Style Selector="Button.titleBarMenuToggle:pointerover /template/ ContentPresenter">
-            <Setter Property="Background" Value="#E5EFFA" />
-        </Style>
         <Style Selector="TextBlock.moduleRailLabel, Panel#AccountPanelHost">
             <Setter Property="Transitions">
                 <Transitions>
@@ -111,17 +102,16 @@
         <Grid Grid.ColumnSpan="3" MinHeight="28"
               Height="{Binding WindowDecorationMargin.Top, RelativeSource={RelativeSource AncestorType=Window}}">
             <Border Background="#EEF4FC" Win32Properties.NonClientHitTestResult="Caption" />
-            <Button x:Name="ModuleRailToggleButton" Classes="sidebarToggle titleBarMenuToggle"
-                    HorizontalAlignment="Left" VerticalAlignment="Center" Margin="8,0,0,0"
-                    Win32Properties.NonClientHitTestResult="Client"
+        </Grid>
+
+        <Grid x:Name="ModuleRail" Grid.Row="1" RowDefinitions="Auto,*" Classes="sidebarRail" Width="148" Background="#EEF4FC">
+            <Button x:Name="ModuleRailToggleButton" Classes="sidebarToggle"
+                    HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8,6,0,0"
                     ToolTip.Tip="收起左侧菜单" AutomationProperties.Name="收起左侧菜单"
                     Click="OnModuleRailToggleClick">
                 <PathIcon Width="16" Height="16" IsHitTestVisible="False" Data="{StaticResource SidebarToggleGeometry}" />
             </Button>
-        </Grid>
-
-        <Grid x:Name="ModuleRail" Grid.Row="1" Classes="sidebarRail" Width="148" Background="#EEF4FC">
-            <StackPanel x:Name="ModuleNav" Margin="7,5,7,8" Spacing="4" VerticalAlignment="Top">
+            <StackPanel x:Name="ModuleNav" Grid.Row="1" Margin="7,5,7,8" Spacing="4" VerticalAlignment="Top">
                 <Button Tag="download" Classes="moduleNavItem" AutomationProperties.Name="下载" ToolTip.Tip="下载" Click="OnNavItemClick">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <PathIcon Data="M12,1.5 A1.5,1.5 0 0 1 13.5,3 V11.4 L16.1,8.8 A1.5,1.5 0 0 1 18.2,10.9
@@ -187,7 +177,7 @@
                         <TextBlock Text="视频号" Classes="moduleRailLabel" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
-                <Button Tag="analytics" Classes="moduleNavItem" AutomationProperties.Name="统计" ToolTip.Tip="统计" Click="OnNavItemClick">
+                <Button Tag="analytics" Classes="moduleNavItem" IsVisible="False" AutomationProperties.Name="统计" ToolTip.Tip="统计" Click="OnNavItemClick">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <PathIcon Data="M3.5,13 H4.5 Q6.5,13 6.5,15 V20 Q6.5,22 4.5,22 H3.5 Q1.5,22 1.5,20 V15 Q1.5,13 3.5,13 Z
                                         M11.5,8 H12.5 Q14.5,8 14.5,10 V20 Q14.5,22 12.5,22 H11.5 Q9.5,22 9.5,20 V10 Q9.5,8 11.5,8 Z
@@ -273,7 +263,7 @@
             <kuaishou:KuaishouUploadWorkspace x:Name="KuaishouWorkspace" IsVisible="False" />
             <kuaishou:WeixinUploadWorkspace x:Name="WeixinWorkspace" IsVisible="False" />
             <views:SystemSettingsView x:Name="SettingsView" IsVisible="False" />
-            <Grid x:Name="HistoryWorkspace" RowDefinitions="Auto,Auto,*" IsVisible="False">
+            <Grid x:Name="HistoryWorkspace" RowDefinitions="Auto,*" IsVisible="False">
                 <TabStrip x:Name="AnalyticsPlatformTabs" Margin="10,5,10,3"
                           AutomationProperties.Name="统计平台" SelectionChanged="OnAnalyticsPlatformChanged">
                     <TabStrip.Styles>
@@ -289,21 +279,7 @@
                     <TabStripItem x:Name="TikTokAnalyticsTab" Content="TikTok" />
                     <TabStripItem x:Name="KuaishouAnalyticsTab" Content="快手" />
                 </TabStrip>
-                <Border Grid.Row="1" Background="#172C46" CornerRadius="8" Margin="16,4,16,0" Padding="14,9">
-                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                        <TextBlock Text="运行状态" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" Text="{Binding StatusMessage}" Foreground="#E2E8F0"
-                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding StatusMessage}" />
-                        <WrapPanel Grid.Column="2" Orientation="Horizontal">
-                            <TextBlock Text="{Binding SystemServices.XingeRemoteStatus, StringFormat='XINGE {0}'}" Foreground="#E2E8F0" Margin="0,0,12,0" />
-                            <TextBlock Text="{Binding #CpuUsageText.Text}" Foreground="#E2E8F0" Margin="0,0,12,0" />
-                            <TextBlock Text="{Binding #GpuUsageText.Text}" Foreground="#E2E8F0" Margin="0,0,12,0" />
-                            <TextBlock Text="{Binding #MemUsageText.Text}" Foreground="#E2E8F0" Margin="0,0,12,0" />
-                            <TextBlock Text="{Binding TodayUploadCount, StringFormat='今日上传完成 {0}'}" Foreground="White" />
-                        </WrapPanel>
-                    </Grid>
-                </Border>
-                <Panel Grid.Row="2">
+                <Panel Grid.Row="1">
                     <views:TikTokAccountAnalyticsView x:Name="AnalyticsView" IsVisible="False" />
                     <kuaishou:AnalyticsView x:Name="KuaishouAnalyticsView" IsVisible="False" />
                     <TextBlock x:Name="HistoryUnavailable" Text="请先打开快手上传工作区。" Margin="16" Classes="pageSummary" IsVisible="False" />

@@ -50,7 +50,7 @@ public static class TikTokRemoteHelpCardBuilder
                     账号: 账号A,账号B
                     账号: 全部
 
-                    多账号执行会使用每个账号「基础设置」里保存的工作目录。
+                    多账号执行会使用每个账号「发布配置 → 工作目录」里保存的工作目录。
                     """),
                 new
                 {

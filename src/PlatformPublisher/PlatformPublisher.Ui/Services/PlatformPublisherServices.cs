@@ -11,7 +11,6 @@ using ShortDrama.Infrastructure.DependencyInjection;
 using ShortDrama.Core.Interfaces;
 using ShortDrama.Infrastructure.Rendering;
 using TikTokPublisher.Core.Drama;
-using ClientSettingsStore = TikTokPublisher.Core.Services.ClientSettingsStore;
 using TikTokPublisher.Ui.ViewModels;
 using PlatformPublisher.Adx.Automation;
 using PlatformPublisher.Adx.Security;
@@ -42,10 +41,11 @@ internal static class PlatformPublisherServices
         services.AddSingleton<HongguoMemoryReaderService>();
         services.AddSingleton<HongguoDramaSearchService>();
         services.AddSingleton<HongguoDramaDownloader>();
-        // 快手沿用本土剧链路，和 TikTok 当前账号的链路状态隔离。
-        services.AddSingleton(new YunfanDramaSettingsProvider(embeddedInTikTok
-            ? ClientSettingsStore.MainDatabasePath
-            : PlatformPublisherPaths.SettingsDatabasePath));
+        // 快手沿用本土剧链路，和 TikTok 当前账号的海外链路隔离。嵌入助手时读系统设置里选中的本土链路。
+        services.AddSingleton(YunfanClientSettingsRepository.Shared);
+        services.AddSingleton(_ => embeddedInTikTok
+            ? new YunfanDramaSettingsProvider(new TikTokPublisher.Core.Services.TikTokClientSettingsRepository(), pinDomesticChain: true)
+            : new YunfanDramaSettingsProvider(YunfanClientSettingsRepository.Shared));
         services.AddSingleton<IDramaSettingsProvider>(provider => provider.GetRequiredService<YunfanDramaSettingsProvider>());
         services.AddSingleton<DramaSourceRouter>();
         services.AddSingleton<IDramaSearchService>(provider => provider.GetRequiredService<DramaSourceRouter>());
@@ -161,7 +161,8 @@ internal static class PlatformPublisherServices
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<MainWindowViewModel>(provider, jobScope));
         services.AddSingleton<AnalyticsViewModel>();
         services.AddSingleton<UnifiedPublishViewModel>();
-        services.AddSingleton(_ => new SystemSettingsViewModel(PlatformPublisherPaths.SettingsDatabasePath, kuaishouPublishPrompts: true)
+        services.AddSingleton(provider => new SystemSettingsViewModel(kuaishouPublishPrompts: true,
+            settingsRepository: provider.GetRequiredService<YunfanClientSettingsRepository>())
         {
             LoginSettingsHint = "短剧搜索、下载和数据链路参数为多平台助手独立配置；平台登录信息请在左侧全局账号的账号设置中维护。",
         });

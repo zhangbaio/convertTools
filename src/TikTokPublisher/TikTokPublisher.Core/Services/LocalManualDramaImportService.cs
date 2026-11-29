@@ -164,7 +164,7 @@ public static class LocalManualDramaImportService
         string workspaceRoot,
         string sourceProjectDir,
         Action<string>? log = null,
-        ClientSettings? settings = null)
+        TikTokAccountProfile? account = null)
     {
         var workspace = NormalizeFullPath(workspaceRoot);
         if (string.IsNullOrWhiteSpace(workspace))
@@ -181,13 +181,12 @@ public static class LocalManualDramaImportService
             throw new InvalidOperationException("本地剧集目录未找到视频文件，请选择包含 mp4/mov 等剧集视频的文件夹");
 
         var sourceEpisodeCount = videos.Count;
-        var truncate = OverLimitEpisodePolicy.ShouldTruncate(sourceEpisodeCount, settings);
-        if (settings is not null)
+        if (account is not null)
         {
-            var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds(settings);
+            var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds(account);
             if (sourceEpisodeCount < minimum)
                 throw new InvalidOperationException($"本地剧集共 {sourceEpisodeCount} 集，低于最小限制 {minimum} 集。");
-            if (!truncate && sourceEpisodeCount > maximum)
+            if (sourceEpisodeCount > maximum)
                 throw new InvalidOperationException($"本地剧集共 {sourceEpisodeCount} 集，超过最大限制 {maximum} 集。");
         }
 
@@ -199,12 +198,7 @@ public static class LocalManualDramaImportService
         var workflowDir = ResolveWorkflowProjectDir(workspace, source, displayName, metadata);
         Directory.CreateDirectory(workflowDir);
 
-        var effectiveEpisodeCount = truncate
-            ? OverLimitEpisodePolicy.ResolveKeepCount(settings!)
-            : sourceEpisodeCount;
-        var declaredEpisodeCount = truncate
-            ? sourceEpisodeCount
-            : Math.Max(sourceEpisodeCount, externalInfo.DeclaredEpisodeCount);
+        var declaredEpisodeCount = Math.Max(sourceEpisodeCount, externalInfo.DeclaredEpisodeCount);
 
         var now = DateTimeOffset.Now.ToString("o");
         var projectKey = FirstNonEmpty(ReadString(metadata, "projectKey"), SanitizeFileName(displayName));
@@ -219,26 +213,19 @@ public static class LocalManualDramaImportService
         {
             metadata["posterUrl"] = externalInfo.PosterUrl;
         }
-        metadata["episodeCount"] = truncate ? effectiveEpisodeCount : declaredEpisodeCount;
-        metadata["episode_count"] = truncate ? effectiveEpisodeCount : declaredEpisodeCount;
+        metadata["episodeCount"] = declaredEpisodeCount;
+        metadata["episode_count"] = declaredEpisodeCount;
         metadata["declaredEpisodeCount"] = declaredEpisodeCount;
-        metadata["effectiveEpisodeCount"] = effectiveEpisodeCount;
-        metadata["effective_episode_count"] = effectiveEpisodeCount;
-        if (truncate)
+        metadata["effectiveEpisodeCount"] = sourceEpisodeCount;
+        metadata["effective_episode_count"] = sourceEpisodeCount;
+        var wasTruncated = OverLimitEpisodePolicy.TryReadKeepCount(source, out _);
+        if (wasTruncated)
         {
-            metadata["originalEpisodeCount"] = sourceEpisodeCount;
-            metadata["original_episode_count"] = sourceEpisodeCount;
-            metadata["downloadEpisodeLimit"] = effectiveEpisodeCount;
-            metadata["download_episode_limit"] = effectiveEpisodeCount;
-            metadata["episodes"] = $"1-{effectiveEpisodeCount}";
-            metadata["truncatedForTikTokUpload"] = true;
-            metadata["truncated_for_tiktok_upload"] = true;
-            log?.Invoke($"超长剧本地导入：{displayName} 原 {sourceEpisodeCount} 集，仅使用前 {effectiveEpisodeCount} 集");
+            foreach (var key in new[] { "originalEpisodeCount", "original_episode_count", "downloadEpisodeLimit",
+                         "download_episode_limit", "truncatedForTikTokUpload", "truncated_for_tiktok_upload" })
+                metadata.Remove(key);
         }
-        else
-        {
-            metadata["episodes"] = FirstNonEmpty(ReadString(metadata, "episodes"), "all");
-        }
+        metadata["episodes"] = wasTruncated ? "all" : FirstNonEmpty(ReadString(metadata, "episodes"), "all");
         metadata["quality"] = FirstNonEmpty(ReadString(metadata, "quality"), "local");
         metadata["concurrent"] = ReadPositiveInt(metadata, "concurrent") ?? 3;
         metadata["episodeNumberMode"] = FirstNonEmpty(ReadString(metadata, "episodeNumberMode"), "source");
@@ -257,14 +244,14 @@ public static class LocalManualDramaImportService
         WriteMetadata(metadataPath, metadata);
         EnsureStandardPosterAlias(source);
         var sourceInfoPath = Path.Combine(source, "短剧信息.txt");
-        EnsureDramaBoxProjectInfo(sourceInfoPath, displayName, effectiveEpisodeCount, externalInfo.Intro);
-        if (truncate && File.Exists(sourceInfoPath))
-            ProjectWorkspaceService.UpdateProjectInfoField(sourceInfoPath, "集数", effectiveEpisodeCount.ToString());
-        ProjectWorkspaceService.EnsureWorkflowInfo(source, effectiveEpisodeCount, log);
+        EnsureDramaBoxProjectInfo(sourceInfoPath, displayName, sourceEpisodeCount, externalInfo.Intro);
+        if (wasTruncated && File.Exists(sourceInfoPath))
+            ProjectWorkspaceService.UpdateProjectInfoField(sourceInfoPath, "集数", sourceEpisodeCount.ToString());
+        ProjectWorkspaceService.EnsureWorkflowInfo(source, sourceEpisodeCount, log);
         foreach (var infoPath in new[] { sourceInfoPath, Path.Combine(workflowDir, "短剧信息.txt") })
             ReplacePlaceholderInfoTitles(infoPath, displayName, placeholderTitles);
 
-        return new LocalManualDramaImportResult(source, workflowDir, displayName, effectiveEpisodeCount);
+        return new LocalManualDramaImportResult(source, workflowDir, displayName, sourceEpisodeCount);
     }
 
     internal static string TitleFromFolderName(string? folderName)

@@ -19,7 +19,7 @@ public static class ProjectVideoResolver
 
     private static readonly HashSet<string> IgnoredSourceDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "workflow", "archive", UploadStagingDirName, SourceOriginalsDirectoryName,
+        "workflow", "archive", UploadStagingDirName, SourceOriginalsDirectoryName, "去重成片",
     };
 
     private static readonly string[] IncompleteDownloadSuffixes =

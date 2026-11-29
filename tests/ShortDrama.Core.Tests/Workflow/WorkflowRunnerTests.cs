@@ -31,6 +31,7 @@ public sealed class WorkflowRunnerTests
             dramaDownloader,
             weixinChannelUploader);
 
+        var outputDirectory = Path.Combine(Path.GetTempPath(), "cost-report-output");
         var definition = new WorkflowDefinition(
             ProjectKey: "project-1",
             DisplayName: "测试项目",
@@ -44,7 +45,7 @@ public sealed class WorkflowRunnerTests
                     ConfigFile: null,
                     OutputFile: null,
                     InputDir: null,
-                    OutputDir: "/tmp/output",
+                    OutputDir: outputDirectory,
                     NameTemplate: null,
                     Retry: 0)
             ]);
@@ -55,8 +56,8 @@ public sealed class WorkflowRunnerTests
         result.Steps.Should().HaveCount(1);
         result.Steps[0].Ok.Should().BeTrue();
         result.Steps[0].Outputs.Should().NotBeNull();
-        result.Steps[0].Outputs!["png"].Should().Be("/tmp/output/成本报表.png");
-        result.Steps[0].Outputs!["docx"].Should().Be("/tmp/output/成本报表原文件.docx");
+        result.Steps[0].Outputs!["png"].Should().Be(Path.Combine(outputDirectory, "成本报表.png"));
+        result.Steps[0].Outputs!["docx"].Should().Be(Path.Combine(outputDirectory, "成本报表原文件.docx"));
         builder.CallCount.Should().Be(1);
     }
 

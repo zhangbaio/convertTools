@@ -75,12 +75,17 @@ public static class TikTokSourceFileInfoScreenshotService
         string dramaTitle,
         string? companyName = null,
         Action<string>? log = null,
+        CancellationToken cancellationToken = default) =>
+        GenerateWithCapture(workflowProjectDirectory, WindowsExplorerScreenshotService.TryCaptureAll, log, cancellationToken);
+
+    internal static IReadOnlyList<string> GenerateWithCapture(
+        string workflowProjectDirectory,
+        Func<IReadOnlyList<WindowsExplorerScreenshotService.CaptureRequest>, Action<string>?, CancellationToken, bool> capture,
+        Action<string>? log = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workflowProjectDirectory);
         var workflow = Path.GetFullPath(workflowProjectDirectory);
-        var title = string.IsNullOrWhiteSpace(dramaTitle) ? "未命名短剧" : dramaTitle.Trim();
-        var company = string.IsNullOrWhiteSpace(companyName) ? "制作方未填写" : companyName.Trim();
         cancellationToken.ThrowIfCancellationRequested();
 
         var outputDir = GetOutputDirectory(workflow);
@@ -95,7 +100,7 @@ public static class TikTokSourceFileInfoScreenshotService
         try
         {
             var explorerRequests = BuildExplorerCaptureRequests(workflow, explorerOutputs, log);
-            if (WindowsExplorerScreenshotService.TryCaptureAll(explorerRequests, log, cancellationToken))
+            if (capture(explorerRequests, log, cancellationToken))
             {
                 log?.Invoke(
                     $"原始文件信息截图已生成：2 张真实资源管理器截图（保留左侧目录导航，隐藏地址栏）→ {outputDir}");

@@ -155,8 +155,17 @@ public static class TikTokAccountAiSettings
             : mode;
     }
 
-    public static string ResolvePublishPrompt(string? prompt) =>
-        string.IsNullOrWhiteSpace(prompt) ? ClientSettingsDefaults.TikTokUnifiedPublishInfoPrompt : prompt;
+    public static string ResolvePublishPrompt(string? prompt)
+    {
+        const string defaultPrompt = ClientSettingsDefaults.TikTokUnifiedPublishInfoPrompt;
+        if (string.IsNullOrWhiteSpace(prompt))
+            return defaultPrompt;
+
+        // Older installations saved the unified default with longer lines.
+        return string.Equals(prompt.ReplaceLineEndings(""), defaultPrompt.ReplaceLineEndings(""), StringComparison.Ordinal)
+            ? defaultPrompt
+            : prompt;
+    }
 
     public static bool SameEndpoint(string left, string right) =>
         string.Equals(left.Trim().TrimEnd('/'), right.Trim().TrimEnd('/'), StringComparison.Ordinal);

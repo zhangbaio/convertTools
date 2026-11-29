@@ -57,6 +57,7 @@ public sealed class TikTokAccountBatchImporterTests
         {
             Assert.Equal(account.TiktokImportedCompanyName, account.TiktokAccountNickname);
             Assert.Equal(account.TiktokAccountNickname, account.TiktokProofCopyrightCompanyName);
+            Assert.Equal(account.TiktokImportedCompanyName, account.TiktokTimestampApplicantName);
             Assert.Equal("声明公司", account.TiktokProofDeclarantCompanyName);
             Assert.Equal(seal, account.TiktokProofSealPath);
             Assert.Equal(FixturePassword, account.TiktokLoginPassword);

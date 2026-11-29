@@ -67,6 +67,42 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("api", null, FinalAction.Publish)]
+    [InlineData("playwright", null, FinalAction.Publish)]
+    [InlineData("api", FinalAction.Draft, FinalAction.Draft)]
+    [InlineData("playwright", FinalAction.None, FinalAction.None)]
+    public async Task Queue_command_uses_system_submit_unless_the_caller_explicitly_overrides_it(
+        string uploadStrategy, FinalAction? actionOverride, FinalAction expectedAction)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var account = CreateCommandAccount(directory.FullName);
+            account.TiktokUploadStrategy = uploadStrategy;
+            account.TiktokSubmitEnabled = false;
+            account.TiktokSubmitAction = "save";
+            var store = CreateAccountStore(account);
+            var item = CreateCommandProject(directory.FullName, account);
+            using var http = new HttpClient();
+            var execution = new QueueExecutionUseCase(CreateCommandRunner(http, directory.FullName));
+            var target = new WorkspaceQueueTarget(
+                directory.FullName, "test", account.Id, [item.ProjectDir], FinalActionOverride: actionOverride);
+            var host = new ImmediatePublishHost();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+            var summary = await ExecuteCommandAsync(execution, target, store, host, [item], timeout.Token);
+
+            summary!.SuccessCount.Should().Be(1);
+            host.PublishedActions.Should().Equal(expectedAction);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task Queue_command_retry_keeps_completed_steps_and_ignores_unowned_or_deleted_paths()
     {
@@ -77,7 +113,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
             var store = CreateAccountStore(account);
             var item = CreateCommandProject(directory.FullName, account);
             var deleted = CreateCommandProject(directory.FullName, account);
-            WorkspaceQueueService.RememberDeletedProjects(directory.FullName, [deleted.ProjectDir]);
+            WorkspaceQueueService.CommitProjectDeletion(directory.FullName, deleted.ProjectDir);
             using var http = new HttpClient();
             var runner = CreateCommandRunner(http, directory.FullName);
             var execution = new QueueExecutionUseCase(runner);
@@ -96,11 +132,39 @@ public sealed class QueueWorkerRunnerTests : IDisposable
                     var candidate = prepared.AllItems.Should().ContainSingle().Which;
                     candidate.StepStates[QueueStepRegistry.Download].Should().Be(QueueStepStatus.Completed);
                     candidate.StepStates[QueueStepRegistry.UploadSeries].Should().Be(QueueStepStatus.Failed);
-                });
+                }, failedOnly: true);
 
             retry.Accepted.Should().BeTrue(retry.Message);
-            retry.Message.Should().Contain("2 个项目");
             retryHost.PublishedProjectDirs.Should().Equal(item.ProjectDir);
+            Directory.Exists(deleted.ProjectDir).Should().BeTrue();
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Manual_failed_retry_does_not_start_a_healthy_queued_project()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var account = CreateCommandAccount(directory.FullName);
+            var store = CreateAccountStore(account);
+            var item = CreateCommandProject(directory.FullName, account);
+            WorkspaceQueueDatabase.Save(directory.FullName, [item]);
+            using var http = new HttpClient();
+            var runner = CreateCommandRunner(http, directory.FullName);
+            var retry = await new QueueRetryUseCase(new QueueExecutionUseCase(runner), runner).ExecuteAsync(
+                account.Id, store, [new(item.ProjectDir)], _ => false,
+                _ => throw new Xunit.Sdk.XunitException("Healthy project was retried."),
+                (_, _) => throw new Xunit.Sdk.XunitException("Healthy project was prepared."),
+                failedOnly: true);
+
+            retry.Accepted.Should().BeFalse();
+            retry.Message.Should().Contain("没有符合条件的失败项目");
         }
         finally
         {
@@ -200,7 +264,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
                     EnabledSteps = [QueueStepRegistry.Download, QueueStepRegistry.UploadSeries],
                     ForceRerunCompletedSteps = forceRerun,
                 }, accounts, snapshot, token);
-            var summary = await useCase.StartPreparedAsync(prepared!, accounts, host, FinalAction.None, _ => { },
+            var summary = await useCase.StartPreparedAsync(prepared!, accounts, host, fallbackFinalAction: null, _ => { },
                 (root, items) => WorkspaceQueueService.SaveRunOptions(root, items, prepared!.Options), token);
             WorkspaceQueueService.SaveRunOptions(prepared!.Execution.Target.WorkspaceRoot, prepared.Items, prepared.Options);
             return summary;
@@ -432,7 +496,11 @@ public sealed class QueueWorkerRunnerTests : IDisposable
             host,
             store,
             FinalAction.None,
-            onProgress: progress => progressMessages.Add($"{progress.Item?.OriginalTitle}: {progress.StepKey}: {progress.Message}"),
+            onProgress: progress =>
+            {
+                lock (progressMessages)
+                    progressMessages.Add($"{progress.Item?.OriginalTitle}: {progress.StepKey}: {progress.Message}");
+            },
             onPersist: null,
             CancellationToken.None);
 
@@ -685,7 +753,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         nextItem.QueuedAt = "2026-01-01T00:00:01";
         var items = new List<QueueProjectItem> { failedItem, nextItem };
         var host = new FirstUploadFailsHost(throwException);
-        var runner = new QueueWorkerRunner();
+        var runner = CreateRunnerWithSerialUploads();
         var progressMessages = new List<string>();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 
@@ -735,7 +803,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         var host = new DailyLimitPublishHost();
         var progressMessages = new List<string>();
 
-        var summary = await new QueueWorkerRunner().RunAsync(
+        var summary = await CreateRunnerWithSerialUploads().RunAsync(
             Path.Combine(Path.GetTempPath(), "tiktok-queue-runner-daily-limit-test"),
             [firstItem, nextItem],
             new QueueRunOptions
@@ -1590,7 +1658,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var host = new BlockingPublishHost();
-        var runner = new QueueWorkerRunner();
+        var runner = CreateRunnerWithSerialUploads();
         var runTask = runner.RunAsync(
             Path.Combine(Path.GetTempPath(), "tiktok-queue-runner-append-batches-test"),
             [original],
@@ -1716,10 +1784,10 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         var dispatched = CreateReadyToUploadItem(3, account);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var host = new BlockingPublishHost();
-        var runner = new QueueWorkerRunner();
+        var runner = CreateRunnerWithSerialUploads();
         var runTask = runner.RunAsync(
             Path.Combine(Path.GetTempPath(), "tiktok-queue-runner-uncheck-before-dispatch-test"),
-            [running, waiting],
+            new List<QueueProjectItem> { running, waiting },
             new QueueRunOptions
             {
                 EnabledSteps = [QueueStepRegistry.UploadSeries],
@@ -2041,6 +2109,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     {
         public List<string> PublishedProjectDirs { get; } = new();
         public List<string> PublishedAccountIds { get; } = new();
+        public List<FinalAction> PublishedActions { get; } = new();
         public int BrowserReadyCalls { get; private set; }
 
         public Task<QueueBrowserReadyResult> EnsureAccountBrowserReadyAsync(
@@ -2060,8 +2129,12 @@ public sealed class QueueWorkerRunnerTests : IDisposable
             Action<string> log,
             CancellationToken ct)
         {
-            PublishedProjectDirs.Add(project.ProjectDir);
-            PublishedAccountIds.Add(account.Id);
+            lock (PublishedProjectDirs)
+            {
+                PublishedProjectDirs.Add(project.ProjectDir);
+                PublishedAccountIds.Add(account.Id);
+                PublishedActions.Add(finalAction);
+            }
             return Task.FromResult(PublishResult.Success("ok"));
         }
     }

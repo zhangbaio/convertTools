@@ -35,7 +35,7 @@
         <Border Grid.Row="1" Classes="panel" Padding="12" IsVisible="{Binding !KuaishouArchiveAllAccounts}">
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                 <TextBlock Text="归档目录" VerticalAlignment="Center" FontWeight="SemiBold" />
-                <TextBox Grid.Column="1" Text="{Binding KuaishouArchiveRootText}" IsReadOnly="True" Watermark="请为当前版本选择归档目录" />
+                <TextBox Grid.Column="1" Text="{Binding KuaishouArchiveRootText}" IsReadOnly="True" Watermark="请先配置上传工作目录" />
                 <Button Grid.Column="2" Content="选择归档目录" Click="OnPickArchiveRootClick" Classes="secondaryAction" />
             </Grid>
         </Border>

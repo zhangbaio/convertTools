@@ -23,7 +23,7 @@ public sealed class VideoProcessingConcurrencySettingsTests
         try
         {
             await VideoProcessingConcurrency.SaveSettingsAsync(new(false, 1));
-            var model = new ProjectConcurrencySettingsViewModel(null, null, showsTikTok: false);
+            var model = new ProjectConcurrencySettingsViewModel(null, null);
             model.Load();
             var textBox = new TextBox();
             var input = new TestNumericUpDown

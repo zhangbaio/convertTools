@@ -11,6 +11,7 @@ using Xunit;
 
 namespace ShortDrama.Infrastructure.Tests.Automation;
 
+[Collection("Hongguo device cache")]
 public sealed class HongguoHighCryptoTests
 {
     [Fact]
@@ -442,7 +443,8 @@ public sealed class HongguoHighDramaChainTests
     public async Task EnsureTokenAsync_Coalesces_Concurrent_Initial_Logins()
     {
         using var httpClient = new HttpClient(new FailAllHandler());
-        var service = new HongguoHighApiService(httpClient);
+        using var device = new HongguoHighDevice(new string('a', 24), ECDsa.Create(ECCurve.NamedCurves.nistP256));
+        var service = new HongguoHighApiService(httpClient, _ => device);
         var loginStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseLogin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var loginCalls = 0;
@@ -464,12 +466,19 @@ public sealed class HongguoHighDramaChainTests
             HghighPassword = "secret"
         };
 
-        var requests = Enumerable.Range(0, 8)
-            .Select(_ => service.EnsureTokenForTestsAsync(settings, CancellationToken.None))
-            .ToArray();
-        await loginStarted.Task;
-        releaseLogin.TrySetResult();
-        await Task.WhenAll(requests);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var requests = Task.WhenAll(Enumerable.Range(0, 8)
+            .Select(_ => service.EnsureTokenForTestsAsync(settings, timeout.Token)));
+        try
+        {
+            await Task.WhenAny(loginStarted.Task, requests).WaitAsync(timeout.Token);
+        }
+        finally
+        {
+            releaseLogin.TrySetResult();
+        }
+
+        await requests.WaitAsync(timeout.Token);
 
         loginCalls.Should().Be(1);
     }

@@ -16,7 +16,6 @@ public static class TikTokMaterialValidationService
 
     public sealed class Options
     {
-        internal ClientSettings? TruncationSettings { get; init; }
         public int Concurrency { get; init; } = 4;
         public int MinimumEpisodeCount { get; init; } = TikTokAccountProfile.DefaultMinimumEpisodeCount;
         public int MaximumEpisodeCount { get; init; } = TikTokAccountProfile.DefaultMaximumEpisodeCount;
@@ -35,7 +34,6 @@ public static class TikTokMaterialValidationService
                 Concurrency = Math.Clamp(settings?.TiktokMaterialValidateConcurrency ?? 4, 1, 16),
                 MinimumEpisodeCount = minimum,
                 MaximumEpisodeCount = maximum,
-                TruncationSettings = settings is null ? null : OverLimitEpisodePolicy.WithAccountBounds(settings, account),
                 EnabledSteps = (runOptions?.OrderedEnabledSteps() ?? [])
                     .ToHashSet(StringComparer.Ordinal),
                 AllowMissingUploadVideos = allowMissingUploadVideos,
@@ -64,10 +62,8 @@ public static class TikTokMaterialValidationService
     public static void EnsureEpisodeCountBounds(
         string sourceProjectDir,
         int minimumEpisodeCount,
-        int maximumEpisodeCount,
-        ClientSettings? truncationSettings = null)
+        int maximumEpisodeCount)
     {
-        OverLimitEpisodePolicy.EnsureTruncated(sourceProjectDir, truncationSettings);
         var (minimum, maximum) = TikTokAccountProfile.NormalizeEpisodeCountBounds(
             minimumEpisodeCount,
             maximumEpisodeCount);
@@ -95,8 +91,7 @@ public static class TikTokMaterialValidationService
             EnsureEpisodeCountBounds(
                 sourceProjectDir,
                 options.MinimumEpisodeCount,
-                options.MaximumEpisodeCount,
-                options.TruncationSettings);
+                options.MaximumEpisodeCount);
         }
         catch (InvalidOperationException ex)
         {

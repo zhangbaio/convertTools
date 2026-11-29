@@ -1,8 +1,7 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using PlatformPublisher.Common.Models;
-using PlatformPublisher.Common.Services;
+using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Weixin.Publishing;
-using TikTokPublisher.Core.Services;
 
 namespace PlatformPublisher.Desktop.ViewModels;
 
@@ -32,7 +31,7 @@ public sealed partial class MainWindowViewModel
                 StoryboardArkSettings? ark = null;
                 if (options.UseArk)
                 {
-                    var settings = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
+                    var settings = YunfanClientSettingsRepository.Shared.Load();
                     ark = new StoryboardArkSettings(settings.AiTextEndpoint, settings.AiTextModel, settings.AiTextApiKey,
                         settings.ImageModelEndpoint, settings.ImageModelId, settings.ImageModelApiKey);
                 }

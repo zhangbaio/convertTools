@@ -78,19 +78,11 @@ public partial class WeixinWorkflowView : UserControl
         KuaishouChrome.Margin = new Thickness(0, 0, 0, 8);
         KuaishouChrome.ClearValue(Border.PaddingProperty);
         KuaishouQueueHeading.IsVisible = false;
+        KuaishouWorkDirectoryEditor.IsVisible = false;
         WorkflowTableFrame.Classes.Remove("panel");
         WorkflowTableFrame.Classes.Add("queueTableFrame");
         WorkflowStatus.IsVisible = false;
         WorkflowQueueScroll.AllowAutoHide = false;
-    }
-
-    internal Control DetachWorkDirectoryEditor()
-    {
-        KuaishouWorkDirectoryActions.Children.Remove(KuaishouResetJobButton);
-        KuaishouQueueControls.Children.Remove(KuaishouWorkDirectoryEditor);
-        KuaishouWorkDirectoryEditor.ClearValue(MarginProperty);
-        KuaishouWorkDirectoryEditor.Bind(DataContextProperty, this.GetObservable(DataContextProperty));
-        return KuaishouWorkDirectoryEditor;
     }
 
     private void OnWorkflowQueueViewportSizeChanged(object? sender, SizeChangedEventArgs e)
@@ -162,12 +154,12 @@ public partial class WeixinWorkflowView : UserControl
     private void ApplyMode()
     {
         if (KuaishouChrome is null || WeixinChrome is null || WeixinTableRoot is null ||
-            WorkflowQueueScroll is null || WeixinFooter is null || WorkflowStatus is null) return;
+            WorkflowQueueScroll is null || WorkflowStatus is null) return;
         KuaishouChrome.IsVisible = _isKuaishouMode;
         WeixinChrome.IsVisible = !_isKuaishouMode;
         WorkflowQueueScroll.IsVisible = _isKuaishouMode;
         KuaishouQueueHeader.IsVisible = KuaishouQueueList.IsVisible = _isKuaishouMode;
-        WeixinTableRoot.IsVisible = WeixinFooter.IsVisible = !_isKuaishouMode;
+        WeixinTableRoot.IsVisible = !_isKuaishouMode;
         WorkflowStatus.IsVisible = _isKuaishouMode && !_embeddedUploadLayout;
         Classes.Set("kuaishouQueue", _isKuaishouMode);
     }
@@ -210,12 +202,6 @@ public partial class WeixinWorkflowView : UserControl
     public void ApplyAccount(PublishAccount? account)
     {
         ViewModel?.UseWeixinAccount(account?.Id, account?.Name, account?.ProfileDir);
-    }
-
-    internal void BindWorkspaceAccountActions(Action openAccountSettings)
-    {
-        OpenLoginButton.Command = null;
-        OpenLoginButton.Click += (_, _) => openAccountSettings();
     }
 
     private async void OnPickProjectDirectoryClick(object? sender, RoutedEventArgs e)

@@ -87,7 +87,7 @@ public partial class TikTokAccountAnalyticsView : UserControl
 
     private void LoadVisiblePage()
     {
-        if (_viewReady || _store is null) return;
+        if (!_enabled || _viewReady || _store is null) return;
         BuildRevenueCards();
         BuildCharts();
         _viewReady = true;

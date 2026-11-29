@@ -170,7 +170,10 @@ public static partial class TikTokApiUploadService
             log,
             ct);
 
-        await SyncEpisodesAsync(page, seriesId, uploadPaths, options, log, ct);
+        var checkpoint = !replacingDraft && !string.IsNullOrWhiteSpace(workflowDir) && !string.IsNullOrWhiteSpace(accountId)
+            ? new EpisodeUploadCheckpoint(workflowDir, accountId, TikTokApiSites.Normalize(options.ApiSite), seriesId)
+            : null;
+        await SyncEpisodesAsync(page, seriesId, uploadPaths, options, log, ct, checkpoint);
 
         log?.Invoke("接口上传：开始上传证明材料。");
         var copyrightFiles = await UploadCopyrightFilesAsync(page, options, log, ct);

@@ -13,4 +13,7 @@ public sealed record ProjectInfoRewriteRequest(
     string? OriginalSynopsis = null,
     bool UseUnifiedPublishPrompt = false,
     bool UseEnglishPublishText = false,
-    bool RestoreOriginalSynopsis = false);
+    bool RestoreOriginalSynopsis = false)
+{
+    public Action<string>? Log { get; init; }
+}

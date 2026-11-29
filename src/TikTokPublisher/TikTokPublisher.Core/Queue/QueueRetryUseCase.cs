@@ -17,7 +17,7 @@ public sealed class QueueRetryUseCase(QueueExecutionUseCase execution, Workspace
     public async Task<QueueRetryResult> ExecuteAsync(string? accountId, AccountStore accounts,
         IReadOnlyList<QueueRetryProject> projects, Func<string, bool> shouldDefer,
         Func<WorkspaceQueueTarget, Task<bool>> start,
-        Action<string, QueueRetryPreparation> onPrepared, Action<string>? report = null)
+        Action<string, QueueRetryPreparation> onPrepared, Action<string>? report = null, bool failedOnly = false)
     {
         if (projects.Count == 0)
             return new("", "重试命令没有指定剧集。");
@@ -61,7 +61,7 @@ public sealed class QueueRetryUseCase(QueueExecutionUseCase execution, Workspace
 
         if (execution.IsOwnedBy(root, account.Id) && existing.All(item => item.ClientDownloadMigration is null))
         {
-            var candidates = SelectCandidates(WorkspaceQueueService.ScanProjects(root), root, existing, account, report);
+            var candidates = SelectCandidates(WorkspaceQueueService.ScanProjects(root), root, existing, account, report, failedOnly);
             var appended = runner.TryAppendRetryItemsToRunningWorkspace(root, candidates);
             if (appended > 0)
                 return Accepted($"已把 {appended} 部重试剧集追加到「{account.DisplayName}」运行中的队列末尾");
@@ -77,9 +77,9 @@ public sealed class QueueRetryUseCase(QueueExecutionUseCase execution, Workspace
                 return new(root, "目标工作目录已被其它任务占用，暂不能准备重试。");
 
             var items = WorkspaceQueueService.ScanProjects(root).ToList();
-            idleCandidates = SelectCandidates(items, root, existing, account, report);
+            idleCandidates = SelectCandidates(items, root, existing, account, report, failedOnly);
             if (idleCandidates.Count == 0)
-                return new(root, "要重试的项目未出现在当前账号队列中。");
+                return new(root, failedOnly ? "当前账号队列中没有符合条件的失败项目。" : "要重试的项目未出现在当前账号队列中。");
 
             missing.AddRange(existing.Select(item => item.ProjectPath).Except(idleCandidates.Select(item => item.ProjectDir),
                 StringComparer.OrdinalIgnoreCase));
@@ -106,7 +106,7 @@ public sealed class QueueRetryUseCase(QueueExecutionUseCase execution, Workspace
     }
 
     private static List<QueueProjectItem> SelectCandidates(IEnumerable<QueueProjectItem> items, string root,
-        IReadOnlyCollection<QueueRetryProject> retries, TikTokAccountProfile account, Action<string>? report)
+        IReadOnlyCollection<QueueRetryProject> retries, TikTokAccountProfile account, Action<string>? report, bool failedOnly)
     {
         var byPath = items.Where(item => !item.Archived && !string.IsNullOrWhiteSpace(item.ProjectDir))
             .GroupBy(item => QueueExecutionUseCase.NormalizePath(item.ProjectDir), StringComparer.OrdinalIgnoreCase)
@@ -115,7 +115,8 @@ public sealed class QueueRetryUseCase(QueueExecutionUseCase execution, Workspace
         foreach (var (path, assignmentId, migration) in retries)
         {
             if (WorkspaceQueueService.IsDeletedProjectDir(root, path) || !byPath.TryGetValue(path, out var item) ||
-                (!string.IsNullOrWhiteSpace(item.AccountProfileId) && item.AccountProfileId.Trim() != account.Id))
+                (!string.IsNullOrWhiteSpace(item.AccountProfileId) && item.AccountProfileId.Trim() != account.Id) ||
+                (failedOnly && !IsFailed(item)))
                 continue;
 
             if (migration is not null)
@@ -138,6 +139,12 @@ public sealed class QueueRetryUseCase(QueueExecutionUseCase execution, Workspace
         }
         return selected;
     }
+
+    private static bool IsFailed(QueueProjectItem item) =>
+        item.StatusText != QueueStepStatus.Running &&
+        (item.StatusText == QueueStepStatus.Failed ||
+         !string.IsNullOrWhiteSpace(item.LastError) ||
+         item.StepStates.Values.Contains(QueueStepStatus.Failed));
 
     private static bool TryResolve(string root, string projectPath, out string path)
     {

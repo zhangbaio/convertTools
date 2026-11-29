@@ -1,4 +1,5 @@
 using PlatformPublisher.Desktop.Services;
+using PlatformPublisher.Persistence;
 using TikTokPublisher.Core.Drama;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
@@ -15,25 +16,32 @@ public sealed class KuaishouDramaSourceTests
         Directory.CreateDirectory(directory);
         try
         {
-            var database = Path.Combine(directory, "settings.db");
+            var yunfanDatabase = new PlatformDatabase(Path.Combine(directory, "yunfan.db"));
+            var tikTokDatabase = Path.Combine(directory, "tiktok.db");
             var settings = new ClientSettings
             {
                 DramaSourceChain = "playlet",
                 OverseasDramaSourceChain = "dramabox",
             };
-            ClientSettingsStore.Save(settings, database);
-            var kuaishou = new YunfanDramaSettingsProvider(database);
-            var tikTok = new ClientSettingsDramaSettingsProvider(settings, database);
+            var yunfanSettings = new YunfanClientSettingsRepository(yunfanDatabase);
+            yunfanSettings.Save(settings.Clone());
+            ClientSettingsStore.Save(settings.Clone(), tikTokDatabase);
+            var kuaishou = new YunfanDramaSettingsProvider(yunfanSettings);
+            var tikTok = new ClientSettingsDramaSettingsProvider(settings, tikTokDatabase);
             tikTok.Replace(VisibleDramaSource.SettingsFor(settings, TikTokAccountProfile.DramaMarketOverseas));
 
             Assert.Equal("dramabox", tikTok.Get().DramaSourceChain);
             Assert.Equal("playlet", kuaishou.Get().DramaSourceChain);
             Assert.Equal("playlet", DramaSourceConfigurationValidator.Check(kuaishou.LoadClientSettings()).Source);
             settings.DramaSourceChain = "hongguoapp";
-            ClientSettingsStore.Save(settings, database);
+            yunfanSettings.Save(settings);
+            kuaishou.SavePikachuDeviceId("test-device");
 
             Assert.Equal("hongguoapp", kuaishou.Get().DramaSourceChain);
             Assert.Equal("dramabox", tikTok.Get().DramaSourceChain);
+            Assert.Equal("TEST-DEVICE", yunfanSettings.Load().PikachuDeviceId);
+            Assert.Equal("playlet", ClientSettingsStore.Load(tikTokDatabase).DramaSourceChain);
+            Assert.Empty(ClientSettingsStore.Load(tikTokDatabase).PikachuDeviceId);
         }
         finally
         {
@@ -43,34 +51,38 @@ public sealed class KuaishouDramaSourceTests
     }
 
     [Fact]
-    public void Embedded_kuaishou_reads_the_selected_domestic_chain()
+    public void Embedded_kuaishou_uses_the_selected_domestic_chain()
     {
         var directory = Path.Combine(Path.GetTempPath(), "kuaishou-host-chain-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
         {
-            var yunfanDatabase = Path.Combine(directory, "yunfan.db");
+            var yunfanDatabase = new PlatformDatabase(Path.Combine(directory, "yunfan.db"));
             var tikTokDatabase = Path.Combine(directory, "tiktok.db");
-            ClientSettingsStore.Save(new ClientSettings
+            var yunfanSettings = new YunfanClientSettingsRepository(yunfanDatabase);
+            yunfanSettings.Save(new ClientSettings
             {
                 DramaSourceChain = "playlet",
                 OverseasDramaSourceChain = "dramabox",
-            }, yunfanDatabase);
+            });
             ClientSettingsStore.Save(new ClientSettings
             {
                 DramaSourceChain = "hongguoapp",
                 OverseasDramaSourceChain = "dramabox",
                 HongguoAppDeviceId = "device-1",
             }, tikTokDatabase);
+            var host = new TikTokClientSettingsRepository(tikTokDatabase);
+            var kuaishou = new YunfanDramaSettingsProvider(host, pinDomesticChain: true);
 
-            var yunfan = new YunfanDramaSettingsProvider(yunfanDatabase);
-            var host = new YunfanDramaSettingsProvider(tikTokDatabase);
+            Assert.Equal("hongguoapp", kuaishou.Get().DramaSourceChain);
+            Assert.Equal("hongguoapp", kuaishou.LoadClientSettings().DramaSourceChain);
+            Assert.Equal("device-1", kuaishou.Get().HongguoAppDeviceId);
+            Assert.Equal("playlet", yunfanSettings.Load().DramaSourceChain);
 
-            Assert.Equal("playlet", yunfan.Get().DramaSourceChain);
-            Assert.Equal("hongguoapp", host.Get().DramaSourceChain);
-            Assert.Equal("hongguoapp", host.LoadClientSettings().DramaSourceChain);
-            Assert.Equal("dramabox", host.LoadClientSettings().OverseasDramaSourceChain);
-            Assert.Equal("device-1", host.Get().HongguoAppDeviceId);
+            kuaishou.SaveHongguoAppPlaybackIdentity("device-2", "install-2");
+            Assert.Equal("device-2", ClientSettingsStore.Load(tikTokDatabase).HongguoAppDeviceId);
+            Assert.Equal("install-2", ClientSettingsStore.Load(tikTokDatabase).HongguoAppInstallId);
+            Assert.Empty(yunfanSettings.Load().HongguoAppDeviceId);
         }
         finally
         {

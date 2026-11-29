@@ -6,13 +6,22 @@ using TikTokPublisher.Core.Services;
 
 namespace TikTokPublisher.Core.Queue;
 
+public enum WorkspaceQueueActivity
+{
+    Idle,
+    WaitingForProjectSlot,
+    Running,
+    ManualIntervention,
+}
+
 public sealed record WorkspaceQueueRunInfo(
     string WorkspaceRoot,
     string DisplayLabel,
     bool IsRunning,
     int SuccessCount,
     int FailedCount,
-    bool Stopped);
+    bool Stopped,
+    WorkspaceQueueActivity Activity = WorkspaceQueueActivity.Idle);
 
 /// <summary>并行管理多个工作目录队列；上传槽位按账号全局共享。</summary>
 public sealed class WorkspaceQueueOrchestrator
@@ -29,10 +38,14 @@ public sealed class WorkspaceQueueOrchestrator
     private readonly HashSet<string> _projectDeletionWorkspaces = new(StringComparer.OrdinalIgnoreCase);
 
     public event Action<QueueProjectItem, string, string>? ManualInterventionPending;
+    public event Action? QueueActivityChanged;
 
-    public void ApplyProjectLimit(ClientSettings settings) =>
+    public void ApplyProjectLimit(ClientSettings settings)
+    {
         _sharedProjectSlots.Configure(settings.TiktokGlobalProjectConcurrency,
             QueueProjectSlotCoordinator.SlotModeForServer(settings.ServerDispatchMode));
+        QueueWorkloadResourceScheduler.Configure(settings);
+    }
 
     public bool AnyRunning
     {
@@ -61,10 +74,18 @@ public sealed class WorkspaceQueueOrchestrator
                     !run.Task.IsCompleted,
                     run.Summary?.SuccessCount ?? 0,
                     run.Summary?.FailedCount ?? 0,
-                    run.Summary?.Stopped ?? false))
+                    run.Summary?.Stopped ?? false,
+                    run.Task.IsCompleted ? WorkspaceQueueActivity.Idle : GetActivity(run.Runner)))
                 .OrderBy(info => info.WorkspaceRoot, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
+    }
+
+    private static WorkspaceQueueActivity GetActivity(QueueWorkerRunner runner)
+    {
+        if (runner.ManualIntervention.HasPending)
+            return WorkspaceQueueActivity.ManualIntervention;
+        return runner.IsWaitingForProjectSlot ? WorkspaceQueueActivity.WaitingForProjectSlot : WorkspaceQueueActivity.Running;
     }
 
     public async Task<QueueWorkerSummary?> RunWorkspaceAsync(
@@ -112,6 +133,7 @@ public sealed class WorkspaceQueueOrchestrator
 
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var runner = new QueueWorkerRunner(_sharedUploadSlots, _sharedProjectSlots);
+            runner.ProjectSlotWaitChanged += () => QueueActivityChanged?.Invoke();
             runner.ManualIntervention.PendingChanged += (item, message) =>
                 ManualInterventionPending?.Invoke(item, message, root);
 
@@ -140,6 +162,7 @@ public sealed class WorkspaceQueueOrchestrator
 
         try
         {
+            QueueActivityChanged?.Invoke();
             // 此时 ActiveRun 已在锁内注册，远程命令可安全返回并允许后续命令追加项目。
             // 启动通知只用于握手，通知方异常不能中断或遗失已经启动的 worker。
             try { onStarted?.Invoke(); }
@@ -156,6 +179,7 @@ public sealed class WorkspaceQueueOrchestrator
 
             run.Cts.Dispose();
             run.Runner.ManualIntervention.Reset();
+            QueueActivityChanged?.Invoke();
             ReportUploadTaskRunFinished(root, items, resolveAccount);
         }
     }

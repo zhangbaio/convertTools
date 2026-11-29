@@ -127,7 +127,7 @@ public sealed class TikTokAccountProfile
     public string TiktokProxyLabel { get; set; } = "";
     public string TiktokStaticIpNote { get; set; } = "";
 
-    // 发布默认
+    // 兼容旧版账号配置。当前队列统一使用系统提交动作。
     public bool TiktokSubmitEnabled { get; set; } = true;
     public string TiktokSubmitAction { get; set; } = "submit"; // none | submit | save
     /// <summary>上传剧集使用的浏览器：embedded=内置 WebView2；playwright=程序自动启动的外部浏览器。</summary>
@@ -149,6 +149,7 @@ public sealed class TikTokAccountProfile
     /// <summary>已选发布账号键，格式为「国家 + 分隔符 + 显示名」。</summary>
     public List<string> TiktokSelectedPublishAccountKeys { get; set; } = [];
     public string TiktokTargetAudienceMode { get; set; } = "ai_recommend";
+    // 兼容旧版账号配置。当前发布题材数量取系统默认值。
     public int TiktokGenreCount { get; set; } = 3;
     public const string DramaMarketLocal = "local";
     public const string DramaMarketOverseas = "overseas";
@@ -189,6 +190,7 @@ public sealed class TikTokAccountProfile
     }
 
     public string TiktokSourceLanguage { get; set; } = "zh";
+    // 保留旧账号配置和备份的读取兼容，发布使用系统默认值。
     public bool TiktokIsAiDrama { get; set; } = true;
     public string TiktokContentCreationType { get; set; } = "original";
     public bool TiktokIsOriginalRightsHolder { get; set; } = true;
@@ -251,7 +253,6 @@ public sealed class TikTokAccountProfile
     /// <summary>开启后，标题和简介按导入短剧的语言生成，不再固定写成中文。</summary>
     public bool TiktokRewriteFollowsSourceLanguage { get; set; }
     public string TiktokAiNewTitleRandomness { get; set; } = ClientSettingsDefaults.AiNewTitleRandomness;
-    public TikTokProjectImageOptions? ProjectImageOptions { get; set; }
     public string TiktokAiSynopsisRandomness { get; set; } = ClientSettingsDefaults.AiNewTitleRandomness;
     public string TiktokPublishMode { get; set; } = "auto_after_review";
     public bool TiktokConsignmentEnabled { get; set; } = true;
@@ -286,9 +287,12 @@ public sealed class TikTokAccountProfile
 
     public TikTokAccountAiOptions? AiOptions { get; set; }
 
+    public TikTokProjectImageOptions? ProjectImageOptions { get; set; }
+
+    /// <summary>仅用于读取旧版模板绑定。</summary>
     public string VideoDedupTemplateId { get; set; } = "";
 
-    /// <summary>兼容旧配置，并在模板库缺失时保留账号最后保存的参数。</summary>
+    /// <summary>此账号单独保存的视频去重配置。</summary>
     public VideoDedupPreset? VideoDedupPreset { get; set; }
 
     /// <summary>WebView2 UserDataFolder（每账号独立浏览器会话）。</summary>

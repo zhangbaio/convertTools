@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using TikTokPublisher.Ui.ViewModels;
 
@@ -16,6 +17,8 @@ public partial class AccountSidebarView : UserControl
     private AccountItemViewModel? _draggedAccount;
     private Point _dragStart;
     private ListBoxItem? _dropRow;
+    private readonly DispatcherTimer _uploadDateTimer = new() { Interval = TimeSpan.FromSeconds(15) };
+    private DateTime _lastUploadDate;
 
     public AccountSidebarView()
     {
@@ -24,6 +27,32 @@ public partial class AccountSidebarView : UserControl
         AccountList.AddHandler(DragDrop.DragOverEvent, OnAccountDragOver);
         AccountList.AddHandler(DragDrop.DragLeaveEvent, (_, _) => ClearDropIndicator());
         AccountList.AddHandler(DragDrop.DropEvent, OnAccountDrop);
+        Loaded += (_, _) =>
+        {
+            RefreshUploadCounts();
+            _uploadDateTimer.Start();
+        };
+        Unloaded += (_, _) => _uploadDateTimer.Stop();
+        _uploadDateTimer.Tick += (_, _) =>
+        {
+            if (_lastUploadDate != DateTime.Today)
+                RefreshUploadCounts();
+        };
+        DataContextChanged += (_, _) => RefreshUploadCounts();
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty && IsVisible)
+                RefreshUploadCounts();
+        };
+    }
+
+    private void RefreshUploadCounts()
+    {
+        if (DataContext is not MainViewModel vm)
+            return;
+        _lastUploadDate = DateTime.Today;
+        vm.RefreshSidebarTodayUploadCounts();
+        vm.RefreshTodayUploadCount();
     }
 
     private void OnDragGripPressed(object? sender, PointerPressedEventArgs e)

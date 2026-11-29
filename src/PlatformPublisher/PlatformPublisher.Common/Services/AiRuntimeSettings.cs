@@ -9,7 +9,10 @@ public sealed record AiRuntimeSettings(
     string AsrVadPath,
     string AsrAppId,
     string AsrAccessToken,
-    string AsrLanguage);
+    string AsrLanguage)
+{
+    public string AsrLocalModel { get; init; } = "sensevoice";
+}
 
 public interface IAiRuntimeSettingsProvider
 {

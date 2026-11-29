@@ -235,13 +235,10 @@ public partial class AccountProfileEditor : UserControl
         NicknameBox.Text = profile.TiktokAccountNickname;
         LoginEmailBox.Text = profile.TiktokLoginEmail;
         PasswordBox.Text = profile.TiktokLoginPassword;
-        SeriesUrlBox.Text = profile.TiktokSeriesUrl;
         WorkspaceBox.Text = !string.IsNullOrWhiteSpace(profile.TiktokUploadProfilePath)
             ? profile.TiktokUploadProfilePath
             : profile.LastWorkspace;
         ArchiveRootBox.Text = profile.TiktokArchiveRootDir;
-        DownloadWorkspaceBox.Text = profile.LastDownloadWorkspace;
-        ExcelReportBox.Text = profile.TiktokExcelReportPath;
         var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds(profile);
         MinimumEpisodeCountBox.Value = episodeBounds.Minimum;
         MaximumEpisodeCountBox.Value = episodeBounds.Maximum;
@@ -251,8 +248,6 @@ public partial class AccountProfileEditor : UserControl
 
         ContractIdBox.Text = profile.TiktokContractId;
         RequestContractAutofill(profile);
-        var submitAction = NormalizeSubmitAction(profile.TiktokSubmitAction, profile.TiktokSubmitEnabled);
-        SelectByTag(SubmitActionCombo, submitAction, "submit");
         var browserOption = string.Equals(profile.TiktokUploadBrowserMode, "embedded", StringComparison.OrdinalIgnoreCase)
             ? "embedded"
             : profile.TiktokPlaywrightUploadHeadless ? "playwright_headless" : "playwright";
@@ -270,12 +265,10 @@ public partial class AccountProfileEditor : UserControl
         SelectByTag(PlaywrightDeliveryCombo, upload.Delivery, "classic");
         UpdateUploadChannelVisibility();
 
-        PaidEnabledBox.IsChecked = profile.TiktokPaidEnabled || profile.TiktokPaidRatioEnabled;
-        PaidRatioModeBox.IsChecked = profile.TiktokPaidRatioEnabled || !profile.TiktokPaidEnabled;
-        PaidAllModeBox.IsChecked = PaidRatioModeBox.IsChecked != true;
+        SelectByTag(PaidModeCombo, profile.TiktokPaidRatioEnabled ? "ratio" :
+            profile.TiktokPaidEnabled ? "paid" : "free", "free");
         var paidRatio = profile.TiktokPaidRatioPercent;
         PaidRatioPercentBox.Value = double.IsFinite(paidRatio) ? (decimal)Math.Clamp(paidRatio, 0, 100) : 0;
-        AiDramaBox.IsChecked = profile.TiktokIsAiDrama;
         SelectByTag(ContentCreationTypeCombo, profile.TiktokContentCreationType, "original");
         OriginalRightsHolderBox.IsChecked = profile.TiktokIsOriginalRightsHolder;
         SelectByTag(ContentOriginalityCombo, profile.TiktokContentOriginalityType, "original");
@@ -318,7 +311,6 @@ public partial class AccountProfileEditor : UserControl
         PublishAccounts.Load(profile);
         ProfilePreviewBox.Value = profile.TiktokProfilePreviewEpisodes > 0 ? profile.TiktokProfilePreviewEpisodes : 3;
         FreePreviewBox.Value = profile.TiktokFreePreviewEpisodes > 0 ? profile.TiktokFreePreviewEpisodes : 3;
-        GenreCountBox.Value = TikTokPublishOptions.NormalizeGenreCount(profile.TiktokGenreCount);
         ProjectConcurrencyBox.Value = profile.TiktokProjectConcurrency;
         UploadBatchSizeBox.Value = profile.TiktokUploadBatchSize;
         UploadBatchStallBox.Value = profile.TiktokUploadBatchStallSeconds;
@@ -336,22 +328,11 @@ public partial class AccountProfileEditor : UserControl
         StaticIpNoteBox.Text = profile.TiktokStaticIpNote;
         var settings = ClientSettingsStore.Load();
         AccountAi.Load(profile, settings);
+        CopyrightMaterials.LoadRoleReferenceSettings(
+            profile.AiOptions?.RoleSelectionMode ?? settings.TiktokRoleReferenceSelectionMode,
+            profile.AiOptions?.RoleFallback ?? settings.TiktokRoleReferenceAiFallbackEnabled);
         _projectImageOptions = profile.ProjectImageOptions ?? TikTokProjectImageOptions.FromSettings(settings);
         RefreshProjectImageTemplates(_projectImageOptions.TemplateId, settings.TiktokProjectImageTemplateRoot);
-    }
-
-    private void RefreshProjectImageTemplates(string templateId, string? legacyRoot)
-    {
-        var selectedId = TikTokProjectImageTemplateCatalog.RuntimeId(templateId);
-        ProjectImageTemplateBox.Items.Clear();
-        foreach (var option in TikTokProjectImageTemplateCatalog.ListOptions(legacyRoot))
-            ProjectImageTemplateBox.Items.Add(new ComboBoxItem { Content = option.SelectionLabel, Tag = option.Id });
-        if (!ProjectImageTemplateBox.Items.OfType<ComboBoxItem>().Any(item =>
-                string.Equals(item.Tag as string, selectedId, StringComparison.OrdinalIgnoreCase)))
-        {
-            ProjectImageTemplateBox.Items.Add(new ComboBoxItem { Content = $"模板缺失（{selectedId}）", Tag = selectedId });
-        }
-        SelectByTag(ProjectImageTemplateBox, selectedId, ClientSettingsDefaults.TiktokProjectImageTemplateId);
     }
 
     private void SyncWorkspaceBoxFromSelectedAccount()
@@ -391,19 +372,12 @@ public partial class AccountProfileEditor : UserControl
             profile.TiktokLoginEmail = LoginEmailBox.Text?.Trim() ?? "";
             profile.TiktokLoginPassword = PasswordBox.Text ?? "";
             profile.TiktokApiSite = TikTokApiSites.Domestic;
-            profile.TiktokSeriesUrl = TikTokApiSites.AlignConsoleUrl(
-                string.IsNullOrWhiteSpace(SeriesUrlBox.Text)
-                    ? TikTokApiSites.SeriesDraftUrl(profile.TiktokApiSite)
-                    : SeriesUrlBox.Text.Trim(),
-                profile.TiktokApiSite);
 
             var workspace = WorkspaceBox.Text?.Trim() ?? "";
             profile.TiktokUploadProfilePath = workspace;
             profile.LastWorkspace = workspace;
             profile.TiktokArchiveRootDir = ArchiveRootBox.Text?.Trim() ?? "";
             profile.TiktokArchiveRootConfigMigrated = true;
-            profile.LastDownloadWorkspace = DownloadWorkspaceBox.Text?.Trim() ?? "";
-            profile.TiktokExcelReportPath = ExcelReportBox.Text?.Trim() ?? "";
             profile.TiktokMinimumEpisodeCount = minimum;
             profile.TiktokMaximumEpisodeCount = maximum;
 
@@ -412,8 +386,6 @@ public partial class AccountProfileEditor : UserControl
 
             profile.TiktokContractId = ContractIdBox.Text?.Trim() ?? "";
             profile.TiktokContractIdMode = TikTokPublishConstants.ContractIdModeManual;
-            profile.TiktokSubmitAction = NormalizeSubmitAction(TagOf(SubmitActionCombo, "submit"));
-            profile.TiktokSubmitEnabled = string.Equals(profile.TiktokSubmitAction, "submit", StringComparison.Ordinal);
             var browserOption = TagOf(UploadBrowserModeCombo, "playwright_headless");
             profile.TiktokUploadBrowserMode = browserOption == "embedded" ? "embedded" : "playwright";
             if (browserOption != "embedded")
@@ -427,10 +399,10 @@ public partial class AccountProfileEditor : UserControl
             var upload = TikTokUploadChannels.Resolve(TagOf(UploadStrategyCombo, "api"), TagOf(PlaywrightDeliveryCombo, "classic"));
             profile.TiktokUploadStrategy = upload.Channel;
             profile.TiktokPlaywrightVideoDelivery = upload.Delivery;
-            profile.TiktokPaidEnabled = PaidEnabledBox.IsChecked == true;
-            profile.TiktokPaidRatioEnabled = profile.TiktokPaidEnabled && PaidRatioModeBox.IsChecked == true;
+            var paidMode = TagOf(PaidModeCombo, "free");
+            profile.TiktokPaidEnabled = paidMode is "paid" or "ratio";
+            profile.TiktokPaidRatioEnabled = paidMode == "ratio";
             profile.TiktokPaidRatioPercent = (double)(PaidRatioPercentBox.Value ?? 20);
-            profile.TiktokIsAiDrama = AiDramaBox.IsChecked == true;
             profile.TiktokContentCreationType = TagOf(ContentCreationTypeCombo, "original");
             profile.TiktokIsOriginalRightsHolder = OriginalRightsHolderBox.IsChecked == true;
             profile.TiktokContentOriginalityType = TagOf(ContentOriginalityCombo, "original");
@@ -469,7 +441,6 @@ public partial class AccountProfileEditor : UserControl
             PublishAccounts.WriteTo(profile);
             profile.TiktokProfilePreviewEpisodes = (int)(ProfilePreviewBox.Value ?? 3);
             profile.TiktokFreePreviewEpisodes = (int)(FreePreviewBox.Value ?? 3);
-            profile.TiktokGenreCount = TikTokPublishOptions.NormalizeGenreCount((int)(GenreCountBox.Value ?? TikTokPublishOptions.DefaultGenreCount));
             profile.TiktokProjectConcurrency = (int)(ProjectConcurrencyBox.Value ?? 4);
             profile.TiktokUploadBatchSize = (int)(UploadBatchSizeBox.Value ?? 3);
             profile.TiktokUploadBatchStallSeconds = (int)(UploadBatchStallBox.Value ?? 75);
@@ -488,6 +459,14 @@ public partial class AccountProfileEditor : UserControl
             profile.TiktokProxyLabel = ProxyLabelBox.Text?.Trim() ?? "";
             profile.TiktokStaticIpNote = StaticIpNoteBox.Text?.Trim() ?? "";
             AccountAi.Save(profile);
+            if (profile.AiOptions is { } aiOptions)
+            {
+                profile.AiOptions = aiOptions with
+                {
+                    RoleSelectionMode = CopyrightMaterials.RoleReferenceMode,
+                    RoleFallback = CopyrightMaterials.RoleReferenceFallback,
+                };
+            }
             if (_projectImageOptions is { } options)
             {
                 profile.ProjectImageOptions = options with
@@ -495,7 +474,6 @@ public partial class AccountProfileEditor : UserControl
                     TemplateId = TagOf(ProjectImageTemplateBox, options.TemplateId),
                 };
             }
-
             _vm.SaveAccountProfile(profile);
             _vm.SelectedAccount?.RefreshFromModel();
             _vm.RefreshFilteredAccounts();
@@ -509,6 +487,20 @@ public partial class AccountProfileEditor : UserControl
             _vm.AppendLog($"保存账号配置失败：{ex.GetType().Name}: {ex.Message}");
             return false;
         }
+    }
+
+    private void RefreshProjectImageTemplates(string templateId, string? legacyRoot)
+    {
+        var selectedId = TikTokProjectImageTemplateCatalog.RuntimeId(templateId);
+        ProjectImageTemplateBox.Items.Clear();
+        foreach (var option in TikTokProjectImageTemplateCatalog.ListOptions(legacyRoot))
+            ProjectImageTemplateBox.Items.Add(new ComboBoxItem { Content = option.SelectionLabel, Tag = option.Id });
+        if (!ProjectImageTemplateBox.Items.OfType<ComboBoxItem>().Any(item =>
+                string.Equals(item.Tag as string, selectedId, StringComparison.OrdinalIgnoreCase)))
+        {
+            ProjectImageTemplateBox.Items.Add(new ComboBoxItem { Content = $"模板缺失（{selectedId}）", Tag = selectedId });
+        }
+        SelectByTag(ProjectImageTemplateBox, selectedId, ClientSettingsDefaults.TiktokProjectImageTemplateId);
     }
 
     private void OnSelectMinimumMaterialsClick(object? sender, RoutedEventArgs e) =>
@@ -1060,11 +1052,8 @@ public partial class AccountProfileEditor : UserControl
         NicknameBox.Text = "";
         LoginEmailBox.Text = "";
         PasswordBox.Text = "";
-        SeriesUrlBox.Text = TikTokUrls.DefaultSeriesDraftUrl;
         WorkspaceBox.Text = "";
         ArchiveRootBox.Text = "";
-        DownloadWorkspaceBox.Text = "";
-        ExcelReportBox.Text = "";
         MinimumEpisodeCountBox.Value = TikTokAccountProfile.DefaultMinimumEpisodeCount;
         MaximumEpisodeCountBox.Value = TikTokAccountProfile.DefaultMaximumEpisodeCount;
         LegacyCdpSettings.IsVisible = false;
@@ -1083,7 +1072,6 @@ public partial class AccountProfileEditor : UserControl
         UpdateLocalDramaEnglishPublishTextVisibility();
         ZeroCostAdsBox.IsChecked = false;
         DayZeroRoiBox.Value = (decimal)TikTokPublishOptions.DefaultDayZeroRoi;
-        SelectByTag(SubmitActionCombo, "submit", "submit");
         ExpectedPriceValueBox.Text = "";
         AccountAi.Clear();
         _projectImageOptions = null;
@@ -1111,12 +1099,6 @@ public partial class AccountProfileEditor : UserControl
 
     private async void OnBrowseArchiveRootClick(object? sender, RoutedEventArgs e) =>
         await PickFolderAsync(ArchiveRootBox, "选择当前账号归档目录");
-
-    private async void OnBrowseDownloadWorkspaceClick(object? sender, RoutedEventArgs e) =>
-        await PickFolderAsync(DownloadWorkspaceBox, "选择下载工作目录");
-
-    private async void OnBrowseExcelReportClick(object? sender, RoutedEventArgs e) =>
-        await PickFileAsync(ExcelReportBox, "选择 Excel 报表文件", ["xlsx", "xls"]);
 
     private async Task FetchPublishAccountsAsync()
     {
@@ -1152,39 +1134,6 @@ public partial class AccountProfileEditor : UserControl
         target.Text = folder.Path.LocalPath;
     }
 
-    private async Task PickFileAsync(TextBox target, string title, IReadOnlyList<string> extensions)
-    {
-        var storage = TopLevel.GetTopLevel(this)?.StorageProvider;
-        if (storage is null) return;
-        var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
-        {
-            Title = title,
-            AllowMultiple = false,
-            FileTypeFilter = new[]
-            {
-                new FilePickerFileType(title)
-                {
-                    Patterns = extensions.Select(ext => $"*.{ext}").ToList(),
-                },
-            },
-        });
-        var file = files.FirstOrDefault();
-        if (file is null) return;
-        target.Text = file.Path.LocalPath;
-    }
-
-    private static string NormalizeSubmitAction(string? value, bool? legacyEnabled = null)
-    {
-        var action = (value ?? "").Trim().ToLowerInvariant();
-        return action switch
-        {
-            "none" => "none",
-            "submit" => "submit",
-            "save" => "save",
-            _ => legacyEnabled.HasValue && !legacyEnabled.Value ? "none" : "submit",
-        };
-    }
-
     private static void SelectByTag(ComboBox combo, string? tag, string fallback)
     {
         var key = string.IsNullOrWhiteSpace(tag) ? fallback : tag.Trim();
@@ -1202,18 +1151,14 @@ public partial class AccountProfileEditor : UserControl
     private static string TagOf(ComboBox combo, string fallback) =>
         (combo.SelectedItem as ComboBoxItem)?.Tag as string ?? fallback;
 
+    private void OnPaidModeChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (PaidRatioPanel is { } panel && sender is ComboBox combo)
+            panel.IsVisible = TagOf(combo, "free") == "ratio";
+    }
+
     private void UploadStrategyCombo_SelectionChanged(object? sender, SelectionChangedEventArgs e) =>
         UpdateUploadChannelVisibility();
-
-    private void OnBasicFormSizeChanged(object? sender, SizeChangedEventArgs e)
-    {
-        var width = e.NewSize.Width;
-        if (width <= 0)
-            return;
-
-        BasicForm.Width = Math.Min(width, BasicForm.MaxWidth);
-        DirectoryPathsRow.Columns = width < 580 ? 1 : 2;
-    }
 
     private void OnPublishFormSizeChanged(object? sender, SizeChangedEventArgs e)
     {

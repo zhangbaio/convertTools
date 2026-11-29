@@ -55,7 +55,7 @@ public sealed partial class ProjectInfoRewriter
         }, PublishPromptJsonOptions);
 
         var prompt = useEnglish ? BuildEnglishPublishPrompt(context) : context.SystemPrompt;
-        var generated = await RequestUnifiedPublishInfoAsync(context, prompt, input, generateSynopsis, useEnglish, ct);
+        var generated = await RequestUnifiedPublishInfoAsync(context, prompt, input, generateSynopsis, useEnglish, request.Log, ct);
         var synopsis = generateSynopsis
             ? AsSingleLine(generated.Description)
             : request.RestoreOriginalSynopsis ? AsSingleLine(originalSynopsis) : PreserveSourceSynopsis(project);
@@ -99,19 +99,26 @@ public sealed partial class ProjectInfoRewriter
     }
 
     private async Task<UnifiedPublishInfo> RequestUnifiedPublishInfoAsync(
-        PublishInfoContext context, string prompt, string input, bool generateSynopsis, bool useEnglish, CancellationToken ct)
+        PublishInfoContext context, string prompt, string input, bool generateSynopsis, bool useEnglish,
+        Action<string>? log, CancellationToken ct)
     {
-        const int maxAttempts = 2;
+        var maxAttempts = useEnglish ? 3 : 2;
         EnglishPublishRepair? repair = null;
         for (var attempt = 1; ; attempt++)
         {
             ct.ThrowIfCancellationRequested();
+            if (attempt > 1)
+            {
+                var retryKind = repair is null ? "重试改写请求" : "修正未通过的英文文案字段";
+                log?.Invoke($"{retryKind}（第 {attempt - 1}/{maxAttempts - 1} 次重试）。");
+            }
             try
             {
                 var requestPrompt = repair is null ? prompt : prompt + "\n\n" + """
                     【英文文案修正】
                     本段优先于前面的返回字段要求。repair_fields 包含本次要修正的 JSON 字段及原因。只返回这些字段，合格字段由程序保留。
                     用 original_request 核对原剧情和剧名限制，根据 previous_candidate 修正对应字段。
+                    英文剧名超长时，删去次要修饰词，重新写成 50–70 个字符的完整标题，保留核心剧情且避开占用剧名。
                     简介超长时，用简洁的英文完整句子压缩次要细节，保留人物、主要情节和事实，并为上限留出余量。
                     """;
                 var requestInput = repair is null ? input : JsonSerializer.Serialize(new
@@ -148,7 +155,11 @@ public sealed partial class ProjectInfoRewriter
 
                 var fields = GetEnglishPublishErrors(result);
                 if (fields.Count == 0)
+                {
+                    if (attempt > 1)
+                        log?.Invoke("改写重试通过文案字段检查，继续检查剧名占用。");
                     return result;
+                }
 
                 var failure = string.Join("。", fields.Values);
                 if (attempt == maxAttempts)
@@ -156,6 +167,7 @@ public sealed partial class ProjectInfoRewriter
 
                 repair = new EnglishPublishRepair(result, fields);
                 _logger.LogWarning("英文发布文案校验失败，将修正未通过的字段。{Reason}", failure);
+                log?.Invoke($"英文文案检查未通过，将修正相关字段：{failure}");
             }
             catch (Exception ex) when (!ct.IsCancellationRequested &&
                 ex is InvalidOperationException or JsonException or HttpRequestException or IOException or OperationCanceledException)
@@ -164,10 +176,12 @@ public sealed partial class ProjectInfoRewriter
                 if (attempt == maxAttempts)
                 {
                     var retryLabel = repair is null ? "使用同一提示词重试" : "修正不合规字段";
-                    throw new InvalidOperationException($"{retryLabel}一次后仍然失败：{reason}", ex);
+                    var retryCount = maxAttempts == 2 ? "一次" : $"{maxAttempts - 1} 次";
+                    throw new InvalidOperationException($"{retryLabel}{retryCount}后仍然失败：{reason}", ex);
                 }
 
                 _logger.LogWarning("Publish info request failed. Retrying with the same prompt and input: {Reason}", reason);
+                log?.Invoke($"改写请求未完成，将重试：{reason}");
             }
         }
     }

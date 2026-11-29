@@ -14,6 +14,7 @@
             <WrapPanel Grid.Column="1">
                 <CheckBox x:Name="AutoFollowBox" Content="跟随最近活跃项目" IsChecked="True" Margin="0,0,8,8" />
                 <CheckBox x:Name="ProblemsOnlyBox" Content="仅看问题" Margin="0,0,8,8" />
+                <Button x:Name="RetryProjectButton" Content="重试此项目" Classes="secondaryAction" Click="OnRetryProjectClick" IsEnabled="False" Margin="0,0,8,8" />
                 <Button x:Name="StopButton" Content="停止" Classes="dangerAction" Click="OnStopClick" IsEnabled="False" Margin="0,0,8,8" />
                 <Button Content="复制日志" Click="OnCopyClick" Margin="0,0,8,8" />
                 <Button Content="复制选中" Click="OnCopySelectionClick" Margin="0,0,8,8" />

@@ -40,6 +40,7 @@ public sealed class XingeRemoteCommandService
 
     private static readonly TimeSpan RegistrationInterval = TimeSpan.FromSeconds(30);
 
+    private readonly object _restartPauseLock = new();
     private long _registrationRevision;
 
     public void RequestAccountRosterSync() => Interlocked.Increment(ref _registrationRevision);
@@ -58,6 +59,9 @@ public sealed class XingeRemoteCommandService
     public Func<long, bool>? AssignmentVerifiedMissing { get; set; }
 
     public Func<IReadOnlyList<long>>? LocalStoppedAssignmentIds { get; set; }
+
+    public Func<TikTokRemoteCommand, CancellationToken, Task<TikTokRemoteCommand>>? PrepareConfirmedUploadAsync { get; set; }
+    private const int ConfirmedLookupConcurrency = 3;
 
     public void Restart(
         Func<TikTokRemoteCommand, Task<TikTokRemoteCommandResult>> executeAsync,
@@ -251,7 +255,16 @@ public sealed class XingeRemoteCommandService
                         if (config.StoppedReclaimDone)
                         {
                             var open = await ListOpenAutoPublishAsync(http, config, ct).ConfigureAwait(false);
-                            await recoverAsync(open).ConfigureAwait(false);
+                            await SyncRestartPausesAsync(http, config, open, ct).ConfigureAwait(false);
+                            foreach (var forced in open.Where(item => item.Step == "force_resume_pending" &&
+                                         item.MessageStatus == "sent" && item.Command.ValueKind == JsonValueKind.Object))
+                            {
+                                await HandleCommandAsync(http, config,
+                                    new XingeRemoteMessage { ID = forced.MessageId, Payload = forced.Command },
+                                    executeAsync, log, ct).ConfigureAwait(false);
+                            }
+                            await recoverAsync(open.Where(item => item.Step is not ("resume_paused_today" or "force_resume_pending") &&
+                                !IsRestartPaused(config, item.Id)).ToArray()).ConfigureAwait(false);
                         }
                     }
                 }
@@ -265,6 +278,21 @@ public sealed class XingeRemoteCommandService
                 {
                     if (TryReadConfirmItem(message, out var item, out var accountId))
                     {
+                        if (IsForcedResume(message))
+                        {
+                            if (IsAccountQuotaFull(accountId))
+                            {
+                                await CompleteAsync(http, config, message.ID,
+                                    TikTokRemoteCommandResult.Failed("tiktok_upload_series", "账号今日上传已达上限"), ct).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                await HandleCommandAsync(http, config, message, executeAsync, log, ct).ConfigureAwait(false);
+                            }
+                            continue;
+                        }
+                        if (IsRestartPaused(config, item.AssignmentId))
+                            continue;
                         if (AssignmentAlreadyLocal?.Invoke(item.AssignmentId) == true)
                         {
                             log?.Invoke($"派单 {item.Title} 的本地项目还在，直接续跑，不再当作新派单。");
@@ -494,6 +522,7 @@ public sealed class XingeRemoteCommandService
                 active_account_profile_id = snapshot.ActiveAccountProfileId,
                 drama_source = snapshot.DramaSource,
                 dramabox_server_media = true,
+                tiktok_client_configured_download = true,
                 project_slot_capacity = ClientSettingsStore.Load().TiktokGlobalProjectConcurrency,
                 xinge_managed_dispatch = true,
                 tiktok_dispatch_syncing = snapshot.DispatchSyncing,
@@ -627,11 +656,38 @@ public sealed class XingeRemoteCommandService
                     config.HeldConfirmMessages.Remove(item.MessageId);
                 break;
             default:
-                foreach (var item in items)
+                var messages = items.Select(item => item.MessageId).Distinct()
+                    .Where(config.HeldConfirmMessages.ContainsKey)
+                    .Select(id => config.HeldConfirmMessages[id]).ToArray();
+                var commands = messages.Select(ParseRemoteMessage).ToArray();
+                if (messages.Length > 1 && PrepareConfirmedUploadAsync is { } prepare)
                 {
-                    if (!config.HeldConfirmMessages.Remove(item.MessageId, out var message))
-                        continue;
-                    await HandleCommandAsync(http, config, message, executeAsync, log, ct).ConfigureAwait(false);
+                    Notify($"已确认 {messages.Length} 部派单，正在匹配剧集…");
+                    await Parallel.ForEachAsync(Enumerable.Range(0, messages.Length), new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = ConfirmedLookupConcurrency,
+                        CancellationToken = ct,
+                    }, async (index, token) =>
+                    {
+                        if (commands[index] is not { IsUploadCommand: true, IsAutoPublishAssignment: true } command)
+                            return;
+                        try
+                        {
+                            commands[index] = await prepare(command, token).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (!token.IsCancellationRequested)
+                        {
+                            log?.Invoke($"派单 {command.AutoPublishAssignmentId} 预匹配失败，入队时将重新匹配：{ex.Message}");
+                        }
+                    }).ConfigureAwait(false);
+                }
+                for (var index = 0; index < messages.Length; index++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var message = messages[index];
+                    await HandleCommandAsync(http, config, message, executeAsync, log, ct, commands[index])
+                        .ConfigureAwait(false);
+                    config.HeldConfirmMessages.Remove(message.ID);
                 }
                 break;
         }
@@ -668,27 +724,35 @@ public sealed class XingeRemoteCommandService
         XingeRemoteMessage message,
         Func<TikTokRemoteCommand, Task<TikTokRemoteCommandResult>> executeAsync,
         Action<string>? log,
-        CancellationToken ct)
+        CancellationToken ct,
+        TikTokRemoteCommand? preparedCommand = null)
     {
         TikTokRemoteCommandResult result;
-        var commandText = message.Payload.ValueKind is JsonValueKind.Object or JsonValueKind.Array
-            ? message.Payload.GetRawText()
-            : "";
+        var command = preparedCommand ?? ParseRemoteMessage(message);
 
-        var command = TikTokRemoteCommandParser.Parse(commandText)
-                      ?? TikTokRemoteCommandParser.Parse(message.ContentText);
-
+        var forceDate = ForcedResumeDate(message);
+        var forcedResume = forceDate.Length > 0;
         if (command is { IsAutoPublishAssignment: true } &&
-            AssignmentAlreadyLocal?.Invoke(command.AutoPublishAssignmentId) != true)
+            (forcedResume || AssignmentAlreadyLocal?.Invoke(command.AutoPublishAssignmentId) != true))
         {
             var start = await SendAsync<XingeApiEnvelope<JsonElement>>(http, config, HttpMethod.Post,
                 $"/client-api/tiktok/auto-publish/assignments/{command.AutoPublishAssignmentId}/start",
-                new { }, ct).ConfigureAwait(false);
+                new { force_resume_business_date = forceDate }, ct).ConfigureAwait(false);
             if (!start.Ok || !start.CanStart)
             {
                 log?.Invoke($"XINGE 已停止派单 {command.AutoPublishAssignmentId}，跳过执行。");
                 return;
             }
+        }
+
+        if (forcedResume && command is not null)
+        {
+            UpdateRestartPauses(config, forceDate, ids => ids.Remove(command.AutoPublishAssignmentId));
+            var queueOptions = command.QueueOptions?.ToDictionary(pair => pair.Key, pair => pair.Value)
+                ?? new Dictionary<string, object?>();
+            queueOptions["force_rerun_completed_steps"] = false;
+            command = command with { QueueOptions = queueOptions };
+            log?.Invoke($"XINGE 强制续跑派单 {command.AutoPublishAssignmentId}。");
         }
 
         if (command is null)
@@ -737,6 +801,15 @@ public sealed class XingeRemoteCommandService
         return response.Ok && response.CanStart;
     }
 
+    private static TikTokRemoteCommand? ParseRemoteMessage(XingeRemoteMessage message)
+    {
+        var commandText = message.Payload.ValueKind is JsonValueKind.Object or JsonValueKind.Array
+            ? message.Payload.GetRawText()
+            : "";
+        return TikTokRemoteCommandParser.Parse(commandText)
+               ?? TikTokRemoteCommandParser.Parse(message.ContentText);
+    }
+
     private async Task<bool> ResumeStoppedAsync(
         HttpClient http,
         XingeRemoteConfig config,
@@ -776,7 +849,80 @@ public sealed class XingeRemoteCommandService
             ct).ConfigureAwait(false);
         if (!envelope.Ok)
             throw new InvalidOperationException(FirstNonEmpty(envelope.Message, "open assignments failed"));
-        return envelope.Data?.Items ?? [];
+        config.BusinessDate = envelope.BusinessDate;
+        var items = envelope.Data?.Items ?? [];
+        foreach (var item in items)
+            item.BusinessDate = config.BusinessDate;
+        return items;
+    }
+
+    public void PauseRestartAssignments(string businessDate, IEnumerable<long> assignmentIds)
+    {
+        var config = XingeRemoteConfig.FromSettings(ClientSettingsStore.Load());
+        UpdateRestartPauses(config, businessDate, ids => ids.UnionWith(assignmentIds));
+    }
+
+    private static bool IsForcedResume(XingeRemoteMessage message) => ForcedResumeDate(message).Length > 0;
+
+    private static string ForcedResumeDate(XingeRemoteMessage message) =>
+        message.Payload.ValueKind == JsonValueKind.Object &&
+        message.Payload.TryGetProperty("force_resume_business_date", out var date) &&
+        date.ValueKind == JsonValueKind.String ? date.GetString() ?? "" : "";
+
+    private static string? RestartPausePath(XingeRemoteConfig config, string day)
+    {
+        if (!config.HasClientCredentials ||
+            !DateOnly.TryParseExact(day, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out _))
+            return null;
+        var scope = XingeRuntimeConnection.ScopeForClient(config.BaseUrl, config.ClientId);
+        return Path.Combine(AppPaths.DataRoot, "xinge-restart-pauses", $"{scope}-{day}.json");
+    }
+
+    private bool IsRestartPaused(XingeRemoteConfig config, long id)
+    {
+        var path = RestartPausePath(config, config.BusinessDate);
+        lock (_restartPauseLock)
+            return path is not null && ReadRestartPauses(path).Contains(id);
+    }
+
+    private static HashSet<long> ReadRestartPauses(string path) =>
+        File.Exists(path) ? JsonSerializer.Deserialize<HashSet<long>>(File.ReadAllText(path)) ?? [] : [];
+
+    private void UpdateRestartPauses(XingeRemoteConfig config, string day, Action<HashSet<long>> update)
+    {
+        var path = RestartPausePath(config, day);
+        if (path is null)
+            return;
+        lock (_restartPauseLock)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var ids = ReadRestartPauses(path);
+            update(ids);
+            var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(tmp, JsonSerializer.Serialize(ids));
+                File.Move(tmp, path, overwrite: true);
+            }
+            finally
+            {
+                File.Delete(tmp);
+            }
+        }
+    }
+
+    private async Task SyncRestartPausesAsync(HttpClient http, XingeRemoteConfig config,
+        IReadOnlyList<XingeOpenAutoPublishAssignment> items, CancellationToken ct)
+    {
+        foreach (var item in items)
+        {
+            if (item.Step is "resume_paused_today" or "force_resume_pending" || !IsRestartPaused(config, item.Id))
+                continue;
+            await SendAsync<XingeApiEnvelope<JsonElement>>(http, config, HttpMethod.Post,
+                $"/client-api/tiktok/auto-publish/assignments/{item.Id}/progress",
+                new { status = "pause_resume_today" }, ct).ConfigureAwait(false);
+        }
     }
 
     private static async Task FlushAutoPublishProgressAsync(Action<string>? log, CancellationToken ct)
@@ -960,6 +1106,7 @@ public sealed class XingeRemoteCommandService
         public string Mode { get; }
         public XingeSoftwareSession? SoftwareSession { get; }
         public DispatchConfirmCoordinator Confirm { get; } = new();
+        public string BusinessDate { get; set; } = "";
         public Dictionary<long, XingeRemoteMessage> HeldConfirmMessages { get; } = new();
         public bool StoppedReclaimDone { get; set; }
         public string DispatchPauseDate { get; set; } = "";
@@ -1033,6 +1180,11 @@ public sealed class XingeRemoteCommandService
 
         [JsonPropertyName("step")]
         public string Step { get; set; } = "";
+
+        public string BusinessDate { get; set; } = "";
+
+        [JsonPropertyName("message_id")]
+        public long MessageId { get; set; }
 
         [JsonPropertyName("message_status")]
         public string MessageStatus { get; set; } = "";

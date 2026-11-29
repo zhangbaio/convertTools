@@ -1,5 +1,6 @@
 using FluentAssertions;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
 using TikTokPublisher.Core.Services;
@@ -11,35 +12,44 @@ public sealed class TikTokPublishDefaultsTests
     [Fact]
     public void Excel_auto_export_requires_a_new_explicit_opt_in()
     {
-        var root = Directory.CreateTempSubdirectory("tiktok-excel-opt-in-");
-        var path = Path.Combine(root.FullName, "app.db");
-        try
+        var legacy = JsonNode.Parse("""{"tiktok_excel_auto_export_enabled":true}""")!.AsObject();
+        ClientSettingsPolicy.Decode(null).TiktokExcelAutoExportEnabled.Should().BeFalse();
+        var settings = ClientSettingsPolicy.Decode(legacy);
+        settings.TiktokExcelAutoExportEnabled.Should().BeFalse();
+
+        settings.TiktokExcelAutoExportEnabled = true;
+        ClientSettingsPolicy.Merge(legacy, settings);
+        legacy.ContainsKey("tiktok_excel_auto_export_enabled").Should().BeFalse();
+        ClientSettingsPolicy.Decode(legacy).TiktokExcelAutoExportEnabled.Should().BeTrue();
+
+        settings.TiktokExcelAutoExportEnabled = false;
+        ClientSettingsPolicy.Merge(legacy, settings);
+        ClientSettingsPolicy.Decode(legacy).TiktokExcelAutoExportEnabled.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData("none", false, 1)]
+    [InlineData("save", false, 8)]
+    public void Legacy_account_fields_do_not_override_publish_options_or_manifest(
+        string legacyAction, bool legacySubmitEnabled, int legacyGenreCount)
+    {
+        using var settings = ClientSettingsStore.UseSettingsForTests(() => new ClientSettings());
+        var account = new TikTokAccountProfile
         {
-            ClientSettingsStore.Load(path).TiktokExcelAutoExportEnabled.Should().BeFalse();
+            TiktokSubmitAction = legacyAction,
+            TiktokSubmitEnabled = legacySubmitEnabled,
+            TiktokGenreCount = legacyGenreCount,
+        };
 
-            AppSettingStore.SaveJson(ClientSettingsStore.SettingsKey, new Dictionary<string, bool>
-            {
-                ["tiktok_excel_auto_export_enabled"] = true,
-            }, path);
-            var settings = ClientSettingsStore.Load(path);
-            settings.TiktokExcelAutoExportEnabled.Should().BeFalse();
+        var options = TikTokPublishOptionsBuilder.FromAccount(account);
+        options.GenreCount.Should().Be(3);
+        options.BuildRecommendation(new PublishItem { GenreCategory = "都市|亲情|悬疑|逆袭" })
+            .Genres.Should().Equal("都市", "亲情", "悬疑");
 
-            settings.TiktokExcelAutoExportEnabled = true;
-            ClientSettingsStore.Save(settings, path);
-            ClientSettingsStore.Load(path).TiktokExcelAutoExportEnabled.Should().BeTrue();
-            AppSettingStore.TryLoadJson<Dictionary<string, JsonElement>>(
-                ClientSettingsStore.SettingsKey, out var stored, path).Should().BeTrue();
-            stored.Should().NotContainKey("tiktok_excel_auto_export_enabled");
-
-            settings.TiktokExcelAutoExportEnabled = false;
-            ClientSettingsStore.Save(settings, path);
-            ClientSettingsStore.Load(path).TiktokExcelAutoExportEnabled.Should().BeFalse();
-        }
-        finally
-        {
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            root.Delete(recursive: true);
-        }
+        var snapshot = TikTokUploadManifestService.BuildPublishConfigSnapshot(account);
+        snapshot["genre_count"].Should().Be(3);
+        snapshot["submit_action"].Should().Be("submit");
+        snapshot["submit_enabled"].Should().Be(true);
     }
 
     [Fact]
@@ -117,9 +127,6 @@ public sealed class TikTokPublishDefaultsTests
         settings.FrameExtractTime.Should().Be(ClientSettingsDefaults.FrameExtractTime);
         settings.FrameExtractNeighborOffsetsSeconds.Should().Be(ClientSettingsDefaults.FrameExtractNeighborOffsetsSeconds);
         settings.FrameExtractFallbackPercents.Should().Be(ClientSettingsDefaults.FrameExtractFallbackPercents);
-        settings.TiktokAccountAnalyticsEnabled.Should().BeFalse();
-        settings.TiktokAllowOverLimitUploadImport.Should().Be(ClientSettingsDefaults.TiktokAllowOverLimitUploadImport);
-        settings.TiktokOverLimitDownloadEpisodeCount.Should().Be(ClientSettingsDefaults.TiktokOverLimitDownloadEpisodeCount);
         settings.TiktokProjectImageRenderEpisodeLimit.Should().Be(6);
         settings.TiktokProofTemplateDocxPath.Should().Be(ClientSettingsDefaults.TiktokProofTemplateDocxPath);
         ClientSettingsDefaults.TiktokProofTemplateDocxPath.Should().BeEmpty();
@@ -354,7 +361,6 @@ public sealed class TikTokPublishDefaultsTests
                 FrameExtractTime = double.NaN,
                 FrameExtractNeighborOffsetsSeconds = "",
                 FrameExtractFallbackPercents = "",
-                TiktokOverLimitDownloadEpisodeCount = 0,
                 TiktokProofTemplateDocxPath = "",
                 TiktokProofDeclarantCompanyName = "  武汉速视科技有限公司  ",
                 TiktokProofSealPath = "  C:\\proof\\seal.png  ",
@@ -387,9 +393,6 @@ public sealed class TikTokPublishDefaultsTests
             loaded.FrameExtractTime.Should().Be(ClientSettingsDefaults.FrameExtractTime);
             loaded.FrameExtractNeighborOffsetsSeconds.Should().Be(ClientSettingsDefaults.FrameExtractNeighborOffsetsSeconds);
             loaded.FrameExtractFallbackPercents.Should().Be(ClientSettingsDefaults.FrameExtractFallbackPercents);
-            loaded.TiktokAccountAnalyticsEnabled.Should().BeFalse();
-            loaded.TiktokAllowOverLimitUploadImport.Should().Be(ClientSettingsDefaults.TiktokAllowOverLimitUploadImport);
-            loaded.TiktokOverLimitDownloadEpisodeCount.Should().Be(ClientSettingsDefaults.TiktokOverLimitDownloadEpisodeCount);
             loaded.TiktokProofTemplateDocxPath.Should().Be(ClientSettingsDefaults.TiktokProofTemplateDocxPath);
             loaded.TiktokProofDeclarantCompanyName.Should().Be("武汉速视科技有限公司");
             loaded.TiktokProofSealPath.Should().Be("C:\\proof\\seal.png");
@@ -1044,14 +1047,14 @@ public sealed class TikTokPublishDefaultsTests
     }
 
     [Fact]
-    public void Account_store_normalizes_removed_external_upload_browser_to_embedded()
+    public void Account_store_normalizes_removed_external_upload_browser_to_playwright()
     {
         var method = typeof(AccountStore).GetMethod(
             "NormalizeUploadBrowserMode",
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
 
         method.Should().NotBeNull();
-        method!.Invoke(null, ["external"]).Should().Be("embedded");
+        method!.Invoke(null, ["external"]).Should().Be("playwright");
         method.Invoke(null, ["playwright"]).Should().Be("playwright");
         method.Invoke(null, ["embedded"]).Should().Be("embedded");
     }
@@ -1143,13 +1146,15 @@ public sealed class TikTokPublishDefaultsTests
         }
     }
 
-    [Fact]
-    public void Publish_options_builder_rejects_chinese_finished_content_remake_before_upload()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Publish_options_builder_rejects_chinese_finished_content_remake_before_upload(bool legacyIsAiDrama)
     {
         var account = new TikTokAccountProfile
         {
             TiktokSourceLanguage = "zh",
-            TiktokIsAiDrama = true,
+            TiktokIsAiDrama = legacyIsAiDrama,
             TiktokContentCreationType = "remake",
         };
 
@@ -1163,7 +1168,7 @@ public sealed class TikTokPublishDefaultsTests
     [InlineData("en", true, "remake")]
     [InlineData("zh", true, "original")]
     [InlineData("zh", true, "novel_adaptation")]
-    [InlineData("zh", false, "remake")]
+    [InlineData("en", false, "remake")]
     public void Publish_options_builder_accepts_valid_content_creation_combinations(
         string sourceLanguage,
         bool isAiDrama,
@@ -1179,6 +1184,7 @@ public sealed class TikTokPublishDefaultsTests
         var options = TikTokPublishOptionsBuilder.FromAccount(account);
 
         options.ContentCreationType.Should().Be(contentCreationType);
+        options.IsAiDrama.Should().BeTrue();
     }
 
     [Fact]

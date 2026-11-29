@@ -207,7 +207,7 @@ public sealed class LocalManualDramaImportServiceTests
     }
 
     [Fact]
-    public void Import_Truncates_Local_Videos_To_Configured_Keep_Count_Without_Deleting_Files()
+    public void Import_Rejects_Local_Videos_Over_The_Configured_Maximum_Without_Modifying_The_Project()
     {
         var workspace = Path.Combine(Path.GetTempPath(), $"manual-import-truncate-{Guid.NewGuid():N}");
         var source = Path.Combine(workspace, "超长本地剧");
@@ -219,32 +219,21 @@ public sealed class LocalManualDramaImportServiceTests
             File.WriteAllBytes(Path.Combine(source, "第2集.mp4"), [2]);
             File.WriteAllBytes(Path.Combine(source, "第3集.mp4"), [3]);
             File.WriteAllText(Path.Combine(source, "短剧信息.txt"), "剧名: 超长本地剧\n集数: 3\n");
-            var settings = new ClientSettings
+            var account = new TikTokAccountProfile
             {
-                TiktokAllowOverLimitUploadImport = true,
                 TiktokMinimumEpisodeCount = 1,
                 TiktokMaximumEpisodeCount = 2,
-                TiktokOverLimitDownloadEpisodeCount = 2,
             };
 
-            var strictSettings = settings.Clone();
-            strictSettings.TiktokAllowOverLimitUploadImport = false;
-            var strictImport = () => LocalManualDramaImportService.Import(workspace, source, settings: strictSettings);
-            strictImport.Should().Throw<InvalidOperationException>().WithMessage("*超过最大限制 2 集*");
-            strictSettings.TiktokMinimumEpisodeCount = 4;
-            strictSettings.TiktokMaximumEpisodeCount = 8;
-            strictImport.Should().Throw<InvalidOperationException>().WithMessage("*低于最小限制 4 集*");
-            var result = LocalManualDramaImportService.Import(workspace, source, settings: settings);
+            var import = () => LocalManualDramaImportService.Import(workspace, source, account: account);
 
-            result.EpisodeCount.Should().Be(2);
+            import.Should().Throw<InvalidOperationException>().WithMessage("*超过最大限制 2 集*");
+            account.TiktokMinimumEpisodeCount = 4;
+            account.TiktokMaximumEpisodeCount = 8;
+            import.Should().Throw<InvalidOperationException>().WithMessage("*低于最小限制 4 集*");
             Directory.EnumerateFiles(source, "*.mp4").Should().HaveCount(3);
-            ProjectVideoResolver.ResolveUploadVideos(source).Should().HaveCount(2);
-            using var metadata = JsonDocument.Parse(File.ReadAllText(Path.Combine(source, "shortdrama-project.json")));
-            metadata.RootElement.GetProperty("originalEpisodeCount").GetInt32().Should().Be(3);
-            metadata.RootElement.GetProperty("effectiveEpisodeCount").GetInt32().Should().Be(2);
-            metadata.RootElement.GetProperty("truncatedForTikTokUpload").GetBoolean().Should().BeTrue();
-            File.ReadAllText(Path.Combine(source, "短剧信息.txt")).Should().Contain("集数: 2");
-            File.ReadAllText(Path.Combine(result.WorkflowProjectDir, "短剧信息.txt")).Should().Contain("集数: 2");
+            File.Exists(Path.Combine(source, "shortdrama-project.json")).Should().BeFalse();
+            File.ReadAllText(Path.Combine(source, "短剧信息.txt")).Should().Contain("集数: 3");
         }
         finally
         {

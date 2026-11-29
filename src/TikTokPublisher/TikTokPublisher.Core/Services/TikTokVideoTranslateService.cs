@@ -44,7 +44,7 @@ public static class TikTokVideoTranslateService
     private static void ValidateSettings(ClientSettings s)
     {
         if (string.IsNullOrWhiteSpace(s.TiktokAsrAppId) || string.IsNullOrWhiteSpace(s.TiktokAsrAccessToken))
-            throw new InvalidOperationException("视频翻译需要火山 ASR AppID / AccessToken（系统设置 → ASR 配置）。");
+            throw new InvalidOperationException("视频翻译缺少火山 ASR AppID 或 AccessToken。");
         if (s.VideoTranslateEngine == "volc" && (string.IsNullOrWhiteSpace(s.VideoTranslateVolcAccessKeyId) || string.IsNullOrWhiteSpace(s.VideoTranslateVolcSecretAccessKey)))
             throw new InvalidOperationException("未配置火山翻译 AccessKeyId / SecretAccessKey（系统服务 → 翻译配置）。");
         if (s.VideoTranslateEngine != "volc" && string.IsNullOrWhiteSpace(s.VideoTranslateLlmApiKey))

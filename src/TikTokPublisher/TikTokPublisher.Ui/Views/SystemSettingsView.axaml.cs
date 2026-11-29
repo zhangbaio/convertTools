@@ -13,7 +13,6 @@ namespace TikTokPublisher.Ui.Views;
 public partial class SystemSettingsView : UserControl
 {
     private SystemSettingsViewModel? _vm;
-    private bool _syncingProjectImageTemplateCombo;
     private readonly DispatcherTimer _concurrencyUsageTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
     public SystemSettingsView()
@@ -26,6 +25,7 @@ public partial class SystemSettingsView : UserControl
         };
         DetachedFromVisualTree += (_, _) => _concurrencyUsageTimer.Stop();
     }
+
     public void BindServices(SystemServicesViewModel vm)
     {
         SoftwareLicenseHost.Bind(vm);
@@ -98,8 +98,6 @@ public partial class SystemSettingsView : UserControl
                 or nameof(SystemSettingsViewModel.PosterMode)
                 or nameof(SystemSettingsViewModel.ImageModelId)
                 or nameof(SystemSettingsViewModel.PosterTitleVerifyMode)
-                or nameof(SystemSettingsViewModel.TiktokProjectImageTemplateId)
-                or nameof(SystemSettingsViewModel.TiktokProjectImageSubtitleAiMode)
                 or nameof(SystemSettingsViewModel.ManagementDedupScope))
             {
                 SyncCombosFromVm();
@@ -218,16 +216,6 @@ public partial class SystemSettingsView : UserControl
         PosterTitleVerifyModeCombo.Items.Add(CreateItem("AI重试后阻断", "blocking"));
         PosterTitleVerifyModeCombo.SelectionChanged += OnPosterTitleVerifyModeChanged;
 
-
-        ProjectImageTemplateCombo.SelectionChanged -= OnProjectImageTemplateChanged;
-        ProjectImageTemplateCombo.SelectionChanged += OnProjectImageTemplateChanged;
-
-        ProjectImageSubtitleAiModeCombo.Items.Clear();
-        ProjectImageSubtitleAiModeCombo.Items.Add(CreateItem("快速（推荐）", "fast"));
-        ProjectImageSubtitleAiModeCombo.Items.Add(CreateItem("准确", "accurate"));
-        ProjectImageSubtitleAiModeCombo.Items.Add(CreateItem("关闭", "off"));
-        ProjectImageSubtitleAiModeCombo.SelectionChanged += OnProjectImageSubtitleAiModeChanged;
-
         ManagementDedupScopeCombo.Items.Clear();
         ManagementDedupScopeCombo.Items.Add(CreateItem("按 TIKTOK用户名", "tiktok_username"));
         ManagementDedupScopeCombo.Items.Add(CreateItem("按软件账号", "software_user"));
@@ -254,8 +242,6 @@ public partial class SystemSettingsView : UserControl
         SelectComboItem(PosterModeCombo, _vm.PosterMode);
         SelectComboItem(ImageModelCombo, ClientSettingsDefaults.NormalizeImageModelId(_vm.ImageModelId));
         SelectComboItem(PosterTitleVerifyModeCombo, _vm.PosterTitleVerifyMode);
-        SyncProjectImageTemplateComboFromVm();
-        SelectComboItem(ProjectImageSubtitleAiModeCombo, _vm.TiktokProjectImageSubtitleAiMode);
         SelectComboItem(ManagementDedupScopeCombo, _vm.ManagementDedupScope);
         UpdatePosterModeUi();
     }
@@ -269,34 +255,6 @@ public partial class SystemSettingsView : UserControl
                 combo.SelectedItem = item;
                 return;
             }
-        }
-    }
-
-    private void SyncProjectImageTemplateComboFromVm()
-    {
-        if (_vm is null || _syncingProjectImageTemplateCombo)
-            return;
-
-        var selectedId = TikTokProjectImageTemplateCatalog.NormalizeId(_vm.TiktokProjectImageTemplateId);
-
-        _syncingProjectImageTemplateCombo = true;
-        try
-        {
-            ProjectImageTemplateCombo.Items.Clear();
-            foreach (var option in TikTokProjectImageTemplateCatalog.BuiltInOptions)
-                ProjectImageTemplateCombo.Items.Add(CreateItem(option.SelectionLabel, option.Id));
-
-            var selectedItem = ProjectImageTemplateCombo.Items
-                .OfType<ComboBoxItem>()
-                .FirstOrDefault(item => string.Equals(
-                    item.Tag as string,
-                    selectedId,
-                    StringComparison.OrdinalIgnoreCase));
-            ProjectImageTemplateCombo.SelectedItem = selectedItem;
-        }
-        finally
-        {
-            _syncingProjectImageTemplateCombo = false;
         }
     }
 
@@ -400,37 +358,6 @@ public partial class SystemSettingsView : UserControl
     {
         if (_vm is null || PosterTitleVerifyModeCombo.SelectedItem is not ComboBoxItem item) return;
         _vm.PosterTitleVerifyMode = item.Tag as string ?? "fallback_repaint";
-    }
-
-    private void OnProjectImageSubtitleAiModeChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_vm is null || ProjectImageSubtitleAiModeCombo.SelectedItem is not ComboBoxItem item) return;
-        _vm.TiktokProjectImageSubtitleAiMode = item.Tag as string ?? "fast";
-    }
-
-    private void OnProjectImageTemplateChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_syncingProjectImageTemplateCombo ||
-            _vm is null ||
-            ProjectImageTemplateCombo.SelectedItem is not ComboBoxItem item ||
-            item.Tag is not string templateId ||
-            string.IsNullOrWhiteSpace(templateId))
-        {
-            return;
-        }
-
-        // Updating the view model raises PropertyChanged synchronously. The view reacts by
-        // synchronizing all combo boxes, which must not clear this ComboBox while Avalonia is
-        // still committing the user's selection; doing so corrupts its internal selected index.
-        _syncingProjectImageTemplateCombo = true;
-        try
-        {
-            _vm.TiktokProjectImageTemplateId = templateId;
-        }
-        finally
-        {
-            _syncingProjectImageTemplateCombo = false;
-        }
     }
 
     private async void OnBrowseSyncWorkspaceRootClick(object? sender, RoutedEventArgs e)

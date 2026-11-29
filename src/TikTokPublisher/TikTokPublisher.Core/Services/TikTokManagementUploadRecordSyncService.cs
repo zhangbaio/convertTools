@@ -21,6 +21,9 @@ public sealed record TikTokManagementDuplicateCheckResult(
 public static class TikTokManagementUploadRecordSyncService
 {
     private const string Platform = "tt";
+    private static readonly object PendingFileLock = new();
+    private static readonly SemaphoreSlim PendingSyncGate = new(1, 1);
+    private static int _retryStarted;
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -33,38 +36,138 @@ public static class TikTokManagementUploadRecordSyncService
         TikTokAccountProfile? account,
         CancellationToken ct)
     {
-        var settings = ClientSettingsStore.Load();
-        var state = LicenseStore.Load();
-        var baseUrl = CleanBaseUrl(state.ServerUrl);
-        if (string.IsNullOrWhiteSpace(baseUrl))
-            baseUrl = CleanBaseUrl(settings.AuthServerUrl);
-        if (string.IsNullOrWhiteSpace(baseUrl))
-            return new(false, "管理系统地址未配置（请在「系统设置 → 软件授权」配置服务器地址或登录账号）");
-
-        var accountName = FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKey);
-        var machineId = (state.MachineId ?? "").Trim();
-        var token = (state.Token ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(machineId) || string.IsNullOrWhiteSpace(token))
-            return new(false, "软件未登录或登录态不完整，请在「系统设置 → 软件授权」登录 TT 账号后再同步");
+        var target = ReadUploadSyncTarget();
+        if (target.BaseUrl.Length == 0 || target.Account.Length == 0)
+            return new(false, "管理系统或授权账号未配置，无法保存待同步记录");
 
         var record = FinalizeRecord(BuildRecordForSync(item, account), account);
         var payload = JsonSerializer.Serialize(new Dictionary<string, object?>
         {
             ["records"] = new[] { record },
         }, JsonOptions);
+        var directory = PendingDirectory(target);
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, $"{record["sync_key"]}.json");
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await File.WriteAllTextAsync(temporary, payload, ct).ConfigureAwait(false);
+            lock (PendingFileLock)
+                File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/client-api/upload-records/batch");
+        if (!target.CanSend)
+            return new(false, "已保存待同步记录，登录后自动补传");
+        if (!await PendingSyncGate.WaitAsync(0, ct).ConfigureAwait(false))
+            return new(false, "已保存待同步记录，将自动补传");
+
+        try
+        {
+            return await SendPendingAsync(target, path, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            PendingSyncGate.Release();
+        }
+    }
+
+    public static void StartPendingRetries(Action<string> log)
+    {
+        if (Interlocked.Exchange(ref _retryStarted, 1) == 0)
+            _ = Task.Run(() => RetryPendingUploadsAsync(log));
+    }
+
+    private static async Task RetryPendingUploadsAsync(Action<string> log)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        do
+        {
+            try
+            {
+                var target = ReadUploadSyncTarget();
+                if (!target.CanSend)
+                    continue;
+                var directory = PendingDirectory(target);
+                if (!Directory.Exists(directory))
+                    continue;
+                if (!await PendingSyncGate.WaitAsync(0).ConfigureAwait(false))
+                    continue;
+                try
+                {
+                    foreach (var path in Directory.EnumerateFiles(directory, "*.json")
+                                 .OrderBy(File.GetLastWriteTimeUtc).Take(10))
+                    {
+                        var result = await SendPendingAsync(target, path, CancellationToken.None).ConfigureAwait(false);
+                        if (!result.Ok)
+                            break;
+                        log($"管理系统待同步记录已补传：{result.Message}");
+                    }
+                }
+                finally
+                {
+                    PendingSyncGate.Release();
+                }
+            }
+            catch (Exception ex)
+            {
+                log($"补传管理系统记录失败：{ex.Message}");
+            }
+        } while (await timer.WaitForNextTickAsync().ConfigureAwait(false));
+    }
+
+    private sealed record UploadSyncTarget(string BaseUrl, string Account, string MachineId, string Token)
+    {
+        public bool CanSend => BaseUrl.Length > 0 && Account.Length > 0 && MachineId.Length > 0 && Token.Length > 0;
+    }
+
+    private static UploadSyncTarget ReadUploadSyncTarget()
+    {
+        var settings = ClientSettingsStore.Load();
+        var state = LicenseStore.Load();
+        return new(
+            FirstNonEmpty(CleanBaseUrl(state.ServerUrl), CleanBaseUrl(settings.AuthServerUrl)),
+            FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKey),
+            (state.MachineId ?? "").Trim(),
+            (state.Token ?? "").Trim());
+    }
+
+    private static string PendingDirectory(UploadSyncTarget target)
+    {
+        var scope = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{target.BaseUrl}\n{target.Account}")));
+        return Path.Combine(AppPaths.DataRoot, "management-upload-pending", scope);
+    }
+
+    private static async Task<TikTokManagementUploadRecordSyncResult> SendPendingAsync(
+        UploadSyncTarget target, string path, CancellationToken ct)
+    {
+        if (!File.Exists(path))
+            return new(true, "记录已同步");
+        var payload = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{target.BaseUrl}/client-api/upload-records/batch");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.TryAddWithoutValidation("X-TT-Account", accountName);
-        request.Headers.TryAddWithoutValidation("X-TT-Machine-Id", machineId);
-        request.Headers.TryAddWithoutValidation("X-TT-Token", token);
+        request.Headers.TryAddWithoutValidation("X-TT-Account", target.Account);
+        request.Headers.TryAddWithoutValidation("X-TT-Machine-Id", target.MachineId);
+        request.Headers.TryAddWithoutValidation("X-TT-Token", target.Token);
         request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
 
         try
         {
             using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return InterpretResponse((int)response.StatusCode, SafeJson(body));
+            var result = InterpretResponse((int)response.StatusCode, SafeJson(body));
+            if (result.Ok)
+            {
+                lock (PendingFileLock)
+                {
+                    if (File.Exists(path) && File.ReadAllText(path) == payload)
+                        File.Delete(path);
+                }
+            }
+            return result;
         }
         catch (OperationCanceledException ex)
         {

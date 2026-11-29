@@ -792,7 +792,7 @@ if ($BundleLocalAsrModels) {
     Write-Host "Bundling local ASR models from: $ModelsDir"
 }
 elseif ($NoBundleLocalAsrModels) {
-    Write-Warning "Local ASR model bundling is disabled. The installed app will require users to configure a local model directory."
+    Write-Warning "Local ASR model bundling is disabled. Place the local ASR model files in the installed app's models directory."
 }
 
 New-Item -ItemType Directory -Force -Path $ArtifactsRoot | Out-Null
@@ -843,7 +843,7 @@ if ($BundleLocalAsrModels) {
     Copy-DirectoryContents -Source $ModelsDir -Destination $publishModels
 }
 else {
-    Write-Warning "Local ASR models are not bundled. Users must set ASR local model paths or place models under the installed app's models directory."
+    Write-Warning "Local ASR models are not bundled. Place the local ASR model files in the installed app's models directory."
 }
 
 $cachedPlaywright = Join-Path $DependenciesDir "ms-playwright"

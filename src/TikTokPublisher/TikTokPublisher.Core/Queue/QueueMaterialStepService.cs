@@ -56,7 +56,6 @@ public static partial class QueueMaterialStepService
         var context = ProjectWorkspaceService.LoadContext(item.ProjectDir);
         var metadata = ReadDownloadMetadata(context.SourceProjectDir);
         var originalBookId = metadata.BookId;
-        globalSettings = OverLimitEpisodePolicy.WithAccountBounds(globalSettings, account);
         var settings = VisibleDramaSource.SettingsFor(globalSettings, account?.TiktokDramaMarket);
         XingeAutoPublishMarkerStore.AdoptLocalDramaBoxChain(context.SourceProjectDir);
         var clientAssignment = XingeAutoPublishMarkerStore.TryRead(context.SourceProjectDir);
@@ -114,26 +113,7 @@ public static partial class QueueMaterialStepService
             .ConfigureAwait(false);
         metadata = metadata with { BookId = effectiveBookId };
 
-        var episodes = strictDownload ? "all" : LimitEpisodesToKeptPrefix(metadata.Episodes, item, settings, context.SourceProjectDir);
-        if (!strictDownload && OverLimitEpisodePolicy.TryReadOriginalEpisodeCount(context.SourceProjectDir, out var originalEpisodeCount))
-        {
-            var keep = OverLimitEpisodePolicy.ResolveKeepCount(settings);
-            var hadOldKeep = OverLimitEpisodePolicy.TryReadKeepCount(context.SourceProjectDir, out var storedKeep);
-            OverLimitEpisodePolicy.MarkTruncated(
-                context.SourceProjectDir,
-                originalEpisodeCount,
-                settings,
-                log);
-            if (hadOldKeep && storedKeep != keep)
-            {
-                var shown = originalEpisodeCount <= keep ? originalEpisodeCount : keep;
-                item.EpisodeCount = shown;
-                if (item.SourceEpisodeCount < originalEpisodeCount)
-                    item.SourceEpisodeCount = originalEpisodeCount;
-                if (originalEpisodeCount <= keep)
-                    log($"当前最大集数是 {keep}，不再沿用之前的前 {storedKeep} 集，改为下载全部 {originalEpisodeCount} 集。");
-            }
-        }
+        var episodes = strictDownload ? "all" : LimitEpisodesToKeptPrefix(metadata.Episodes, context.SourceProjectDir);
 
         if (!forceRerun && !replacingOtherSource &&
             string.Equals(originalBookId, effectiveBookId, StringComparison.OrdinalIgnoreCase))
@@ -1209,12 +1189,8 @@ public static partial class QueueMaterialStepService
             $"检测到数据链路切换：{DramaSourceLabel(metadataSource)} → {selectedLabel}；" +
             $"正在按原剧名《{lookupTitle}》重新匹配 book_id。");
         var expectedEpisodes = ResolveRematchEpisodeTotal(sourceProjectDir, item);
-        var keep = settings.TiktokAllowOverLimitUploadImport
-            ? OverLimitEpisodePolicy.ResolveKeepCount(settings)
-            : 0;
-        var truncatedKeep = expectedEpisodes == item.EpisodeCount && keep > 0 && item.EpisodeCount == keep
-            ? keep
-            : 0;
+        var truncatedKeep = OverLimitEpisodePolicy.TryReadKeepCount(sourceProjectDir, out var keep) &&
+                            expectedEpisodes == keep ? keep : 0;
         if (expectedEpisodes > item.EpisodeCount)
             log($"队列显示 {item.EpisodeCount} 集，按真实集数 {expectedEpisodes} 匹配。");
         else if (truncatedKeep > 0)
@@ -1310,32 +1286,10 @@ public static partial class QueueMaterialStepService
         return Math.Max(0, item.EpisodeCount);
     }
 
-    internal static string LimitEpisodesToKeptPrefix(
-        string? episodes,
-        QueueProjectItem item,
-        ClientSettings settings,
-        string projectDir)
-    {
-        var selection = string.IsNullOrWhiteSpace(episodes) ? "all" : episodes.Trim();
-        if (!settings.TiktokAllowOverLimitUploadImport || item.EpisodeCount <= 0)
-            return selection;
-
-        var keep = OverLimitEpisodePolicy.ResolveKeepCount(settings);
-        if (OverLimitEpisodePolicy.TryReadOriginalEpisodeCount(projectDir, out var storedOriginal) &&
-            OverLimitEpisodePolicy.TryReadKeepCount(projectDir, out var storedKeep) &&
-            storedKeep != keep)
-            return OverLimitEpisodePolicy.ResolveDownloadSelection("all", storedOriginal, settings);
-
-        var truncated = item.EpisodeCount == keep &&
-                        (item.SourceEpisodeCount > item.EpisodeCount ||
-                         OverLimitEpisodePolicy.TryReadKeepCount(projectDir, out _) ||
-                         OverLimitEpisodePolicy.TryReadOriginalEpisodeCount(projectDir, out var original) &&
-                         original > item.EpisodeCount);
-        if (!truncated)
-            return selection;
-
-        return OverLimitEpisodePolicy.ResolveDownloadSelection(selection, keep + 1, settings);
-    }
+    internal static string LimitEpisodesToKeptPrefix(string? episodes, string projectDir) =>
+        OverLimitEpisodePolicy.TryReadKeepCount(projectDir, out var keep)
+            ? OverLimitEpisodePolicy.LimitSelectionToPrefix(episodes, keep)
+            : string.IsNullOrWhiteSpace(episodes) ? "all" : episodes.Trim();
 
     internal static string? AdoptHongguoAppBookId(string? selectedSource, string? bookId)
     {
@@ -1889,7 +1843,10 @@ public static partial class QueueMaterialStepService
                             : null,
                         UseUnifiedPublishPrompt: true,
                         UseEnglishPublishText: useEnglish,
-                        RestoreOriginalSynopsis: restoreOriginalSynopsis),
+                        RestoreOriginalSynopsis: restoreOriginalSynopsis)
+                    {
+                        Log = log,
+                    },
                     archiveOccupancy,
                     account,
                     context.SourceProjectDir,

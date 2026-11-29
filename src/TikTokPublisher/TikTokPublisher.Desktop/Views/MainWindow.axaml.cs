@@ -7,7 +7,7 @@ using Avalonia.Media;
 using Avalonia.Layout;
 using Avalonia.Platform;
 using Avalonia.Threading;
-using PlatformPublisher.Common.Services;
+using PlatformPublisher.Desktop.Services;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
 using PublisherShared.Licensing;
@@ -33,7 +33,6 @@ public partial class MainWindow : Window
     private bool _navigationPending;
     private bool _weixinClosePending;
     private bool _licenseRequiresClose;
-    private bool _tikTokAnalyticsEnabled;
     private bool _historyKuaishou;
     private const double CollapsedRailWidth = 52;
     private readonly HashSet<string> _collapsedAccountPanels = [];
@@ -56,7 +55,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         var context = new AccountContextService(_accountStore);
-        _viewModel = new MainViewModel(_accountStore, context, PlatformPublisherPaths.SettingsDatabasePath);
+        _viewModel = new MainViewModel(_accountStore, context, YunfanClientSettingsRepository.Shared);
         _accountInventorySync = new TikTokAccountInventorySyncCoordinator(_accountStore);
         InitializeComponent();
         DataContext = _viewModel;
@@ -108,16 +107,12 @@ public partial class MainWindow : Window
             _viewModel.ReloadAccountsFromDisk();
             _viewModel.SystemSettings.Load();
             _viewModel.SystemServices.Load();
-            ApplyAccountAnalytics(_viewModel.SystemSettings.TiktokAccountAnalyticsEnabled);
         };
         ArchivedView.Bind(_viewModel.ArchivedProjects);
         _viewModel.BindKuaishouDownloadQueue(() => KuaishouWorkspace.SelectedDownloadTarget,
             KuaishouWorkspace.GetDownloadTargets, KuaishouWorkspace.ImportDownloadedProjectsAsync);
         DownloadView.Bind(_viewModel.DramaDownload, _viewModel.AppendLog);
         AnalyticsView.Bind(_viewModel.Accounts, _viewModel.AppendLog);
-        _viewModel.SystemSettings.SettingsSaved += settings =>
-            ApplyAccountAnalytics(settings.TiktokAccountAnalyticsEnabled);
-        ApplyAccountAnalytics(_viewModel.SystemSettings.TiktokAccountAnalyticsEnabled);
 
         QueueView.OpenBrowserRequested += (_, _) => NavigateTo("browser");
         QueueView.PublishBrowserFocusRequested += account =>
@@ -159,7 +154,11 @@ public partial class MainWindow : Window
             _featurePermissionTimer.Start();
             await RefreshModulePermissionsAsync();
         };
-        Closed += (_, _) => _featurePermissionTimer.Stop();
+        Closed += (_, _) =>
+        {
+            _featurePermissionTimer.Stop();
+            AnalyticsView.SetEnabled(false);
+        };
         ApplyStartupLayout();
         SizeChanged += (_, _) => RememberNormalPlacement();
         PositionChanged += (_, _) => RememberNormalPlacement();
@@ -234,14 +233,6 @@ public partial class MainWindow : Window
 
     private double ExpandedSidebarWidth =>
         _compactLayout ? LaptopLayout.CompactSidebarWidth : LaptopLayout.ExpandedSidebarWidth;
-
-    private void ApplyAccountAnalytics(bool enabled)
-    {
-        _tikTokAnalyticsEnabled = enabled;
-        AnalyticsView.SetEnabled(enabled);
-        if (_activeNavTag == "analytics")
-            ApplyHistoryPage("analytics");
-    }
 
     private void OnNavItemClick(object? sender, RoutedEventArgs e)
     {
@@ -811,17 +802,28 @@ public partial class MainWindow : Window
         "queue" => ClientFeaturePermissions.Allows("tiktok"),
         "kuaishou" => ClientFeaturePermissions.Allows("kuaishou"),
         "weixin" => ClientFeaturePermissions.Allows("weixin"),
-        "analytics" => ClientFeaturePermissions.Allows("analytics"),
+        "analytics" => ClientFeaturePermissions.AllowsFromManagement("analytics"),
         _ => true,
     };
 
     private async Task RefreshModulePermissionsAsync()
     {
+        if (!_featurePermissionTimer.IsEnabled)
+            return;
+        ApplyModulePermissions();
         await ClientFeaturePermissions.RefreshAsync(CancellationToken.None);
+        if (_featurePermissionTimer.IsEnabled)
+            ApplyModulePermissions();
+    }
+
+    private void ApplyModulePermissions()
+    {
+        var analyticsAllowed = IsModuleAllowed("analytics");
+        AnalyticsView.SetEnabled(analyticsAllowed);
         foreach (var button in ModuleNav.Children.OfType<Button>())
             if (button.Tag is string tag)
-                button.IsVisible = IsModuleAllowed(tag);
-        if (!IsModuleAllowed(_activeNavTag))
+                button.IsVisible = tag == "analytics" ? analyticsAllowed : IsModuleAllowed(tag);
+        if (_activeNavTag == "analytics" ? !analyticsAllowed : !IsModuleAllowed(_activeNavTag))
         {
             _activeNavTag = "settings";
             UpdateNavHighlight();
@@ -849,6 +851,8 @@ public partial class MainWindow : Window
     {
         if (_navigationPending)
             return;
+        if (tikTokSubPage == "upload-settings")
+            tikTokSubPage = "queue";
         if (tag is "accounts" or "browser")
         {
             tikTokSubPage = tag;
@@ -865,6 +869,8 @@ public partial class MainWindow : Window
             var staysOnEditor = tag == "queue" && (tikTokSubPage is null || tikTokSubPage == _tikTokSubPage ||
                 (IsTikTokConfigurationPage(_tikTokSubPage) && IsTikTokConfigurationPage(tikTokSubPage)));
             if (!staysOnEditor && !await ConfirmTikTokAccountChangeAsync())
+                return;
+            if (tag == "analytics" && !IsModuleAllowed(tag))
                 return;
             if (tikTokSubPage is not null)
                 _tikTokSubPage = tikTokSubPage;
@@ -1005,15 +1011,11 @@ public partial class MainWindow : Window
 
     private void ApplyHistoryPage(string tag)
     {
-        HistoryWorkspace.IsVisible = tag == "analytics";
+        HistoryWorkspace.IsVisible = tag == "analytics" && IsModuleAllowed(tag);
         if (!HistoryWorkspace.IsVisible)
             return;
 
-        var showTikTok = _tikTokAnalyticsEnabled;
-        var showKuaishou = _historyKuaishou || !showTikTok;
-        _historyKuaishou = showKuaishou;
-        TikTokAnalyticsTab.IsEnabled = showTikTok;
-        ToolTip.SetTip(TikTokAnalyticsTab, showTikTok ? null : "TikTok 数据统计未启用");
+        var showKuaishou = _historyKuaishou;
         AnalyticsPlatformTabs.SelectedItem = showKuaishou ? KuaishouAnalyticsTab : TikTokAnalyticsTab;
         var kuaishouReady = showKuaishou &&
             KuaishouWorkspace.BindAnalytics(KuaishouAnalyticsView);

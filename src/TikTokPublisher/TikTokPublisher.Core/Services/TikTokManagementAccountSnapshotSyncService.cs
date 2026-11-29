@@ -16,7 +16,11 @@ public sealed record TikTokClientAccountSnapshotItem(
     [property: JsonPropertyName("subject_company")] string SubjectCompany = "",
     [property: JsonPropertyName("subject_companies")]
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<string>? SubjectCompanies = null);
+    IReadOnlyList<string>? SubjectCompanies = null,
+    [property: JsonPropertyName("display_name")] string DisplayName = "",
+    [property: JsonPropertyName("email")] string Email = "",
+    [property: JsonPropertyName("declarant_company")] string DeclarantCompany = "",
+    [property: JsonPropertyName("recipient")] string Recipient = "");
 
 public sealed record TikTokAccountSnapshotSyncResult(
     bool Ok,
@@ -143,7 +147,11 @@ public sealed class TikTokManagementAccountSnapshotSyncService
                 accountId,
                 username,
                 companies.FirstOrDefault() ?? "",
-                companies.Count == 0 ? null : companies);
+                companies.Count == 0 ? null : companies,
+                (profile.Name ?? "").Trim(),
+                FirstNonEmpty(profile.TiktokLoginEmail, profile.TiktokLastLoginEmail),
+                (profile.TiktokProofDeclarantCompanyName ?? "").Trim(),
+                (profile.TiktokProofCopyrightCompanyName ?? "").Trim());
         }
 
         return byId.Values
@@ -164,7 +172,11 @@ public sealed class TikTokManagementAccountSnapshotSyncService
                 .Append('\u001f')
                 .Append(account.TikTokUsername)
                 .Append('\u001f')
-                .Append(account.SubjectCompany);
+                .Append(account.SubjectCompany)
+                .Append('\u001f').Append(account.DisplayName)
+                .Append('\u001f').Append(account.Email)
+                .Append('\u001f').Append(account.DeclarantCompany)
+                .Append('\u001f').Append(account.Recipient);
             foreach (var company in account.SubjectCompanies ?? [])
                 builder.Append('\u001f').Append(company);
         }

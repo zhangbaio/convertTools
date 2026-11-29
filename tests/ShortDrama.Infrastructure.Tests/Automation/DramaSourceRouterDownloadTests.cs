@@ -419,8 +419,8 @@ public sealed class DramaSourceRouterDownloadTests
                 HongguoEpisodeDownloadAttempts = "1",
                 HgnewAccount = "test@example.com",
                 HgnewPassword = "secret",
-                HgnewUdid = "42ce0f9242ea893b241749e35cf894be",
-                HgnewClientVersion = "1.5.0"
+                HgnewUdid = "42CE0F92-42EA-4893-B241-749E35CF894B",
+                HgnewClientVersion = "1.4.4"
             };
             var request = new DramaDownloadRequest(
                 ProjectDir: outputDir,
@@ -476,8 +476,8 @@ public sealed class DramaSourceRouterDownloadTests
                 HongguoEpisodeDownloadAttempts = "1",
                 HgnewAccount = "test@example.com",
                 HgnewPassword = "secret",
-                HgnewUdid = "42ce0f9242ea893b241749e35cf894be",
-                HgnewClientVersion = "1.5.0"
+                HgnewUdid = "42CE0F92-42EA-4893-B241-749E35CF894B",
+                HgnewClientVersion = "1.4.4"
             };
             var request = new DramaDownloadRequest(
                 ProjectDir: outputDir,
@@ -1413,41 +1413,31 @@ public sealed class DramaSourceRouterDownloadTests
         public static readonly byte[] VideoBytes = Encoding.UTF8.GetBytes("hgnew-source-video");
 
         private readonly byte[] _videoBytes = videoBytes ?? VideoBytes;
+        private int _cloudCalls;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path.EndsWith("/api/User/login", StringComparison.OrdinalIgnoreCase))
+            if (path.EndsWith("/m4", StringComparison.Ordinal))
             {
-                return Task.FromResult(JsonResponse(RestOk(new
-                {
-                    accessToken = "jwt-token",
-                    expiresIn = 3600
-                }, "登录成功")));
+                return Task.FromResult(JsonResponse(JsonSerializer.Serialize(new { code = 0, data = new { token = "jwt-token" } })));
             }
 
-            if (path.EndsWith("/api/ThirdParty/videolist", StringComparison.OrdinalIgnoreCase))
+            if (path.EndsWith("/j9", StringComparison.Ordinal))
             {
-                return Task.FromResult(JsonResponse(RestWrapped(new
-                {
-                    code = 200,
-                    msg = "获取列表成功",
-                    data = new object[]
-                    {
-                        new { title = "第01集", video_id = "video-1" }
-                    }
-                }, "获取视频列表成功")));
+                return Task.FromResult(JsonResponse("""{"code":0}"""));
             }
 
-            if (path.EndsWith("/api/ThirdParty/videoparse", StringComparison.OrdinalIgnoreCase))
+            if (path.EndsWith("/z9", StringComparison.Ordinal))
             {
-                return Task.FromResult(JsonResponse(RestWrapped(new
+                object data = ++_cloudCalls switch
                 {
-                    code = 200,
-                    msg = "解析成功",
-                    url = "https://cdn.hgnew.example.com/video-1.mp4",
-                    data = new { url = "https://cdn.hgnew.example.com/video-1.mp4" }
-                }, "视频解析成功")));
+                    1 => new[] { new { title = "第01集", video_id = "video-1" } },
+                    2 => new { url = "https://cdn.hgnew.example.com/video-1.mp4" },
+                    _ => throw new InvalidOperationException("Unexpected Hongguo cloud call."),
+                };
+                var result = new { code = 0, data = new { code = 200, data } };
+                return Task.FromResult(JsonResponse(JsonSerializer.Serialize(result)));
             }
 
             if (string.Equals(request.RequestUri.Host, "cdn.hgnew.example.com", StringComparison.OrdinalIgnoreCase))
@@ -1462,22 +1452,6 @@ public sealed class DramaSourceRouterDownloadTests
 
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }
-
-        private static string RestOk(object data, string message) =>
-            JsonSerializer.Serialize(new { success = true, message, data });
-
-        private static string RestWrapped(object inner, string message) =>
-            JsonSerializer.Serialize(new
-            {
-                success = true,
-                message,
-                data = new
-                {
-                    success = true,
-                    message,
-                    rawData = JsonSerializer.Serialize(inner)
-                }
-            });
 
         private static HttpResponseMessage JsonResponse(string json) =>
             new(HttpStatusCode.OK)

@@ -20,27 +20,18 @@ public static class TikTokExcelExportService
         TimeSpan.FromMilliseconds(1200),
     ];
 
-    public static string ResolveReportPath(TikTokAccountProfile? account, ClientSettings? settings = null)
-    {
-        var raw = (account?.TiktokExcelReportPath ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(raw))
-            raw = Path.Combine(AppPaths.DataRoot, "reports", "tiktok_upload_records.xlsx");
-        var path = Environment.ExpandEnvironmentVariables(raw);
-        if (!Path.GetExtension(path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
-            path = Path.Combine(path, "tiktok_upload_records.xlsx");
-        return Path.GetFullPath(path);
-    }
+    public static string ResolveReportPath() =>
+        Path.Combine(AppPaths.DataRoot, "reports", "tiktok_upload_records.xlsx");
 
     public static string Export(
         string workspace,
         IReadOnlyList<QueueProjectItem> items,
-        TikTokAccountProfile? account,
         ClientSettings? settings = null,
         IReadOnlyDictionary<string, string>? workspaceByProject = null,
         IReadOnlyList<TikTokAccountProfile>? accountProfiles = null)
     {
         settings ??= ClientSettingsStore.Load();
-        var outputPath = ResolveReportPath(account, settings);
+        var outputPath = ResolveReportPath();
         var exportLock = ExportLocks.GetOrAdd(outputPath, static _ => new object());
         lock (exportLock)
         {

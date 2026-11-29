@@ -189,7 +189,8 @@ public static partial class TikTokArchivedProjectService
         TikTokAccountProfile? account = null,
         string? queuedAt = null,
         string? uploadCompletedAt = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool useQueueState = true)
     {
         if (string.IsNullOrWhiteSpace(workspaceRoot) || !Directory.Exists(workspaceRoot))
             throw new DirectoryNotFoundException($"工作目录不存在：{workspaceRoot}");
@@ -201,19 +202,19 @@ public static partial class TikTokArchivedProjectService
         var context = ProjectWorkspaceService.LoadContext(projectDir);
         var sourceProjectDir = Path.GetFullPath(context.SourceProjectDir);
         var workflowProjectDir = Path.GetFullPath(context.WorkflowProjectDir);
-        var queueProject = ResolveQueueProjectFromState(
+        var queueProject = useQueueState ? ResolveQueueProjectFromState(
             workspaceRoot,
             sourceProjectDir,
             workflowProjectDir,
-            projectDir);
+            projectDir) : null;
         var queuedAtValue = FirstNonEmpty(
             queuedAt,
             queueProject?.QueuedAt,
-            ResolveQueuedAtFromQueueState(workspaceRoot, sourceProjectDir, workflowProjectDir, projectDir));
+            useQueueState ? ResolveQueuedAtFromQueueState(workspaceRoot, sourceProjectDir, workflowProjectDir, projectDir) : null);
         var uploadCompletedAtValue = FirstNonEmpty(
             uploadCompletedAt,
             queueProject?.UploadCompletedAt,
-            ResolveUploadCompletedAtFromQueueState(workspaceRoot, sourceProjectDir, workflowProjectDir, projectDir));
+            useQueueState ? ResolveUploadCompletedAtFromQueueState(workspaceRoot, sourceProjectDir, workflowProjectDir, projectDir) : null);
         var queueOriginalTitle = queueProject?.OriginalTitle ?? "";
         var queueNewTitle = queueProject?.NewTitle ?? "";
         var archiveRoot = ResolveArchiveRoot(workspaceRoot, archiveRootDir);
@@ -378,13 +379,15 @@ public static partial class TikTokArchivedProjectService
             Encoding.UTF8,
             CancellationToken.None).ConfigureAwait(false);
 
-        SaveArchiveProjectsToDatabase(workspaceRoot, List(workspaceRoot, archiveRootDir));
+        if (useQueueState)
+            SaveArchiveProjectsToDatabase(workspaceRoot, List(workspaceRoot, archiveRootDir));
     }
 
-    public static void Restore(string workspaceRoot, string archiveProjectDir, string? archiveRootDir = null)
+    public static void Restore(string workspaceRoot, string archiveProjectDir, string? archiveRootDir = null,
+        bool useQueueState = true)
     {
         var archiveRoot = ResolveArchiveRoot(workspaceRoot, archiveRootDir);
-        var archiveRef = EnsureArchiveMetadataReference(workspaceRoot, archiveProjectDir);
+        var archiveRef = useQueueState ? EnsureArchiveMetadataReference(workspaceRoot, archiveProjectDir) : archiveProjectDir;
         var (payload, metadataPath, archiveDir) = LoadArchiveReference(archiveRef, archiveRoot);
         var source = BuildRestoreComponent(
             payload,
@@ -455,9 +458,11 @@ public static partial class TikTokArchivedProjectService
         var restoredWorkflow = Directory.Exists(workflow.TargetPath) ? workflow.TargetPath : null;
 
         UpdateRestoredMetadata(restoredSource, restoredWorkflow);
-        UpdateQueueStateForRestoredProject(workspaceRoot, restoredSource, payload);
+        if (useQueueState)
+            UpdateQueueStateForRestoredProject(workspaceRoot, restoredSource, payload);
         CleanupArchiveReference(metadataPath, archiveDir);
-        RemoveArchiveFromDatabase(workspaceRoot, metadataPath);
+        if (useQueueState)
+            RemoveArchiveFromDatabase(workspaceRoot, metadataPath);
     }
 
     private static bool IsDirectoryEmpty(string path) =>

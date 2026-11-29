@@ -696,18 +696,15 @@ public static class WorkspaceMergeService
         string targetRoot)
     {
         RewriteKnownAccountFields(payload, targetAccount);
+        var seriesUrl = TikTokApiSites.SeriesDraftUrl(targetAccount.TiktokApiSite);
         if (payload.TryGetValue("publish_config", out var publishConfig) &&
             publishConfig is Dictionary<string, object?> config)
         {
             config["upload_profile_path"] = targetRoot;
-            if (!string.IsNullOrWhiteSpace(targetAccount.TiktokSeriesUrl))
-                config["series_url"] = targetAccount.TiktokSeriesUrl;
+            config["series_url"] = seriesUrl;
         }
-        if (payload.ContainsKey("series_url") &&
-            !string.IsNullOrWhiteSpace(targetAccount.TiktokSeriesUrl))
-        {
-            payload["series_url"] = targetAccount.TiktokSeriesUrl;
-        }
+        if (payload.ContainsKey("series_url"))
+            payload["series_url"] = seriesUrl;
     }
 
     private static void RewriteKnownAccountFields(

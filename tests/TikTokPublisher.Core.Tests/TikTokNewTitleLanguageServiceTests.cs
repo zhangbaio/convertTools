@@ -95,7 +95,7 @@ public sealed class TikTokNewTitleLanguageServiceTests
     [Fact]
     public async Task ApplyAsync_detects_an_overseas_drama_by_its_publish_title()
     {
-        var detected = new TikTokPublishOptions { SourceLanguage = "auto", IsAiDrama = true };
+        var detected = new TikTokPublishOptions { SourceLanguage = "auto" };
         var logs = new List<string>();
         await TikTokNewTitleLanguageService.ApplyAsync(
             detected,

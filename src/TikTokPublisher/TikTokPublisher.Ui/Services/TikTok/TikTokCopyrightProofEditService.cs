@@ -189,7 +189,7 @@ public static class TikTokCopyrightProofEditService
             }
 
             if (finalAction == FinalAction.None)
-                return PublishResult.Success("版权证明页已填写完成（账号配置为只填不提交）");
+                return PublishResult.Success("版权证明页已填写完成（只填不提交）");
 
             var submittedStandalone = await TikTokBrowserActions
                 .TrySubmitStandaloneCopyrightProofAsync(page, finalAction, L, ct)

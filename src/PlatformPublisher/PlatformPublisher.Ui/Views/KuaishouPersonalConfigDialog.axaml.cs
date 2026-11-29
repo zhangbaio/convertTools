@@ -19,6 +19,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     private KuaishouPersonalConfig _config = new();
     private PublishPlatform _platform = PublishPlatform.KuaishouPersonalRevenue;
     private ChannelsAccount? _account;
+    private readonly Dictionary<PublishPlatform, (string Workspace, string Archive)> _directoryDrafts = new();
+    private PublishPlatform? _directoryPlatform;
     private readonly Control[] _editableFields;
     private string[] _cleanValues = [];
     private bool _legacyImportPending;
@@ -44,20 +46,18 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         LoadValues();
         AiEditor.LoadAccount(null);
         CaptureClean();
-        UpdateHeading();
+        UpdateLoginStatus();
     }
 
     public void UseAccountStore(AccountStore accountStore) => _accountStore = accountStore;
 
     internal void UseAccountAiStore(KuaishouAccountAiStore store) => AiEditor.Store = store;
 
-    internal void UseWorkspaceNavigation(Control workDirectoryEditor)
+    internal void UseWorkspaceNavigation()
     {
         _usesWorkspaceNavigation = true;
         foreach (var tab in ConfigurationTabs.Items.OfType<TabItem>())
             tab.IsVisible = false;
-        WorkDirectoryHost.Content = workDirectoryEditor;
-        WorkDirectoryHost.IsVisible = true;
     }
 
     public void SelectWorkspacePage(bool shelf) => ConfigurationTabs.SelectedIndex = shelf ? 1 : 0;
@@ -95,14 +95,17 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         LoadValues();
         AiEditor.LoadAccount(account?.Id);
         CaptureClean();
-        UpdateHeading();
+        UpdateLoginStatus();
     }
 
     private void LoadValues()
     {
+        _directoryPlatform = null;
+        _directoryDrafts.Clear();
         var edition = _account?.KuaishouAccountEdition ?? "";
         EditionPersonalBox.IsChecked = string.Equals(edition, "personal", StringComparison.OrdinalIgnoreCase);
         EditionEnterpriseBox.IsChecked = string.Equals(edition, "enterprise", StringComparison.OrdinalIgnoreCase);
+        LoadDirectoryValues(SelectedDirectoryPlatform());
         ApiBaseUrlBox.Text = _config.ApiBaseUrl;
         AdvertiserIdBox.Text = FirstNonEmpty(_config.AdvertiserId, _config.KuaishouId);
         NicknameBox.Text = _config.KuaishouNickname;
@@ -219,9 +222,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         try
         {
             var beforeImport = JsonSerializer.Serialize(_config);
+            var oldWorkspace = _config.LastWorkspace;
+            var oldArchive = _config.ArchiveRootDirectory;
             var result = KuaishouLegacyConfigImporter.Import(path, _config, _platform);
             _legacyImportPending |= beforeImport != JsonSerializer.Serialize(_config);
             LoadValues();
+            if (oldWorkspace != _config.LastWorkspace)
+                WorkDirectoryBox.Text = _config.LastWorkspace;
+            if (oldArchive != _config.ArchiveRootDirectory)
+                ArchiveDirectoryBox.Text = _config.ArchiveRootDirectory;
             ValidationText.Foreground = Avalonia.Media.Brushes.ForestGreen;
             ValidationText.Text = $"已从旧版配置导入 {result.ImportedFields} 个字段，其中 {result.ImportedSensitiveFields} 个凭据字段将在保存时加密。";
         }
@@ -313,6 +322,83 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             DiscardConfigButton.IsEnabled = SaveConfigButton.IsEnabled = !_importing;
     }
 
+    private PublishPlatform SelectedDirectoryPlatform() =>
+        SelectedEdition() switch
+        {
+            "personal" => PublishPlatform.KuaishouPersonalRevenue,
+            "enterprise" => PublishPlatform.KuaishouEnterpriseRevenue,
+            _ => _platform,
+        };
+
+    private void LoadDirectoryValues(PublishPlatform platform)
+    {
+        _directoryPlatform = platform;
+        if (!_directoryDrafts.TryGetValue(platform, out var paths))
+            paths = ReadDirectoryValues(platform);
+        WorkDirectoryBox.Text = paths.Workspace;
+        ArchiveDirectoryBox.Text = paths.Archive;
+    }
+
+    private (string Workspace, string Archive) ReadDirectoryValues(PublishPlatform platform)
+    {
+        var work = KuaishouAccountDirectories.WorkRoot(_account, platform);
+        if (work.Length == 0 && _account is not null && platform == _platform)
+            work = _config.LastWorkspace?.Trim() ?? "";
+        return (work, KuaishouAccountDirectories.ArchiveSetting(_account, platform, _config.ArchiveRootDirectory));
+    }
+
+    private void EditionBox_IsCheckedChanged(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not RadioButton { IsChecked: true } || _directoryPlatform is not { } current)
+            return;
+        var selected = ReferenceEquals(sender, EditionEnterpriseBox)
+            ? PublishPlatform.KuaishouEnterpriseRevenue
+            : PublishPlatform.KuaishouPersonalRevenue;
+        if (selected == current)
+            return;
+        _directoryDrafts[current] = (WorkDirectoryBox.Text ?? "", ArchiveDirectoryBox.Text ?? "");
+        LoadDirectoryValues(selected);
+    }
+
+    private async void BrowseWorkDirectory_Click(object? sender, RoutedEventArgs e) =>
+        await BrowseDirectoryAsync(WorkDirectoryBox, "选择上传工作目录");
+
+    private async void BrowseArchiveDirectory_Click(object? sender, RoutedEventArgs e) =>
+        await BrowseDirectoryAsync(ArchiveDirectoryBox, "选择归档目录");
+
+    private async Task BrowseDirectoryAsync(TextBox target, string title)
+    {
+        var account = _account;
+        var platform = _directoryPlatform;
+        var folders = await Files.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = title, AllowMultiple = false });
+        if (folders.Count > 0 && ReferenceEquals(account, _account) && platform == _directoryPlatform &&
+            folders[0].TryGetLocalPath() is { } path)
+            target.Text = path;
+    }
+
+    private static string NormalizeDirectory(string? value, string label)
+    {
+        var path = Environment.ExpandEnvironmentVariables(value?.Trim() ?? "");
+        if (path.Length == 0)
+            return "";
+        if (!Path.IsPathFullyQualified(path))
+            throw new ArgumentException($"{label}请输入完整路径。");
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+
+    private (string Workspace, string Archive) ReadAndValidateDirectories(PublishPlatform platform)
+    {
+        var workspace = NormalizeDirectory(WorkDirectoryBox.Text, "上传工作目录");
+        var archive = NormalizeDirectory(ArchiveDirectoryBox.Text, "归档目录");
+        var stored = ReadDirectoryValues(platform);
+        if (workspace.Length > 0 && !Directory.Exists(workspace) &&
+            !string.Equals(workspace, Path.TrimEndingDirectorySeparator(stored.Workspace), StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("上传工作目录不存在。");
+        if (archive.Length > 0 && File.Exists(archive))
+            throw new ArgumentException("归档目录必须是文件夹。");
+        return (workspace, archive);
+    }
+
     private async void Save_Click(object? sender, RoutedEventArgs e) => await SaveCurrentAsync();
 
     private bool ApplyToConfig()
@@ -402,9 +488,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
         var width = Math.Min(e.NewSize.Width, PublishForm.MaxWidth);
         PublishForm.Width = width;
-        var columns = width < 580 ? 1 : 2;
-        foreach (var row in PublishForm.GetLogicalDescendants().OfType<UniformGrid>())
-            row.Columns = columns;
+        var compactColumns = width switch
+        {
+            >= 720 => 3,
+            >= 480 => 2,
+            _ => 1,
+        };
+        var standardColumns = width < 580 ? 1 : 2;
+        foreach (var grid in PublishForm.GetLogicalDescendants().OfType<UniformGrid>())
+            grid.Columns = grid.Classes.Contains("compactPublishFields") ? compactColumns : standardColumns;
     }
 
     private void UploadTransportBox_SelectionChanged(object? sender, SelectionChangedEventArgs e) =>
@@ -519,6 +611,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             return false;
         }
         if (!ApplyToConfig()) return false;
+        var directoryPlatform = SelectedDirectoryPlatform();
+        (string Workspace, string Archive) directories;
+        try { directories = ReadAndValidateDirectories(directoryPlatform); }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        {
+            ValidationText.Foreground = Avalonia.Media.Brushes.Red;
+            ValidationText.Text = ex.Message;
+            return false;
+        }
         var accountId = _account.Id;
         var aiOptions = AiEditor.PendingOptions();
         var edition = SelectedEdition();
@@ -558,11 +659,22 @@ public partial class KuaishouPersonalConfigDialog : UserControl
                 return false;
             }
         }
-        _accountStore?.Update(_account);
+        var previous = KuaishouAccountDirectories.SavedPaths(_account, directoryPlatform);
+        KuaishouAccountDirectories.SetPaths(_account, directoryPlatform, directories.Workspace, directories.Archive);
+        try { _accountStore?.Update(_account); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            KuaishouAccountDirectories.SetPaths(_account, directoryPlatform, previous.Workspace, previous.Archive);
+            ValidationText.Foreground = Avalonia.Media.Brushes.Red;
+            ValidationText.Text = $"目录保存失败：{ex.Message}";
+            return false;
+        }
+        _directoryDrafts.Clear();
+        LoadDirectoryValues(directoryPlatform);
         CaptureClean();
         ValidationText.Foreground = Avalonia.Media.Brushes.ForestGreen;
         ValidationText.Text = "已保存。";
-        if (ConfigSaved is not null) await ConfigSaved(_account.Id, _platform, path);
+        if (ConfigSaved is not null) await ConfigSaved(_account.Id, directoryPlatform, path);
         if (editionChanged && AccountEditionApplied is not null)
             await AccountEditionApplied(_account, edition);
         return true;
@@ -620,9 +732,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _ => "",
     });
 
-    private void UpdateHeading()
+    private void UpdateLoginStatus()
     {
-        AccountHeading.Text = _account is null ? "快手分账配置" : _account.Name;
         LoginStatusText.Text = _account is null ? "请选择发布账号" : File.Exists(_config.AuthStatePath)
             ? "已保存快手授权文件（可能已登录）"
             : "尚未保存快手授权文件";

@@ -9,7 +9,6 @@ using PlatformPublisher.Common.Services;
 using PlatformPublisher.Desktop.ViewModels;
 using PlatformPublisher.Kuaishou.Publishing;
 using PublisherShared.Licensing;
-using TikTokPublisher.Core.Queue;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Remote;
 using TikTokPublisher.Core.Services;
@@ -61,7 +60,7 @@ public sealed class YunfanXingeDispatchService
     {
         try
         {
-            var settings = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
+            var settings = YunfanClientSettingsRepository.Shared.Load();
             var config = RemoteConfig.From(settings);
             if (!settings.XingeRemoteEnabled || !config.IsReady)
                 return;
@@ -101,7 +100,7 @@ public sealed class YunfanXingeDispatchService
         RemoteMessage? replay = null;
         while (!ct.IsCancellationRequested)
         {
-            var settings = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
+            var settings = YunfanClientSettingsRepository.Shared.Load();
             var config = RemoteConfig.From(settings);
             var delay = config.PollInterval;
             try
@@ -227,7 +226,7 @@ public sealed class YunfanXingeDispatchService
             ? message.Payload
             : default;
         var commandName = ReadString(payload, "command");
-        ClientSettingsStore.RememberServerDispatchMode(ReadString(payload, "dispatch_mode"), PlatformPublisherPaths.SettingsDatabasePath);
+        RememberDispatchMode(ReadString(payload, "dispatch_mode"));
         if (commandName is not ("ks_settlement_upload_series" or "ks_personal_upload_series"))
         {
             await CompleteAsync(http, config, message.Id, "failed", "云帆只执行快手分账命令", "", ct).ConfigureAwait(false);
@@ -304,7 +303,7 @@ public sealed class YunfanXingeDispatchService
         var machineId = MachineFingerprintHelper.GetMachineFingerprint();
         if (string.IsNullOrWhiteSpace(machineId))
             machineId = Environment.MachineName;
-        var settings = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
+        var settings = YunfanClientSettingsRepository.Shared.Load();
         var dramaSource = _dramaSettings?.LoadClientSettings().DramaSourceChain ?? settings.DramaSourceChain ?? "";
         var accounts = _viewModel.KsSettleRegistrationAccounts();
         var body = new
@@ -319,7 +318,7 @@ public sealed class YunfanXingeDispatchService
             workspace_path = accounts.FirstOrDefault()?.Workspace ?? "",
             active_account_profile_id = accounts.FirstOrDefault()?.Id ?? "",
             drama_source = dramaSource,
-            project_slot_capacity = settings.KuaishouGlobalProjectConcurrency.GetValueOrDefault(QueueProjectSlotCoordinator.DefaultCapacity),
+            project_slot_capacity = QueueProjectSlotCoordinator.NormalizeCapacity(settings.KuaishouGlobalProjectConcurrency.GetValueOrDefault()),
             account_profiles = accounts.Select(account =>
             {
                 var profile = new Dictionary<string, object?>
@@ -354,7 +353,7 @@ public sealed class YunfanXingeDispatchService
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(envelope.Message) ? "register failed" : envelope.Message);
         RememberQuotaFullAccounts(envelope.QuotaFullAccounts);
         RememberDispatchPause(envelope);
-        ClientSettingsStore.RememberServerDispatchMode(envelope.DispatchMode, PlatformPublisherPaths.SettingsDatabasePath);
+        RememberDispatchMode(envelope.DispatchMode);
     }
 
     private static bool TryListTodayUploads(
@@ -627,17 +626,25 @@ public sealed class YunfanXingeDispatchService
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(envelope.Message) ? "complete failed" : envelope.Message);
     }
 
+    private static void RememberDispatchMode(string? mode)
+    {
+        var canonical = QueueProjectSlotCoordinator.NormalizeServerDispatchMode(mode);
+        if (canonical.Length > 0 && YunfanClientSettingsRepository.Shared.Load().ServerDispatchMode != canonical)
+            YunfanClientSettingsRepository.Shared.Update(settings => settings.ServerDispatchMode = canonical);
+    }
+
     private static async Task ProvisionAsync(RemoteConfig config, CancellationToken ct)
     {
         var credentials = await XingeRemoteAccountService.ProvisionAsync(config.Settings, ct).ConfigureAwait(false);
-        var persisted = ClientSettingsStore.Load(PlatformPublisherPaths.SettingsDatabasePath);
-        persisted.XingeClientId = credentials.ClientId;
-        persisted.XingeClientToken = credentials.ClientToken;
-        persisted.XingeCredentialFingerprint = credentials.CredentialFingerprint;
-        if (string.IsNullOrWhiteSpace(persisted.XingeClientName) ||
-            persisted.XingeClientName.Contains("tiktok", StringComparison.OrdinalIgnoreCase))
-            persisted.XingeClientName = "云帆";
-        ClientSettingsStore.Save(persisted, PlatformPublisherPaths.SettingsDatabasePath);
+        YunfanClientSettingsRepository.Shared.Update(persisted =>
+        {
+            persisted.XingeClientId = credentials.ClientId;
+            persisted.XingeClientToken = credentials.ClientToken;
+            persisted.XingeCredentialFingerprint = credentials.CredentialFingerprint;
+            if (string.IsNullOrWhiteSpace(persisted.XingeClientName) ||
+                persisted.XingeClientName.Contains("tiktok", StringComparison.OrdinalIgnoreCase))
+                persisted.XingeClientName = "云帆";
+        });
         config.ClientId = credentials.ClientId;
         config.ClientToken = credentials.ClientToken;
     }

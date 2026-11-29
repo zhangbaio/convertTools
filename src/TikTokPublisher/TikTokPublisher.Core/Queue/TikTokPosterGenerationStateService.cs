@@ -17,6 +17,18 @@ public static class TikTokPosterGenerationStateService
     public const string OutputFileName = "海报图片.png";
 
     private const string FingerprintVersion = "v2-title-input-config-single-title-only";
+    private const string ReferencePromptBeforeLineFormatting = """
+        从原海报提取主要人物的身份、面部特征、关系和题材，围绕同一剧情设计一张新封面。采用新的单一场景，改变镜头景别、人物站位和互动，重新安排前后景与光线。
+        有效画面至少有 40% 的结构变化。避免沿用原图的分屏、拼贴、人物站位和标志性道具摆放。裁切、缩放、调色或换字不计入画面差异。
+        成品只出现一次“{title}”，保持拼写和标点准确，标题清晰并避开人脸。按 {ratio} 构图，只输出一张成品。
+        """;
+
+    // Changing only the reference prompt's line breaks keeps existing covers current.
+    private static readonly string ReferencePromptForFingerprint = string.Equals(
+        PosterGenerationTemplates.ReferencePrompt.ReplaceLineEndings(""),
+        ReferencePromptBeforeLineFormatting.ReplaceLineEndings(""), StringComparison.Ordinal)
+        ? ReferencePromptBeforeLineFormatting
+        : PosterGenerationTemplates.ReferencePrompt;
 
     public static bool HasCurrentTitleState(QueueProjectItem item)
     {
@@ -167,7 +179,8 @@ public static class TikTokPosterGenerationStateService
             generation_prompt = usesVisiblePrompt ? string.Empty : settings.PosterGenerationPrompt ?? string.Empty,
             generation_retry_prompt = usesVisiblePrompt ? string.Empty : settings.PosterGenerationSafeRetryPrompt ?? string.Empty,
             agent_prompt = TikTokAccountAiSettings.GetPlainTextPosterPrompt(settings, posterMode) ??
-                (usesVisiblePrompt ? PosterGenerationTemplates.ForMode(posterMode)
+                (posterMode == PosterReferenceCover.Mode ? ReferencePromptForFingerprint
+                : usesVisiblePrompt ? PosterGenerationTemplates.ForMode(posterMode)
                 : ClientSettingsStore.ResolvePosterAgentPrompt(settings, posterMode)),
         };
         var json = JsonSerializer.Serialize(payload);

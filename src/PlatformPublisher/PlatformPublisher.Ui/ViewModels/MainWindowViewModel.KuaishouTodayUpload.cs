@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Diagnostics;
 using PlatformPublisher.Common.Models;
+using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Kuaishou.Publishing;
 using GlobalAccount = ChannelsPublisher.Core.Models.PublishAccount;
 
@@ -129,7 +130,7 @@ public sealed partial class MainWindowViewModel
             if (!_kuaishouTodayUpload.IsCurrent(request))
                 return;
 
-            var (archiveRoot, nickname) = ReadKuaishouUploadCountSettings(new PublishJob
+            var (archiveRoot, nickname) = ReadKuaishouUploadCountSettings(account, new PublishJob
             {
                 Platform = platform,
                 AccountId = accountId,
@@ -179,11 +180,13 @@ public sealed partial class MainWindowViewModel
             : LoadingKuaishouTodayUploadText;
     }
 
-    private static (string? ArchiveRoot, string? Nickname) ReadKuaishouUploadCountSettings(PublishJob job)
+    private static (string? ArchiveRoot, string? Nickname) ReadKuaishouUploadCountSettings(GlobalAccount account, PublishJob job)
     {
         try
         {
-            return KuaishouPersonalConfig.ReadUploadCountSettings(job);
+            var (legacyArchive, nickname) = KuaishouPersonalConfig.ReadUploadCountSettings(job);
+            return (KuaishouAccountDirectories.ArchiveRoot(
+                account, job.Platform, ResolveKuaishouWorkRoot(account, job.Platform), legacyArchive), nickname);
         }
         catch (Exception ex) when (ex is DbException or IOException or InvalidOperationException or UnauthorizedAccessException)
         {

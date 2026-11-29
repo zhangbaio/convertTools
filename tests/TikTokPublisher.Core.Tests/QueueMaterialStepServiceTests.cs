@@ -67,7 +67,7 @@ public sealed class QueueMaterialStepServiceTests
     }
 
     [Fact]
-    public void Raised_episode_maximum_replaces_the_old_120_episode_cap()
+    public void Legacy_projects_still_limit_queue_downloads_to_the_recorded_prefix()
     {
         var root = Path.Combine(Path.GetTempPath(), $"episode-cap-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
@@ -82,16 +82,8 @@ public sealed class QueueMaterialStepServiceTests
                   "truncatedForTikTokUpload": true
                 }
                 """);
-            var settings = new ClientSettings
-            {
-                TiktokAllowOverLimitUploadImport = true,
-                TiktokMaximumEpisodeCount = 300,
-            };
-            var item = new QueueProjectItem { EpisodeCount = 120, SourceEpisodeCount = 152 };
-
-            var selection = QueueMaterialStepService.LimitEpisodesToKeptPrefix("1-120", item, settings, root);
-
-            selection.Should().Be("all");
+            QueueMaterialStepService.LimitEpisodesToKeptPrefix("all", root).Should().Be("1-120");
+            QueueMaterialStepService.LimitEpisodesToKeptPrefix("1-6", root).Should().Be("1-6");
         }
         finally
         {

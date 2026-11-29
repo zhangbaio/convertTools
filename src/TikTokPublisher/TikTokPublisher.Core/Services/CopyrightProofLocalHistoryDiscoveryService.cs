@@ -57,7 +57,7 @@ public static class CopyrightProofLocalHistoryDiscoveryService
 
         var excelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            TikTokExcelExportService.ResolveReportPath(account),
+            TikTokExcelExportService.ResolveReportPath(),
         };
         foreach (var path in additionalExcelPaths ?? [])
         {

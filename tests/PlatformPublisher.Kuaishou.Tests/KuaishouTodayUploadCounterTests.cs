@@ -150,15 +150,19 @@ public sealed class KuaishouTodayUploadCounterTests
         var draft = Directory.CreateDirectory(Path.Combine(root.FullName, "workflow", "_草稿"));
         File.WriteAllText(Path.Combine(finished.FullName, ".kuaishou-personal-upload-state.json"), """{"Status":"running"}""");
         File.WriteAllText(Path.Combine(draft.FullName, ".kuaishou-personal-upload-state.json"), """{"Status":"draft_saved"}""");
-        var today = new DateTimeOffset(2026, 11, 1, 11, 0, 0, TimeSpan.FromHours(8));
-
         KuaishouTodayUploadCounter.AppendRun(
             PublishPlatform.KuaishouPersonalRevenue, "acct-a", "快手分账个人", finished.FullName, succeeded: true, error: "", store);
         KuaishouTodayUploadCounter.AppendRun(
             PublishPlatform.KuaishouPersonalRevenue, "acct-a", "快手分账个人", draft.FullName, succeeded: true, error: "", store);
 
+        var records = KuaishouUploadRecordStore.List("personal", store);
+        var finishedRecord = Assert.Single(records, record => record.ProjectDirectory == finished.FullName);
+        Assert.Equal("成功", finishedRecord.Status);
+        Assert.Equal("已保存草稿", Assert.Single(records, record => record.ProjectDirectory == draft.FullName).Status);
+        var recordedDay = finishedRecord.RecordedAt.LocalDateTime.Date;
+
         Assert.Equal(1, KuaishouTodayUploadCounter.CountToday(
-            PublishPlatform.KuaishouPersonalRevenue, "acct-a", root.FullName, today.Date, store));
+            PublishPlatform.KuaishouPersonalRevenue, "acct-a", root.FullName, recordedDay, store));
     }
 
     [Fact]

@@ -37,7 +37,7 @@ public partial class KuaishouArchivedProjectsView : UserControl
         });
         if (folders.Count == 0)
             return;
-        await viewModel.SaveKuaishouArchiveRootAsync(folders[0].Path.LocalPath);
+        viewModel.SaveKuaishouArchiveRoot(folders[0].Path.LocalPath);
     }
 
     private void OnOpenSourceDirectoryClick(object? sender, RoutedEventArgs e)

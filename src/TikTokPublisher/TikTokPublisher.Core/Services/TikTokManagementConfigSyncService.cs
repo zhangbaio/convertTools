@@ -33,7 +33,7 @@ public sealed record TikTokConfigPackageMeta(
             $"TikTok 登录态 {LoginStateCount} 个",
             $"印章 {SealCount} 个",
             "不会删除本机多出来的账号，也不会覆盖队列、运行记录和软件授权。",
-            "工作目录和归档目录仍是上传那台电脑上的路径。如果本机没有这些目录，请在账号的基础设置里重新选择。");
+            "工作目录和归档目录仍是上传那台电脑上的路径。如果本机没有这些目录，请在账号的发布配置 → 工作目录里重新选择。");
     }
 
     private static string Display(string? value) =>
@@ -251,7 +251,7 @@ public sealed class TikTokManagementConfigSyncService
             var imported = PublisherConfigTransfer.ImportFrom(packagePath, includeRunData: false);
             var message = imported
                 + Environment.NewLine
-                + "工作目录和归档目录仍是上传那台电脑上的路径。如果本机没有这些目录，请在账号的基础设置里重新选择。";
+                + "工作目录和归档目录仍是上传那台电脑上的路径。如果本机没有这些目录，请在账号的发布配置 → 工作目录里重新选择。";
             return new(true, message);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

@@ -81,6 +81,7 @@ public partial class MaterialPublishView : UserControl
         RootLayout.Children.Remove(AccountSidebar);
         AccountSidebar.UseShellChrome();
         AccountSidebar.HideAccountRemoval();
+        AccountSidebar.HideCurrentAccountFooter();
         sidebarHost.Children.Add(AccountSidebar);
         LegacySessionImportButton.IsVisible = LegacySessionImportRequested is not null;
         AssociateWeixinButton.IsVisible = hasWeixinJobs is not null;

@@ -58,6 +58,8 @@ public static class PublisherConfigTransfer
                 File.Copy(AppPaths.ActiveAccountFile, Path.Combine(tempRoot, "active-account.json"), overwrite: true);
             if (includeRunData)
             {
+                CopyFile(TikTokExcelExportService.ResolveReportPath(), SharedReportPath(tempRoot), out var hasSharedExcel);
+                manifest.HasSharedExcel = hasSharedExcel;
                 if (File.Exists(AppPaths.AppDatabaseFile))
                 {
                     var backupPath = Path.Combine(tempRoot, "app.db");
@@ -78,6 +80,7 @@ public static class PublisherConfigTransfer
                 }
             }
 
+            var sealOwners = new Dictionary<string, string>();
             foreach (var account in accounts)
             {
                 var entry = new ConfigAccountEntry
@@ -85,7 +88,6 @@ public static class PublisherConfigTransfer
                     Id = account.Id,
                     Name = account.DisplayName,
                     Workspace = ConfiguredWorkspace(account),
-                    Excel = SafeFullPath(TikTokExcelExportService.ResolveReportPath(account)),
                     Seal = SafeFullPath(account.TiktokProofSealPath),
                     ProofTemplate = SafeFullPath(account.TiktokProofTemplateDocxPath),
                     Archive = SafeFullPath(account.TiktokArchiveRootDir),
@@ -97,24 +99,6 @@ public static class PublisherConfigTransfer
                 var sealCopy = Path.Combine(tempRoot, "seals", account.Id, Path.GetFileName(entry.Seal));
                 CopyFile(entry.Seal, sealCopy, out var hasSeal);
                 entry.HasSeal = hasSeal;
-            var sealOwners = new Dictionary<string, string>();
-                CopyFile(
-                    entry.ProofTemplate,
-                    Path.Combine(tempRoot, "proof-templates", account.Id, Path.GetFileName(entry.ProofTemplate)),
-                    out var hasProofTemplate);
-                entry.HasProofTemplate = hasProofTemplate;
-                if (includeRunData)
-                {
-                    CopyFile(entry.Excel, Path.Combine(tempRoot, "excel", account.Id, Path.GetFileName(entry.Excel)), out var hasExcel);
-                    entry.HasExcel = hasExcel;
-                    if (!string.IsNullOrWhiteSpace(entry.Workspace) &&
-                        File.Exists(WorkspaceDatabaseLocation.Resolve(entry.Workspace).Path))
-                    {
-                        var exported = Path.Combine(tempRoot, "queues", account.Id, "queue.db");
-                        WorkspaceDatabaseMigration.BackupWorkspace(entry.Workspace, exported);
-                        entry.HasQueueDatabase = true;
-                        manifest.QueueProjectCount += CountRows(exported, "SELECT COUNT(*) FROM upload_projects");
-                        manifest.ArchiveRecordCount += CountRows(exported, "SELECT COUNT(*) FROM archive_projects");
                 if (hasSeal && deduplicateSeals)
                 {
                     string hash;
@@ -130,6 +114,21 @@ public static class PublisherConfigTransfer
                         sealOwners.Add(hash, account.Id);
                     }
                 }
+                CopyFile(
+                    entry.ProofTemplate,
+                    Path.Combine(tempRoot, "proof-templates", account.Id, Path.GetFileName(entry.ProofTemplate)),
+                    out var hasProofTemplate);
+                entry.HasProofTemplate = hasProofTemplate;
+                if (includeRunData)
+                {
+                    if (!string.IsNullOrWhiteSpace(entry.Workspace) &&
+                        File.Exists(WorkspaceDatabaseLocation.Resolve(entry.Workspace).Path))
+                    {
+                        var exported = Path.Combine(tempRoot, "queues", account.Id, "queue.db");
+                        WorkspaceDatabaseMigration.BackupWorkspace(entry.Workspace, exported);
+                        entry.HasQueueDatabase = true;
+                        manifest.QueueProjectCount += CountRows(exported, "SELECT COUNT(*) FROM upload_projects");
+                        manifest.ArchiveRecordCount += CountRows(exported, "SELECT COUNT(*) FROM archive_projects");
                     }
                 }
 
@@ -162,6 +161,7 @@ public static class PublisherConfigTransfer
         {
             ExtractZip(zipPath, tempRoot);
             var manifest = ReadManifestFile(Path.Combine(tempRoot, "manifest.json"));
+            var importedAccounts = ReadAccounts(Path.Combine(tempRoot, "accounts.json"));
             var applyData = includeRunData && manifest.IncludesRunData;
             var notes = new List<string>();
             if (applyData)
@@ -172,13 +172,14 @@ public static class PublisherConfigTransfer
                     SanitizeSettingsDatabase(databasePath);
                     RestoreAppDatabase(databasePath);
                 }
+                if (manifest.HasSharedExcel)
+                    CopyFile(SharedReportPath(tempRoot), TikTokExcelExportService.ResolveReportPath(), out _);
             }
             else
             {
                 RestoreSettingsOnly(tempRoot);
             }
 
-            var importedAccounts = ReadAccounts(Path.Combine(tempRoot, "accounts.json"));
             var current = ReadAccounts(AppPaths.AccountsFile);
             foreach (var account in importedAccounts)
             {
@@ -188,7 +189,8 @@ public static class PublisherConfigTransfer
                 RestoreProofTemplate(tempRoot, account, entry, notes);
                 if (applyData)
                 {
-                    RestoreExcel(tempRoot, account, entry, notes);
+                    if (!manifest.HasSharedExcel)
+                        RestoreExcel(tempRoot, account, entry, notes);
                     RestoreQueue(tempRoot, account, entry, notes);
                 }
                 var index = current.FindIndex(item =>
@@ -322,6 +324,9 @@ public static class PublisherConfigTransfer
         account.TiktokProofTemplateDocxPath = dest;
     }
 
+    private static string SharedReportPath(string packageRoot) =>
+        Path.Combine(packageRoot, "excel", "tiktok_upload_records.xlsx");
+
     private static void RestoreExcel(string tempRoot, TikTokAccountProfile account, ConfigAccountEntry? entry, List<string> notes)
     {
         var source = Directory.Exists(Path.Combine(tempRoot, "excel", account.Id))
@@ -348,7 +353,6 @@ public static class PublisherConfigTransfer
 
         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
         File.Copy(source, dest, overwrite: true);
-        account.TiktokExcelReportPath = dest;
     }
 
     private static void RestoreQueue(string tempRoot, TikTokAccountProfile account, ConfigAccountEntry? entry, List<string> notes)
@@ -434,7 +438,7 @@ public static class PublisherConfigTransfer
         {
             lines.Add($"队列项目 {manifest.QueueProjectCount} 条");
             lines.Add($"归档记录 {manifest.ArchiveRecordCount} 条");
-            lines.Add($"Excel 文件 {manifest.Accounts.Count(item => item.HasExcel)} 个");
+            lines.Add($"Excel 文件 {manifest.Accounts.Count(item => item.HasExcel) + (manifest.HasSharedExcel ? 1 : 0)} 个");
             lines.Add($"主数据库：{(manifest.HasAppDatabase ? "有" : "无")}");
         }
 
@@ -563,14 +567,21 @@ public static class PublisherConfigTransfer
             return;
         AppDatabaseInitializer.EnsureInitialized(AppPaths.AppDatabaseFile);
         using var connection = AppDatabaseInitializer.OpenConnection(AppPaths.AppDatabaseFile);
+        var localProjectImageRoot = ClientSettingsStore.Load().TiktokProjectImageTemplateRoot;
         using var tx = connection.BeginTransaction();
         foreach (var row in rows)
         {
             if (row.Key.StartsWith(WorkspaceDatabaseLocation.SettingsPrefix, StringComparison.Ordinal))
                 continue;
+            var json = SanitizeSettingsRow(row.Key, row.ValueJson);
+            if (row.Key == ClientSettingsStore.SettingsKey && JsonNode.Parse(json) is JsonObject clientSettings)
+            {
+                clientSettings["tiktok_project_image_template_root"] = localProjectImageRoot;
+                json = clientSettings.ToJsonString();
+            }
+
             using var command = connection.CreateCommand();
             command.Transaction = tx;
-            var json = SanitizeSettingsRow(row.Key, row.ValueJson);
             command.CommandText =
                 """
                 INSERT INTO app_settings (key, value_json, updated_at)
@@ -778,13 +789,14 @@ public static class PublisherConfigTransfer
         public string Scope { get; set; } = "";
         public bool HasAppDatabase { get; set; }
         public bool HasAppSettings { get; set; }
+        public bool HasSharedExcel { get; set; }
         public Dictionary<string, VideoDedupTemplateEntry>? DedupTemplateSelections { get; set; }
 
         [JsonIgnore]
         public bool IncludesRunData =>
             string.Equals(Scope, "data", StringComparison.OrdinalIgnoreCase)
             || (string.IsNullOrWhiteSpace(Scope) &&
-                (HasAppDatabase || Accounts.Any(item => item.HasExcel || item.HasQueueDatabase)));
+                (HasAppDatabase || HasSharedExcel || Accounts.Any(item => item.HasExcel || item.HasQueueDatabase)));
         public int QueueProjectCount { get; set; }
         public int ArchiveRecordCount { get; set; }
         public List<ConfigAccountEntry> Accounts { get; set; } = [];

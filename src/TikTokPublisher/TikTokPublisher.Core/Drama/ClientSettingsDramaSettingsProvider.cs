@@ -67,21 +67,21 @@ public static class DramaSourceSettingsMapping
 public sealed class ClientSettingsDramaSettingsProvider : IDramaSettingsProvider
 {
     private readonly object _gate = new();
-    private ClientSettings _settings;
-    private string? _databasePath;
+    private ClientSettings? _settings;
+    private IClientSettingsRepository _repository;
 
     public ClientSettingsDramaSettingsProvider(ClientSettings? initial = null, string? databasePath = null)
     {
-        _databasePath = NormalizeDatabasePath(databasePath);
-        _settings = initial ?? ClientSettingsStore.Load(_databasePath);
+        _repository = new TikTokClientSettingsRepository(databasePath);
+        _settings = initial;
     }
 
-    public void UseDatabase(string? databasePath)
+    public void UseRepository(IClientSettingsRepository repository)
     {
         lock (_gate)
         {
-            _databasePath = NormalizeDatabasePath(databasePath);
-            _settings = ClientSettingsStore.Load(_databasePath);
+            _repository = repository;
+            _settings = repository.Load();
         }
     }
 
@@ -89,7 +89,7 @@ public sealed class ClientSettingsDramaSettingsProvider : IDramaSettingsProvider
     {
         lock (_gate)
         {
-            _settings = ClientSettingsStore.Load(_databasePath);
+            _settings = _repository.Load();
         }
     }
 
@@ -108,7 +108,7 @@ public sealed class ClientSettingsDramaSettingsProvider : IDramaSettingsProvider
 
         lock (_gate)
         {
-            return DramaSourceSettingsMapping.FromClientSettings(_settings);
+            return DramaSourceSettingsMapping.FromClientSettings(_settings ??= _repository.Load());
         }
     }
 
@@ -116,10 +116,11 @@ public sealed class ClientSettingsDramaSettingsProvider : IDramaSettingsProvider
     {
         lock (_gate)
         {
-            _settings.PikachuDeviceId = deviceId.Trim();
+            var settings = _settings ??= _repository.Load();
+            settings.PikachuDeviceId = deviceId.Trim();
             if (ShortDramaDramaServices.OperationSettings is { } operation)
-                operation.PikachuDeviceId = _settings.PikachuDeviceId;
-            ClientSettingsStore.PatchPikachuRuntimeFields(_settings.PikachuFanqieCookie, _settings.PikachuDeviceId, _databasePath);
+                operation.PikachuDeviceId = settings.PikachuDeviceId;
+            _repository.PatchPikachuRuntimeFields(settings.PikachuFanqieCookie, settings.PikachuDeviceId);
         }
     }
 
@@ -127,20 +128,16 @@ public sealed class ClientSettingsDramaSettingsProvider : IDramaSettingsProvider
     {
         lock (_gate)
         {
-            _settings.HongguoAppDeviceId = deviceId.Trim();
-            _settings.HongguoAppInstallId = installId.Trim();
+            var settings = _settings ??= _repository.Load();
+            settings.HongguoAppDeviceId = deviceId.Trim();
+            settings.HongguoAppInstallId = installId.Trim();
             if (ShortDramaDramaServices.OperationSettings is { } operation)
             {
-                operation.HongguoAppDeviceId = _settings.HongguoAppDeviceId;
-                operation.HongguoAppInstallId = _settings.HongguoAppInstallId;
+                operation.HongguoAppDeviceId = settings.HongguoAppDeviceId;
+                operation.HongguoAppInstallId = settings.HongguoAppInstallId;
             }
-            ClientSettingsStore.PatchHongguoAppPlaybackIdentity(
-                _settings.HongguoAppDeviceId,
-                _settings.HongguoAppInstallId,
-                _databasePath);
+            _repository.PatchHongguoAppPlaybackIdentity(settings.HongguoAppDeviceId, settings.HongguoAppInstallId);
         }
     }
 
-    private static string? NormalizeDatabasePath(string? databasePath) =>
-        string.IsNullOrWhiteSpace(databasePath) ? null : Path.GetFullPath(databasePath);
 }

@@ -85,11 +85,7 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
             return PublishResult.Fail(ex.Message);
         }
 
-        var targetUrl = TikTokApiSites.AlignConsoleUrl(
-            string.IsNullOrWhiteSpace(account.TiktokSeriesUrl)
-                ? TikTokApiSites.SeriesDraftUrl(account.TiktokApiSite)
-                : account.TiktokSeriesUrl.Trim(),
-            account.TiktokApiSite);
+        var targetUrl = TikTokApiSites.SeriesDraftUrl(account.TiktokApiSite);
 
         string workflowDir;
         TikTokPublishOptions options;

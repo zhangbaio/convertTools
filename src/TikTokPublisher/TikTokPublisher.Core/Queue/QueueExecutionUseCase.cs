@@ -155,7 +155,7 @@ public sealed class QueueExecutionUseCase
     }
 
     public Task<QueueWorkerSummary?> StartPreparedAsync(PreparedQueueExecution prepared, AccountStore accounts,
-        IQueuePublishHost host, FinalAction fallbackFinalAction,
+        IQueuePublishHost host, FinalAction? fallbackFinalAction,
         Action<QueueWorkerProgress> onProgress, Action<string, IReadOnlyList<QueueProjectItem>> onPersist,
         CancellationToken ct, Action? onStarted = null)
     {
@@ -176,7 +176,7 @@ public sealed class QueueExecutionUseCase
     }
 
     private async Task<QueueWorkerSummary?> StartCoreAsync(WorkspaceQueueTarget target, PreparedQueueExecution prepared,
-        AccountStore accounts, IQueuePublishHost host, FinalAction fallbackFinalAction, Action<QueueWorkerProgress> onProgress,
+        AccountStore accounts, IQueuePublishHost host, FinalAction? fallbackFinalAction, Action<QueueWorkerProgress> onProgress,
         Action<string, IReadOnlyList<QueueProjectItem>> onPersist, CancellationToken sessionToken, CancellationToken ct, Action? onStarted)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(sessionToken, ct);
@@ -185,7 +185,8 @@ public sealed class QueueExecutionUseCase
             ? $"{prepared.Execution.Account.DisplayName} · {target.WorkspaceRoot}"
             : target.DisplayLabel;
         return await _runner.RunWorkspaceAsync(target.WorkspaceRoot, prepared.Items, prepared.Options, host, accounts,
-            target.FinalActionOverride ?? fallbackFinalAction, label, onProgress, onPersist, linked.Token,
+            target.FinalActionOverride ?? fallbackFinalAction ?? TikTokPublishConstants.DefaultQueueFinalAction,
+            label, onProgress, onPersist, linked.Token,
             target.ProjectDirFilter, onStarted, selectionValidated: true).ConfigureAwait(false);
     }
 

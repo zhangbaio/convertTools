@@ -51,6 +51,22 @@ public sealed class TikTokUploadChannelTests
         options.UseBatchUpload.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData("api")]
+    [InlineData("playwright")]
+    public void Legacy_non_ai_accounts_use_the_system_ai_default_on_both_upload_channels(string channel)
+    {
+        var account = JsonSerializer.Deserialize<TikTokAccountProfile>(
+            """{"tiktokIsAiDrama":false}""", new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        account.TiktokIsAiDrama.Should().BeFalse();
+        account.TiktokUploadStrategy = channel;
+
+        var options = TikTokPublishOptions.FromAccount(account);
+
+        options.UploadStrategy.Should().Be(channel);
+        options.IsAiDrama.Should().BeTrue();
+    }
+
     [Fact]
     public void Series_update_keeps_existing_fields_and_writes_the_shell()
     {
@@ -66,7 +82,7 @@ public sealed class TikTokUploadChannelTests
             CoverUri = "tos/cover",
             TotalVideoNum = 82,
             AnchorPromotionEnabled = true,
-            IsAiSeries = true,
+            IsAiSeries = TikTokPublishOptions.FromAccount(new TikTokAccountProfile { TiktokIsAiDrama = false }).IsAiDrama,
             SourceLanguage = "zh",
             ThemeTagIds = ["7475195626620436486"],
             AudienceTagId = "female-id",

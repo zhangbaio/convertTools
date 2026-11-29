@@ -502,7 +502,6 @@ public sealed class TikTokAiGenerationScreenshotServiceTests
             File.WriteAllBytes(
                 TikTokProofMaterialService.GetPdfPath(workflow),
                 "%PDF-1.7\nproof"u8.ToArray());
-            TikTokSourceFileInfoScreenshotService.Generate(workflow, "绑定测试剧", "公司A");
             TikTokAiGenerationScreenshotService.Generate(workflow, "绑定测试剧", new ClientSettings());
 
             var account = new TikTokAccountProfile

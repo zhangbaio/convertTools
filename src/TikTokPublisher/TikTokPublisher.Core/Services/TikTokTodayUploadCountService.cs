@@ -6,6 +6,9 @@ namespace TikTokPublisher.Core.Services;
 
 public sealed record TikTokUploadedDrama(string AccountProfileId, string SeriesId, string Title, string CompletedAt);
 
+public sealed record TikTokTodayUploadCountInput(
+    string AccountId, string Workspace, string ArchiveRoot, IReadOnlyList<QueueProjectItem> QueueItems);
+
 public static class TikTokTodayUploadCountService
 {
     public static string NormalizeReportedSeriesId(string? bookId)
@@ -133,7 +136,26 @@ public static class TikTokTodayUploadCountService
         string? workspaceRoot = null,
         DateTimeOffset? now = null,
         bool includeExecutionHistory = true,
-        string? archiveRootDir = null)
+        string? archiveRootDir = null) =>
+        CountTodayUploads(queueItems, accountProfileId, workspaceRoot, now, archiveRootDir,
+            includeExecutionHistory ? TikTokExecutionHistoryService.ReadUploadCompletionStamps(accountProfileId: accountProfileId) : []);
+
+    public static IReadOnlyDictionary<string, int> CountTodayUploadsByAccount(
+        IEnumerable<TikTokTodayUploadCountInput> accounts, DateTimeOffset now) =>
+        CountTodayUploadsByAccount(accounts, TikTokExecutionHistoryService.ReadUploadCompletionStamps(), now);
+
+    internal static IReadOnlyDictionary<string, int> CountTodayUploadsByAccount(
+        IEnumerable<TikTokTodayUploadCountInput> accounts, IReadOnlyList<UploadCompletionStamp> completionStamps, DateTimeOffset now)
+    {
+        var historyByAccount = completionStamps.ToLookup(stamp => (stamp.AccountProfileId ?? "").Trim(), StringComparer.Ordinal);
+        return accounts.ToDictionary(account => account.AccountId, account =>
+            CountTodayUploads(account.QueueItems, account.AccountId, account.Workspace, now, account.ArchiveRoot,
+                historyByAccount[account.AccountId]), StringComparer.Ordinal);
+    }
+
+    private static int CountTodayUploads(
+        IEnumerable<QueueProjectItem> queueItems, string? accountProfileId, string? workspaceRoot, DateTimeOffset? now,
+        string? archiveRootDir, IEnumerable<UploadCompletionStamp> completionStamps)
     {
         var today = (now ?? DateTimeOffset.Now).ToLocalTime().Date;
         var accountId = (accountProfileId ?? "").Trim();
@@ -149,23 +171,20 @@ public static class TikTokTodayUploadCountService
                 AddArchiveItemIfToday(seen, item, accountId, today);
         }
 
-        if (includeExecutionHistory)
+        foreach (var stamp in completionStamps)
         {
-            foreach (var stamp in TikTokExecutionHistoryService.ReadUploadCompletionStamps(accountProfileId: accountId))
+            if (!WorkspaceMatches(workspace, stamp.Workspace))
+                continue;
+            AddQueueItemIfToday(seen, new QueueProjectItem
             {
-                if (!WorkspaceMatches(workspace, stamp.Workspace))
-                    continue;
-                AddQueueItemIfToday(seen, new QueueProjectItem
-                {
-                    AccountProfileId = stamp.AccountProfileId,
-                    AccountProfileName = stamp.AccountProfileName,
-                    ProjectDir = stamp.ProjectDir,
-                    OriginalTitle = stamp.OriginalTitle,
-                    NewTitle = stamp.NewTitle,
-                    DisplayName = stamp.DisplayName,
-                    UploadCompletedAt = stamp.UploadCompletedAt,
-                }, accountId, today);
-            }
+                AccountProfileId = stamp.AccountProfileId,
+                AccountProfileName = stamp.AccountProfileName,
+                ProjectDir = stamp.ProjectDir,
+                OriginalTitle = stamp.OriginalTitle,
+                NewTitle = stamp.NewTitle,
+                DisplayName = stamp.DisplayName,
+                UploadCompletedAt = stamp.UploadCompletedAt,
+            }, accountId, today);
         }
 
         return seen.Count;
