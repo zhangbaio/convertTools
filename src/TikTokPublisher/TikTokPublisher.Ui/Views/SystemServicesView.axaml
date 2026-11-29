@@ -59,13 +59,6 @@
                         Click="OnDownloadCloudConfigClick"
                         IsEnabled="{Binding CloudConfigSyncEnabled}" />
             </StackPanel>
-            <TextBlock Text="用当前软件登录账号上传或下载配置。云端分别保留 TikTok 和快手最新的备份。同一账号可在另一台电脑下载合并，快手目录和授权沿用本机设置。"
-                       Classes="compactHint"
-                       TextWrapping="Wrap" />
-
-            <TextBlock Text="软件每次启动及运行期间都会联网校验账号和设备授权；网络失败、未登录、授权过期、设备不匹配或服务器拒绝授权时，软件将直接退出。登录信息保存在 ~/.tiktok_publisher/license_state.bin。"
-                       Classes="compactHint"
-                       TextWrapping="Wrap" />
             <TextBlock Text="{Binding LoginStatus}" Classes="pageSummary" TextWrapping="Wrap" />
 
             <Separator />
