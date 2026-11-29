@@ -15,7 +15,8 @@ public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> App
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
 }
 
-public sealed class CloudDirectoryConflict(string accountId, string account, string field, string local, string cloud)
+public sealed class CloudDirectoryConflict(string accountId, string account, string field, string local, string cloud,
+    bool isKuaishou = false, string? localAccountId = null)
 {
     public string AccountId { get; } = accountId;
     public string Account { get; } = account;
@@ -24,14 +25,51 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
     public string Cloud { get; } = cloud;
     public string SourceDevice { get; set; } = "";
     public string Selected { get; private set; } = local;
+    private string? _sharedRoot;
+    public bool KeepLocal { get; private set; } = true;
 
     public bool CanUseCloud => IsUsable(Cloud);
+
+    public void RetainLocal()
+    {
+        Selected = Local;
+        _sharedRoot = null;
+        KeepLocal = true;
+    }
 
     public void Select(string path)
     {
         if (path != Local && !IsUsable(path))
             throw new InvalidOperationException("所选目录在本机不可用。");
+        _sharedRoot = null;
+        KeepLocal = false;
         Selected = path;
+    }
+
+    public void SelectSharedRoot(string root)
+    {
+        if (!Path.IsPathFullyQualified(root) || !Directory.Exists(root))
+            throw new InvalidOperationException("所选根目录在本机不可用。");
+        // Cloud account IDs are not necessarily safe or unique as case-insensitive directory names.
+        var id = System.Text.Encoding.UTF8.GetBytes(localAccountId ?? AccountId);
+        var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(id))[..20].ToLowerInvariant();
+        var accountRoot = Path.Combine(root, isKuaishou ? "Kuaishou" : "TikTok", key);
+        Selected = Field == "归档目录" ? Path.Combine(accountRoot, "archive") : accountRoot;
+        _sharedRoot = root;
+        KeepLocal = false;
+    }
+
+    public void PrepareSelectedDirectory()
+    {
+        if (_sharedRoot is null)
+        {
+            if (!KeepLocal && !IsUsable(Selected))
+                throw new InvalidOperationException("所选目录在本机不可用。");
+            return;
+        }
+        if (!Directory.Exists(_sharedRoot))
+            throw new InvalidOperationException("所选根目录在本机不可用。");
+        Directory.CreateDirectory(Selected);
     }
 
     public static bool PathsMatch(string a, string b)

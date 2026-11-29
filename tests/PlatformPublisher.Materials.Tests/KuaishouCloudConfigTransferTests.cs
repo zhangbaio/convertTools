@@ -81,6 +81,32 @@ public sealed class KuaishouCloudConfigTransferTests
     }
 
     [Fact]
+    public void UnifiedWorkRootAppliesToBothEditionsEvenWhenSourcePathsAreEmpty()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-unified-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            foreach (var edition in new[] { "personal", "enterprise" })
+                source.Add(new PublishAccount { Id = edition, Name = edition, KuaishouAccountEdition = edition }, new());
+            var plan = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
+            var shared = root.CreateSubdirectory("projects").FullName;
+            var work = plan.Directories.Where(item => item.Field == "上传工作目录").ToDictionary(item => item.AccountId);
+            Assert.Equal(2, work.Count);
+            foreach (var item in work.Values) item.SelectSharedRoot(shared);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(shared));
+            plan.Apply();
+            var saved = target.ReadAccounts().ToDictionary(a => a.Id);
+            Assert.Equal(work["personal"].Selected, saved["personal"].KuaishouPersonalWorkRootDirectory);
+            Assert.Equal(work["enterprise"].Selected, saved["enterprise"].KuaishouEnterpriseWorkRootDirectory);
+            Assert.NotEqual(work["personal"].Selected, work["enterprise"].Selected);
+            Assert.All(work.Values, item => Assert.True(Directory.Exists(item.Selected)));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void RestoreMatchesPlatformIdentityAndPreservesLocalPathsAndKeys()
     {
         var root = Directory.CreateTempSubdirectory("ks-cloud-transfer-");

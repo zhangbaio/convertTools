@@ -33,7 +33,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
             var accounts = Path.Combine(localRoot, "accounts.json");
             WriteAccount(accounts, "acct-a", "账号", "", append: false);
             XingeRuntimeConnection.SaveComputerAlias("本机");
-            var choice = PublisherConfigTransfer.CompareCloudDirectories(File.ReadAllBytes(zip), "来源电脑").Single();
+            var choice = PublisherConfigTransfer.CompareCloudDirectories(File.ReadAllBytes(zip), "来源电脑").Single(item => item.Field == "上传工作目录");
             choice.Selected.Should().Be(Path.Combine(localRoot, "workspace"));
             choice.CanUseCloud.Should().BeTrue();
             choice.Select(choice.Cloud);
@@ -41,6 +41,32 @@ public sealed class TikTokManagementConfigSyncServiceTests
             ReadAccounts(accounts).Single().TiktokUploadProfilePath.Should().Be(Path.Combine(cloudRoot, "workspace"));
             XingeRuntimeConnection.ComputerName.Should().Be("本机");
         }
+    }
+
+    [Fact]
+    public void SharedRootIsolatesAccountsAndPlatformsAndCreatesDirectoriesOnlyOnApply()
+    {
+        var root = Directory.CreateTempSubdirectory("cloud-directories-");
+        try
+        {
+            var work = new CloudDirectoryConflict("old", "同名", "上传工作目录", "", "", localAccountId: "../acct");
+            var archive = new CloudDirectoryConflict("old", "同名", "归档目录", "", "", localAccountId: "../acct");
+            var other = new CloudDirectoryConflict("other", "同名", "上传工作目录", "", "");
+            var ks = new CloudDirectoryConflict("old", "同名", "上传工作目录", "", "", true, "../acct");
+            foreach (var item in new[] { work, archive, other, ks }) item.SelectSharedRoot(root.FullName);
+            Directory.EnumerateFileSystemEntries(root.FullName).Should().BeEmpty();
+            work.Selected.Should().StartWith(Path.Combine(root.FullName, "TikTok") + Path.DirectorySeparatorChar);
+            other.Selected.Should().NotBe(work.Selected);
+            ks.Selected.Should().StartWith(Path.Combine(root.FullName, "Kuaishou") + Path.DirectorySeparatorChar);
+            archive.Selected.Should().Be(Path.Combine(work.Selected, "archive"));
+            archive.PrepareSelectedDirectory();
+            Directory.Exists(archive.Selected).Should().BeTrue();
+            var unused = other.Selected;
+            other.RetainLocal();
+            other.PrepareSelectedDirectory();
+            Directory.Exists(unused).Should().BeFalse();
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     [Fact]
