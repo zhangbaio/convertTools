@@ -153,7 +153,40 @@ public static class PublisherConfigTransfer
         return new ConfigPackageInfo(BuildSummary(manifest, ending, packageContents: true), manifest.IncludesRunData);
     }
 
-    public static string ImportFrom(string zipPath, bool includeRunData)
+    public static IReadOnlyList<CloudDirectoryConflict> CompareCloudDirectories(byte[] package, string sourceDevice)
+    {
+        using var zip = new ZipArchive(new MemoryStream(package, writable: false), ZipArchiveMode.Read);
+        var entry = zip.GetEntry("accounts.json");
+        if (entry is null) return [];
+        if (entry.Length > 8 << 20) throw new InvalidDataException("云端账号配置过大。");
+        using var stream = entry.Open();
+        using var document = JsonDocument.Parse(stream);
+        if (document.RootElement.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("云端账号清单无效。");
+        var local = ReadAccounts(AppPaths.AccountsFile);
+        var differences = new List<CloudDirectoryConflict>();
+        foreach (var raw in document.RootElement.EnumerateArray())
+        {
+            var account = raw.Deserialize<TikTokAccountProfile>(JsonOptions) ??
+                throw new InvalidDataException("云端账号清单无效。");
+            var existing = local.FirstOrDefault(item => item.Id == account.Id ||
+                string.Equals(item.Name, account.Name, StringComparison.OrdinalIgnoreCase));
+            var work = WorkPath(account);
+            var archive = account.TiktokArchiveRootDir;
+            if ((raw.TryGetProperty("tiktokUploadProfilePath", out _) || raw.TryGetProperty("lastWorkspace", out _)) &&
+                !CloudDirectoryConflict.PathsMatch(WorkPath(existing), work))
+                differences.Add(new(account.Id, $"TikTok · {account.Name}", "上传工作目录", WorkPath(existing), work) { SourceDevice = sourceDevice });
+            if (raw.TryGetProperty("tiktokArchiveRootDir", out _) &&
+                !CloudDirectoryConflict.PathsMatch(existing?.TiktokArchiveRootDir ?? "", archive ?? ""))
+                differences.Add(new(account.Id, $"TikTok · {account.Name}", "归档目录", existing?.TiktokArchiveRootDir ?? "", archive ?? "") { SourceDevice = sourceDevice });
+        }
+        return differences;
+    }
+
+    private static string WorkPath(TikTokAccountProfile? account) =>
+        !string.IsNullOrWhiteSpace(account?.TiktokUploadProfilePath) ? account.TiktokUploadProfilePath : account?.LastWorkspace ?? "";
+
+    public static string ImportFrom(string zipPath, bool includeRunData, IReadOnlyList<CloudDirectoryConflict>? cloudDirectories = null)
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), "tiktok-config-import-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
@@ -162,6 +195,29 @@ public static class PublisherConfigTransfer
             ExtractZip(zipPath, tempRoot);
             var manifest = ReadManifestFile(Path.Combine(tempRoot, "manifest.json"));
             var importedAccounts = ReadAccounts(Path.Combine(tempRoot, "accounts.json"));
+            var current = ReadAccounts(AppPaths.AccountsFile);
+            if (cloudDirectories is not null)
+            {
+                foreach (var account in importedAccounts)
+                {
+                    var existing = current.FirstOrDefault(item => item.Id == account.Id ||
+                        string.Equals(item.Name, account.Name, StringComparison.OrdinalIgnoreCase));
+                    var workspace = WorkPath(existing);
+                    var archive = existing?.TiktokArchiveRootDir ?? "";
+                    foreach (var choice in cloudDirectories.Where(item => item.AccountId == account.Id))
+                    {
+                        var value = choice.Field == "上传工作目录" ? workspace : archive;
+                        if (!CloudDirectoryConflict.PathsMatch(value, choice.Local))
+                            throw new InvalidOperationException("本机目录已变更，请重新下载并确认。");
+                        choice.Select(choice.Selected);
+                        if (choice.Field == "上传工作目录") workspace = choice.Selected;
+                        else archive = choice.Selected;
+                    }
+                    account.TiktokUploadProfilePath = workspace;
+                    account.LastWorkspace = workspace;
+                    account.TiktokArchiveRootDir = archive;
+                }
+            }
             var applyData = includeRunData && manifest.IncludesRunData;
             var notes = new List<string>();
             if (applyData)
@@ -180,7 +236,6 @@ public static class PublisherConfigTransfer
                 RestoreSettingsOnly(tempRoot);
             }
 
-            var current = ReadAccounts(AppPaths.AccountsFile);
             foreach (var account in importedAccounts)
             {
                 var entry = manifest.Accounts.FirstOrDefault(item => item.Id == account.Id);

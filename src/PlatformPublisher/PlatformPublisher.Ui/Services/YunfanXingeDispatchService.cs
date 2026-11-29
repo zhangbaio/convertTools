@@ -97,6 +97,7 @@ public sealed class YunfanXingeDispatchService
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
         var handling = false;
         var nextRegister = DateTimeOffset.MinValue;
+        var registeredName = "";
         var nextUploadSync = DateTimeOffset.MinValue;
         RemoteMessage? replay = null;
         while (!ct.IsCancellationRequested)
@@ -133,12 +134,15 @@ public sealed class YunfanXingeDispatchService
                             _viewModel.LogKsSettleDispatch($"XINGE 快手上传记录同步失败，稍后重试：{ex.Message}");
                         }
                     }
-                    if (!handling && DateTimeOffset.UtcNow >= nextRegister)
+                    var deviceName = XingeRuntimeConnection.ReadComputerAlias();
+                    if (deviceName.Length == 0) deviceName = $"云帆-{Environment.MachineName}";
+                    if (!handling && (deviceName != registeredName || DateTimeOffset.UtcNow >= nextRegister))
                     {
                         if (!_status.StartsWith("XINGE 已在线", StringComparison.Ordinal))
                             Notify("XINGE 正在连接...");
                         await _viewModel.Initialization.ConfigureAwait(false);
-                        await RegisterAsync(http, config, ct).ConfigureAwait(false);
+                        await RegisterAsync(http, config, deviceName, ct).ConfigureAwait(false);
+                        registeredName = deviceName;
                         await FlushCompletedAssignmentsAsync(http, config, ct).ConfigureAwait(false);
                         await RecoverAsync(http, config, ct).ConfigureAwait(false);
                         Notify($"XINGE 已在线：{_viewModel.KsSettleRegistrationAccounts().Count} 个账号");
@@ -337,6 +341,7 @@ public sealed class YunfanXingeDispatchService
                 source_series_id = seriesId,
                 episodes = record.EpisodeCount,
                 account_profile_id = record.AccountId,
+                kuaishou_edition = record.Edition,
                 account_profile_name = record.Nickname,
             };
         }).ToArray();
@@ -358,7 +363,7 @@ public sealed class YunfanXingeDispatchService
         throw new InvalidOperationException("服务端未接收全部快手上传记录");
     }
 
-    private async Task RegisterAsync(HttpClient http, RemoteConfig config, CancellationToken ct)
+    private async Task RegisterAsync(HttpClient http, RemoteConfig config, string deviceName, CancellationToken ct)
     {
         var version = typeof(YunfanXingeDispatchService).Assembly.GetName().Version?.ToString() ?? "unknown";
         var machineId = MachineFingerprintHelper.GetMachineFingerprint();
@@ -372,7 +377,7 @@ public sealed class YunfanXingeDispatchService
             client_id = config.ClientId,
             client_token = config.ClientToken,
             machine_id = machineId,
-            device_name = $"云帆-{Environment.MachineName}",
+            device_name = deviceName,
             app_version = $"Yunfan/{version}",
             xinge_managed_dispatch = true,
             ks_settle_video_dedup = true,

@@ -8,6 +8,7 @@ namespace TikTokPublisher.Core.Services;
 public sealed partial class TikTokManagementConfigSyncService
 {
     private const string CombinedConfigRoute = "/client-api/config-backup";
+    private const string KuaishouPDFRoute = CombinedConfigRoute + "/kuaishou-pdf/";
     private const int TikTokSectionLimit = 64 << 20;
     private const int KuaishouSectionLimit = 8 << 20;
     private const int CombinedLimit = TikTokSectionLimit + KuaishouSectionLimit + (1 << 20);
@@ -42,7 +43,11 @@ public sealed partial class TikTokManagementConfigSyncService
             await using var content = await download.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             var body = await ReadBoundedAsync(content, CombinedLimit, ct).ConfigureAwait(false);
             var parts = await ReadCombinedConfigAsync(body, tiktok, kuaishou, ct).ConfigureAwait(false);
-            var ksPlan = parts.Kuaishou is null ? null : _kuaishou.PrepareRestore(parts.Kuaishou);
+            var ksPlan = parts.Kuaishou is null ? null :
+                await _kuaishou.PrepareRestoreAsync(parts.Kuaishou, DownloadKuaishouPDFAsync, ct).ConfigureAwait(false);
+            var ttDirectories = parts.TikTok is null ? [] : PublisherConfigTransfer.CompareCloudDirectories(parts.TikTok, tiktok?.SourceDeviceName ?? "");
+            foreach (var directory in ksPlan?.Directories ?? [])
+                directory.SourceDevice = kuaishou?.SourceDeviceName ?? "";
             var summary = string.Join(Environment.NewLine + Environment.NewLine,
                 new[] {
                     tiktok is null ? "" : "TikTok" + Environment.NewLine + tiktok.BuildConfirmationText(),
@@ -51,16 +56,63 @@ public sealed partial class TikTokManagementConfigSyncService
                         + Environment.NewLine + ksPlan.Summary
                 }.Where(text => text.Length > 0));
             return new(true, "", summary,
-                () => Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan), ct));
+                () => Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct))
+            {
+                Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])]
+            };
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return new(false, "下载配置超时", "");
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or HttpRequestException or InvalidOperationException or System.Text.Json.JsonException or UriFormatException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or HttpRequestException or InvalidOperationException or System.Text.Json.JsonException or UriFormatException)
         {
             return new(false, $"下载配置失败：{ex.Message}", "");
         }
+    }
+
+    private async Task<int> UploadKuaishouPDFsAsync(IReadOnlyList<KuaishouCloudConfigPdf> files, CancellationToken ct)
+    {
+        var count = 0;
+        foreach (var file in files)
+        {
+            var route = KuaishouPDFRoute + file.Sha256;
+            using var check = CreateRequest(HttpMethod.Head, route);
+            using var existing = await _http.SendAsync(check, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (existing.StatusCode == HttpStatusCode.OK) continue;
+            if (existing.StatusCode != HttpStatusCode.NotFound)
+                throw new IOException($"检查承诺函 PDF 失败（HTTP {(int)existing.StatusCode}）");
+            await using var stream = File.OpenRead(file.LocalPath);
+            var data = await ReadBoundedAsync(stream, KuaishouCloudConfigPdf.MaxBytes, ct).ConfigureAwait(false);
+            ValidateKuaishouPDF(data, file.Sha256);
+            using var request = CreateRequest(HttpMethod.Put, route);
+            request.Content = new ByteArrayContent(data);
+            request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/pdf");
+            using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                throw new IOException($"上传承诺函 PDF「{file.FileName}」失败（HTTP {(int)response.StatusCode}）");
+            count++;
+        }
+        return count;
+    }
+
+    private async Task<byte[]> DownloadKuaishouPDFAsync(string hash, CancellationToken ct)
+    {
+        using var request = CreateRequest(HttpMethod.Get, KuaishouPDFRoute + hash);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            throw new IOException($"下载承诺函 PDF 失败（HTTP {(int)response.StatusCode}）");
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        var data = await ReadBoundedAsync(stream, KuaishouCloudConfigPdf.MaxBytes, ct).ConfigureAwait(false);
+        ValidateKuaishouPDF(data, hash);
+        return data;
+    }
+
+    private static void ValidateKuaishouPDF(byte[] data, string hash)
+    {
+        if (!data.AsSpan().StartsWith("%PDF-"u8) ||
+            !Convert.ToHexString(SHA256.HashData(data)).Equals(hash, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("承诺函 PDF 内容与配置校验值不一致，请重新同步。");
     }
 
     private async Task<CloudConfigRestorePreparation> PrepareLegacyRestoreAsync(CancellationToken ct)
@@ -68,7 +120,26 @@ public sealed partial class TikTokManagementConfigSyncService
         var result = await FetchMetaAsync(ct).ConfigureAwait(false);
         if (!result.Ok || !result.Exists || result.Meta is not { } meta)
             return new(false, result.Message, "");
-        return new(true, "", meta.BuildConfirmationText(), () => DownloadAndImportAsync(meta, ct));
+        try
+        {
+            using var request = CreateRequest(HttpMethod.Get, "/client-api/tt/config");
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode || !MatchesMeta(response, "X-TT-Config-", meta))
+                return new(false, "下载配置失败，或云端版本已更新。", "");
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            var bytes = await ReadBoundedAsync(stream, TikTokSectionLimit, ct).ConfigureAwait(false);
+            if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(meta.Sha256, StringComparison.OrdinalIgnoreCase))
+                return new(false, "下载的配置包校验失败。", "");
+            var directories = PublisherConfigTransfer.CompareCloudDirectories(bytes, meta.SourceDeviceName);
+            return new(true, "", meta.BuildConfirmationText(), () => Task.Run(() => ApplyCombinedRestore(bytes, null, directories), ct))
+            {
+                Directories = directories
+            };
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or InvalidDataException or HttpRequestException or System.Text.Json.JsonException)
+        {
+            return new(false, $"下载配置失败：{ex.Message}", "");
+        }
     }
 
     private static byte[] BuildCombinedConfig(byte[] tiktok, byte[] kuaishou)
@@ -133,7 +204,8 @@ public sealed partial class TikTokManagementConfigSyncService
         return output.ToArray();
     }
 
-    private static TikTokConfigSyncResult ApplyCombinedRestore(byte[]? tiktok, KuaishouCloudConfigRestore? kuaishou)
+    private static TikTokConfigSyncResult ApplyCombinedRestore(byte[]? tiktok, KuaishouCloudConfigRestore? kuaishou,
+        IReadOnlyList<CloudDirectoryConflict> directories)
     {
         var messages = new List<string>();
         var changed = false;
@@ -144,7 +216,7 @@ public sealed partial class TikTokManagementConfigSyncService
             try
             {
                 File.WriteAllBytes(tempPath, tiktok);
-                messages.Add(PublisherConfigTransfer.ImportFrom(tempPath, includeRunData: false));
+                messages.Add(PublisherConfigTransfer.ImportFrom(tempPath, includeRunData: false, cloudDirectories: directories));
                 changed = true;
             }
             catch (Exception ex)

@@ -13,6 +13,74 @@ namespace PlatformPublisher.Materials.Tests;
 public sealed class KuaishouCloudConfigTransferTests
 {
     [Fact]
+    public async Task SharedCommitmentIsDownloadedOnceAndRestoredForEachEdition()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-cloud-pdf-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            var bytes = "%PDF-1.7\n%%EOF\n"u8.ToArray();
+            var path = Path.Combine(root.FullName, "承诺函.pdf");
+            await File.WriteAllBytesAsync(path, bytes);
+            foreach (var edition in new[] { "personal", "enterprise" })
+                source.Add(new PublishAccount { Id = edition, Name = edition, KuaishouAccountEdition = edition },
+                    new KuaishouPersonalConfig { CommitmentPdfPath = path });
+            var exported = source.Transfer.Export()!;
+            var pdf = Assert.Single(exported.PDFs);
+            Assert.DoesNotContain(root.FullName, Encoding.UTF8.GetString(exported.Data));
+            var downloads = 0;
+            Task<byte[]> Download(string hash, CancellationToken _)
+            {
+                Assert.Equal(pdf.Sha256, hash);
+                downloads++;
+                return Task.FromResult(bytes);
+            }
+            var first = await target.Transfer.PrepareRestoreAsync(exported.Data, Download, CancellationToken.None);
+            Assert.Contains("下载 1 份", first.Summary);
+            first.Apply();
+            var repeat = await target.Transfer.PrepareRestoreAsync(exported.Data, Download, CancellationToken.None);
+            Assert.Contains("下载 0 份，复用 1 份", repeat.Summary);
+            repeat.Apply();
+            Assert.Equal(1, downloads);
+            var personal = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "personal", PublishPlatform.KuaishouPersonalRevenue)!;
+            var enterprise = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "enterprise", PublishPlatform.KuaishouEnterpriseRevenue)!;
+            Assert.NotEqual(path, personal.CommitmentPdfPath);
+            Assert.Equal(personal.CommitmentPdfPath, enterprise.CommitmentPdfPath);
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(personal.CommitmentPdfPath));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void DirectoryChoicesDefaultToLocalAndApplyOnlyTheSelectedCloudDirectory()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-cloud-dirs-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            var cloudWork = root.CreateSubdirectory("cloud-work").FullName;
+            var cloudArchive = root.CreateSubdirectory("cloud-archive").FullName;
+            var localWork = root.CreateSubdirectory("local-work").FullName;
+            var localArchive = root.CreateSubdirectory("local-archive").FullName;
+            source.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "enterprise",
+                KuaishouEnterpriseWorkRootDirectory = cloudWork, KuaishouEnterpriseArchiveRootDirectory = cloudArchive }, new());
+            target.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "enterprise",
+                KuaishouEnterpriseWorkRootDirectory = localWork, KuaishouEnterpriseArchiveRootDirectory = localArchive }, new());
+            var plan = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
+            Assert.Equal(2, plan.Directories.Count);
+            Assert.All(plan.Directories, item => Assert.Equal(item.Local, item.Selected));
+            plan.Directories.Single(item => item.Field == "归档目录").Select(cloudArchive);
+            plan.Apply();
+            var account = Assert.Single(target.ReadAccounts());
+            Assert.Equal(localWork, account.KuaishouEnterpriseWorkRootDirectory);
+            Assert.Equal(cloudArchive, account.KuaishouEnterpriseArchiveRootDirectory);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void RestoreMatchesPlatformIdentityAndPreservesLocalPathsAndKeys()
     {
         var root = Directory.CreateTempSubdirectory("ks-cloud-transfer-");
@@ -64,7 +132,7 @@ public sealed class KuaishouCloudConfigTransferTests
             var payload = Assert.IsType<TikTokPublisher.Core.Services.KuaishouCloudConfigExport>(source.Transfer.Export());
             Assert.Equal(2, payload.AccountCount);
             var json = Encoding.UTF8.GetString(payload.Data);
-            Assert.DoesNotContain("source-machine-workspace", json);
+            Assert.Contains("source-machine-workspace", json);
             Assert.DoesNotContain("source-machine-auth", json);
             Assert.DoesNotContain("source-app", json);
             Assert.DoesNotContain("fixture-source-value", json);

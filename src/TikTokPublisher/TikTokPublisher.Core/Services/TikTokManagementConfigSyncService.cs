@@ -33,7 +33,7 @@ public sealed record TikTokConfigPackageMeta(
             $"TikTok 登录态 {LoginStateCount} 个",
             $"印章 {SealCount} 个",
             "不会删除本机多出来的账号，也不会覆盖队列、运行记录和软件授权。",
-            "工作目录和归档目录仍是上传那台电脑上的路径。如果本机没有这些目录，请在账号的发布配置 → 工作目录里重新选择。");
+            "工作目录和归档目录有差异时，默认保留本机路径。");
     }
 
     private static string Display(string? value) =>
@@ -64,6 +64,7 @@ public sealed class TikTokConfigUploadPackage : IDisposable
     public string Message { get; }
     internal string? PackagePath { get; }
     internal byte[]? Kuaishou { get; }
+    internal IReadOnlyList<KuaishouCloudConfigPdf> KuaishouPDFs { get; init; } = [];
     private bool _disposed;
 
     public void Dispose()
@@ -115,7 +116,7 @@ public sealed partial class TikTokManagementConfigSyncService
         _http = http;
         _settingsProvider = settingsProvider;
         _stateProvider = stateProvider;
-        _deviceNameProvider = deviceNameProvider ?? (static () => LicenseAuthService.DeviceName);
+        _deviceNameProvider = deviceNameProvider ?? (static () => XingeRuntimeConnection.ComputerName);
         _kuaishou = kuaishou;
     }
 
@@ -135,11 +136,16 @@ public sealed partial class TikTokManagementConfigSyncService
             var kuaishou = _kuaishou?.Export();
             var summary = info.Summary;
             if (kuaishou is not null)
-                summary += Environment.NewLine + $"快手账号 {kuaishou.AccountCount} 个。恢复后使用本机目录和授权。";
+                summary += Environment.NewLine + $"快手账号 {kuaishou.AccountCount} 个。恢复时可确认目录差异，授权沿用本机。";
             else if (_kuaishou is not null)
                 summary += Environment.NewLine + "本机没有已配置快手分账版本的账号，云端快手备份继续保留。";
             summary += Environment.NewLine + "本次上传会更新包含在配置包内的平台备份。";
-            return new TikTokConfigUploadPackage(true, summary, "", packagePath, kuaishou?.Data);
+            if (kuaishou is { PDFs.Count: > 0 })
+                summary += Environment.NewLine + $"快手承诺函 PDF {kuaishou.PDFs.Count} 份，云端已有的文件会跳过。";
+            return new TikTokConfigUploadPackage(true, summary, "", packagePath, kuaishou?.Data)
+            {
+                KuaishouPDFs = kuaishou?.PDFs ?? []
+            };
         }
         catch (Exception ex)
         {
@@ -163,8 +169,12 @@ public sealed partial class TikTokManagementConfigSyncService
         {
             var bytes = await File.ReadAllBytesAsync(package.PackagePath, ct).ConfigureAwait(false);
             var route = package.Kuaishou is null ? "/client-api/tt/config" : CombinedConfigRoute;
+            var uploaded = 0;
             if (package.Kuaishou is not null)
+            {
                 bytes = BuildCombinedConfig(bytes, package.Kuaishou);
+                uploaded = await UploadKuaishouPDFsAsync(package.KuaishouPDFs, ct).ConfigureAwait(false);
+            }
             using var request = CreateRequest(HttpMethod.Put, route);
             request.Content = new ByteArrayContent(bytes);
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
@@ -172,7 +182,8 @@ public sealed partial class TikTokManagementConfigSyncService
             var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             var parsed = SafeJson(body);
             if (response.IsSuccessStatusCode && ReadOk(parsed) is true)
-                return new(true, "配置已上传到云端");
+                return new(true, package.KuaishouPDFs.Count == 0 ? "配置已上传到云端" :
+                    $"配置已上传到云端。承诺函 PDF 上传 {uploaded} 份，复用 {package.KuaishouPDFs.Count - uploaded} 份。");
 
             if (package.Kuaishou is not null && response.StatusCode == HttpStatusCode.NotFound)
                 return new(false, "管理系统版本尚未支持快手云配置，请升级后重新上传。");
@@ -182,7 +193,7 @@ public sealed partial class TikTokManagementConfigSyncService
         {
             return new(false, "上传配置超时");
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
             return new(false, $"上传配置失败：{ex.Message}");
         }
@@ -264,10 +275,11 @@ public sealed partial class TikTokManagementConfigSyncService
                 return new(false, "下载的配置包校验失败");
 
             await File.WriteAllBytesAsync(packagePath, bytes, ct).ConfigureAwait(false);
-            var imported = PublisherConfigTransfer.ImportFrom(packagePath, includeRunData: false);
+            var directories = PublisherConfigTransfer.CompareCloudDirectories(bytes, meta.SourceDeviceName);
+            var imported = PublisherConfigTransfer.ImportFrom(packagePath, includeRunData: false, cloudDirectories: directories);
             var message = imported
                 + Environment.NewLine
-                + "工作目录和归档目录仍是上传那台电脑上的路径。如果本机没有这些目录，请在账号的发布配置 → 工作目录里重新选择。";
+                + "已保留本机工作和归档目录，新增账号可在发布配置里重新选择目录。";
             return new(true, message);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

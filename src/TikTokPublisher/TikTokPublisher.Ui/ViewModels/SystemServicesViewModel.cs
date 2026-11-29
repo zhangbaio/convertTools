@@ -16,11 +16,13 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     public event Action? ConfigImported;
     public Func<Task<IKuaishouCloudConfigSection>>? GetKuaishouCloudConfigAsync { get; set; }
     public event Action? SettingsSaved;
+    public event Action? ComputerNameSaved;
 
     private XingeConnectionViewModel? _xinge;
     private string _xingeMode = XingeRuntimeConnection.FollowLogin;
 
     [ObservableProperty] private string _authServerUrl = "";
+    [ObservableProperty] private string _computerAlias = "";
     [ObservableProperty] private string _licenseSummary = "未登录";
     [ObservableProperty] private string _loginAccount = "";
     [ObservableProperty] private string _loginPassword = "";
@@ -56,6 +58,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
         var settings = ClientSettingsStore.Load();
         var state = LicenseStore.Load();
         AuthServerUrl = FirstNonEmpty(settings.AuthServerUrl, state.ServerUrl);
+        ComputerAlias = XingeRuntimeConnection.ReadComputerAlias();
         LoginAccount = settings.AuthAccount ?? "";
         LoginPassword = settings.AuthPassword ?? "";
         _xingeMode = XingeRuntimeConnection.Mode(settings);
@@ -196,9 +199,17 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     [RelayCommand]
     private void SaveAuthServerUrl()
     {
+        try { XingeRuntimeConnection.SaveComputerAlias(ComputerAlias); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            StatusRequested?.Invoke(ex.Message);
+            return;
+        }
         var settings = ClientSettingsStore.Load();
         ApplyAuthorizationSettings(settings);
         ClientSettingsStore.Save(settings);
+        _xinge?.RefreshDeviceName();
+        ComputerNameSaved?.Invoke();
         StatusRequested?.Invoke("授权配置已保存");
     }
 

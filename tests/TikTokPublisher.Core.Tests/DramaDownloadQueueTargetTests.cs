@@ -101,16 +101,14 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
             imports.Add(request);
             return Task.CompletedTask;
         };
-        batch.Page.ShowQueueBatchResultAsync = (summary, canRetry) =>
-        {
-            Assert.Contains("已入队 500 条", summary);
-            Assert.False(canRetry);
-            return Task.FromResult(false);
-        };
+        var summaries = new List<string>();
+        batch.Page.QueueBatchStatusRequested += summaries.Add;
+        batch.Page.ShowQueueBatchFailureAsync = (_, _, _) => throw new InvalidOperationException("Unexpected failure dialog");
 
         await batch.RunAsync();
 
         Assert.Equal(100, imports.Count);
+        Assert.Equal("已入队 500 条", Assert.Single(summaries));
         Assert.Equal(batch.Targets.Select(target => target.AccountProfileId), imports.Select(request => request.Target.AccountProfileId));
         Assert.All(imports, request =>
         {
@@ -126,6 +124,8 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
         using var batch = new BatchFixture(_databasePath, accountCount: 2, dramaCount: 2);
         var calls = new List<TikTokQueueImportRequest>();
         var results = new List<string>();
+        var summaries = new List<string>();
+        batch.Page.QueueBatchStatusRequested += summaries.Add;
         batch.Page.ImportToQueueRequested += request =>
         {
             calls.Add(request);
@@ -136,9 +136,12 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
                 throw new QueueImportPartialException(written.Select(item => item.ProjectDir));
             return Task.CompletedTask;
         };
-        batch.Page.ShowQueueBatchResultAsync = (summary, canRetry) =>
+        batch.Page.ShowQueueBatchFailureAsync = (summary, errors, canRetry) =>
         {
             results.Add(summary);
+            var error = Assert.Single(errors);
+            Assert.Contains(batch.Targets[1].AccountProfileName, error);
+            Assert.Contains("《集数测试剧 2》", error);
             return Task.FromResult(canRetry);
         };
 
@@ -147,8 +150,8 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
         Assert.Equal(3, calls.Count);
         Assert.Equal(calls[1].Target, calls[2].Target);
         Assert.Equal(calls[1].ProjectDirs[1], Assert.Single(calls[2].ProjectDirs));
-        Assert.Contains("已入队 3 条 · 跳过 0 条 · 失败 1 条", results[0]);
-        Assert.Contains("已入队 4 条 · 跳过 0 条 · 失败 0 条", results[1]);
+        Assert.Equal("已入队 3 条 · 跳过 0 条 · 失败 1 条", Assert.Single(results));
+        Assert.Equal("已入队 4 条", summaries.Last());
         foreach (var target in batch.Targets)
         {
             var snapshot = WorkspaceQueueService.LoadPersistedSnapshot(target.WorkspaceRoot);
@@ -166,6 +169,8 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
             "all", "1080P", 1, "source", "", CancellationToken.None);
         Directory.Delete(batch.Targets[1].WorkspaceRoot);
         string? preview = null;
+        string? result = null;
+        var logs = new List<string>();
         bool? hasDuplicates = null;
         TikTokQueueImportRequest? imported = null;
         batch.Page.ConfirmQueueBatchAsync = (summary, duplicates) =>
@@ -179,10 +184,16 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
             imported = request;
             return Task.CompletedTask;
         };
+        batch.Page.QueueBatchStatusRequested += summary => result = summary;
+        batch.Page.LogRequested += logs.Add;
+        batch.Page.ShowQueueBatchFailureAsync = (_, _, _) => throw new InvalidOperationException("Unexpected failure dialog");
 
         await batch.RunAsync();
 
         Assert.True(hasDuplicates);
+        Assert.Equal("已入队 1 条 · 跳过 3 条", result);
+        Assert.Contains(logs, message => message.Contains("入队跳过", StringComparison.Ordinal) &&
+            message.Contains("工作目录", StringComparison.Ordinal));
         Assert.Contains("可直接入队 1 条 · 已存在 1 条 · 账号目录异常 2 条", preview);
         Assert.NotNull(imported);
         Assert.Equal(batch.Targets[0], imported.Target);
@@ -201,11 +212,8 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
             batch.Page.AddSelectedToMultipleTikTokQueuesCancelCommand.Execute(null);
             return Task.CompletedTask;
         };
-        batch.Page.ShowQueueBatchResultAsync = (summary, _) =>
-        {
-            result = summary;
-            return Task.FromResult(false);
-        };
+        batch.Page.QueueBatchStatusRequested += summary => result = summary;
+        batch.Page.ShowQueueBatchFailureAsync = (_, _, _) => throw new InvalidOperationException("Unexpected failure dialog");
 
         await batch.RunAsync();
 
@@ -213,6 +221,48 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
         Assert.Empty(Directory.EnumerateFileSystemEntries(batch.Targets[1].WorkspaceRoot));
         Assert.Contains("停止后未处理 1 条", result);
         Assert.True(Assert.Single(batch.Page.SearchResults).Selected);
+    }
+
+    [Fact]
+    public async Task BatchWithAllExistingProjectsOnlyReportsSkippedCount()
+    {
+        using var batch = new BatchFixture(_databasePath, accountCount: 1, dramaCount: 1);
+        var existing = Assert.Single(batch.Page.SearchResults).Item;
+        await ShortDramaDramaServices.BootstrapAsync(batch.Targets[0].WorkspaceRoot, existing,
+            "all", "1080P", 1, "source", "", CancellationToken.None);
+        batch.Page.ImportToQueueRequested += _ => throw new InvalidOperationException("Unexpected import");
+        batch.Page.ShowQueueBatchFailureAsync = (_, _, _) => throw new InvalidOperationException("Unexpected failure dialog");
+        var summaries = new List<string>();
+        batch.Page.QueueBatchStatusRequested += summaries.Add;
+
+        await batch.RunAsync();
+
+        Assert.Equal("已入队 0 条 · 跳过 1 条", Assert.Single(summaries));
+    }
+
+    [Fact]
+    public async Task StoppingBatchStillReportsCompletedFailuresWithoutRetry()
+    {
+        using var batch = new BatchFixture(_databasePath, accountCount: 2, dramaCount: 1);
+        batch.Page.ImportToQueueRequested += _ =>
+        {
+            batch.Page.AddSelectedToMultipleTikTokQueuesCancelCommand.Execute(null);
+            throw new InvalidOperationException("模拟写入错误");
+        };
+        var results = new List<(string Summary, IReadOnlyList<string> Errors, bool CanRetry)>();
+        batch.Page.ShowQueueBatchFailureAsync = (summary, errors, canRetry) =>
+        {
+            results.Add((summary, errors, canRetry));
+            return Task.FromResult(true);
+        };
+
+        await batch.RunAsync();
+
+        var result = Assert.Single(results);
+        Assert.False(result.CanRetry);
+        Assert.Contains("失败 1 条 · 停止后未处理 1 条", result.Summary);
+        Assert.Contains("模拟写入错误", Assert.Single(result.Errors));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(batch.Targets[1].WorkspaceRoot));
     }
 
     [Fact]

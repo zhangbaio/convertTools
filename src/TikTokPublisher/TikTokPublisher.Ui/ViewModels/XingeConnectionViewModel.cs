@@ -39,6 +39,7 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
     }
 
     public event Action<string>? StatusRequested;
+    internal void RefreshDeviceName() => OnPropertyChanged(nameof(DeviceName));
     public event Action? SettingsSaved;
 
     [ObservableProperty] private bool _showHeading;
