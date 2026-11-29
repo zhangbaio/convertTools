@@ -23,7 +23,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
         var zip = Path.Combine(cloudRoot, "cloud.zip");
         using (var scope = new DataRootScope(cloudRoot))
         {
-            WriteAccount(Path.Combine(cloudRoot, "accounts.json"), "acct-a", "账号", "", append: false);
+            WriteAccount(Path.Combine(cloudRoot, "accounts.json"), "acct-a", "账号", "", append: false, archive: Path.Combine(cloudRoot, "archive"));
             Directory.CreateDirectory(Path.Combine(cloudRoot, "workspace"));
             XingeRuntimeConnection.SaveComputerAlias("来源电脑");
             PublisherConfigTransfer.ExportTo(zip, includeRunData: false);
@@ -31,14 +31,16 @@ public sealed class TikTokManagementConfigSyncServiceTests
         using (var scope = new DataRootScope(localRoot))
         {
             var accounts = Path.Combine(localRoot, "accounts.json");
-            WriteAccount(accounts, "acct-a", "账号", "", append: false);
+            var archive = Path.Combine(localRoot, "custom-archive");
+            WriteAccount(accounts, "acct-a", "账号", "", append: false, archive: archive);
             XingeRuntimeConnection.SaveComputerAlias("本机");
-            var choice = PublisherConfigTransfer.CompareCloudDirectories(File.ReadAllBytes(zip), "来源电脑").Single(item => item.Field == "上传工作目录");
+            var choice = PublisherConfigTransfer.CompareCloudDirectories(File.ReadAllBytes(zip), "来源电脑").Single();
             choice.Selected.Should().Be(Path.Combine(localRoot, "workspace"));
             choice.CanUseCloud.Should().BeTrue();
             choice.Select(choice.Cloud);
             PublisherConfigTransfer.ImportFrom(zip, includeRunData: false, cloudDirectories: [choice]);
             ReadAccounts(accounts).Single().TiktokUploadProfilePath.Should().Be(Path.Combine(cloudRoot, "workspace"));
+            ReadAccounts(accounts).Single().TiktokArchiveRootDir.Should().Be(archive);
             XingeRuntimeConnection.ComputerName.Should().Be("本机");
         }
     }
@@ -49,18 +51,16 @@ public sealed class TikTokManagementConfigSyncServiceTests
         var root = Directory.CreateTempSubdirectory("cloud-directories-");
         try
         {
-            var work = new CloudDirectoryConflict("old", "同名", "上传工作目录", "", "", localAccountId: "../acct");
-            var archive = new CloudDirectoryConflict("old", "同名", "归档目录", "", "", localAccountId: "../acct");
-            var other = new CloudDirectoryConflict("other", "同名", "上传工作目录", "", "");
-            var ks = new CloudDirectoryConflict("old", "同名", "上传工作目录", "", "", true, "../acct");
-            foreach (var item in new[] { work, archive, other, ks }) item.SelectSharedRoot(root.FullName);
+            var work = new CloudDirectoryConflict("old", "同名", "", "", localAccountId: "../acct");
+            var other = new CloudDirectoryConflict("other", "同名", "", "");
+            var ks = new CloudDirectoryConflict("old", "同名", "", "", true, "../acct");
+            foreach (var item in new[] { work, other, ks }) item.SelectSharedRoot(root.FullName);
             Directory.EnumerateFileSystemEntries(root.FullName).Should().BeEmpty();
             work.Selected.Should().StartWith(Path.Combine(root.FullName, "TikTok") + Path.DirectorySeparatorChar);
             other.Selected.Should().NotBe(work.Selected);
             ks.Selected.Should().StartWith(Path.Combine(root.FullName, "Kuaishou") + Path.DirectorySeparatorChar);
-            archive.Selected.Should().Be(Path.Combine(work.Selected, "archive"));
-            archive.PrepareSelectedDirectory();
-            Directory.Exists(archive.Selected).Should().BeTrue();
+            work.PrepareSelectedDirectory();
+            Directory.Exists(work.Selected).Should().BeTrue();
             var unused = other.Selected;
             other.RetainLocal();
             other.PrepareSelectedDirectory();
@@ -434,7 +434,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
         File.WriteAllBytes(queuePath, Encoding.UTF8.GetBytes(queueText));
     }
 
-    private static void WriteAccount(string path, string accountId, string name, string password, bool append)
+    private static void WriteAccount(string path, string accountId, string name, string password, bool append, string archive = "")
     {
         var options = new JsonSerializerOptions
         {
@@ -451,6 +451,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
             TiktokLoginEmail = $"{accountId}@example.test",
             TiktokLoginPassword = password,
             TiktokUploadProfilePath = Path.Combine(Path.GetDirectoryName(path)!, "workspace"),
+            TiktokArchiveRootDir = archive,
         });
         File.WriteAllText(path, JsonSerializer.Serialize(accounts, options));
     }

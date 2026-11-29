@@ -53,7 +53,7 @@ public sealed class KuaishouCloudConfigTransferTests
     }
 
     [Fact]
-    public void DirectoryChoicesDefaultToLocalAndApplyOnlyTheSelectedCloudDirectory()
+    public void RestoreOffersOnlyTheWorkspaceAndPreservesTheLocalArchive()
     {
         var root = Directory.CreateTempSubdirectory("ks-cloud-dirs-");
         try
@@ -69,13 +69,13 @@ public sealed class KuaishouCloudConfigTransferTests
             target.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "enterprise",
                 KuaishouEnterpriseWorkRootDirectory = localWork, KuaishouEnterpriseArchiveRootDirectory = localArchive }, new());
             var plan = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
-            Assert.Equal(2, plan.Directories.Count);
-            Assert.All(plan.Directories, item => Assert.Equal(item.Local, item.Selected));
-            plan.Directories.Single(item => item.Field == "归档目录").Select(cloudArchive);
+            var choice = Assert.Single(plan.Directories);
+            Assert.Equal(localWork, choice.Selected);
+            choice.Select(cloudWork);
             plan.Apply();
             var account = Assert.Single(target.ReadAccounts());
-            Assert.Equal(localWork, account.KuaishouEnterpriseWorkRootDirectory);
-            Assert.Equal(cloudArchive, account.KuaishouEnterpriseArchiveRootDirectory);
+            Assert.Equal(cloudWork, account.KuaishouEnterpriseWorkRootDirectory);
+            Assert.Equal(localArchive, account.KuaishouEnterpriseArchiveRootDirectory);
         }
         finally { root.Delete(recursive: true); }
     }
@@ -92,7 +92,7 @@ public sealed class KuaishouCloudConfigTransferTests
                 source.Add(new PublishAccount { Id = edition, Name = edition, KuaishouAccountEdition = edition }, new());
             var plan = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
             var shared = root.CreateSubdirectory("projects").FullName;
-            var work = plan.Directories.Where(item => item.Field == "上传工作目录").ToDictionary(item => item.AccountId);
+            var work = plan.Directories.ToDictionary(item => item.AccountId);
             Assert.Equal(2, work.Count);
             foreach (var item in work.Values) item.SelectSharedRoot(shared);
             Assert.Empty(Directory.EnumerateFileSystemEntries(shared));

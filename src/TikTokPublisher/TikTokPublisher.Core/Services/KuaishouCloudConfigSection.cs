@@ -15,12 +15,11 @@ public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> App
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
 }
 
-public sealed class CloudDirectoryConflict(string accountId, string account, string field, string local, string cloud,
+public sealed class CloudDirectoryConflict(string accountId, string account, string local, string cloud,
     bool isKuaishou = false, string? localAccountId = null)
 {
     public string AccountId { get; } = accountId;
     public string Account { get; } = account;
-    public string Field { get; } = field;
     public string Local { get; } = local;
     public string Cloud { get; } = cloud;
     public string SourceDevice { get; set; } = "";
@@ -28,7 +27,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
     private string? _sharedRoot;
     public bool KeepLocal { get; private set; } = true;
 
-    public bool CanUseCloud => IsUsable(Cloud);
+    public bool CanUseCloud => Cloud.Length > 0 && IsUsable(Cloud);
 
     public void RetainLocal()
     {
@@ -53,8 +52,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
         // Cloud account IDs are not necessarily safe or unique as case-insensitive directory names.
         var id = System.Text.Encoding.UTF8.GetBytes(localAccountId ?? AccountId);
         var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(id))[..20].ToLowerInvariant();
-        var accountRoot = Path.Combine(root, isKuaishou ? "Kuaishou" : "TikTok", key);
-        Selected = Field == "归档目录" ? Path.Combine(accountRoot, "archive") : accountRoot;
+        Selected = Path.Combine(root, isKuaishou ? "Kuaishou" : "TikTok", key);
         _sharedRoot = root;
         KeepLocal = false;
     }
