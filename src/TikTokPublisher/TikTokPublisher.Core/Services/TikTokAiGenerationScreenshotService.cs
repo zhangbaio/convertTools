@@ -1911,6 +1911,7 @@ public static class TikTokAiGenerationScreenshotService
 
     private static FontFamily? ResolveFontFamily()
     {
+        if (OperatingSystem.IsMacOS()) return MacProofScreenshotFont.Family.Value;
         foreach (var name in new[] { "Microsoft YaHei", "微软雅黑", "PingFang SC", "Noto Sans CJK SC", "SimHei", "Arial" })
         {
             if (SystemFonts.TryGet(name, out var family))

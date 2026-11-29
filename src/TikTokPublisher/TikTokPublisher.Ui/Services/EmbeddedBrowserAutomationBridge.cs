@@ -70,7 +70,9 @@ public static class EmbeddedBrowserAutomationBridge
             }
             else
             {
-                log?.Invoke("外部浏览器未找到登录态文件，可能需要在浏览器页先用内置浏览器登录一次。");
+                log?.Invoke(OperatingSystem.IsMacOS()
+                    ? "当前账号尚未保存登录态，可先在账号配置中完成登录。"
+                    : "外部浏览器未找到登录态文件，可能需要在浏览器页先用内置浏览器登录一次。");
             }
 
             var context = await chromium.NewContextAsync(contextOptions).ConfigureAwait(false);

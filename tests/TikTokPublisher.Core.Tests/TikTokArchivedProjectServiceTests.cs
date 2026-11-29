@@ -35,6 +35,34 @@ public sealed class TikTokArchivedProjectServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Archiving_last_row_survives_stale_writes_and_verified_retry_and_can_be_restored()
+    {
+        var (source, _) = CreateProjectDirs("stale");
+        var account = new TikTokAccountProfile { Id = "account" };
+        const string queuedAt = "2026-11-29T17:17:08";
+        var row = new QueueProjectItem { ProjectDir = source, AccountProfileId = account.Id, QueuedAt = queuedAt };
+        WorkspaceQueueDatabase.Save(_workspaceRoot, [row]);
+        var rootWithSlash = _workspaceRoot + Path.DirectorySeparatorChar;
+        await TikTokArchivedProjectService.ArchiveQueueProjectAsync(rootWithSlash, source, account: account, queuedAt: queuedAt);
+        WorkspaceQueueDatabase.Load(_workspaceRoot).Items.Should().BeEmpty();
+        WorkspaceQueueDatabase.Save(_workspaceRoot, [row]);
+        WorkspaceQueueDatabase.Load(_workspaceRoot).Items.Should().BeEmpty();
+
+        // Simulate a queue row left behind by an older client.
+        WorkspaceQueueService.ForgetDeletedProjects(_workspaceRoot, [source]);
+        WorkspaceQueueDatabase.Save(_workspaceRoot, [row]);
+        Func<Task> differentRun = () => TikTokArchivedProjectService.ArchiveQueueProjectAsync(
+            _workspaceRoot, source, account: account, queuedAt: queuedAt + "1");
+        await differentRun.Should().ThrowAsync<DirectoryNotFoundException>();
+        WorkspaceQueueDatabase.Load(_workspaceRoot).Items.Should().ContainSingle();
+        await TikTokArchivedProjectService.ArchiveQueueProjectAsync(_workspaceRoot, source, account: account, queuedAt: queuedAt);
+        WorkspaceQueueDatabase.Load(_workspaceRoot).Items.Should().BeEmpty();
+        var entry = TikTokArchivedProjectService.List(_workspaceRoot).Should().ContainSingle().Subject;
+        TikTokArchivedProjectService.Restore(_workspaceRoot, entry.MetadataPath);
+        WorkspaceQueueDatabase.Load(_workspaceRoot).Items.Should().ContainSingle().Which.ProjectDir.Should().Be(source);
+    }
+
+    [Fact]
     public async Task ArchiveQueueProjectAsync_writes_python_compatible_metadata_and_keeps_clip_subtitles()
     {
         var (sourceDir, workflowDir) = CreateProjectDirs("demo");

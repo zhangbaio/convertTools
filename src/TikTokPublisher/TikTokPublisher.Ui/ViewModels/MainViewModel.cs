@@ -4813,6 +4813,8 @@ public sealed partial class MainViewModel : ViewModelBase
             : executionContext?.Account?.Id ?? (isActiveWorkspace ? SelectedAccount?.Id : null);
         if (!isActiveWorkspace)
         {
+            if (progress.Item is { Archived: true } archived)
+                ApplyArchivedQueueProjects(progress.WorkspaceRoot, [archived.ProjectDir]);
             // 非当前账号的队列进度也写入全局日志（带项目名前缀），切换账号后可直接查看。
             // 进度类消息限频后再写日志与执行历史，避免双队列并行时刷爆 UI 与 SQLite。
             if (ShouldAppendProgressLog(progress))
@@ -4844,7 +4846,7 @@ public sealed partial class MainViewModel : ViewModelBase
         if (progress.Item is not null)
         {
             if (progress.Item.Archived)
-                ApplyArchivedQueueProjects([progress.Item.ProjectDir]);
+                ApplyArchivedQueueProjects(progress.WorkspaceRoot, [progress.Item.ProjectDir]);
             else
                 RefreshQueueRowFor(progress.Item);
         }
@@ -5170,8 +5172,8 @@ public sealed partial class MainViewModel : ViewModelBase
         if (string.IsNullOrWhiteSpace(_displayedWorkspaceRoot))
             return true;
         return string.Equals(
-            SafeFullPath(workspaceRoot),
-            SafeFullPath(_displayedWorkspaceRoot),
+            NormalizeWorkspaceRootKey(workspaceRoot),
+            NormalizeWorkspaceRootKey(_displayedWorkspaceRoot),
             StringComparison.OrdinalIgnoreCase);
     }
 
@@ -6268,8 +6270,9 @@ public sealed partial class MainViewModel : ViewModelBase
 
         if (successCount > 0)
         {
-            ApplyArchivedQueueProjects(archivedProjectDirs);
-            ArchivedProjects.SetWorkspace(root, refresh: !_queueOrchestrator.AnyRunning);
+            ApplyArchivedQueueProjects(root, archivedProjectDirs);
+            if (IsActiveWorkspace(root))
+                ArchivedProjects.SetWorkspace(root, refresh: !_queueOrchestrator.AnyRunning);
             if (_queueOrchestrator.AnyRunning)
                 AppendLog("其它队列运行中，已跳过即时归档列表刷新，避免与运行队列争抢磁盘扫描。");
         }
@@ -7054,25 +7057,19 @@ public sealed partial class MainViewModel : ViewModelBase
         RefreshLogSnapshot(force: true);
     }
 
-    private void ApplyArchivedQueueProjects(IReadOnlyCollection<string> archivedDirs)
+    private void ApplyArchivedQueueProjects(string workspace, IReadOnlyCollection<string> archivedDirs)
     {
         if (archivedDirs.Count == 0)
             return;
 
         var archivedKeys = archivedDirs
             .Where(dir => !string.IsNullOrWhiteSpace(dir))
-            .Select(NormalizeProjectDir)
+            .Select(dir => Path.TrimEndingDirectorySeparator(NormalizeProjectDir(dir)))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (archivedKeys.Count == 0)
             return;
 
-        _queueItems = _queueItems
-            .Where(item => !archivedKeys.Contains(NormalizeProjectDir(item.ProjectDir)))
-            .ToList();
-        PersistQueueItems();
-        UpdateQueueSummaryText();
-        RefreshTodayUploadCount();
-        CacheWorkspaceQueueSnapshot(WorkspacePath, _queueItems, _queueRunOptions);
+        DropDeletedProjectsFromVisibleQueue(workspace, archivedKeys);
     }
 
     private TikTokAccountProfile? ResolveAccountForQueueItem(QueueProjectItem item)

@@ -194,10 +194,19 @@ public static partial class TikTokArchivedProjectService
     {
         if (string.IsNullOrWhiteSpace(workspaceRoot) || !Directory.Exists(workspaceRoot))
             throw new DirectoryNotFoundException($"工作目录不存在：{workspaceRoot}");
-        if (string.IsNullOrWhiteSpace(projectDir) || !Directory.Exists(projectDir))
-            throw new DirectoryNotFoundException($"项目目录不存在：{projectDir}");
-
         ct.ThrowIfCancellationRequested();
+        var archiveRoot = ResolveArchiveRoot(workspaceRoot, archiveRootDir);
+        if (string.IsNullOrWhiteSpace(projectDir) || !Directory.Exists(projectDir))
+        {
+            if (useQueueState && !string.IsNullOrWhiteSpace(queuedAt) &&
+                HasCompletedArchive(workspaceRoot, archiveRoot, projectDir, account, source, queuedAt))
+            {
+                SaveArchiveProjectsToDatabase(workspaceRoot, List(workspaceRoot, archiveRootDir));
+                WorkspaceQueueService.CommitProjectDeletion(workspaceRoot, projectDir);
+                return;
+            }
+            throw new DirectoryNotFoundException($"项目目录不存在：{projectDir}");
+        }
 
         var context = ProjectWorkspaceService.LoadContext(projectDir);
         var sourceProjectDir = Path.GetFullPath(context.SourceProjectDir);
@@ -217,7 +226,6 @@ public static partial class TikTokArchivedProjectService
             useQueueState ? ResolveUploadCompletedAtFromQueueState(workspaceRoot, sourceProjectDir, workflowProjectDir, projectDir) : null);
         var queueOriginalTitle = queueProject?.OriginalTitle ?? "";
         var queueNewTitle = queueProject?.NewTitle ?? "";
-        var archiveRoot = ResolveArchiveRoot(workspaceRoot, archiveRootDir);
         var sourceRoot = Path.Combine(archiveRoot, "source");
         var workflowRoot = Path.Combine(archiveRoot, "workflow");
         var metaRoot = Path.Combine(archiveRoot, "meta");
@@ -380,7 +388,41 @@ public static partial class TikTokArchivedProjectService
             CancellationToken.None).ConfigureAwait(false);
 
         if (useQueueState)
+        {
             SaveArchiveProjectsToDatabase(workspaceRoot, List(workspaceRoot, archiveRootDir));
+            // Remove only this queue entry and prevent a pending pre-archive snapshot from restoring it.
+            WorkspaceQueueService.CommitProjectDeletion(workspaceRoot, queueProject?.ProjectDir ?? projectDir);
+        }
+    }
+
+    private static bool HasCompletedArchive(string workspace, string archiveRoot, string projectDir,
+        TikTokAccountProfile? account, string source, string queuedAt)
+    {
+        if (!WorkspaceQueueService.IsProjectInsideWorkspace(workspace, projectDir)) return false;
+        var meta = Path.Combine(archiveRoot, "meta");
+        if (!Directory.Exists(meta)) return false;
+        bool SamePath(string left, string right) =>
+            Path.IsPathFullyQualified(left) && Path.IsPathFullyQualified(right) &&
+            string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        foreach (var file in Directory.EnumerateFiles(meta, "*.json"))
+        {
+            var payload = ReadJsonObject(file);
+            if (!SamePath(ReadString(payload, "workspaceRoot"), workspace) ||
+                ReadString(payload, "queuedAt") != queuedAt ||
+                ReadString(payload, "archiveSource") != source ||
+                ReadString(payload, "accountProfileId") != (account?.Id ?? "")) continue;
+            var archivedSource = ReadString(payload, "archivedSourceDir");
+            var archivedWorkflow = ReadString(payload, "archivedWorkflowDir");
+            if ((archivedSource.Length > 0 && !(IsWithin(archivedSource, Path.Combine(archiveRoot, "source")) && Directory.Exists(archivedSource))) ||
+                (archivedWorkflow.Length > 0 && !(IsWithin(archivedWorkflow, Path.Combine(archiveRoot, "workflow")) && Directory.Exists(archivedWorkflow))))
+                continue;
+            if ((archivedSource.Length > 0 && SamePath(ReadString(payload, "sourceProjectDir"), projectDir)) ||
+                (archivedWorkflow.Length > 0 && SamePath(ReadString(payload, "workflowProjectDir"), projectDir)))
+                return true;
+        }
+        return false;
     }
 
     public static void Restore(string workspaceRoot, string archiveProjectDir, string? archiveRootDir = null,
@@ -459,7 +501,11 @@ public static partial class TikTokArchivedProjectService
 
         UpdateRestoredMetadata(restoredSource, restoredWorkflow);
         if (useQueueState)
+        {
+            WorkspaceQueueService.ForgetDeletedProjects(workspaceRoot,
+                new[] { restoredSource, restoredWorkflow }.OfType<string>());
             UpdateQueueStateForRestoredProject(workspaceRoot, restoredSource, payload);
+        }
         CleanupArchiveReference(metadataPath, archiveDir);
         if (useQueueState)
             RemoveArchiveFromDatabase(workspaceRoot, metadataPath);
@@ -760,7 +806,7 @@ public static partial class TikTokArchivedProjectService
         var storedTarget = isWorkflow
             ? ReadString(payload, "workflowProjectDir", "workflow_project_dir", "WorkflowProjectDir")
             : ReadString(payload, "sourceProjectDir", "source_project_dir", "SourceProjectDir");
-        if (!string.IsNullOrWhiteSpace(storedTarget))
+        if (!string.IsNullOrWhiteSpace(storedTarget) && Path.IsPathFullyQualified(storedTarget))
         {
             try
             {
@@ -785,7 +831,8 @@ public static partial class TikTokArchivedProjectService
         }
 
         var leaf = FirstNonEmpty(
-            string.IsNullOrWhiteSpace(storedTarget) ? "" : Path.GetFileName(storedTarget),
+            string.IsNullOrWhiteSpace(storedTarget) || !Path.IsPathFullyQualified(storedTarget)
+                ? "" : Path.GetFileName(storedTarget),
             string.IsNullOrWhiteSpace(archivedPath) ? "" : Path.GetFileName(archivedPath),
             isWorkflow ? "workflow" : "source");
         return isWorkflow

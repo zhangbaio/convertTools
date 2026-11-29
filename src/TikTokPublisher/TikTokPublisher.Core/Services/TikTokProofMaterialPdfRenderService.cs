@@ -46,7 +46,7 @@ public sealed class TikTokProofMaterialPdfRenderService
         Directory.CreateDirectory(outputDirectory);
 
         var renderers = options.PreferredRenderer == TikTokProofMaterialPdfRendererPreference.Wps
-            ? new[] { _wpsRenderer, _libreOfficeRenderer }
+            ? options.AllowLibreOfficeFallback ? new[] { _wpsRenderer, _libreOfficeRenderer } : new[] { _wpsRenderer }
             : new[] { _libreOfficeRenderer };
         var errors = new List<string>();
 
@@ -186,11 +186,6 @@ public sealed class WpsProofMaterialPdfRenderer : ITikTokProofMaterialPdfRendere
         TikTokProofMaterialPdfRenderOptions options,
         CancellationToken cancellationToken)
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            throw new PlatformNotSupportedException("WPS PDF 渲染仅支持 Windows。");
-        }
-
         cancellationToken.ThrowIfCancellationRequested();
         // WPS COM automation is process-global and cannot safely export two
         // documents at once. Queue parallel document jobs here instead of treating
@@ -199,6 +194,13 @@ public sealed class WpsProofMaterialPdfRenderer : ITikTokProofMaterialPdfRendere
         try
         {
             TikTokProofMaterialPdfRenderService.TryDelete(outputPdfPath);
+            if (OperatingSystem.IsMacOS())
+            {
+                await MacWpsPdfExport.RunAsync(docxPath, outputPdfPath, options, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            if (!OperatingSystem.IsWindows())
+                throw new PlatformNotSupportedException("WPS PDF 渲染支持 Windows 和 macOS。");
             var wpsPath = WpsExecutableResolver.Resolve(options.WpsExecutablePath) ?? string.Empty;
             var timeout = options.Timeout <= TimeSpan.Zero
                 ? TimeSpan.FromSeconds(180)

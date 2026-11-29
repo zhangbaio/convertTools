@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using FluentAssertions;
 using Microsoft.Playwright;
 using TikTokPublisher.Core.Models;
@@ -336,6 +337,7 @@ public sealed class TikTokApiUploadServiceTests
 
     public class SaveSeriesPage : DispatchProxy
     {
+        public Func<string[], Task<JsonElement>>? MountResponse { get; set; }
         public Queue<(int Status, string Text, string? RetryAfter)> Replies { get; set; } = new();
         public List<(string Method, string Path, string? Body)> Requests { get; } = [];
         public string PageUrl { get; set; } = "https://example.test/";
@@ -352,6 +354,7 @@ public sealed class TikTokApiUploadServiceTests
             var request = (object[])args[1]!;
             if (request is [string path, string[] bodies])
             {
+                if (MountResponse is not null) return MountResponse(bodies);
                 var results = bodies.Select(body =>
                 {
                     Requests.Add(("POST", path, body));
@@ -832,15 +835,66 @@ public sealed class TikTokApiUploadServiceTests
     public void Upload_logs_distinguish_a_finished_upload_from_mounting_it()
     {
         var timing = new TikTokApiUploadService.UploadTiming(
-            30L * 1024 * 1024, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(3));
+            30L * 1024 * 1024, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(0.5));
         TikTokApiUploadService.FormatUploadedLog(25, TimeSpan.FromSeconds(45), timing, 13, 137)
-            .Should().Be("接口直传：第 25 集已上传（45 秒，30.0MB，3.0MB/s；传输 10 秒，提交 3 秒，已上传 13/137）。");
+            .Should().Be("接口直传：第 25 集已上传（45 秒，30.0MB，3.0MB/s；等待传输名额 0.5 秒，传输 10 秒，提交 3 秒，已上传 13/137）。");
         TikTokApiUploadService.FormatUploadedLog(76, TimeSpan.FromSeconds(125), timing, 40, 137)
-            .Should().Be("接口直传：第 76 集已上传（2 分 5 秒，30.0MB，3.0MB/s；传输 10 秒，提交 3 秒，已上传 40/137）。");
+            .Should().Be("接口直传：第 76 集已上传（2 分 5 秒，30.0MB，3.0MB/s；等待传输名额 0.5 秒，传输 10 秒，提交 3 秒，已上传 40/137）。");
         TikTokApiUploadService.FormatMountedLog(25, 13, 137)
             .Should().Be("接口直传：第 25 集已挂到剧集（已挂载 13/137）。");
         TikTokApiUploadService.FormatUploadSummaryLog(68, 2048L * 1024 * 1024, TimeSpan.FromSeconds(200))
             .Should().Be("接口直传：68 集共 2.00GB，上传用时 3 分 20 秒，平均 10.2MB/s。");
+    }
+
+    [Fact]
+    public async Task Ready_mounts_fill_each_free_slot_without_waiting_for_other_episodes_or_end_of_uploads()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var starts = Channel.CreateUnbounded<int>();
+        var finished = Channel.CreateUnbounded<int>();
+        var release = Enumerable.Range(0, 5).Select(_ =>
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        var page = CreateSaveSeriesPage();
+        var active = 0;
+        ((SaveSeriesPage)(object)page).MountResponse = async bodies =>
+        {
+            var episode = int.Parse(Assert.Single(bodies));
+            Assert.InRange(Interlocked.Increment(ref active), 1, 3);
+            starts.Writer.TryWrite(episode);
+            try { await release[episode].Task.WaitAsync(timeout.Token); }
+            finally { Interlocked.Decrement(ref active); }
+            return JsonSerializer.SerializeToElement(new[] { new { status = 200, text = """{"code":0}""" } });
+        };
+        var ready = Channel.CreateUnbounded<TikTokApiUploadService.EpisodeMount>();
+        var run = TikTokApiUploadService.MountReadyEpisodesAsync(page, ready.Reader, 3,
+            ep => finished.Writer.TryWrite(ep), null, timeout.Token);
+        ready.Writer.TryWrite(new(1, "1"));
+        Assert.Equal(1, await starts.Reader.ReadAsync(timeout.Token));
+        for (var i = 2; i <= 4; i++) ready.Writer.TryWrite(new(i, i.ToString()));
+        var pair = new[] { await starts.Reader.ReadAsync(timeout.Token), await starts.Reader.ReadAsync(timeout.Token) };
+        pair.Should().BeEquivalentTo(new[] { 2, 3 });
+        release[2].SetResult();
+        Assert.Equal(2, await finished.Reader.ReadAsync(timeout.Token));
+        Assert.Equal(4, await starts.Reader.ReadAsync(timeout.Token));
+        ready.Writer.Complete();
+        release[1].SetResult();
+        release[3].SetResult();
+        release[4].SetResult();
+        (await run.WaitAsync(timeout.Token)).Should().BeEmpty();
+        var rest = new List<int>();
+        while (finished.Reader.TryRead(out var episode)) rest.Add(episode);
+        rest.Should().BeEquivalentTo(new[] { 1, 3, 4 });
+    }
+
+    [Fact]
+    public async Task Cancellation_wakes_mount_scheduler_waiting_for_uploads()
+    {
+        var ready = Channel.CreateUnbounded<TikTokApiUploadService.EpisodeMount>();
+        using var stop = new CancellationTokenSource();
+        var run = TikTokApiUploadService.MountReadyEpisodesAsync(null, ready.Reader, 3,
+            _ => throw new InvalidOperationException(), null, stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact]

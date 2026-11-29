@@ -31,6 +31,7 @@ public static partial class TikTokApiUploadService
     /// <summary>提交已成功但没有视频 ID 或时长时，用同一张票据再提交的次数。</summary>
     internal const int CommitMetadataRetries = 3;
     private const int MaxPartsInFlight = 12;
+    private const int MaxMountsInFlight = 3;
     private const string ApiVersion = "2020-11-19";
     private const string ImageApiVersion = "2018-08-01";
     private const string AddVideoPath = "/api/content-partner/series/videos/add";
@@ -46,7 +47,7 @@ public static partial class TikTokApiUploadService
 
     internal sealed record CommittedVideo(string Vid, double DurationMs, string PosterUri);
 
-    internal sealed record UploadTiming(long Bytes, TimeSpan Transfer, TimeSpan Commit);
+    internal sealed record UploadTiming(long Bytes, TimeSpan Transfer, TimeSpan Commit, TimeSpan TransferSlotWait);
 
     /// <summary>传输名额按并发数限制；提交阶段不占名额。分片名额是所有集合计的上限。</summary>
     private sealed class UploadGates(int concurrency) : IDisposable
@@ -506,21 +507,11 @@ public static partial class TikTokApiUploadService
             var uploaded = 0;
             long uploadedBytes = 0;
             var uploadClock = Stopwatch.StartNew();
+            var pipelineStarted = Stopwatch.GetTimestamp();
             var maxOrder = usable.Count == 0 ? 0 : usable.Max(video => video.OrderNum);
             var orderNums = AssignOrderNums(maxOrder, missing.Count);
-            // 上传按集号从小到大领任务。挂载凑满 concurrency 集就在页面里一批发出，不等前面的集。
-            var uploadedVideos = new CommittedVideo[missing.Count];
-            var ready = Channel.CreateUnbounded<int>(new UnboundedChannelOptions { SingleReader = true });
-            var settled = 0;
+            var ready = Channel.CreateUnbounded<EpisodeMount>(new UnboundedChannelOptions { SingleReader = true });
             var failureLock = new object();
-            void MarkUploadSettled()
-            {
-                if (Interlocked.Increment(ref settled) == missing.Count)
-                {
-                    uploadClock.Stop();
-                    ready.Writer.TryComplete();
-                }
-            }
 
             var nextIndex = 0;
             // 传完等提交的集不占传输名额，所以多开一倍任务，让下一集趁这时开始传。
@@ -593,8 +584,8 @@ public static partial class TikTokApiUploadService
                                     log?.Invoke($"接口直传：第 {item.Episode} 集续传记录保存失败，继续挂载：{ex.Message}");
                                 }
                             }
-                            uploadedVideos[index] = video;
-                            ready.Writer.TryWrite(index);
+                            ready.Writer.TryWrite(new EpisodeMount(item.Episode,
+                                BuildAddVideoBody(seriesId, video, item.Title, orderNums[index])));
                         }
 
                         Task<CommittedVideo> UploadEpisodeOnceAsync() =>
@@ -604,55 +595,40 @@ public static partial class TikTokApiUploadService
                                 bytes => Interlocked.Add(ref uploadedBytes, bytes),
                                 log, uploadCts.Token);
 
-                        MarkUploadSettled();
                     }
                 }))
                 .ToArray();
 
+            async Task CompleteUploadsAsync()
+            {
+                Exception? error = null;
+                try { await Task.WhenAll(workers); }
+                catch (Exception ex) { error = ex; }
+                finally
+                {
+                    uploadClock.Stop();
+                    ready.Writer.TryComplete(error);
+                }
+            }
+            var uploadsDone = CompleteUploadsAsync();
             var mounted = 0;
-            var batch = new List<int>(concurrency);
-            var mountFailures = new List<EpisodeMountFailure>();
             void MarkMounted(int episode)
             {
                 changed = true;
                 log?.Invoke(FormatMountedLog(episode, ++mounted, missing.Count));
             }
 
-            async Task MountUploadedBatchAsync(IReadOnlyList<int> indexes)
-            {
-                var requests = indexes.Select(index => new EpisodeMount(
-                    missing[index].Episode,
-                    BuildAddVideoBody(seriesId, uploadedVideos[index], missing[index].Title, orderNums[index]))).ToArray();
-                var rejected = await MountEpisodeBatchAsync(page, requests, MarkMounted, ct);
-                foreach (var failure in rejected.Where(failure => failure.Result.Retryable))
-                {
-                    log?.Invoke($"接口直传：第 {failure.Request.Episode} 集已上传，挂载待复查（{failure.Result.Error}）。");
-                }
-                mountFailures.AddRange(rejected);
-            }
-
             try
             {
-                while (await ready.Reader.WaitToReadAsync(ct))
-                {
-                    while (batch.Count < concurrency && ready.Reader.TryRead(out var index))
-                        batch.Add(index);
-                    if (batch.Count < concurrency)
-                        continue;
-
-                    var indexes = batch.ToList();
-                    batch.Clear();
-                    await MountUploadedBatchAsync(indexes);
-                }
-
-                if (batch.Count > 0)
-                    await MountUploadedBatchAsync(batch);
+                var mountLimit = Math.Min(concurrency, MaxMountsInFlight);
+                var mountFailures = await MountReadyEpisodesAsync(page, ready.Reader, mountLimit, MarkMounted, log, ct);
 
                 if (uploaded > 0)
                     log?.Invoke(FormatUploadSummaryLog(uploaded, Interlocked.Read(ref uploadedBytes), uploadClock.Elapsed));
 
                 var unresolved = await RetryEpisodeMountsAsync(page, seriesId, mountFailures,
-                    concurrency, options.UploadBatchMaxRetries, MarkMounted, log, ct);
+                    mountLimit, options.UploadBatchMaxRetries, MarkMounted, log, ct);
+                log?.Invoke($"接口直传：本轮已挂载 {mounted}/{missing.Count} 集，从开始上传到挂载处理结束共用时 {FormatElapsed(Stopwatch.GetElapsedTime(pipelineStarted))}。");
                 lock (failureLock)
                 {
                     foreach (var failure in unresolved)
@@ -668,8 +644,7 @@ public static partial class TikTokApiUploadService
             }
             finally
             {
-                try { await Task.WhenAll(workers); }
-                catch { /* 单集失败已经记在 failures 里 */ }
+                await uploadsDone;
             }
         }
 
@@ -1465,6 +1440,35 @@ public static partial class TikTokApiUploadService
 
     internal readonly record struct EpisodeMountFailure(EpisodeMount Request, AddVideoResult Result, TimeSpan? RetryAfter);
 
+    internal static async Task<IReadOnlyList<EpisodeMountFailure>> MountReadyEpisodesAsync(
+        IPage? page, ChannelReader<EpisodeMount> ready, int limit, Action<int> markMounted,
+        Action<string>? log, CancellationToken ct)
+    {
+        var failures = new List<EpisodeMountFailure>();
+        var resultLock = new object();
+        await Parallel.ForEachAsync(ready.ReadAllAsync(ct), new ParallelOptions
+        {
+            MaxDegreeOfParallelism = limit,
+            CancellationToken = ct,
+        }, async (request, token) =>
+        {
+            var rejected = await MountEpisodeBatchAsync(page, [request], episode =>
+            {
+                lock (resultLock) markMounted(episode);
+            }, token);
+            lock (resultLock)
+            {
+                foreach (var failure in rejected)
+                {
+                    failures.Add(failure);
+                    if (failure.Result.Retryable)
+                        log?.Invoke($"接口直传：第 {failure.Request.Episode} 集已上传，挂载待复查（{failure.Result.Error}）。");
+                }
+            }
+        });
+        return failures;
+    }
+
     internal static async Task<IReadOnlyList<EpisodeMountFailure>> MountEpisodeBatchAsync(
         IPage? page,
         IReadOnlyList<EpisodeMount> requests,
@@ -1684,7 +1688,7 @@ public static partial class TikTokApiUploadService
 
     internal static string FormatUploadedLog(int episode, TimeSpan elapsed, UploadTiming timing, int uploaded, int total) =>
         $"接口直传：第 {episode} 集已上传（{FormatElapsed(elapsed)}，{FormatSize(timing.Bytes)}，" +
-        $"{FormatSpeed(timing.Bytes, timing.Transfer)}；传输 {FormatElapsed(timing.Transfer)}，" +
+        $"{FormatSpeed(timing.Bytes, timing.Transfer)}；等待传输名额 {timing.TransferSlotWait.TotalSeconds:0.0} 秒，传输 {FormatElapsed(timing.Transfer)}，" +
         $"提交 {FormatElapsed(timing.Commit)}，已上传 {uploaded}/{total}）。";
 
     internal static string FormatUploadSummaryLog(int uploaded, long bytes, TimeSpan elapsed) =>
@@ -1736,7 +1740,9 @@ public static partial class TikTokApiUploadService
         var tosBase = TikTokApiSites.VideoObjectFallback(site);
         string sessionKey;
         TimeSpan transferElapsed;
+        var waitStarted = Stopwatch.GetTimestamp();
         await gates.Transfer.WaitAsync(ct);
+        var slotWait = Stopwatch.GetElapsedTime(waitStarted);
         try
         {
             var transferClock = Stopwatch.StartNew();
@@ -1752,7 +1758,7 @@ public static partial class TikTokApiUploadService
 
         var commitClock = Stopwatch.StartNew();
         var video = await CommitFileAsync(http, sts, vodBase, sessionKey, log, episode, retries, ct);
-        return (video, new UploadTiming(fileSize, transferElapsed, commitClock.Elapsed));
+        return (video, new UploadTiming(fileSize, transferElapsed, commitClock.Elapsed, slotWait));
     }
 
     /// <summary>申请地址并把文件分片传到 TOS，返回提交用的 SessionKey。同一集最多 <see cref="PartsInFlightPerFile"/> 片同时在传。</summary>

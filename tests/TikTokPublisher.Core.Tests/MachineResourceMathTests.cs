@@ -3,7 +3,7 @@ using TikTokPublisher.Ui.Services;
 
 namespace TikTokPublisher.Core.Tests;
 
-public sealed class MachineResourceMathTests
+public sealed class MachineResourceMathTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
     public void Multiple_video_engines_report_the_busiest_engine_by_type()
@@ -117,7 +117,8 @@ public sealed class MachineResourceMathTests
     [Fact]
     public async Task Monitor_reads_cpu_and_memory_on_this_machine()
     {
-        OperatingSystem.IsWindows().Should().BeTrue();
+        if (!(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()))
+            return;
 
         var sampled = new TaskCompletionSource<MachineResourceSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var monitor = new MachineResourceMonitor();
@@ -128,6 +129,7 @@ public sealed class MachineResourceMathTests
         };
         monitor.Start();
         var latest = await sampled.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        output.WriteLine($"CPU {latest.CpuPercent}%  GPU {latest.GpuPercent}%  MEM {latest.MemoryPercent}%");
 
         latest.MemoryPercent.Should().BeInRange(1, 100);
         latest.CpuPercent.Should().BeInRange(0, 100);

@@ -20,6 +20,54 @@ public sealed class TikTokProofMaterialServiceTests
 {
     private const int HalfTurnDrawingAngle = 180 * 60_000;
 
+    [Fact]
+    public void Mac_wps_discovers_local_installation_when_settings_came_from_windows()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        using var fixture = new ProofTemplateFixture();
+        var bin = Directory.CreateDirectory(Path.Combine(fixture.DirectoryPath, "WPS.app", "Contents", "MacOS"));
+        var cli = Path.Combine(bin.FullName, "wpscli");
+        File.WriteAllText(cli, "");
+        MacWpsPdfExport.ResolveCli(@"C:\Program Files\Kingsoft\wps.exe", null, [fixture.DirectoryPath])
+            .Should().Be(cli);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Mac_wps_uses_only_local_cli_or_preserves_existing_pdf(bool cliInstalled)
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        using var fixture = new ProofTemplateFixture();
+        var bundle = Path.Combine(fixture.DirectoryPath, "WPS 测试.app");
+        var bin = Directory.CreateDirectory(Path.Combine(bundle, "Contents", "MacOS")).FullName;
+        var source = fixture.CreateTemplate();
+        var output = Path.Combine(fixture.DirectoryPath, "out.pdf");
+        File.WriteAllText(output, "original");
+        if (cliInstalled)
+        {
+            var cli = Path.Combine(bin, "wpscli");
+            File.WriteAllText(cli, """
+                #!/bin/sh
+                test "$#" -eq 4 && test "$1" = word2pdf && test -f "$2" && test "$3" = --output || exit 2
+                printf '%%PDF-1.7\nfixture\n' > "$4"
+                """);
+            File.SetUnixFileMode(cli, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        var service = new TikTokProofMaterialPdfRenderService();
+        var render = () => service.RenderAsync(source, output, new() { WpsExecutablePath = bundle });
+        if (cliInstalled)
+        {
+            (await render()).RendererName.Should().Be("WPS");
+            File.ReadAllText(output).Should().StartWith("%PDF-");
+        }
+        else
+        {
+            await render.Should().ThrowAsync<InvalidOperationException>().WithMessage("*wpscli*");
+            File.ReadAllText(output).Should().Be("original");
+        }
+    }
+
     private static readonly byte[] TemplateSealBytes = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
 
@@ -623,7 +671,7 @@ public sealed class TikTokProofMaterialServiceTests
         });
         var service = new TikTokProofMaterialPdfRenderService(wps, libreOffice);
 
-        var result = await service.RenderAsync(docxPath, outputPath);
+        var result = await service.RenderAsync(docxPath, outputPath, new() { AllowLibreOfficeFallback = true });
 
         calls.Should().Equal("WPS", "LibreOffice");
         result.RendererName.Should().Be("LibreOffice");
@@ -648,7 +696,7 @@ public sealed class TikTokProofMaterialServiceTests
             throw new InvalidOperationException("fallback unavailable"));
         var service = new TikTokProofMaterialPdfRenderService(wps, libreOffice);
 
-        var action = () => service.RenderAsync(docxPath, outputPath);
+        var action = () => service.RenderAsync(docxPath, outputPath, new() { AllowLibreOfficeFallback = true });
 
         await action.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*WPS*LibreOffice*");

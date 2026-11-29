@@ -72,6 +72,8 @@ public sealed record TikTokProofMaterialResult(
 
 public sealed record TikTokProofMaterialPdfRenderOptions
 {
+    public bool AllowLibreOfficeFallback { get; init; } = !OperatingSystem.IsMacOS();
+
     public TikTokProofMaterialPdfRendererPreference PreferredRenderer { get; init; } =
         TikTokProofMaterialPdfRendererPreference.Wps;
 

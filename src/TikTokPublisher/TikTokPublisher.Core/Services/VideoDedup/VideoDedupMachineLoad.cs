@@ -11,7 +11,8 @@ internal static class VideoDedupMachineLoad
     }
 
     public static ulong TotalPhysicalMemoryBytes() =>
-        TryReadPhysicalMemory(out var memory) ? memory.TotalPhysical : 0;
+        OperatingSystem.IsMacOS() ? MacPhysicalMemory.ReadTotalBytes() :
+            TryReadPhysicalMemory(out var memory) ? memory.TotalPhysical : 0;
 
     private static bool TryReadPhysicalMemory(out MemoryStatus memory)
     {

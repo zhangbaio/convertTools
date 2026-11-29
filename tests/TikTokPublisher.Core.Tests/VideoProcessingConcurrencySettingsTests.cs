@@ -8,8 +8,23 @@ using TikTokPublisher.Ui.ViewModels;
 namespace TikTokPublisher.Core.Tests;
 
 [Collection("Account AI data root")]
-public sealed class VideoProcessingConcurrencySettingsTests
+public sealed class VideoProcessingConcurrencySettingsTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [Fact]
+    public async Task Mac_scheduler_reads_physical_memory_for_the_automatic_recommendation()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+        var bytes = VideoDedupMachineLoad.TotalPhysicalMemoryBytes();
+        Assert.True(bytes > 0);
+        var recommendation = await VideoProcessingConcurrency.GetRecommendationAsync(CancellationToken.None);
+        Assert.Contains("GiB", recommendation.Basis);
+        Assert.InRange(recommendation.Limit,
+            VideoProcessingConcurrency.CalculateLimit(Environment.ProcessorCount, bytes, true),
+            VideoProcessingConcurrency.CalculateLimit(Environment.ProcessorCount, bytes, false));
+        output.WriteLine($"{recommendation.Basis} / 自动 {recommendation.Limit} 路");
+    }
+
     [Fact]
     public async Task Manual_input_displays_the_saved_limit_and_saves_typed_and_spun_values()
     {

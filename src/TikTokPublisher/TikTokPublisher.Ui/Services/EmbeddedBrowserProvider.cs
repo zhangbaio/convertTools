@@ -42,6 +42,8 @@ public sealed class EmbeddedBrowserProvider : IEmbeddedBrowserProvider
         EmbeddedBrowserAccessOptions? options = null,
         Action<string>? log = null)
     {
+        if (OperatingSystem.IsMacOS())
+            return QueueBrowserReadyResult.NotReady("macOS 暂不支持内置浏览器上传，请在账号设置中选择外部浏览器。");
         var accountVm = _resolveAccountVm(account);
         if (accountVm is null)
             return QueueBrowserReadyResult.NotReady($"未找到账号：{account.DisplayName}");
