@@ -40,6 +40,29 @@ public class TikTokDispatchQueueSchedulerTests
     }
 
     [Fact]
+    public void Ready_account_can_register_while_a_preparing_account_is_still_running()
+    {
+        var scheduler = new TikTokDispatchQueueScheduler();
+        var root = Path.Combine(Path.GetTempPath(), "dispatch-upload-priority");
+        var first = Path.Combine(root, "first");
+        var second = Path.Combine(root, "second");
+        var third = Path.Combine(root, "third");
+        var ready = Path.Combine(third, "ready");
+        scheduler.Note(first, "first", 0, [Path.Combine(first, "current")]);
+        Assert.Equal("first", Assert.Single(scheduler.Take(1, roundRobin: false)).AccountId);
+        scheduler.Note(second, "second", 1, [Path.Combine(second, "needs-preparation")]);
+        scheduler.Note(third, "third", 2, [Path.Combine(third, "needs-preparation"), ready]);
+
+        var priority = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ready };
+        var next = Assert.Single(scheduler.Take(1, roundRobin: false, uploadReadyDirs: priority));
+        Assert.Equal("third", next.AccountId);
+        Assert.Equal(ready, Assert.Single(next.ProjectDirs));
+        Assert.True(next.SingleDrama);
+        Assert.Empty(scheduler.Take(1, roundRobin: false, uploadReadyDirs: priority));
+        Assert.NotEmpty(scheduler.PendingProjectDirs(third));
+    }
+
+    [Fact]
     public void AccountOrderStartsSeveralQueuesInAccountOrderAndReusesFreedCapacity()
     {
         var scheduler = new TikTokDispatchQueueScheduler();

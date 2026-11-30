@@ -13,6 +13,22 @@ namespace TikTokPublisher.Core.Tests;
 
 public sealed class TikTokApiUploadServiceTests
 {
+    [Fact]
+    public void Previous_upload_review_uses_the_known_id_and_rejects_uncertain_platform_states()
+    {
+        var draft = new TikTokSeriesListRow("测试剧", "草稿", "7123456789012345678", "", "");
+        var submitted = draft with { SeriesId = "8123456789012345678", PlatformStatus = "审核中" };
+        TikTokApiUploadService.ClassifyPreviousUpload([draft, submitted], submitted.SeriesId).Submitted.Should().BeTrue();
+        TikTokApiUploadService.ClassifyPreviousUpload([draft], null).DraftId.Should().Be(draft.SeriesId);
+
+        Action duplicate = () => TikTokApiUploadService.ClassifyPreviousUpload([draft, submitted], null);
+        Action missingKnown = () => TikTokApiUploadService.ClassifyPreviousUpload([], draft.SeriesId);
+        Action unknown = () => TikTokApiUploadService.ClassifyPreviousUpload([draft with { PlatformStatus = "" }], null);
+        duplicate.Should().Throw<TikTokApiUploadService.PreviousUploadReviewException>();
+        missingKnown.Should().Throw<TikTokApiUploadService.PreviousUploadReviewException>();
+        unknown.Should().Throw<TikTokApiUploadService.PreviousUploadReviewException>();
+    }
+
     private static readonly TikTokVodSigner.Credentials FakeCredentials = new("AKFAKE", "SKFAKE", "TOKENFAKE");
 
     [Theory]

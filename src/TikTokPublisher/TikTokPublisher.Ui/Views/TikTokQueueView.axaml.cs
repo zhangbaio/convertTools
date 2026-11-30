@@ -4432,6 +4432,7 @@ public partial class TikTokQueueView : UserControl
             return PublishResult.Fail("内置浏览器未就绪或未登录，请先在「浏览器」页完成登录");
 
         var item = QueuePublishHost.ToPublishItem(project);
+        item.VerifyPreviousUpload = options.VerifyPreviousUpload;
         item.EnabledQueueSteps = options.EnabledSteps.ToArray();
         item.ForceEditUpload = string.Equals(options.UploadEntryMode, "edit", StringComparison.OrdinalIgnoreCase);
         item.ReplaceDraftTarget = options.ResolveReplaceDraftTarget(project.ProjectDir);
@@ -4451,7 +4452,7 @@ public partial class TikTokQueueView : UserControl
             : await _automation
                 .PublishPreflightedAsync(account, item, browser, finalAction, log, ct, publishSettings)
                 .ConfigureAwait(false);
-        if (!result.Ok && IsUploadLoginFailure(result.Message))
+        if (!result.Ok && !result.UploadConfirmationPending && IsUploadLoginFailure(result.Message))
         {
             var loginReady = await EnsureAutoLoginStateAsync(
                 account,
@@ -4491,6 +4492,7 @@ public partial class TikTokQueueView : UserControl
         }
 
         if (!result.Ok &&
+            !result.UploadConfirmationPending &&
             usingEmbeddedBrowser &&
             IsRecoverableEmbeddedBrowserFailure(result.Message) &&
             string.Equals(attemptSignature, UploadAttemptSignature(project.ProjectDir), StringComparison.Ordinal))

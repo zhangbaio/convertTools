@@ -26,6 +26,7 @@ public sealed class PublishItem
     public bool ForceEditUpload { get; set; }
     public string ReplaceDraftTarget { get; set; } = "";
     public bool CopyrightProofOnly { get; set; }
+    public bool VerifyPreviousUpload { get; set; }
     public IReadOnlyList<string>? EnabledQueueSteps { get; set; }
 
     public string DisplayName => string.IsNullOrEmpty(VideoPath) ? "(空)" : Path.GetFileName(VideoPath);
@@ -37,11 +38,14 @@ public sealed class PublishResult
     public string Message { get; init; } = "";
     public bool StopQueue { get; init; }
     public bool SkipManualIntervention { get; init; }
+    public bool UploadConfirmationPending { get; init; }
 
     public static PublishResult Success(string message = "完成") => new() { Ok = true, Message = message };
     public static PublishResult Fail(string message) => new() { Ok = false, Message = message };
     public static PublishResult FailAndStopQueue(string message) => new() { Ok = false, Message = message, StopQueue = true };
     public static PublishResult FailAndSkipManualIntervention(string message) => new() { Ok = false, Message = message, SkipManualIntervention = true };
+    public static PublishResult AwaitingUploadConfirmation(string message) =>
+        new() { Message = message, SkipManualIntervention = true, UploadConfirmationPending = true };
 }
 
 public sealed record PublishProgress(

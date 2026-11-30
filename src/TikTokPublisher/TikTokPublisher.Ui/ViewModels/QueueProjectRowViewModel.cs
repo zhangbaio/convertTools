@@ -138,6 +138,7 @@ public sealed partial class QueueProjectRowViewModel : ViewModelBase
     public string VideoTranslateStatus => StepOf(QueueStepKeys.VideoTranslate);
     public string ValidateStatus => StepOf(QueueStepKeys.MaterialValidate);
     public string UploadStatus => StepOf(QueueStepKeys.UploadSeries);
+    public string UploadStatusTooltip => string.IsNullOrWhiteSpace(LastError) ? UploadStatus : $"{UploadStatus} · {LastError}";
 
     public string StatusText => Item.StatusText;
     public IBrush DownloadStatusBrush => BrushOf(DownloadStatus);
@@ -247,36 +248,36 @@ public sealed partial class QueueProjectRowViewModel : ViewModelBase
     private static IBrush BrushOf(string status) => status switch
     {
         QueueStepStatus.Completed => CompletedBrush,
-        QueueStepStatus.Pending or QueueStepStatus.WaitingDownloadRateLimit => PendingBrush,
+        QueueStepStatus.Pending or QueueStepStatus.PreparingUpload or QueueStepStatus.WaitingDownloadRateLimit => PendingBrush,
         QueueStepStatus.Running => RunningBrush,
         QueueStepStatus.Failed => FailedBrush,
         QueueStepStatus.Stopped => StoppedBrush,
-        QueueStepStatus.WaitingUploadSlot => UploadSlotBrush,
-        QueueStepStatus.ManualIntervention => ManualInterventionBrush,
+        QueueStepStatus.ReadyToUpload or QueueStepStatus.WaitingUploadProjectSlot or QueueStepStatus.WaitingUploadSlot => UploadSlotBrush,
+        QueueStepStatus.ManualIntervention or QueueStepStatus.UploadConfirmationRequired or QueueStepStatus.UploadDailyLimit => ManualInterventionBrush,
         _ => DefaultBrush,
     };
 
     private static IBrush BackgroundOf(string status) => status switch
     {
         QueueStepStatus.Completed => CompletedBackgroundBrush,
-        QueueStepStatus.Pending or QueueStepStatus.WaitingDownloadRateLimit => PendingBackgroundBrush,
+        QueueStepStatus.Pending or QueueStepStatus.PreparingUpload or QueueStepStatus.WaitingDownloadRateLimit => PendingBackgroundBrush,
         QueueStepStatus.Running => RunningBackgroundBrush,
         QueueStepStatus.Failed => FailedBackgroundBrush,
         QueueStepStatus.Stopped => StoppedBackgroundBrush,
-        QueueStepStatus.WaitingUploadSlot => UploadSlotBackgroundBrush,
-        QueueStepStatus.ManualIntervention => ManualInterventionBackgroundBrush,
+        QueueStepStatus.ReadyToUpload or QueueStepStatus.WaitingUploadProjectSlot or QueueStepStatus.WaitingUploadSlot => UploadSlotBackgroundBrush,
+        QueueStepStatus.ManualIntervention or QueueStepStatus.UploadConfirmationRequired or QueueStepStatus.UploadDailyLimit => ManualInterventionBackgroundBrush,
         _ => DefaultBackgroundBrush,
     };
 
     private static IBrush BorderOf(string status) => status switch
     {
         QueueStepStatus.Completed => CompletedBorderBrush,
-        QueueStepStatus.Pending or QueueStepStatus.WaitingDownloadRateLimit => PendingBorderBrush,
+        QueueStepStatus.Pending or QueueStepStatus.PreparingUpload or QueueStepStatus.WaitingDownloadRateLimit => PendingBorderBrush,
         QueueStepStatus.Running => RunningBorderBrush,
         QueueStepStatus.Failed => FailedBorderBrush,
         QueueStepStatus.Stopped => StoppedBorderBrush,
-        QueueStepStatus.WaitingUploadSlot => UploadSlotBorderBrush,
-        QueueStepStatus.ManualIntervention => ManualInterventionBorderBrush,
+        QueueStepStatus.ReadyToUpload or QueueStepStatus.WaitingUploadProjectSlot or QueueStepStatus.WaitingUploadSlot => UploadSlotBorderBrush,
+        QueueStepStatus.ManualIntervention or QueueStepStatus.UploadConfirmationRequired or QueueStepStatus.UploadDailyLimit => ManualInterventionBorderBrush,
         _ => DefaultBorderBrush,
     };
 

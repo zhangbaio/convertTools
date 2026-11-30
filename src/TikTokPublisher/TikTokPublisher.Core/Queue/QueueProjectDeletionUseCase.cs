@@ -90,7 +90,7 @@ public sealed class QueueProjectDeletionUseCase
                         WorkspaceQueueService.IsDeletedProjectDir(root, projectDir))
                         throw new InvalidOperationException("项目已不在当前待处理队列");
                     ValidateAccountBinding(item, request.Account);
-                    if (item.StatusText is QueueStepStatus.Running or QueueStepStatus.WaitingUploadSlot ||
+                    if (item.StatusText == QueueStepStatus.Running || QueueStepStatus.IsWaitingToUpload(item.StatusText) ||
                         item.StepStates.Values.Contains(QueueStepStatus.Running))
                         throw new InvalidOperationException("项目仍在执行，请先停止队列");
 

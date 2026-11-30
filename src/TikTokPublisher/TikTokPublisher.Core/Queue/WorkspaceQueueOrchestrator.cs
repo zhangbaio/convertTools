@@ -11,6 +11,8 @@ public enum WorkspaceQueueActivity
     Idle,
     WaitingForDownloadRateLimit,
     WaitingForProjectSlot,
+    WaitingForReadyUploadProjectSlot,
+    WaitingForUploadSlot,
     Running,
     ManualIntervention,
 }
@@ -41,6 +43,7 @@ public sealed class WorkspaceQueueOrchestrator
     public event Action<QueueProjectItem, string, string>? ManualInterventionPending;
     public event Action? QueueActivityChanged;
     public event Action? ProjectOccupancyChanged;
+    public Func<string, bool>? IsUploadQuotaFull { get; set; }
 
     public IReadOnlyList<(string AccountId, string ProjectDir, string Title, bool UploadUnconfirmed)> ActiveDispatchProjects()
     {
@@ -97,6 +100,8 @@ public sealed class WorkspaceQueueOrchestrator
             return WorkspaceQueueActivity.ManualIntervention;
         if (runner.IsWaitingForDownloadRateLimit)
             return WorkspaceQueueActivity.WaitingForDownloadRateLimit;
+        if (runner.UploadWaitActivity != WorkspaceQueueActivity.Idle)
+            return runner.UploadWaitActivity;
         return runner.IsWaitingForProjectSlot ? WorkspaceQueueActivity.WaitingForProjectSlot : WorkspaceQueueActivity.Running;
     }
 
@@ -144,7 +149,10 @@ public sealed class WorkspaceQueueOrchestrator
             }
 
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var runner = new QueueWorkerRunner(_sharedUploadSlots, _sharedProjectSlots);
+            var runner = new QueueWorkerRunner(_sharedUploadSlots, _sharedProjectSlots)
+            {
+                IsUploadQuotaFull = IsUploadQuotaFull,
+            };
             runner.ProjectSlotWaitChanged += () => QueueActivityChanged?.Invoke();
             runner.ProjectOccupancyChanged += () => ProjectOccupancyChanged?.Invoke();
             runner.ManualIntervention.PendingChanged += (item, message) =>

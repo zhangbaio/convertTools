@@ -81,7 +81,8 @@ public sealed class TikTokDispatchQueueScheduler
     }
 
     public IReadOnlyList<TikTokDispatchStart> Take(int globalConcurrency, bool roundRobin,
-        Func<string, bool>? isBusy = null, IReadOnlySet<string>? coolingWorkspaces = null)
+        Func<string, bool>? isBusy = null, IReadOnlySet<string>? coolingWorkspaces = null,
+        IReadOnlySet<string>? uploadReadyDirs = null)
     {
         lock (_lock)
         {
@@ -91,30 +92,39 @@ public sealed class TikTokDispatchQueueScheduler
             var limit = QueueProjectSlotCoordinator.NormalizeCapacity(globalConcurrency);
             var running = _accounts.Count(account => account.IsRunning && coolingWorkspaces?.Contains(account.Workspace) != true);
             var room = limit - running;
-            if (room <= 0)
-                return [];
+            // 多登记一个已就绪账号，让它能在全局名额释放前排队。实际执行仍由共享名额控制。
+            var canRegisterReadyQueue = uploadReadyDirs is { Count: > 0 } &&
+                !_accounts.Any(account => account.IsRunning && account.PriorityRegistration);
 
             var starts = new List<TikTokDispatchStart>();
-            while (room > 0)
+            while (room > 0 || canRegisterReadyQueue)
             {
+                var priorityOnly = room <= 0;
                 var next = _accounts
                     .Where(account => !account.IsRunning && account.Pending.Count > 0 && isBusy?.Invoke(account.Workspace) != true)
-                    .OrderBy(account => roundRobin ? account.Started : 0)
-                    .ThenBy(account => account.Order)
-                    .ThenBy(account => account.AccountId, StringComparer.OrdinalIgnoreCase)
+                    .Select(account => (Account: account,
+                        Ready: uploadReadyDirs is null ? [] : account.Pending.Where(uploadReadyDirs.Contains).ToArray()))
+                    .Where(candidate => !priorityOnly || candidate.Ready.Length > 0)
+                    .OrderByDescending(candidate => candidate.Ready.Length > 0)
+                    .ThenBy(candidate => roundRobin ? candidate.Account.Started : 0)
+                    .ThenBy(candidate => candidate.Account.Order)
+                    .ThenBy(candidate => candidate.Account.AccountId, StringComparer.OrdinalIgnoreCase)
                     .FirstOrDefault();
-                if (next is null)
+                if (next.Account is not { } account)
                     break;
 
-                var dirs = roundRobin
-                    ? new List<string> { next.Pending[0] }
-                    : next.Pending.ToList();
+                IReadOnlyList<string> candidates = next.Ready.Length > 0 ? next.Ready : account.Pending;
+                var singleDrama = roundRobin || priorityOnly;
+                var dirs = singleDrama ? new List<string> { candidates[0] } : candidates.ToList();
                 foreach (var dir in dirs)
-                    next.Pending.Remove(dir);
-                next.Running.AddRange(dirs);
-                next.IsRunning = true;
-                next.Started++;
-                starts.Add(new TikTokDispatchStart(next.Workspace, next.AccountId, dirs, roundRobin));
+                    account.Pending.Remove(dir);
+                account.Running.AddRange(dirs);
+                account.IsRunning = true;
+                account.PriorityRegistration = priorityOnly;
+                account.Started++;
+                starts.Add(new TikTokDispatchStart(account.Workspace, account.AccountId, dirs, singleDrama));
+                if (priorityOnly)
+                    canRegisterReadyQueue = false;
                 room--;
             }
 
@@ -230,6 +240,7 @@ public sealed class TikTokDispatchQueueScheduler
         public int Order { get; set; } = order;
         public int Started { get; set; }
         public bool IsRunning { get; set; }
+        public bool PriorityRegistration { get; set; }
         public List<string> Pending { get; } = [];
         public List<string> Running { get; } = [];
     }

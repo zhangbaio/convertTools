@@ -146,6 +146,7 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
         CancellationTokenSource? dailyLimitCts = null;
         Task? dailyLimitWatcher = null;
         string? dailyLimitHit = null;
+        var submissionStarted = false;
 
         void RecordUploadStepStarted()
         {
@@ -178,7 +179,8 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
         if (options.UseApiUpload)
         {
             L("上传方式：接口上传，不打开浏览器。");
-            RecordUploadStepStarted();
+            if (!item.VerifyPreviousUpload)
+                RecordUploadStepStarted();
             try
             {
                 var apiResult = await TikTokApiUploadService.PublishWithSavedLoginAsync(
@@ -208,11 +210,13 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
                     TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, ex.Message, payload.Title);
                 return PublishResult.FailAndStopQueue(ex.Message);
             }
-            catch (TikTokApiUploadService.SeriesCreationReviewException ex)
+            catch (Exception ex) when (ex is TikTokApiUploadService.SeriesCreationReviewException or
+                                        TikTokApiUploadService.PreviousUploadReviewException)
             {
                 if (hasWorkflow)
-                    TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, ex.Message, payload.Title);
-                return PublishResult.FailAndSkipManualIntervention(ex.Message);
+                    TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, ex.Message,
+                        ex is TikTokApiUploadService.PreviousUploadReviewException ? null : payload.Title);
+                return PublishResult.AwaitingUploadConfirmation(ex.Message);
             }
             catch (TikTokPlatformTemporaryException ex)
             {
@@ -296,19 +300,40 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
             // 注意：此处不检测单日上限。刚连接时页面可能停留在上一个项目的残留页
             // （含旧的“已达上限”提示），会误判停队列。上限检测仅在导航到新建/编辑页后进行。
 
+            var review = item.VerifyPreviousUpload
+                ? await TikTokApiUploadService.ReviewPreviousUploadAsync(page, payload.Title, workflowDir, L, ct)
+                    .ConfigureAwait(false)
+                : null;
+            if (review?.Submitted == true)
+            {
+                if (hasWorkflow)
+                    TikTokUploadStateStore.MarkUploadStepCompleted(workflowDir, payload.Title);
+                return PublishResult.Success("平台确认上次已提交，跳过重复上传。");
+            }
+
+            var verifiedDraftUrl = review?.DraftId is { } draftId
+                ? TikTokApiSites.SeriesDraftUrl(options.ApiSite, draftId)
+                : null;
             var enteredEditFlow = false;
             if (!string.IsNullOrWhiteSpace(item.ReplaceDraftTarget))
             {
                 L($"已选择新剧替换草稿，目标：{item.ReplaceDraftTarget.Trim()}");
                 await TikTokEditFlowService.ReplaceExistingDraftAsync(
                     page,
-                    item.ReplaceDraftTarget,
+                    verifiedDraftUrl ?? item.ReplaceDraftTarget,
                     payload,
                     options,
                     recommendation,
                     coverPath,
                     L,
                     ct).ConfigureAwait(false);
+                enteredEditFlow = true;
+            }
+            else if (verifiedDraftUrl is not null)
+            {
+                await TikTokEditFlowService.OpenEditPublishFlowAsync(
+                    page, verifiedDraftUrl, payload, options, recommendation, coverPath, L, ct)
+                    .ConfigureAwait(false);
                 enteredEditFlow = true;
             }
             else if (item.ForceEditUpload && hasWorkflow)
@@ -459,6 +484,7 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
                 try
                 {
                     await EnsureApiSeriesReadyToSubmitAsync().ConfigureAwait(false);
+                    submissionStarted = true;
                     await TikTokBrowserActions.SubmitAsync(
                             page,
                             L,
@@ -520,6 +546,7 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
             }
             else if (finalAction == FinalAction.Draft)
             {
+                submissionStarted = true;
                 await TikTokBrowserActions.SaveAsync(page, L, ct).ConfigureAwait(false);
                 result = PublishResult.Success("已保存 TikTok 草稿");
             }
@@ -570,7 +597,13 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
             var snapshotDir = await CaptureFailureSnapshotAsync(message).ConfigureAwait(false);
             if (hasWorkflow)
                 TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, message, payload.Title, snapshotDir);
-            return PublishResult.Fail(message);
+            return submissionStarted
+                ? PublishResult.AwaitingUploadConfirmation(message)
+                : PublishResult.Fail(message);
+        }
+        catch (TikTokApiUploadService.PreviousUploadReviewException ex)
+        {
+            return PublishResult.AwaitingUploadConfirmation(ex.Message);
         }
         catch (Exception ex)
         {
@@ -591,14 +624,18 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
                 var snapshotDir = await CaptureFailureSnapshotAsync(message).ConfigureAwait(false);
                 if (hasWorkflow)
                     TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, message, payload.Title, snapshotDir);
-                return PublishResult.FailAndSkipManualIntervention(message);
+                return submissionStarted
+                    ? PublishResult.AwaitingUploadConfirmation(message)
+                    : PublishResult.FailAndSkipManualIntervention(message);
             }
 
             var failureSnapshotDir = await CaptureFailureSnapshotAsync(failureText).ConfigureAwait(false);
             if (hasWorkflow)
                 TikTokUploadStateStore.MarkUploadStepFailed(
                     workflowDir, failureText, payload.Title, failureSnapshotDir);
-            return PublishResult.Fail(failureText);
+            return submissionStarted
+                ? PublishResult.AwaitingUploadConfirmation(failureText)
+                : PublishResult.Fail(failureText);
         }
         finally
         {

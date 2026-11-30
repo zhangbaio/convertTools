@@ -149,13 +149,13 @@ public sealed partial class MainViewModel : ViewModelBase
         string.Equals(row.StatusText, QueueStepStatus.Pending, StringComparison.Ordinal));
     public int QueueRunningCount => QueueProjectRows.Count(row =>
         string.Equals(row.StatusText, QueueStepStatus.Running, StringComparison.Ordinal) ||
-        string.Equals(row.StatusText, QueueStepStatus.WaitingUploadSlot, StringComparison.Ordinal) ||
+        QueueStepStatus.IsWaitingToUpload(row.StatusText) ||
         string.Equals(row.StatusText, QueueStepStatus.ManualIntervention, StringComparison.Ordinal));
     public int QueueCompletedCount => QueueProjectRows.Count(row =>
         string.Equals(row.StatusText, QueueStepStatus.Completed, StringComparison.Ordinal));
     public int QueueFailedCount => QueueProjectRows.Count(row => row.HasFailure);
     public int QueueStoppedCount => QueueProjectRows.Count(row =>
-        string.Equals(row.StatusText, QueueStepStatus.Stopped, StringComparison.Ordinal));
+        row.StatusText is QueueStepStatus.Stopped or QueueStepStatus.UploadDailyLimit);
 
     public event Action<ManualInterventionDialogRequest>? ManualInterventionDialogRequested;
 
@@ -354,12 +354,14 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private void WireQueueOrchestrator()
     {
+        _queueOrchestrator.IsUploadQuotaFull = _xingeRemoteCommandService.IsAccountQuotaFull;
         _queueOrchestrator.ManualInterventionPending += OnOrchestratorManualInterventionPending;
         _queueOrchestrator.QueueActivityChanged += () =>
             Avalonia.Threading.Dispatcher.UIThread.Post(() =>
             {
                 RefreshAccountQueueActivities();
-                if (_queueOrchestrator.Snapshot().Any(run => run.Activity == WorkspaceQueueActivity.WaitingForDownloadRateLimit))
+                if (_queueOrchestrator.Snapshot().Any(run => run.Activity is
+                    WorkspaceQueueActivity.WaitingForDownloadRateLimit or WorkspaceQueueActivity.WaitingForUploadSlot))
                     _ = PumpAutoPublishQueuesAsync();
             });
         _queueOrchestrator.ProjectOccupancyChanged += _xingeRemoteCommandService.RequestAccountRosterSync;
@@ -1750,9 +1752,11 @@ public sealed partial class MainViewModel : ViewModelBase
     private void UpdateQueueSummaryText(bool refreshTodayUploadCount = true)
     {
         var checkedCount = _queueItems.Count(i => i.Enabled);
-        var pending = WorkspaceQueueService.FilterPendingUpload(_queueItems).Count();
+        var pending = _queueItems.Count(i => i.IsPendingUpload);
+        var ready = _queueItems.Count(i => i.IsPendingUpload && QueueStepStatus.IsWaitingToUpload(i.UploadSeriesStatus));
         QueueSummaryText =
-            $"已加载 { _queueItems.Count} 个项目，勾选 {checkedCount} 个，待上传 {pending} 个" +
+            $"已加载 {_queueItems.Count} 个项目，勾选 {checkedCount} 个，未上传 {pending} 个" +
+            (ready == 0 ? "" : $"，已就绪 {ready} 个") +
             (string.IsNullOrWhiteSpace(WorkspacePath) ? "" : $" · 工作目录 {WorkspacePath}");
         if (refreshTodayUploadCount)
             RefreshTodayUploadCount();
@@ -2538,7 +2542,7 @@ public sealed partial class MainViewModel : ViewModelBase
 
         return item.StepStates.Values.Any(status =>
             string.Equals(status, QueueStepStatus.Running, StringComparison.Ordinal) ||
-            string.Equals(status, QueueStepStatus.WaitingUploadSlot, StringComparison.Ordinal) ||
+            QueueStepStatus.IsWaitingToUpload(status) ||
             string.Equals(status, QueueStepStatus.ManualIntervention, StringComparison.Ordinal));
     }
 
@@ -3670,11 +3674,11 @@ public sealed partial class MainViewModel : ViewModelBase
             return false;
 
         var running = string.Equals(item.StatusText, QueueStepStatus.Running, StringComparison.Ordinal)
-            || string.Equals(item.StatusText, QueueStepStatus.WaitingUploadSlot, StringComparison.Ordinal);
+            || QueueStepStatus.IsWaitingToUpload(item.StatusText);
         if (!running)
             return false;
 
-        var step = item.CurrentStep ?? "";
+        var step = QueueStepStatus.IsWaitingToUpload(item.StatusText) ? QueueStepKeys.UploadSeries : item.CurrentStep ?? "";
         item.CurrentStep = "";
         item.StatusText = QueueStepStatus.Stopped;
         if (!string.IsNullOrWhiteSpace(step))
@@ -4042,10 +4046,11 @@ public sealed partial class MainViewModel : ViewModelBase
             while (!_exiting)
             {
                 var coolingWorkspaces = _queueOrchestrator.Snapshot()
-                    .Where(run => run.Activity == WorkspaceQueueActivity.WaitingForDownloadRateLimit)
+                    .Where(run => run.Activity is WorkspaceQueueActivity.WaitingForDownloadRateLimit or WorkspaceQueueActivity.WaitingForUploadSlot)
                     .Select(run => run.WorkspaceRoot)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var starts = _dispatchScheduler.Take(global, roundRobin, IsWorkspaceQueueBusy, coolingWorkspaces);
+                var readyDirs = await FindReadyDispatchProjectsAsync().ConfigureAwait(true);
+                var starts = _dispatchScheduler.Take(global, roundRobin, IsWorkspaceQueueBusy, coolingWorkspaces, readyDirs);
                 if (starts.Count == 0)
                     return;
                 var anyStartFailed = false;
@@ -4072,6 +4077,46 @@ public sealed partial class MainViewModel : ViewModelBase
         {
             _dispatchPump.Release();
         }
+    }
+
+    private Task<HashSet<string>> FindReadyDispatchProjectsAsync()
+    {
+        var pending = _dispatchScheduler.WaitingAccounts()
+            .Where(entry => !IsWorkspaceQueueBusy(entry.Workspace) &&
+                !_xingeRemoteCommandService.IsAccountQuotaFull(entry.AccountId))
+            .Select(entry => (
+                entry.Workspace,
+                Dirs: _dispatchScheduler.PendingProjectDirs(entry.Workspace),
+                Account: FindAccountById(entry.AccountId)?.Model,
+                Options: _dispatchOptions.TryGetValue(entry.Workspace, out var options) ? options.Clone() : CreateCurrentQueueRunOptionsSnapshot()))
+            .Where(entry => entry.Dirs.Count > 0 && entry.Account is not null)
+            .ToArray();
+        if (pending.Length == 0)
+            return Task.FromResult(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+        return Task.Run(() =>
+        {
+            var ready = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in pending)
+            {
+                try
+                {
+                    var snapshot = WorkspaceQueueService.LoadPersistedSnapshot(entry.Workspace);
+                    var options = entry.Options;
+                    foreach (var item in snapshot.Items)
+                    {
+                        if (entry.Dirs.Contains(item.ProjectDir) &&
+                            QueueWorkerRunner.CanUploadWithoutPreprocessing(item, options, entry.Account))
+                            ready.Add(item.ProjectDir);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+                {
+                    // 暂时读取不到状态时，按现有派单顺序启动，交由队列正常校验。
+                }
+            }
+            return ready;
+        });
     }
 
     private async Task<bool> StartAutoPublishSliceAsync(
@@ -4107,7 +4152,7 @@ public sealed partial class MainViewModel : ViewModelBase
             settings.TiktokGlobalProjectConcurrency <= 0 ? QueueProjectSlotCoordinator.DefaultCapacity : settings.TiktokGlobalProjectConcurrency,
             1,
             QueueProjectSlotCoordinator.MaxCapacity);
-        options.ProjectConcurrency = roundRobin ? 1 : Math.Clamp(Math.Min(accountParallel, machineParallel), 1, 20);
+        options.ProjectConcurrency = start.SingleDrama ? 1 : Math.Clamp(Math.Min(accountParallel, machineParallel), 1, 20);
         var account = FindAccountById(start.AccountId)?.Model;
         var target = new WorkspaceQueueTarget(
             start.Workspace,
@@ -5015,7 +5060,7 @@ public sealed partial class MainViewModel : ViewModelBase
         var checkedCount = _queueItems.Count(item => item.Enabled);
         var active = _queueItems.FirstOrDefault(item =>
             string.Equals(item.StatusText, QueueStepStatus.Running, StringComparison.Ordinal) ||
-            string.Equals(item.StatusText, QueueStepStatus.WaitingUploadSlot, StringComparison.Ordinal));
+            QueueStepStatus.IsWaitingToUpload(item.StatusText));
         var lines = new List<string>
         {
             IsQueueRunning ? "TikTok 队列运行中" : "当前没有运行中的 TikTok 队列",
@@ -7235,7 +7280,7 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private static bool IsQueueItemInActiveUpload(QueueProjectItem item) =>
         string.Equals(item.StatusText, QueueStepStatus.Running, StringComparison.Ordinal) ||
-        string.Equals(item.StatusText, QueueStepStatus.WaitingUploadSlot, StringComparison.Ordinal);
+        QueueStepStatus.IsWaitingToUpload(item.StatusText);
 
     private static void ResetQueueItemToPending(QueueProjectItem item)
     {

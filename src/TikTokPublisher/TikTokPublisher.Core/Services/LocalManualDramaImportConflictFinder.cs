@@ -172,7 +172,7 @@ public static class LocalManualDramaImportConflictFinder
 
     public static bool IsActiveUpload(string? statusText) =>
         string.Equals(statusText, QueueStepStatus.Running, StringComparison.Ordinal) ||
-        string.Equals(statusText, QueueStepStatus.WaitingUploadSlot, StringComparison.Ordinal);
+        QueueStepStatus.IsWaitingToUpload(statusText);
 
     public static bool IsProtectedImportPath(string? path, IEnumerable<string> protectedImportDirs)
     {

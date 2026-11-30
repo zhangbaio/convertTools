@@ -38,6 +38,8 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     {
         WorkspaceQueueActivity.Running => "执行中",
         WorkspaceQueueActivity.WaitingForProjectSlot => "等名额",
+        WorkspaceQueueActivity.WaitingForReadyUploadProjectSlot => "等项目名额",
+        WorkspaceQueueActivity.WaitingForUploadSlot => "等上传槽位",
         WorkspaceQueueActivity.WaitingForDownloadRateLimit => "等片源",
         WorkspaceQueueActivity.ManualIntervention => "待处理",
         _ => "",
@@ -46,7 +48,8 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     public IBrush QueueActivityBrush => IsQuotaReached ? QueueRunningBrush : QueueActivity switch
     {
         WorkspaceQueueActivity.Running => QueueRunningBrush,
-        WorkspaceQueueActivity.WaitingForProjectSlot or WorkspaceQueueActivity.WaitingForDownloadRateLimit => QueueWaitingBrush,
+        WorkspaceQueueActivity.WaitingForProjectSlot or WorkspaceQueueActivity.WaitingForDownloadRateLimit or
+            WorkspaceQueueActivity.WaitingForReadyUploadProjectSlot or WorkspaceQueueActivity.WaitingForUploadSlot => QueueWaitingBrush,
         WorkspaceQueueActivity.ManualIntervention => QueueAttentionBrush,
         _ => Brushes.Transparent,
     };

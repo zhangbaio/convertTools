@@ -1,4 +1,5 @@
 using PublisherShared.Scheduling;
+using PublisherShared.Licensing;
 using System.Diagnostics;
 using System.Reflection;
 using FluentAssertions;
@@ -12,6 +13,7 @@ using TikTokPublisher.Core.Services;
 
 namespace TikTokPublisher.Core.Tests;
 
+[Collection("Account AI data root")]
 public sealed class QueueWorkerRunnerTests : IDisposable
 {
     private static readonly Lazy<byte[]> TinyMp4Bytes = new(CreateTinyMp4Bytes);
@@ -19,8 +21,17 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     // 测试队列使用隔离的客户端设置。
     private readonly IDisposable _settingsScope = ClientSettingsStore.UseSettingsForTests(
         () => new ClientSettings());
+    private readonly string _previousLicenseDirectory = LicenseStore.StateDirectory;
+    private readonly DirectoryInfo _testLicenseDirectory = Directory.CreateTempSubdirectory("queue-runner-license-");
 
-    public void Dispose() => _settingsScope.Dispose();
+    public QueueWorkerRunnerTests() => LicenseStore.UseStateDirectory(_testLicenseDirectory.FullName);
+
+    public void Dispose()
+    {
+        LicenseStore.UseStateDirectory(_previousLicenseDirectory);
+        _testLicenseDirectory.Delete(recursive: true);
+        _settingsScope.Dispose();
+    }
 
     [Theory]
     [InlineData(false)]
@@ -965,12 +976,13 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         summary.SuccessCount.Should().Be(1);
         summary.FailedCount.Should().Be(1);
         host.PublishedProjectDirs.Should().Equal(failedItem.ProjectDir, nextItem.ProjectDir);
-        failedItem.StepStates[QueueStepRegistry.UploadSeries].Should().Be(QueueStepStatus.Failed);
+        failedItem.StepStates[QueueStepRegistry.UploadSeries].Should().Be(
+            throwException ? QueueStepStatus.UploadConfirmationRequired : QueueStepStatus.Failed);
         failedItem.LastError.Should().Contain("TimeoutException");
         nextItem.StepStates[QueueStepRegistry.UploadSeries].Should().Be(QueueStepStatus.Completed);
         runner.ManualIntervention.HasPending.Should().BeFalse();
-        progressMessages.Should().Contain(message =>
-            message.Contains("已跳过当前项目并继续后续队列", StringComparison.Ordinal));
+        var expectedLog = throwException ? "上传结果待核对" : "已跳过当前项目并继续后续队列";
+        progressMessages.Should().Contain(message => message.Contains(expectedLog, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1011,7 +1023,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         summary.SuccessCount.Should().Be(0);
         summary.FailedCount.Should().Be(1);
         host.PublishedProjectDirs.Should().Equal(firstItem.ProjectDir);
-        firstItem.StepStates[QueueStepRegistry.UploadSeries].Should().Be(QueueStepStatus.Stopped);
+        firstItem.StepStates[QueueStepRegistry.UploadSeries].Should().Be(QueueStepStatus.UploadDailyLimit);
         progressMessages.Should().Contain(message =>
             message.Contains("账号「账号2（2720937754@qq.com）」已达单日创建剧集上限", StringComparison.Ordinal));
     }
@@ -1958,6 +1970,118 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         alreadyOff.Enabled.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task Ready_upload_passes_preparation_in_an_earlier_account_when_the_project_slot_is_released()
+    {
+        using var settings = ClientSettingsStore.UseSettingsForTests(() => new ClientSettings
+        {
+            ServerDispatchMode = QueueProjectSlotCoordinator.ServerFillFirstMode,
+            TiktokGlobalProjectConcurrency = 1,
+            TiktokUploadConcurrency = 1,
+        });
+        var root = Directory.CreateTempSubdirectory("queue-upload-priority-");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var first = CreateCommandAccount(root.CreateSubdirectory("first").FullName);
+        var second = CreateCommandAccount(root.CreateSubdirectory("second").FullName);
+        first.Id = "preparation-account";
+        second.Id = "ready-upload-account";
+        var store = CreateAccountStore([first, second], first.Id);
+        var projects = new QueueProjectSlotCoordinator();
+        projects.Configure(1, QueueProjectSlotCoordinator.AccountOrderMode);
+        var uploads = new UploadSlotCoordinator();
+        uploads.Configure(1);
+        var preparing = CreateReadyToUploadItem(1, first, first.ResolveWorkspacePath());
+        preparing.StepStates[QueueStepKeys.MaterialValidate] = QueueStepStatus.Pending;
+        var ready = CreateReadyToUploadItem(2, second, second.ResolveWorkspacePath());
+        var host = new BlockingPublishHost();
+        var preparationWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var uploadWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var preparationStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        projects.TryAcquire("already-running", 0).Should().BeTrue();
+
+        var prepareRun = new QueueWorkerRunner(uploads, projects).RunAsync(
+            first.ResolveWorkspacePath(), [preparing],
+            new() { EnabledSteps = [QueueStepKeys.MaterialValidate] }, host, store, FinalAction.None,
+            progress =>
+            {
+                if (progress.Item == preparing && progress.Message.Contains("等待全局剧集名额", StringComparison.Ordinal))
+                    preparationWaiting.TrySetResult();
+                if (progress.Item == preparing && progress.Item.StepStates[QueueStepKeys.MaterialValidate] == QueueStepStatus.Running)
+                    preparationStarted.TrySetResult();
+            }, null, timeout.Token);
+        Task<QueueWorkerSummary>? uploadRun = null;
+        try
+        {
+            await preparationWaiting.Task.WaitAsync(timeout.Token);
+            uploadRun = new QueueWorkerRunner(uploads, projects).RunAsync(
+                second.ResolveWorkspacePath(), [ready],
+                new() { EnabledSteps = [QueueStepKeys.VideoDedup, QueueStepKeys.UploadSeries] },
+                host, store, FinalAction.None,
+                progress =>
+                {
+                    if (progress.Item?.UploadSeriesStatus == QueueStepStatus.WaitingUploadProjectSlot)
+                        uploadWaiting.TrySetResult();
+                }, null, timeout.Token);
+            await uploadWaiting.Task.WaitAsync(timeout.Token);
+            projects.ActiveFor("already-running").Should().Be(1);
+            preparationStarted.Task.IsCompleted.Should().BeFalse();
+            projects.Release("already-running");
+
+            await host.WaitForPublishCountAsync(1).WaitAsync(timeout.Token);
+            host.PublishedProjectDirs.Should().Equal(ready.ProjectDir);
+            preparationStarted.Task.IsCompleted.Should().BeFalse();
+            host.ReleaseNext();
+            (await uploadRun.WaitAsync(timeout.Token)).SuccessCount.Should().Be(1);
+        }
+        finally
+        {
+            timeout.Cancel();
+            projects.Release("already-running");
+            await prepareRun;
+            if (uploadRun is not null)
+                await uploadRun;
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Unconfirmed_upload_remains_pending_and_the_next_attempt_requests_platform_verification()
+    {
+        var root = Directory.CreateTempSubdirectory("queue-verify-upload-");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            var account = CreateCommandAccount(root.FullName);
+            var item = CreateReadyToUploadItem(1, account, root.FullName);
+            var options = new QueueRunOptions { EnabledSteps = [QueueStepKeys.UploadSeries] };
+            var host = new ImmediatePublishHost(attempt =>
+            {
+                attempt.VerifyPreviousUpload.Should().BeFalse();
+                return PublishResult.AwaitingUploadConfirmation("提交后连接中断");
+            });
+            await new QueueWorkerRunner().RunAsync(root.FullName, [item], options, host,
+                CreateAccountStore(account), FinalAction.Publish, null, null, timeout.Token);
+            item.UploadConfirmationPending.Should().BeTrue();
+            item.UploadSeriesStatus.Should().Be(QueueStepStatus.UploadConfirmationRequired);
+
+            var retry = new ImmediatePublishHost(attempt =>
+            {
+                attempt.VerifyPreviousUpload.Should().BeTrue();
+                return PublishResult.Success("平台确认已提交");
+            });
+            await new QueueWorkerRunner().RunAsync(root.FullName, [item], options, retry,
+                CreateAccountStore(account), FinalAction.Publish, null, null, timeout.Token);
+            item.UploadConfirmationPending.Should().BeFalse();
+            item.UploadSeriesStatus.Should().Be(QueueStepStatus.Completed);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -2362,7 +2486,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         return store;
     }
 
-    private sealed class ImmediatePublishHost : IQueuePublishHost
+    private sealed class ImmediatePublishHost(Func<QueueRunOptions, PublishResult>? publish = null) : IQueuePublishHost
     {
         public List<string> PublishedProjectDirs { get; } = new();
         public List<string> PublishedAccountIds { get; } = new();
@@ -2392,7 +2516,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
                 PublishedAccountIds.Add(account.Id);
                 PublishedActions.Add(finalAction);
             }
-            return Task.FromResult(PublishResult.Success("ok"));
+            return Task.FromResult(publish?.Invoke(options) ?? PublishResult.Success("ok"));
         }
     }
 

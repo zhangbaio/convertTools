@@ -27,10 +27,18 @@ public static class QueueStepStatus
     public const string Completed = "已完成";
     public const string Failed = "失败";
     public const string Stopped = "已停止";
+    public const string PreparingUpload = "待准备";
+    public const string ReadyToUpload = "已就绪";
+    public const string WaitingUploadProjectSlot = "等项目名额";
     public const string WaitingUploadSlot = "待上传槽位";
+    public const string UploadConfirmationRequired = "待核对";
+    public const string UploadDailyLimit = "已达日上限";
     public const string WaitingDownloadRateLimit = "限流待重试";
     public const string ManualIntervention = "等待人工介入";
     public const string Skipped = "已跳过";
+
+    public static bool IsWaitingToUpload(string? status) =>
+        status is ReadyToUpload or WaitingUploadProjectSlot or WaitingUploadSlot;
 }
 
 public sealed class QueueProjectItem
