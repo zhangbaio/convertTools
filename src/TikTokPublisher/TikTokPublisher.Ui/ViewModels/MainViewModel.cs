@@ -7370,7 +7370,7 @@ public sealed partial class MainViewModel : ViewModelBase
         item.NormalizeStepStates();
     }
 
-    public async Task DeleteSelectedQueueProjectsAsync(IEnumerable<QueueProjectRowViewModel> selectedRows,
+    public async Task<QueueProjectDeletionResult?> DeleteSelectedQueueProjectsAsync(IEnumerable<QueueProjectRowViewModel> selectedRows,
         string confirmedWorkspace, string? confirmedAccountId)
     {
         var account = SelectedAccount?.Model;
@@ -7378,12 +7378,12 @@ public sealed partial class MainViewModel : ViewModelBase
             !string.Equals(account?.Id, confirmedAccountId, StringComparison.Ordinal))
         {
             StatusMessage = "当前工作目录或账号已切换，请重新选择要删除的项目";
-            return;
+            return null;
         }
         if (IsWorkspaceQueueBusy(confirmedWorkspace))
         {
             StatusMessage = "该工作目录正在执行队列，请先停止后再删除项目";
-            return;
+            return null;
         }
 
         var request = new QueueProjectDeletionRequest(
@@ -7392,7 +7392,7 @@ public sealed partial class MainViewModel : ViewModelBase
         if (!await _xingeImportDeletionGate.WaitAsync(0))
         {
             StatusMessage = "XINGE 正在导入派单，请稍后再删除项目";
-            return;
+            return null;
         }
         StatusMessage = "正在删除选中的项目…";
         QueueProjectDeletionResult result;
@@ -7404,7 +7404,7 @@ public sealed partial class MainViewModel : ViewModelBase
         {
             StatusMessage = $"删除项目失败：{ex.Message}";
             AppendLog(StatusMessage);
-            return;
+            return null;
         }
         finally
         {
@@ -7429,6 +7429,7 @@ public sealed partial class MainViewModel : ViewModelBase
         AppendLog(StatusMessage);
         foreach (var error in result.Errors.Take(5))
             AppendLog($"删除异常：{error}");
+        return result;
     }
 
     private void DropDeletedProjectsFromVisibleQueue(string workspaceRoot, IReadOnlyCollection<string> projectDirs)

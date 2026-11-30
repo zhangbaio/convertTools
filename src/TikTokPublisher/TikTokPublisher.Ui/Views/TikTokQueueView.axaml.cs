@@ -3572,7 +3572,26 @@ public partial class TikTokQueueView : UserControl
             return;
         }
 
-        await vm.DeleteSelectedQueueProjectsAsync(rows, confirmedWorkspace, confirmedAccountId);
+        var result = await vm.DeleteSelectedQueueProjectsAsync(rows, confirmedWorkspace, confirmedAccountId);
+        if (result?.FileAccessIssues is not { Count: > 0 } issues)
+            return;
+
+        var paths = issues.Distinct().Select(issue =>
+        {
+            var phase = issue.Phase switch
+            {
+                QueueProjectDeletionFilePhase.Staging => "移入暂存区",
+                QueueProjectDeletionFilePhase.Rollback => "还原项目目录",
+                QueueProjectDeletionFilePhase.Cleanup => "清理暂存区",
+                QueueProjectDeletionFilePhase.Preparation => "准备删除暂存区",
+                _ => "访问目录",
+            };
+            return $"{phase}：{issue.Directory}";
+        });
+        var message = "请关闭正在查看这些项目的文件预览或播放器，并确认工作目录有写入权限。"
+            + "仍在队列中的项目可以重新点击「删除勾选」，暂存和恢复的详情请看运行日志。"
+            + "\n\n" + string.Join("\n", paths);
+        await ShowMessageAsync(owner, "删除受阻：目录可能被占用", message, warning: true);
     }
 
     private async void OnStartQueueClick(object? sender, RoutedEventArgs e)

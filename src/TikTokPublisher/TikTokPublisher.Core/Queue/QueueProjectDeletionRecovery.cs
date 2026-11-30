@@ -25,14 +25,15 @@ internal static class QueueProjectDeletionRecovery
         {
             return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
-        catch (IOException)
+        catch (IOException ex) when (ex.HResult != unchecked((int)0x80070005))
         {
             return null;
         }
     }
 
-    internal static void WriteJournal(string stage, string project, Dictionary<string, string> directories)
+    internal static void PrepareStage(string stage, string project, Dictionary<string, string> directories)
     {
+        Directory.CreateDirectory(stage);
         var path = Path.Combine(stage, JournalName);
         var temporary = path + ".tmp";
         using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))

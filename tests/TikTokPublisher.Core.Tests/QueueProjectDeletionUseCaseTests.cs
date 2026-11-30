@@ -24,6 +24,7 @@ public sealed class QueueProjectDeletionUseCaseTests : IDisposable
 
         var result = await ExecuteAsync([deleted.Item, kept.Item], deleted.Item.ProjectDir);
         result.Errors.Should().BeEmpty();
+        result.FileAccessIssues.Should().BeEmpty();
         result.DeletedDirectoryCount.Should().Be(2);
         result.RemovedProjects.Should().Equal(deleted.Item.ProjectDir);
         Directory.Exists(deleted.Item.ProjectDir).Should().BeFalse();
@@ -100,25 +101,58 @@ public sealed class QueueProjectDeletionUseCaseTests : IDisposable
     }
 
     [Fact]
-    public async Task Failed_second_move_rolls_back_so_the_same_project_can_be_retried()
+    public async Task Blocked_workflow_move_names_the_directory_and_rolls_back_for_retry()
     {
         var project = CreateProject("retry");
         WorkspaceQueueDatabase.Save(Root, [project.Item]);
         var useCase = CreateUseCase(move: (source, dest) =>
         {
             if (source == project.Workflow)
-                throw new IOException("目录被占用");
+                throw new IOException("Access to the path is denied.", unchecked((int)0x80070005));
             Directory.Move(source, dest);
         });
 
         var failed = await useCase.ExecuteAsync(Request([project.Item], project.Item.ProjectDir));
-        failed.Errors.Should().ContainSingle().Which.Should().Contain("目录被占用");
+        failed.Errors.Should().ContainSingle().Which.Should().Contain("资源管理器预览").And.Contain(project.Workflow);
+        failed.FileAccessIssues.Should().Equal(new QueueProjectDeletionFileIssue(project.Workflow, QueueProjectDeletionFilePhase.Staging));
         failed.RemovedProjects.Should().BeEmpty();
         AssertIntact(project.Item, project.Workflow);
 
         var retried = await ExecuteAsync([project.Item], project.Item.ProjectDir);
         retried.Errors.Should().BeEmpty();
         retried.DeletedDirectoryCount.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Denied_stage_preparation_reports_the_directory_and_preserves_the_project(bool duringJournalWrite)
+    {
+        var project = CreateProject("prepare-failure");
+        WorkspaceQueueDatabase.Save(Root, [project.Item]);
+        var stage = "";
+        var useCase = CreateUseCase(prepareStage: (path, _, _) =>
+        {
+            stage = path;
+            if (duringJournalWrite)
+            {
+                Directory.CreateDirectory(path);
+                File.WriteAllText(Path.Combine(path, "restore.json.tmp"), "");
+            }
+            throw new UnauthorizedAccessException("Access denied.");
+        });
+
+        var result = await useCase.ExecuteAsync(Request([project.Item], project.Item.ProjectDir));
+
+        result.FileAccessIssues.Should().Equal(new QueueProjectDeletionFileIssue(stage, QueueProjectDeletionFilePhase.Preparation));
+        result.Errors.Should().ContainSingle().Which.Should().Contain(stage);
+        result.RemovedProjects.Should().BeEmpty();
+        Directory.Exists(stage).Should().BeFalse();
+        AssertIntact(project.Item, project.Workflow);
+
+        var retried = await ExecuteAsync([project.Item], project.Item.ProjectDir);
+        retried.Errors.Should().BeEmpty();
+        retried.RemovedProjects.Should().Equal(project.Item.ProjectDir);
     }
 
     [Fact]
@@ -141,7 +175,7 @@ public sealed class QueueProjectDeletionUseCaseTests : IDisposable
     {
         var project = CreateProject("purge-failure");
         WorkspaceQueueDatabase.Save(Root, [project.Item]);
-        var useCase = CreateUseCase(purge: _ => throw new IOException("文件仍然占用"));
+        var useCase = CreateUseCase(purge: _ => throw new IOException("文件仍然占用", unchecked((int)0x80070020)));
 
         var result = await useCase.ExecuteAsync(Request([project.Item], project.Item.ProjectDir));
 
@@ -150,6 +184,7 @@ public sealed class QueueProjectDeletionUseCaseTests : IDisposable
         var stagingRoot = Path.Combine(Root, QueueProjectDeletionPaths.StagingFolderName);
         var stage = Directory.GetDirectories(stagingRoot).Should().ContainSingle().Which;
         result.Errors.Should().ContainSingle().Which.Should().Contain(stage);
+        result.FileAccessIssues.Should().Equal(new QueueProjectDeletionFileIssue(stage, QueueProjectDeletionFilePhase.Cleanup));
         Directory.GetDirectories(stage).Should().HaveCount(2);
         File.ReadAllText(Path.Combine(stage, "restore.json")).Should().Contain("purge-failure");
         WorkspaceQueueDatabase.Load(Root).Items.Should().BeEmpty();
@@ -315,10 +350,11 @@ public sealed class QueueProjectDeletionUseCaseTests : IDisposable
 
     private QueueProjectDeletionUseCase CreateUseCase(Func<string, IDisposable?>? reserve = null,
         Action<string, string>? move = null, Action<string, string>? commit = null, Action<string>? purge = null,
-        XingeDeletedAssignmentOutbox? releaseOutbox = null) =>
+        XingeDeletedAssignmentOutbox? releaseOutbox = null,
+        Action<string, string, Dictionary<string, string>>? prepareStage = null) =>
         new(reserve ?? new WorkspaceQueueOrchestrator().TryReserveWorkspaceForDeletion,
             move ?? Directory.Move, commit ?? WorkspaceQueueService.CommitProjectDeletion,
-            purge ?? (path => Directory.Delete(path, recursive: true)), History, releaseOutbox);
+            purge ?? (path => Directory.Delete(path, recursive: true)), History, releaseOutbox, prepareStage);
 
     private (QueueProjectItem Item, string Workflow) CreateProject(string name)
     {
