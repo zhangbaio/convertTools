@@ -13,6 +13,9 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
 {
     private VideoProcessingConcurrencySettings _savedVideoSettings = new();
     private bool _savedMacHybrid;
+    private bool _savedMacMetal;
+    public bool ShowsMacMetal => ShowsTikTok && MacMetalTransitions.Supported;
+    [ObservableProperty] private bool _macMetalEnabled;
     public bool ShowsMacHybrid => ShowsTikTok && MacHybridTranscoding.Supported;
     [ObservableProperty] private bool _macHybridEnabled;
 
@@ -62,6 +65,7 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
         VideoAutomatic = _savedVideoSettings.Automatic;
         VideoManualLimit = _savedVideoSettings.ManualLimit;
         MacHybridEnabled = _savedMacHybrid = ShowsMacHybrid && MacHybridTranscoding.Enabled;
+        MacMetalEnabled = _savedMacMetal = ShowsMacMetal && MacMetalTransitions.Enabled;
         RefreshVideoProcessingUsage();
         OnPropertyChanged(nameof(VideoProcessingStatus));
         SaveMessage = string.Join("。", errors);
@@ -183,6 +187,20 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
             {
                 succeeded = false;
                 results.Add($"本机 Mac 混合加速保存失败：{ex.Message}");
+            }
+        }
+        if (ShowsMacMetal && MacMetalEnabled != _savedMacMetal)
+        {
+            try
+            {
+                MacMetalTransitions.SetEnabled(MacMetalEnabled);
+                _savedMacMetal = MacMetalEnabled;
+                results.Add(MacMetalEnabled ? "本机 Metal 4 转场已开启" : "本机 Metal 4 转场已关闭");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                succeeded = false;
+                results.Add($"Metal 4 转场设置未保存：{ex.Message}");
             }
         }
         if (kuaishouRepository is not null && !savesKuaishouWithSystem)

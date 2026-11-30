@@ -816,9 +816,7 @@ internal static partial class VideoDedupPlanner
         {
             if (graph.Length > 0 && graph[^1] != ';')
                 graph.Append(';');
-            var junction = Hash(clips[slices[i - 1].ClipIndex].Path, clips[slices[i].ClipIndex].Path, seed + i);
-            var duration = TransitionSeconds(junction);
-            var name = PickTransition(preset, junction);
+            var (name, duration) = Junction(preset, clips, slices, seed, i);
             var offset = Math.Max(0, elapsed - duration);
             var nextVideo = i == slices.Count - 1 ? "vout" : $"vx{i.ToString(CultureInfo.InvariantCulture)}";
             graph.Append(
@@ -839,6 +837,13 @@ internal static partial class VideoDedupPlanner
     }
 
     internal readonly record struct UploadFrame(int Width, int Height, bool Scaled);
+
+    private static (string Name, double Duration) Junction(VideoDedupPreset preset, IReadOnlyList<VideoDedupClip> clips,
+        IReadOnlyList<VideoDedupSlice> slices, int seed, int i)
+    {
+        var junction = Hash(clips[slices[i - 1].ClipIndex].Path, clips[slices[i].ClipIndex].Path, seed + i);
+        return (PickTransition(preset, junction), TransitionSeconds(junction));
+    }
 
     internal static UploadFrame ResolveUploadFrame(VideoDedupProbe source, VideoDedupPreset preset)
     {

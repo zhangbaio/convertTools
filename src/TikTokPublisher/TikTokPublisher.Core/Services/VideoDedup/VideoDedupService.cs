@@ -416,6 +416,30 @@ public static class VideoDedupService
                                 return;
 
                             var jobEncoder = await GetCompatibleEncoderAsync().ConfigureAwait(false);
+                            if (allowMacHybrid && MacMetalTransitions.Enabled && jobEncoder == "h264_videotoolbox" &&
+                                VideoDedupEncodeGate.ReadUsage() is { Limit: 4, Active: <= 4 } &&
+                                VideoDedupCpuBudget.CurrentLane is >= 0 and < 4)
+                            {
+                                var softLane = VideoDedupCpuBudget.CurrentLane >= 2;
+                                var metal = VideoDedupPlanner.MetalArguments(preset, clips, slices, temp, seed, softLane);
+                                if (metal is not null)
+                                {
+                                    try
+                                    {
+                                        WriteEpisode($"Metal 4 转场：第 {VideoDedupCpuBudget.CurrentLane + 1} 路 · {(softLane ? "libx264" : jobEncoder)}。");
+                                        await RunFfmpegAsync(metal, encodingTime, token, MacMetalTransitions.Helper).ConfigureAwait(false);
+                                        var output = await ProbeAsync(temp, token).ConfigureAwait(false);
+                                        if (!VideoDedupPlanner.MetalOutputMatches(preset, clips, slices, seed, output))
+                                            throw new InvalidOperationException("输出尺寸、格式或时长不符。");
+                                        return;
+                                    }
+                                    catch (Exception ex) when (!token.IsCancellationRequested &&
+                                        ex is InvalidOperationException or IOException or System.ComponentModel.Win32Exception or System.Text.Json.JsonException)
+                                    {
+                                        WriteEpisode($"Metal 4 不可用，本集按原方式重新编码：{FirstLine(ex.Message)}");
+                                    }
+                                }
+                            }
                             var hybrid = MacHybridTranscoding.ShouldUse(allowMacHybrid, jobEncoder, preset, clips, slices);
                             if (hybrid)
                                 WriteEpisode("Mac 混合加速：第 4 路使用 libx264（2 个编码线程）。");
@@ -1070,7 +1094,8 @@ public static class VideoDedupService
         return works;
     }
 
-    private static async Task RunFfmpegAsync(IReadOnlyList<string> arguments, Stopwatch encodingTime, CancellationToken ct)
+    private static async Task RunFfmpegAsync(IReadOnlyList<string> arguments, Stopwatch encodingTime, CancellationToken ct,
+        string? executable = null)
     {
         encodingTime.Start();
         try
@@ -1081,7 +1106,7 @@ public static class VideoDedupService
                 return;
             }
 
-            await FfmpegRunner.RunAsync(FfmpegLocator.ResolveFfmpeg(), arguments, ct, belowNormal: true)
+            await FfmpegRunner.RunAsync(executable ?? FfmpegLocator.ResolveFfmpeg(), arguments, ct, belowNormal: true)
                 .ConfigureAwait(false);
         }
         finally { encodingTime.Stop(); }
