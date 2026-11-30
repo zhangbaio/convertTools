@@ -11,7 +11,6 @@ public sealed class QueueStatePersistService : IDisposable
     private readonly Thread _thread;
     private readonly TimeSpan _batchInterval;
     private volatile bool _disposed;
-    private Action<string>? _onPersisted;
 
     private readonly Dictionary<string, PendingWorkspace> _pending = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _activeWorkspaces = new(StringComparer.OrdinalIgnoreCase);
@@ -27,8 +26,6 @@ public sealed class QueueStatePersistService : IDisposable
         };
         _thread.Start();
     }
-
-    public void SetOnPersisted(Action<string>? handler) => _onPersisted = handler;
 
     public void Enqueue(string workspaceRoot, IReadOnlyList<QueueProjectItem> items, QueueRunOptions? options = null)
     {
@@ -162,12 +159,6 @@ public sealed class QueueStatePersistService : IDisposable
                     var options = pending.Options ?? WorkspaceQueueService.LoadRunOptions(workspaceKey);
                     var items = CloneQueueItems(pending.Items);
                     WorkspaceQueueService.SaveProjects(workspaceKey, items, options.ToPersistentDictionary());
-                    var callback = _onPersisted;
-                    if (callback is not null)
-                    {
-                        var capturedKey = workspaceKey;
-                        ThreadPool.QueueUserWorkItem(_ => callback(capturedKey));
-                    }
                 }
                 catch (Exception ex)
                 {

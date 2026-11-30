@@ -9,10 +9,12 @@ namespace TikTokPublisher.Core.Services;
 /// </summary>
 public static class OverLimitEpisodePolicy
 {
-    public static (int Minimum, int Maximum) ResolveEpisodeBounds(TikTokAccountProfile? account) =>
+    public static (int Minimum, int Maximum) ResolveEpisodeBounds() =>
+        ResolveEpisodeBounds(ClientSettingsStore.Load());
+
+    public static (int Minimum, int Maximum) ResolveEpisodeBounds(ClientSettings settings) =>
         TikTokAccountProfile.NormalizeEpisodeCountBounds(
-            account?.TiktokMinimumEpisodeCount ?? TikTokAccountProfile.DefaultMinimumEpisodeCount,
-            account?.TiktokMaximumEpisodeCount ?? TikTokAccountProfile.DefaultMaximumEpisodeCount);
+            settings.PublishMinimumEpisodeCount, settings.PublishMaximumEpisodeCount);
 
     public static string LimitSelectionToPrefix(string? selection, int keep)
     {

@@ -23,20 +23,23 @@ public sealed class DramaTitleImportService(IDramaSearchService search, YunfanDr
 
     public Task<DramaTitleImportOutcome> ImportAsync(
         string workspaceDirectory, string titlesText, Action<string>? log, CancellationToken cancellationToken,
-        int expectedEpisodes = 0) =>
+        int expectedEpisodes = 0, bool usePlatformEpisodeLimits = true) =>
         ImportCoreAsync(workspaceDirectory, titlesText, UploadTitleImportService.MatchModeTitle,
-            settingsProvider.LoadClientSettings(), expectedEpisodes, log, cancellationToken, existing: null);
+            settingsProvider.LoadClientSettings(), expectedEpisodes,
+            usePlatformEpisodeLimits ? OverLimitEpisodePolicy.ResolveEpisodeBounds() : (MinimumEpisodes, MaximumEpisodes),
+            log, cancellationToken, existing: null);
 
     public Task<DramaTitleImportOutcome> ImportForWeixinAsync(
         string workspaceDirectory, string titlesText, string matchMode, ClientSettings settings,
         IReadOnlySet<string> accountProjectDirectories, IReadOnlySet<string> otherAccountDirectories,
         Action<string>? log, CancellationToken cancellationToken) =>
-        ImportCoreAsync(workspaceDirectory, titlesText, matchMode, settings, 0, log, cancellationToken,
+        ImportCoreAsync(workspaceDirectory, titlesText, matchMode, settings, 0, (MinimumEpisodes, MaximumEpisodes),
+            log, cancellationToken,
             new ExistingProjects(accountProjectDirectories, otherAccountDirectories));
 
     private async Task<DramaTitleImportOutcome> ImportCoreAsync(
         string workspaceDirectory, string titlesText, string matchMode, ClientSettings settings, int expectedEpisodes,
-        Action<string>? log, CancellationToken ct, ExistingProjects? existing)
+        (int Minimum, int Maximum) episodeBounds, Action<string>? log, CancellationToken ct, ExistingProjects? existing)
     {
         var workspace = Path.GetFullPath(workspaceDirectory);
         if (!Directory.Exists(workspace))
@@ -79,7 +82,8 @@ public sealed class DramaTitleImportService(IDramaSearchService search, YunfanDr
                         continue;
                     }
 
-                    var episodeError = GetEpisodeLimitError(match.EpisodeTotal);
+                    var episodeError = UploadTitleImportService.ResolveEpisodeLimitError(
+                        match, episodeBounds.Minimum, episodeBounds.Maximum);
                     if (episodeError.Length > 0)
                     {
                         Fail(request.Title, episodeError);
@@ -143,13 +147,6 @@ public sealed class DramaTitleImportService(IDramaSearchService search, YunfanDr
             log?.Invoke($"未加入：{title}，{reason}");
         }
     }
-
-    private static string GetEpisodeLimitError(int episodes) => episodes switch
-    {
-        < MinimumEpisodes => $"集数 {episodes}，小于最小限制 {MinimumEpisodes}",
-        > MaximumEpisodes => $"集数 {episodes}，大于最大限制 {MaximumEpisodes}",
-        _ => "",
-    };
 
     private static HashSet<string> ReadExistingBookIds(IReadOnlySet<string> directories, CancellationToken ct)
     {

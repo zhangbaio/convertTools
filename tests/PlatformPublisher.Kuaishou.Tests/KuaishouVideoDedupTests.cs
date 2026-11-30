@@ -54,13 +54,18 @@ public sealed class KuaishouVideoDedupTests
                 Assert.Equal(identity, data.VideoBatchIdentity);
                 Assert.Equal(merged, KuaishouPersonalEpisodeUploadService.MatchEpisodeFile(data.VideoPaths, 1));
                 Assert.Null(KuaishouPersonalEpisodeUploadService.MatchEpisodeFile(data.VideoPaths, 2));
+                var checkedDataService = new KuaishouPersonalProjectDataService(null!,
+                    validateUploadEpisodeCount: count => count < 2 ? $"实际上传 {count} 集，低于限制" : "");
+                var episodeError = await Assert.ThrowsAsync<InvalidOperationException>(
+                    () => checkedDataService.ResolveForUploadAsync(job, config, CancellationToken.None));
+                Assert.Equal("实际上传 1 集，低于限制", episodeError.Message);
                 job.PreparedUploadVideos = new PublishVideoBatch(new string('B', 64), [merged]);
                 await Assert.ThrowsAsync<InvalidOperationException>(
                     () => dataService.ResolveForUploadAsync(job, config, CancellationToken.None));
 
                 job.PreparedUploadVideos = null;
                 job.UseOriginalUploadVideos = true;
-                var originals = await dataService.ResolveForUploadAsync(job, config, CancellationToken.None);
+                var originals = await checkedDataService.ResolveForUploadAsync(job, config, CancellationToken.None);
                 Assert.Equal(new[] { Path.Combine(root.FullName, "第1集.mp4"), Path.Combine(root.FullName, "第2集.mp4") },
                     originals.VideoPaths);
                 Assert.Empty(originals.VideoBatchIdentity);

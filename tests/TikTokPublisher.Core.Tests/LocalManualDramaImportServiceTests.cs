@@ -219,17 +219,18 @@ public sealed class LocalManualDramaImportServiceTests
             File.WriteAllBytes(Path.Combine(source, "第2集.mp4"), [2]);
             File.WriteAllBytes(Path.Combine(source, "第3集.mp4"), [3]);
             File.WriteAllText(Path.Combine(source, "短剧信息.txt"), "剧名: 超长本地剧\n集数: 3\n");
-            var account = new TikTokAccountProfile
+            var settings = new ClientSettings
             {
-                TiktokMinimumEpisodeCount = 1,
-                TiktokMaximumEpisodeCount = 2,
+                PublishMinimumEpisodeCount = 1,
+                PublishMaximumEpisodeCount = 2,
             };
-
+            using var settingsScope = ClientSettingsStore.UseSettingsForTests(() => settings);
+            var account = new TikTokAccountProfile();
             var import = () => LocalManualDramaImportService.Import(workspace, source, account: account);
 
             import.Should().Throw<InvalidOperationException>().WithMessage("*超过最大限制 2 集*");
-            account.TiktokMinimumEpisodeCount = 4;
-            account.TiktokMaximumEpisodeCount = 8;
+            settings.PublishMinimumEpisodeCount = 4;
+            settings.PublishMaximumEpisodeCount = 8;
             import.Should().Throw<InvalidOperationException>().WithMessage("*低于最小限制 4 集*");
             Directory.EnumerateFiles(source, "*.mp4").Should().HaveCount(3);
             File.Exists(Path.Combine(source, "shortdrama-project.json")).Should().BeFalse();

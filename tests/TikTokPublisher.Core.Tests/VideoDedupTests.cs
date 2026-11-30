@@ -934,7 +934,7 @@ public sealed class VideoDedupTests
             if (plannedCount < 30)
             {
                 await run.Should().ThrowAsync<InvalidOperationException>()
-                    .WithMessage("预计去重后 27 集，低于账号配置的最小集数 30，未开始编码。");
+                    .WithMessage("预计去重后 27 集，低于平台配置的最小集数 30，未开始编码。");
                 encoded.Should().Be(0);
                 item.EpisodeCount.Should().Be(sourceCount);
                 Directory.GetFileSystemEntries(project.FullName).Should().BeEquivalentTo(sourceFiles);

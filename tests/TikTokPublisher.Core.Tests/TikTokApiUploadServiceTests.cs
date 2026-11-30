@@ -1291,6 +1291,39 @@ public sealed class TikTokApiUploadServiceTests
         TikTokApiSeriesDocument.ReadPrice("$0.30").Should().Be("0.3");
     }
 
+    [Theory]
+    [InlineData(200, 5000, "Internal Server Error", true, true)]
+    [InlineData(503, 5000, "Internal Server Error", true, true)]
+    [InlineData(200, 4019, "Mismatch Part List", false, true)]
+    [InlineData(403, 5000, "Forbidden", false, false)]
+    [InlineData(200, 4003, "Unauthorized", false, false)]
+    public async Task Tos_response_uses_the_correct_retry_policy(
+        int status, int code, string message, bool retriesOnSameAddress, bool retriesEpisode)
+    {
+        var body = JsonSerializer.Serialize(new { code, message });
+        using var http = new HttpClient(new TosResponseHandler(status, body));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://tos.example.test/upload");
+
+        var exception = await Assert.ThrowsAnyAsync<InvalidOperationException>(async () =>
+        {
+            using var response = await TikTokApiUploadService.SendTosAsync(http, request, CancellationToken.None);
+        });
+
+        exception.Message.Should().Be($"TOS 上传失败（HTTP {status}，code {code}）：{message}");
+        TikTokApiUploadService.RetriesOnTheSameAddress(exception).Should().Be(retriesOnSameAddress);
+        TikTokApiUploadService.ShouldRetryEpisode(exception).Should().Be(retriesEpisode);
+    }
+
+    private sealed class TosResponseHandler(int status, string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            });
+    }
+
     [Fact]
     public void Tos_part_retry_waits_longer_and_stops_at_thirty_seconds()
     {

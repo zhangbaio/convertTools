@@ -23,6 +23,13 @@ public sealed record KuaishouArtifactColumnStatus(
     public bool HasBoundDedupBatch { get; init; }
 }
 
+public enum KuaishouUploadDeletionState
+{
+    NotSubmitted,
+    Submitted,
+    Unconfirmed,
+}
+
 public static class KuaishouArtifactColumnStatusReader
 {
     private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -255,6 +262,29 @@ public static class KuaishouArtifactColumnStatusReader
         if (count > 0)
             return $"已完成 {count}图";
         return completed.Contains("generate_project_images") ? "已完成" : "未执行";
+    }
+
+    public static KuaishouUploadDeletionState ReadUploadDeletionState(string projectDirectory, bool enterprise)
+    {
+        var (_, workflow) = ResolveDirectories(projectDirectory);
+        var file = Path.Combine(workflow, enterprise ? ".kuaishou-enterprise-upload-state.json" : ".kuaishou-personal-upload-state.json");
+        if (!File.Exists(file))
+            return KuaishouUploadDeletionState.NotSubmitted;
+
+        var upload = NormalizeCompletedUpload(JsonMap.Load(file));
+        if (!upload.Exists)
+            return KuaishouUploadDeletionState.Unconfirmed;
+        var status = upload.Str("status").ToLowerInvariant();
+        var stage = FirstText(upload.Str("current_stage"), upload.Str("failed_stage"), upload.Str("CurrentStage"));
+        if (upload.Bool("ReviewSubmitted") || upload.Bool("review_submitted"))
+            return KuaishouUploadDeletionState.Submitted;
+        if (status is "running" or "uploading" or "publishing" ||
+            stage is "submission_pending" or "final_action" or "review_submitted" or "submit_review" ||
+            (stage == "videos_uploaded" && status is "failed" or "error" or "stopped"))
+            return KuaishouUploadDeletionState.Unconfirmed;
+        if (status is "success" or "completed" && stage is not ("videos_uploaded" or "final_hold" or "not_submitted"))
+            return KuaishouUploadDeletionState.Submitted;
+        return KuaishouUploadDeletionState.NotSubmitted;
     }
 
     private static string UploadStatusText(JsonMap upload)

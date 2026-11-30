@@ -42,6 +42,7 @@ public sealed class WorkspaceQueueOrchestrator
 
     public event Action<QueueProjectItem, string, string>? ManualInterventionPending;
     public event Action? QueueActivityChanged;
+    public event Action? AutomaticRetryChanged;
     public event Action? ProjectOccupancyChanged;
     public Func<string, bool>? IsUploadQuotaFull { get; set; }
 
@@ -52,6 +53,15 @@ public sealed class WorkspaceQueueOrchestrator
                 .SelectMany(run => run.Runner.ActiveDispatchProjects()).ToArray();
     }
 
+    public IReadOnlyDictionary<string, bool> AutomaticRetryProjects(string workspace)
+    {
+        lock (_lock)
+        {
+            return _runs.TryGetValue(workspace, out var run) && !run.Task.IsCompleted
+                ? run.Runner.AutomaticRetryProjects()
+                : new Dictionary<string, bool>();
+        }
+    }
 
     public void ApplyProjectLimit(ClientSettings settings)
     {
@@ -154,6 +164,7 @@ public sealed class WorkspaceQueueOrchestrator
                 IsUploadQuotaFull = IsUploadQuotaFull,
             };
             runner.ProjectSlotWaitChanged += () => QueueActivityChanged?.Invoke();
+            runner.AutomaticRetryChanged += () => AutomaticRetryChanged?.Invoke();
             runner.ProjectOccupancyChanged += () => ProjectOccupancyChanged?.Invoke();
             runner.ManualIntervention.PendingChanged += (item, message) =>
                 ManualInterventionPending?.Invoke(item, message, root);

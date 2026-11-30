@@ -1,5 +1,6 @@
 using System.Text.Json;
 using TikTokPublisher.Core.Models;
+using TikTokPublisher.Core.Remote;
 using TikTokPublisher.Core.Services;
 
 namespace TikTokPublisher.Core.Queue;
@@ -14,7 +15,10 @@ public sealed record QueueProjectDeletionResult(
     IReadOnlyList<string> RemovedProjects,
     int DeletedDirectoryCount,
     IReadOnlyList<string> Errors,
-    bool Cancelled);
+    bool Cancelled)
+{
+    public int PendingDispatchReleases { get; init; }
+}
 
 /// <summary>Removes confirmed projects from an idle work queue and clears their directories.</summary>
 public sealed class QueueProjectDeletionUseCase
@@ -24,21 +28,24 @@ public sealed class QueueProjectDeletionUseCase
     private readonly Action<string, string> _commitDeletion;
     private readonly Action<string> _purgeDirectory;
     private readonly string? _historyDatabasePath;
+    private readonly XingeDeletedAssignmentOutbox? _releaseOutbox;
 
-    public QueueProjectDeletionUseCase(Func<string, IDisposable?> reserveWorkspace)
-        : this(reserveWorkspace, Directory.Move, WorkspaceQueueService.CommitProjectDeletion, ResilientFileSystem.DeleteDirectory)
+    public QueueProjectDeletionUseCase(Func<string, IDisposable?> reserveWorkspace, XingeDeletedAssignmentOutbox? releaseOutbox = null)
+        : this(reserveWorkspace, Directory.Move, WorkspaceQueueService.CommitProjectDeletion, ResilientFileSystem.DeleteDirectory,
+            releaseOutbox: releaseOutbox)
     {
     }
 
     internal QueueProjectDeletionUseCase(Func<string, IDisposable?> reserveWorkspace,
         Action<string, string> moveDirectory, Action<string, string> commitDeletion,
-        Action<string> purgeDirectory, string? historyDatabasePath = null)
+        Action<string> purgeDirectory, string? historyDatabasePath = null, XingeDeletedAssignmentOutbox? releaseOutbox = null)
     {
         _reserveWorkspace = reserveWorkspace;
         _moveDirectory = moveDirectory;
         _commitDeletion = commitDeletion;
         _purgeDirectory = purgeDirectory;
         _historyDatabasePath = historyDatabasePath;
+        _releaseOutbox = releaseOutbox;
     }
 
     public Task<QueueProjectDeletionResult> ExecuteAsync(QueueProjectDeletionRequest request, CancellationToken ct = default) =>
@@ -49,6 +56,7 @@ public sealed class QueueProjectDeletionUseCase
         var removed = new List<string>();
         var errors = new List<string>();
         var deletedCount = 0;
+        var pendingReleases = 0;
         try
         {
             ct.ThrowIfCancellationRequested();
@@ -95,7 +103,8 @@ public sealed class QueueProjectDeletionUseCase
                         throw new InvalidOperationException("项目仍在执行，请先停止队列");
 
                     var targets = ResolveTargets(root, projectDir, request.Account, otherProjects);
-                    deletedCount += DeleteProject(root, projectDir, item, request.Account, targets, removed, errors, ct);
+                    var release = BuildRelease(root, projectDir, item, stored.GetValueOrDefault(projectDir), request.Account);
+                    deletedCount += DeleteProject(root, projectDir, item, request.Account, targets, removed, errors, ct, release, ref pendingReleases);
                 }
                 catch (Exception ex) when (IsDeletionError(ex))
                 {
@@ -105,18 +114,49 @@ public sealed class QueueProjectDeletionUseCase
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return new(removed, deletedCount, errors, true);
+            return new(removed, deletedCount, errors, true) { PendingDispatchReleases = pendingReleases };
         }
         catch (Exception ex) when (IsDeletionError(ex))
         {
             errors.Add(ex.Message);
         }
 
-        return new(removed, deletedCount, errors, false);
+        return new(removed, deletedCount, errors, false) { PendingDispatchReleases = pendingReleases };
     }
 
+    private XingeDeletedAssignment? BuildRelease(string root, string projectDir, QueueProjectItem item,
+        QueueProjectItem? stored, TikTokAccountProfile? account)
+    {
+        if (_releaseOutbox is null)
+            return null;
+        var marker = XingeAutoPublishMarkerStore.TryRead(projectDir);
+        if (marker is null && File.Exists(XingeAutoPublishMarkerStore.PathFor(projectDir)))
+            throw new InvalidOperationException("无法读取派单记录，请核对项目后再删除。");
+        if (marker is not { AssignmentId: > 0 })
+            return null;
+
+        if (marker.FinalStatus == XingeAutoPublishStatuses.Success || QueueWorkerRunner.HasFinishedUpload(item) ||
+            (stored is not null && QueueWorkerRunner.HasFinishedUpload(stored)))
+            return null;
+
+        if (UploadUnconfirmed(item) || (stored is not null && UploadUnconfirmed(stored)))
+            throw new InvalidOperationException("上传结果待确认，请先核对平台记录后再删除。");
+
+        var accountId = XingeRuntimeConnection.FirstNonEmpty(marker.AccountProfileId, item.AccountProfileId, account?.Id);
+        if (account is null || !string.Equals(account.Id, accountId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("派单归属与当前账号不一致，请切换到原账号后再删除。");
+
+        return new(marker.AssignmentId, accountId,
+            XingeRuntimeConnection.FirstNonEmpty(marker.ConnectionScope, XingeRuntimeConnection.Resolve()?.Scope),
+            XingeRuntimeConnection.FirstNonEmpty(marker.SeriesId, marker.Title, item.OriginalTitle), root, projectDir);
+    }
+
+    private static bool UploadUnconfirmed(QueueProjectItem item) => item.UploadConfirmationPending ||
+        item.StepStates.GetValueOrDefault(QueueStepKeys.UploadSeries) is QueueStepStatus.Running or QueueStepStatus.Stopped;
+
     private int DeleteProject(string root, string projectDir, QueueProjectItem item, TikTokAccountProfile? account,
-        IReadOnlyList<string> targets, List<string> removed, List<string> errors, CancellationToken ct)
+        IReadOnlyList<string> targets, List<string> removed, List<string> errors, CancellationToken ct,
+        XingeDeletedAssignment? release, ref int pendingReleases)
     {
         var snapshot = TikTokExecutionHistoryService.CaptureDeletionSnapshot(root, item, account, _historyDatabasePath);
         var stageRoot = Path.Combine(root, QueueProjectDeletionPaths.StagingFolderName);
@@ -125,8 +165,14 @@ public sealed class QueueProjectDeletionUseCase
         Directory.CreateDirectory(stage);
         var moves = targets.Select((source, index) => (Source: source, Staged: Path.Combine(stage, index.ToString()))).ToArray();
         var moved = new List<(string Source, string Staged)>();
+        var releasePrepared = false;
         try
         {
+            if (release is not null)
+            {
+                _releaseOutbox!.Prepare(release);
+                releasePrepared = true;
+            }
             QueueProjectDeletionRecovery.WriteJournal(stage, projectDir,
                 moves.ToDictionary(move => Path.GetFileName(move.Staged), move => move.Source));
 
@@ -163,10 +209,21 @@ public sealed class QueueProjectDeletionUseCase
             }
             if (restored)
                 Purge(stage, errors);
+            if (releasePrepared)
+                _releaseOutbox!.Cancel(release!);
             throw;
         }
 
         removed.Add(projectDir);
+        if (releasePrepared)
+        {
+            pendingReleases++;
+            try { _releaseOutbox!.ConfirmDeleted(release!); }
+            catch (Exception ex) when (IsDeletionError(ex))
+            {
+                errors.Add($"派单释放待恢复：{ex.Message}");
+            }
+        }
         try { snapshot(); }
         catch (Exception ex) when (IsDeletionError(ex))
         {

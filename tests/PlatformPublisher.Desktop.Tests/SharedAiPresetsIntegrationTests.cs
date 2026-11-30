@@ -16,7 +16,7 @@ public sealed class SharedAiPresetsDataRootCollection { }
 public sealed class SharedAiPresetsIntegrationTests
 {
     [Fact]
-    public void Kuaishou_and_TikTok_share_model_parameters_but_use_independent_keys()
+    public void Kuaishou_and_TikTok_share_models_and_service_keys_with_account_overrides()
     {
         if (!OperatingSystem.IsWindows()) return;
         var temporary = Directory.CreateTempSubdirectory("shared-publisher-ai-");
@@ -29,7 +29,8 @@ public sealed class SharedAiPresetsIntegrationTests
         {
             var implementation = typeof(KuaishouAccountAiEditor).Assembly
                 .GetType("PlatformPublisher.Desktop.Services.KuaishouAccountAiSettings", throwOnError: true)!;
-            var apply = implementation.GetMethod("Apply", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var apply = implementation.GetMethod("Apply", BindingFlags.Static | BindingFlags.NonPublic,
+                binder: null, types: [typeof(ClientSettings), typeof(KuaishouAccountAiOptions)], modifiers: null)!;
             var defaults = new ClientSettings { ImageModelApiKey = "legacy-image-key", AiTextApiKey = "legacy-text-key" };
             var text = SharedAiPresetStore.Save(new("", SharedAiPresetKind.Text, "共用文本",
                 "https://shared-text.example.test/v3", "shared-doubao"), "text-key");
@@ -64,15 +65,19 @@ public sealed class SharedAiPresetsIntegrationTests
             var blobs = new SecureBlobStore(new PlatformDatabase(Path.Combine(temporary.FullName, "platform.db")));
             var platformKeys = new PlatformAiDefaultsStore(blobs, new WindowsDataProtector());
             PlatformAiDefaults.Store = platformKeys;
-            platformKeys.Save(PlatformAiTarget.TikTok, new(
-                PlatformAiServiceKey.Create(text.Endpoint, "tiktok-text-key"),
-                PlatformAiServiceKey.Create(image.Endpoint, "tiktok-image-key")));
-            platformKeys.Save(PlatformAiTarget.Kuaishou, new(
-                PlatformAiServiceKey.Create(text.Endpoint, "fast-default-text-key"),
-                PlatformAiServiceKey.Create(image.Endpoint, "fast-default-image-key")));
+            var catalog = SharedPlatformAiModels.FromLegacy(defaults, new(), defaults, new(), [text, image]);
+            catalog = catalog with
+            {
+                ServiceKeys =
+                [
+                    PlatformAiServiceKey.Create(text.Endpoint, "shared-text-key")!,
+                    PlatformAiServiceKey.Create(image.Endpoint, "shared-image-key")!,
+                ],
+            };
+            platformKeys.SaveShared(catalog);
             var defaultsForFast = (ClientSettings)apply.Invoke(null, [defaults, kuaishouAccount])!;
-            Assert.Equal("fast-default-text-key", defaultsForFast.AiTextApiKey);
-            Assert.Equal("fast-default-image-key", defaultsForFast.ImageModelApiKey);
+            Assert.Equal("shared-text-key", defaultsForFast.AiTextApiKey);
+            Assert.Equal("shared-image-key", defaultsForFast.ImageModelApiKey);
 
             kuaishouAccount.TextKeys[text.Endpoint] = "fast-text-key";
             kuaishouAccount.ImageKeys[image.Endpoint] = "fast-image-key";
@@ -82,10 +87,11 @@ public sealed class SharedAiPresetsIntegrationTests
             Assert.Equal("fast-text-key", refreshed.AiTextApiKey);
             Assert.Equal("fast-image-key", refreshed.ImageModelApiKey);
             var refreshedTikTok = TikTokAccountAiSettings.Apply(defaults, tikTokAccount);
-            Assert.Equal("tiktok-text-key", refreshedTikTok.AiTextApiKey);
-            Assert.Equal("tiktok-image-key", refreshedTikTok.ImageModelApiKey);
-            platformKeys.Save(PlatformAiTarget.Kuaishou, new());
-            Assert.Equal("tiktok-text-key", TikTokAccountAiSettings.Apply(defaults, tikTokAccount).AiTextApiKey);
+            Assert.Equal("shared-text-key", refreshedTikTok.AiTextApiKey);
+            Assert.Equal("shared-image-key", refreshedTikTok.ImageModelApiKey);
+            platformKeys.SaveShared(catalog with { ServiceKeys = [] });
+            Assert.Empty(TikTokAccountAiSettings.Apply(defaults, tikTokAccount).AiTextApiKey);
+            Assert.Equal("fast-text-key", ((ClientSettings)apply.Invoke(null, [defaults, kuaishouAccount])!).AiTextApiKey);
             var legacy = (ClientSettings)apply.Invoke(null, [defaults, new KuaishouAccountAiOptions()])!;
             Assert.Empty(legacy.AiTextApiKey);
             Assert.Empty(legacy.ImageModelApiKey);

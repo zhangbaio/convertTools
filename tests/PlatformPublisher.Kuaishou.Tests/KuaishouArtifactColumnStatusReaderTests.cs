@@ -14,6 +14,22 @@ public sealed class KuaishouArtifactColumnStatusReaderTests : IDisposable
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
     }
 
+    [Theory]
+    [InlineData("failed", "episode_upload", false, KuaishouUploadDeletionState.NotSubmitted)]
+    [InlineData("draft_saved", "episode_upload", false, KuaishouUploadDeletionState.NotSubmitted)]
+    [InlineData("failed", "final_action", false, KuaishouUploadDeletionState.Unconfirmed)]
+    [InlineData("failed", "final_action", true, KuaishouUploadDeletionState.Submitted)]
+    [InlineData("failed", "submission_pending", false, KuaishouUploadDeletionState.Unconfirmed)]
+    [InlineData("failed", "not_submitted", false, KuaishouUploadDeletionState.NotSubmitted)]
+    public void DeletionDistinguishesDownloadAndDraftFromAConfirmedOrUncertainSubmission(
+        string status, string stage, bool submitted, KuaishouUploadDeletionState expected)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(_root, "project")).FullName;
+        File.WriteAllText(Path.Combine(directory, ".kuaishou-personal-upload-state.json"),
+            System.Text.Json.JsonSerializer.Serialize(new { status, current_stage = stage, review_submitted = submitted }));
+        Assert.Equal(expected, KuaishouArtifactColumnStatusReader.ReadUploadDeletionState(directory, enterprise: false));
+    }
+
     [Fact]
     public void PersonalArtifacts_MatchAssistantColumnStatus()
     {

@@ -453,12 +453,15 @@ public static class UploadTitleImportService
     public static string ResolveEpisodeLimitError(
         DramaSearchItem item,
         int episodeMin = DefaultEpisodeMin,
-        int episodeMax = DefaultEpisodeMax)
+        int episodeMax = DefaultEpisodeMax) =>
+        ResolveEpisodeLimitError(item.EpisodeTotal, episodeMin, episodeMax);
+
+    public static string ResolveEpisodeLimitError(int episodeTotal, int episodeMin, int episodeMax)
     {
-        if (episodeMin > 0 && item.EpisodeTotal < episodeMin)
-            return $"集数 {item.EpisodeTotal}，小于最小限制 {episodeMin}";
-        if (episodeMax > 0 && item.EpisodeTotal > episodeMax)
-            return $"集数 {item.EpisodeTotal}，大于最大限制 {episodeMax}";
+        if (episodeMin > 0 && episodeTotal < episodeMin)
+            return $"集数 {episodeTotal}，小于最小限制 {episodeMin}";
+        if (episodeMax > 0 && episodeTotal > episodeMax)
+            return $"集数 {episodeTotal}，大于最大限制 {episodeMax}";
         return "";
     }
 

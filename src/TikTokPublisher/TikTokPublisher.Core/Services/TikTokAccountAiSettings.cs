@@ -1,8 +1,17 @@
+using System.ComponentModel;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text.Json;
 using ShortDrama.Core.Posters;
 using TikTokPublisher.Core.Models;
 
 namespace TikTokPublisher.Core.Services;
+
+public interface ITikTokAiKeyProtector
+{
+    byte[] Protect(byte[] data);
+    byte[] Unprotect(byte[] data);
+}
 
 public static class TikTokAccountAiSettings
 {
@@ -16,18 +25,50 @@ public static class TikTokAccountAiSettings
         public Dictionary<string, TikTokAiTextPreset> Text { get; init; } = new();
         public Dictionary<string, TikTokAiImagePreset> Image { get; init; } = new();
         public Dictionary<string, Keys> AccountKeys { get; init; } = new();
+        public Dictionary<string, byte[]> ProtectedAccountKeys { get; init; } = new();
     }
 
     private static string LibraryPath => Path.Combine(AppPaths.DataRoot, "account-ai-local.json");
+
+    private static ITikTokAiKeyProtector? KeyProtector => PlatformAiDefaults.Store as ITikTokAiKeyProtector ??
+        (OperatingSystem.IsWindows() ? new CurrentUserKeyProtector() : null);
+
+    [SupportedOSPlatform("windows")]
+    private sealed class CurrentUserKeyProtector : ITikTokAiKeyProtector
+    {
+        public byte[] Protect(byte[] data) => ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser);
+        public byte[] Unprotect(byte[] data) => ProtectedData.Unprotect(data, null, DataProtectionScope.CurrentUser);
+    }
 
     public static Library Load()
     {
         lock (Gate)
         {
             var path = LibraryPath;
-            return File.Exists(path)
+            var library = File.Exists(path)
                 ? JsonSerializer.Deserialize<Library>(File.ReadAllText(path)) ?? new()
                 : new();
+            if (KeyProtector is { } protector)
+            {
+                foreach (var (id, blob) in library.ProtectedAccountKeys)
+                {
+                    try
+                    {
+                        var plaintext = protector.Unprotect(blob);
+                        try
+                        {
+                            if (JsonSerializer.Deserialize<Keys>(plaintext) is { } keys)
+                                library.AccountKeys[id] = keys;
+                        }
+                        finally { CryptographicOperations.ZeroMemory(plaintext); }
+                    }
+                    catch (Exception ex) when (ex is CryptographicException or Win32Exception or JsonException)
+                    {
+                        // Preserve an unreadable blob so saving different accounts does not overwrite it.
+                    }
+                }
+            }
+            return library;
         }
     }
 
@@ -36,13 +77,29 @@ public static class TikTokAccountAiSettings
     {
         lock (Gate)
         {
+            var protector = KeyProtector;
+            if (protector is null && keys != new Keys())
+                throw new InvalidOperationException("当前系统无法加密保存账号专用 API Key。");
             var library = Load();
             foreach (var preset in text) library.Text[preset.Id] = preset;
             foreach (var preset in image) library.Image[preset.Id] = preset;
             if (keys == new Keys())
+            {
                 library.AccountKeys.Remove(accountId);
+                library.ProtectedAccountKeys.Remove(accountId);
+            }
             else
                 library.AccountKeys[accountId] = keys;
+            if (protector is not null)
+            {
+                foreach (var (id, accountKeys) in library.AccountKeys)
+                {
+                    var plaintext = JsonSerializer.SerializeToUtf8Bytes(accountKeys);
+                    try { library.ProtectedAccountKeys[id] = protector.Protect(plaintext); }
+                    finally { CryptographicOperations.ZeroMemory(plaintext); }
+                }
+                library.AccountKeys.Clear();
+            }
 
             var path = LibraryPath;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -59,12 +116,22 @@ public static class TikTokAccountAiSettings
         }
     }
 
-    public static TikTokAiTextPreset DefaultText(ClientSettings settings) =>
-        new("", "本机默认", settings.AiTextEndpoint, settings.AiTextModel, settings.AiTextTimeoutSeconds);
+    public static TikTokAiTextPreset DefaultText(ClientSettings settings, PlatformAiKeyConfiguration? platform = null) =>
+        platform?.FindText(null) is { } preset
+            ? PlatformText(preset) with { Id = "", Name = $"跟随平台默认 · {preset.Name}" }
+            : new("", "跟随平台默认", settings.AiTextEndpoint, settings.AiTextModel, settings.AiTextTimeoutSeconds);
 
-    public static TikTokAiImagePreset DefaultImage(ClientSettings settings) =>
-        new("", "本机默认", settings.ImageModelEndpoint, settings.ImageModelId,
-            settings.DoubaoImageResolution, settings.DoubaoImageRatio);
+    public static TikTokAiImagePreset DefaultImage(ClientSettings settings, PlatformAiKeyConfiguration? platform = null) =>
+        platform?.FindDoubaoImage(null) is { } preset
+            ? PlatformImage(preset) with { Id = "", Name = $"跟随平台默认 · {preset.Name}" }
+            : new("", "跟随平台默认", settings.ImageModelEndpoint, settings.ImageModelId,
+                settings.DoubaoImageResolution, settings.DoubaoImageRatio);
+
+    public static TikTokAiTextPreset PlatformText(PlatformAiModelPreset preset) =>
+        new(preset.Id, $"平台 · {preset.Name}", preset.Endpoint, preset.Model, preset.Timeout);
+
+    public static TikTokAiImagePreset PlatformImage(PlatformAiModelPreset preset) =>
+        new(preset.Id, $"平台 · {preset.Name}", preset.Endpoint, preset.Model, preset.Quality, preset.Size, preset.Provider);
 
     public static bool IsVolcanoPreset(TikTokAiImagePreset preset) =>
         !PosterImageConfigHelper.IsOpenAiImageProvider(preset.Provider);
@@ -93,30 +160,26 @@ public static class TikTokAccountAiSettings
             settings.PosterAgentErasePrompt = PosterGenerationTemplates.ResolvePlainText(
                 PosterGenerationTemplates.EraseMode, account?.AiOptions?.ErasePosterPrompt);
         }
-        if (account?.AiOptions is not { } options)
-        {
-            if (platformKeys is not null)
-            {
-                settings.AiTextApiKey = platformKeys.Resolve(settings.AiTextEndpoint);
-                settings.ImageModelApiKey = platformKeys.Resolve(settings.ImageModelEndpoint);
-                var ofoxEndpoint = string.IsNullOrWhiteSpace(settings.OfoxImage2Endpoint)
-                    ? "https://api.ofox.ai/v1" : settings.OfoxImage2Endpoint;
-                settings.OfoxImage2ApiKey = platformKeys.Resolve(ofoxEndpoint);
-            }
-            settings.AiPublishInfoPrompt = ResolvePublishPrompt(settings.AiPublishInfoPrompt);
-            return settings;
-        }
-
-        var library = Load();
-        var keys = library.AccountKeys.GetValueOrDefault(account.Id) ?? new Keys();
-        var textId = options.TextPresetId ?? "";
-        var imageId = options.ImagePresetId ?? "";
-        IReadOnlyList<SharedAiPreset> presets = SharedAiPresetStore.IsShared(textId) || SharedAiPresetStore.IsShared(imageId)
-            ? SharedAiPresetStore.List() : [];
-        var sharedText = ResolveSharedPreset(presets, textId, SharedAiPresetKind.Text);
+        var options = account?.AiOptions;
+        var library = account is null || options is null ? new Library() : Load();
+        var keys = account is not null ? library.AccountKeys.GetValueOrDefault(account.Id) ?? new Keys() : new Keys();
+        var textId = options?.TextPresetId ?? "";
+        var imageId = options?.ImagePresetId ?? "";
+        if (platformKeys?.IsRetiredImagePreset(imageId) == true ||
+            (library.Image.TryGetValue(imageId, out var savedImage) && !IsVolcanoPreset(savedImage)))
+            imageId = "";
+        var platformText = platformKeys?.FindText(textId);
+        var platformImage = platformKeys?.FindDoubaoImage(imageId);
+        if ((PlatformAiModelPreset.IsPlatformPreset(textId) && platformText is null) ||
+            (PlatformAiModelPreset.IsPlatformPreset(imageId) && platformImage is null))
+            throw new InvalidOperationException("本机缺少所选的平台模型预设，请在 TikTok 发布配置中重新选择。");
+        IReadOnlyList<SharedAiPreset> presets = (platformText is null && SharedAiPresetStore.IsShared(textId)) ||
+            (platformImage is null && SharedAiPresetStore.IsShared(imageId)) ? SharedAiPresetStore.List() : [];
+        var sharedText = platformText is null ? ResolveSharedPreset(presets, textId, SharedAiPresetKind.Text) : null;
         var text = sharedText is not null
             ? new TikTokAiTextPreset(sharedText.Id, sharedText.Name, sharedText.Endpoint, sharedText.Model, sharedText.Timeout)
-            : textId.Length == 0 ? DefaultText(defaults) : library.Text.GetValueOrDefault(textId);
+            : platformText is not null ? PlatformText(platformText)
+                : textId.Length == 0 ? DefaultText(defaults) : library.Text.GetValueOrDefault(textId);
         if (text is not null)
         {
             settings.AiTextEndpoint = text.Endpoint;
@@ -124,13 +187,14 @@ public static class TikTokAccountAiSettings
             settings.AiTextTimeoutSeconds = text.Timeout;
         }
         settings.AiTextApiKey = text is null ? "" :
-            ResolveEffectiveKey(keys.Text, text.Endpoint, defaults.AiTextEndpoint, defaults.AiTextApiKey, platformKeys);
+            ResolveEffectiveKey(keys.Text, text.Endpoint, defaults.AiTextEndpoint, defaults.AiTextApiKey, platformKeys, platformText);
 
-        var sharedImage = ResolveSharedPreset(presets, imageId, SharedAiPresetKind.Image);
-        var imageDefault = DefaultImage(defaults);
+        var sharedImage = platformImage is null ? ResolveSharedPreset(presets, imageId, SharedAiPresetKind.Image) : null;
+        var imageDefault = DefaultImage(defaults, platformKeys);
         var image = sharedImage is not null
             ? new TikTokAiImagePreset(sharedImage.Id, sharedImage.Name, sharedImage.Endpoint, sharedImage.Model, "2K", sharedImage.Ratio)
-            : imageId.Length == 0 ? imageDefault : library.Image.GetValueOrDefault(imageId);
+            : platformImage is not null ? PlatformImage(platformImage)
+                : imageId.Length == 0 ? imageDefault : library.Image.GetValueOrDefault(imageId);
         if (image is not null && !IsVolcanoPreset(image))
             image = imageDefault;
         if (image is not null)
@@ -141,15 +205,12 @@ public static class TikTokAccountAiSettings
             settings.DoubaoImageRatio = image.Ratio;
         }
         settings.ImageModelApiKey = image is null ? "" :
-            ResolveEffectiveKey(keys.Image, image.Endpoint, imageDefault.Endpoint, defaults.ImageModelApiKey, platformKeys);
-        if (platformKeys is not null)
-        {
-            var ofoxEndpoint = string.IsNullOrWhiteSpace(settings.OfoxImage2Endpoint)
-                ? "https://api.ofox.ai/v1" : settings.OfoxImage2Endpoint;
-            settings.OfoxImage2ApiKey = platformKeys.Resolve(ofoxEndpoint);
-        }
+            ResolveEffectiveKey(keys.Image, image.Endpoint, defaults.ImageModelEndpoint, defaults.ImageModelApiKey, platformKeys, platformImage);
+        settings.OfoxImage2ApiKey = "";
 
-        settings.AiPublishInfoPrompt = ResolvePublishPrompt(options.PublishPrompt);
+        settings.AiPublishInfoPrompt = ResolvePublishPrompt(options?.PublishPrompt ?? settings.AiPublishInfoPrompt);
+        if (options is null)
+            return settings;
         settings.TiktokRoleReferenceSelectionMode = options.RoleSelectionMode;
         settings.TiktokRoleReferenceAiFallbackEnabled = options.RoleFallback;
         settings.PosterTitleVerifyEnabled = options.VerifyTitle;
@@ -166,10 +227,10 @@ public static class TikTokAccountAiSettings
     }
 
     private static string ResolveEffectiveKey(BoundKey? local, string endpoint, string legacyEndpoint,
-        string legacyKey, PlatformAiKeyConfiguration? platformKeys)
+        string legacyKey, PlatformAiKeyConfiguration? platformKeys, PlatformAiModelPreset? preset)
     {
         var own = ResolveKey(local, endpoint, "", "");
-        return own.Length > 0 ? own : platformKeys?.Resolve(endpoint) ?? ResolveKey(null, endpoint, legacyEndpoint, legacyKey);
+        return own.Length > 0 ? own : platformKeys?.Resolve(endpoint, preset) ?? ResolveKey(null, endpoint, legacyEndpoint, legacyKey);
     }
 
     internal static string? GetPlainTextPosterPrompt(ClientSettings settings, string mode) => mode switch

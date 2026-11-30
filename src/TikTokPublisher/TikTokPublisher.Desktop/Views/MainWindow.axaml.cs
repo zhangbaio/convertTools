@@ -1,4 +1,4 @@
-﻿using PublisherShared.Scheduling;
+using PublisherShared.Scheduling;
 using PublisherShared.Licensing.Ui;
 using Avalonia;
 using Avalonia.Controls;

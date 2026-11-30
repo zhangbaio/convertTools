@@ -66,7 +66,8 @@ public partial class SystemSettingsView : UserControl
         }
 
         _vm = vm;
-        PlatformAiKeys.Configure(vm.ProjectConcurrencySettings.ShowsTikTok, vm.ProjectConcurrencySettings.ShowsKuaishou);
+        PlatformAiKeys.Configure(vm.PlatformAiKeys,
+            vm.ProjectConcurrencySettings.ShowsTikTok || vm.ProjectConcurrencySettings.ShowsKuaishou);
         if (vm.ShowsKuaishouPublishPrompt && SharedTextPresetEditor.Content is null)
         {
             SharedTextPresetEditor.Configure(SharedAiPresetKind.Text);
@@ -109,10 +110,9 @@ public partial class SystemSettingsView : UserControl
 
     private async void OnSettingsSaved(ClientSettings settings)
     {
-        if (_vm?.LastSaveSucceeded != true)
+        if (_vm?.LastSaveSucceeded != true || TopLevel.GetTopLevel(this) is not Window { IsVisible: true } owner)
             return;
 
-        var owner = TopLevel.GetTopLevel(this) as Window;
         await InfoDialog.ShowSaveSuccessAsync(owner, "系统设置已保存成功。");
     }
 

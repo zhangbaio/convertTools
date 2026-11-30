@@ -52,11 +52,11 @@ public partial class TikTokQueueView : UserControl
     private static readonly TimeSpan QueueAutoLoginTimeout = TimeSpan.FromMinutes(10);
     private static readonly double[] QueueTableDefaultColumnWidths =
     {
-        48, 56, 210, 210, 60, 128, 68, 68, 68, 68, 84, 76, 0, 68, 68, 180,
+        48, 56, 210, 210, 60, 128, 68, 68, 68, 68, 84, 76, 0, 68, 68,
     };
     private static readonly double[] QueueTableMinColumnWidths =
     {
-        42, 48, 120, 120, 48, 92, 56, 56, 56, 56, 72, 62, 0, 62, 56, 120,
+        42, 48, 120, 120, 48, 92, 56, 56, 56, 56, 72, 62, 0, 62, 56,
     };
     private readonly double[] _queueTableColumnWidths = QueueTableDefaultColumnWidths.ToArray();
     private bool _queueColumnsUserAdjusted;
@@ -3565,7 +3565,7 @@ public partial class TikTokQueueView : UserControl
         var ok = await ConfirmAsync(
             owner,
             "删除勾选项目",
-            $"将删除勾选项目的源目录和 workflow 目录，共 {rows.Count} 个项目。此操作不可撤销，是否继续？");
+            $"将删除 {rows.Count} 个项目的源目录和 workflow 目录。未上传成功的派单会通知 XINGE 释放。此操作不可撤销，是否继续？");
         if (!ok)
         {
             vm.StatusMessage = "已取消删除项目";

@@ -22,16 +22,15 @@ public static class TikTokMaterialValidationService
         public IReadOnlySet<string> EnabledSteps { get; init; } = new HashSet<string>(StringComparer.Ordinal);
         public bool AllowMissingUploadVideos { get; init; }
 
-        public static Options FromAccount(
-            TikTokAccountProfile? account,
-            ClientSettings? settings = null,
+        public static Options FromSettings(
+            ClientSettings settings,
             QueueRunOptions? runOptions = null,
             bool allowMissingUploadVideos = false)
         {
-            var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds(account);
+            var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds(settings);
             return new Options
             {
-                Concurrency = Math.Clamp(settings?.TiktokMaterialValidateConcurrency ?? 4, 1, 16),
+                Concurrency = Math.Clamp(settings.TiktokMaterialValidateConcurrency, 1, 16),
                 MinimumEpisodeCount = minimum,
                 MaximumEpisodeCount = maximum,
                 EnabledSteps = (runOptions?.OrderedEnabledSteps() ?? [])
@@ -53,11 +52,11 @@ public static class TikTokMaterialValidationService
         return ProjectVideoResolver.ResolveStagedUploadVideos(sourceProjectDir).Count;
     }
 
-        public static string BuildMinimumEpisodeRejection(int actualCount, int minimumEpisodeCount) =>
-        $"实际视频 {actualCount} 集，低于账号配置的最小集数 {minimumEpisodeCount}，已拒绝上传";
+    public static string BuildMinimumEpisodeRejection(int actualCount, int minimumEpisodeCount) =>
+        $"实际视频 {actualCount} 集，低于平台配置的最小集数 {minimumEpisodeCount}，已拒绝上传";
 
     public static string BuildMaximumEpisodeRejection(int actualCount, int maximumEpisodeCount) =>
-        $"实际视频 {actualCount} 集，高于账号配置的最大集数 {maximumEpisodeCount}，已拒绝上传";
+        $"实际视频 {actualCount} 集，高于平台配置的最大集数 {maximumEpisodeCount}，已拒绝上传";
 
     public static void EnsureEpisodeCountBounds(
         string sourceProjectDir,

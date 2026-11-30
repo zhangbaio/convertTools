@@ -147,6 +147,8 @@ public sealed class KuaishouApiUploadService
                 await _stateStore.SaveAsync(data.WorkflowDirectory, state, cancellationToken, job.Platform);
             }
 
+            state.CurrentStage = "submission_pending";
+            await _stateStore.SaveAsync(data.WorkflowDirectory, state, cancellationToken, job.Platform);
             progress?.Report($"{label}：正在提交快手审核。");
             await SubmitDespiteDailyCapAsync(session, seriesId, label, progress, cancellationToken);
             state.ReviewSubmitted = true;

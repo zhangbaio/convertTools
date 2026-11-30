@@ -1,4 +1,4 @@
-﻿using Avalonia.Media;
+using Avalonia.Media;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
 using CommunityToolkit.Mvvm.ComponentModel;

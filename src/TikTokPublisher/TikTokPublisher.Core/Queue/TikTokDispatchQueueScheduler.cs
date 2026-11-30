@@ -61,7 +61,7 @@ public sealed class TikTokDispatchQueueScheduler
         }
     }
 
-    public void Note(string workspace, string? accountId, int accountOrder, IEnumerable<string> projectDirs)
+    public void Note(string workspace, string? accountId, int accountOrder, IEnumerable<string> projectDirs, bool retry = false)
     {
         var root = Normalize(workspace);
         if (root.Length == 0)
@@ -73,10 +73,39 @@ public sealed class TikTokDispatchQueueScheduler
             foreach (var dir in projectDirs)
             {
                 var full = Normalize(dir);
-                if (full.Length == 0 || account.Pending.Contains(full) || account.Running.Contains(full))
+                if (full.Length == 0 || account.Running.Contains(full))
                     continue;
-                account.Pending.Add(full);
+                if (retry)
+                    account.Retries.Add(full);
+                if (!account.Pending.Contains(full, StringComparer.OrdinalIgnoreCase))
+                    account.Pending.Add(full);
             }
+        }
+    }
+
+    public IReadOnlyDictionary<string, bool> RetryProjects(string workspace)
+    {
+        var root = Normalize(workspace);
+        lock (_lock)
+        {
+            var account = _accounts.FirstOrDefault(item => string.Equals(item.Workspace, root, StringComparison.OrdinalIgnoreCase));
+            return account is null
+                ? new Dictionary<string, bool>()
+                : account.Retries.ToDictionary(dir => dir, dir => account.Running.Contains(dir, StringComparer.OrdinalIgnoreCase),
+                    StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    public void KeepPendingRetries(string workspace, IReadOnlySet<string> eligible)
+    {
+        var root = Normalize(workspace);
+        lock (_lock)
+        {
+            var account = _accounts.FirstOrDefault(item => string.Equals(item.Workspace, root, StringComparison.OrdinalIgnoreCase));
+            if (account is null)
+                return;
+            account.Pending.RemoveAll(dir => account.Retries.Contains(dir) && !eligible.Contains(dir));
+            account.Retries.RemoveWhere(dir => !account.Pending.Contains(dir) && !account.Running.Contains(dir));
         }
     }
 
@@ -113,7 +142,9 @@ public sealed class TikTokDispatchQueueScheduler
                 if (next.Account is not { } account)
                     break;
 
-                IReadOnlyList<string> candidates = next.Ready.Length > 0 ? next.Ready : account.Pending;
+                var retries = account.Pending.Where(account.Retries.Contains).ToList();
+                IReadOnlyList<string> candidates = next.Ready.Length > 0 ? next.Ready :
+                    retries.Count > 0 ? retries : account.Pending;
                 var singleDrama = roundRobin || priorityOnly;
                 var dirs = singleDrama ? new List<string> { candidates[0] } : candidates.ToList();
                 foreach (var dir in dirs)
@@ -149,7 +180,11 @@ public sealed class TikTokDispatchQueueScheduler
         lock (_lock)
         {
             var account = _accounts.FirstOrDefault(item => string.Equals(item.Workspace, root, StringComparison.OrdinalIgnoreCase));
-            account?.Pending.RemoveAll(drop.Contains);
+            if (account is not null)
+            {
+                account.Pending.RemoveAll(drop.Contains);
+                account.Retries.RemoveWhere(dir => drop.Contains(dir) && !account.Running.Contains(dir));
+            }
         }
     }
 
@@ -162,7 +197,11 @@ public sealed class TikTokDispatchQueueScheduler
         lock (_lock)
         {
             var account = _accounts.FirstOrDefault(item => string.Equals(item.Workspace, root, StringComparison.OrdinalIgnoreCase));
-            account?.Pending.Clear();
+            if (account is not null)
+            {
+                account.Retries.ExceptWith(account.Pending);
+                account.Pending.Clear();
+            }
         }
     }
 
@@ -175,6 +214,7 @@ public sealed class TikTokDispatchQueueScheduler
             if (account is null || !account.IsRunning)
                 return;
             account.IsRunning = false;
+            account.Retries.ExceptWith(account.Running);
             account.Running.Clear();
         }
     }
@@ -243,6 +283,7 @@ public sealed class TikTokDispatchQueueScheduler
         public bool PriorityRegistration { get; set; }
         public List<string> Pending { get; } = [];
         public List<string> Running { get; } = [];
+        public HashSet<string> Retries { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 }
 

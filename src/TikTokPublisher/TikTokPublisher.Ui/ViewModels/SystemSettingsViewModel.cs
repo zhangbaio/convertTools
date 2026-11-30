@@ -16,23 +16,35 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
 {
     private static readonly HttpClient ProbeHttp = CreateProbeHttpClient();
     private readonly IClientSettingsRepository _settingsRepository;
+    private readonly IClientSettingsRepository _publishEpisodeSettingsRepository;
 
     public SystemSettingsViewModel(string? settingsDatabasePath = null, bool kuaishouPublishPrompts = false,
         IClientSettingsRepository? settingsRepository = null,
-        IClientSettingsRepository? kuaishouConcurrencyRepository = null)
+        IClientSettingsRepository? kuaishouConcurrencyRepository = null,
+        IPlatformAiDefaultsStore? platformAiDefaultsStore = null)
     {
         _settingsRepository = settingsRepository ?? new TikTokClientSettingsRepository(settingsDatabasePath);
+        _publishEpisodeSettingsRepository = kuaishouPublishPrompts
+            ? new TikTokClientSettingsRepository()
+            : _settingsRepository;
         MainDatabasePath = _settingsRepository.DatabasePath;
         ShowsKuaishouPublishPrompt = kuaishouPublishPrompts;
         ShowsTikTokPublishPrompt = !kuaishouPublishPrompts;
         ProjectConcurrencySettings = new ProjectConcurrencySettingsViewModel(
             kuaishouPublishPrompts ? null : _settingsRepository,
             kuaishouPublishPrompts ? _settingsRepository : kuaishouConcurrencyRepository);
+        if ((platformAiDefaultsStore ?? PlatformAiDefaults.Store) is { } store)
+        {
+            var tikTok = kuaishouPublishPrompts ? new TikTokClientSettingsRepository() : _settingsRepository;
+            var kuaishou = kuaishouPublishPrompts ? _settingsRepository : kuaishouConcurrencyRepository;
+            PlatformAiKeys = new(store, tikTok.Load, () => kuaishou?.Load());
+        }
     }
 
     public bool ShowsKuaishouPublishPrompt { get; }
     public bool ShowsTikTokPublishPrompt { get; }
     public ProjectConcurrencySettingsViewModel ProjectConcurrencySettings { get; }
+    public PlatformAiKeySettingsViewModel? PlatformAiKeys { get; }
     public bool LastSaveSucceeded { get; private set; }
 
     public event Action<ClientSettings>? SettingsSaved;
@@ -41,6 +53,8 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     public event Func<string, Task>? CopyToClipboardAsync;
 
     [ObservableProperty] private string _saveMessage = "";
+    [ObservableProperty] private int _publishMinimumEpisodeCount = TikTokAccountProfile.DefaultMinimumEpisodeCount;
+    [ObservableProperty] private int _publishMaximumEpisodeCount = TikTokAccountProfile.DefaultMaximumEpisodeCount;
     [ObservableProperty] private string _loginSettingsHint =
         "本土剧和海外剧数据链路是全局配置，账号按剧集类型选用；TikTok 登录信息请到账号管理的登录设置中维护。";
     [ObservableProperty] private string _hgnewProbeStatus = "";
@@ -241,7 +255,6 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     [ObservableProperty] private string _tiktokProofDeclarantCompanyName = "";
     [ObservableProperty] private string _tiktokProofSealPath = "";
     [ObservableProperty] private bool _tiktokProofKeepDocx = ClientSettingsDefaults.TiktokProofKeepDocx;
-    [ObservableProperty] private bool _tiktokExcelAutoExportEnabled;
     [ObservableProperty] private string _tiktokSyncWorkspaceRoot = "";
 
     public IReadOnlyList<string> DramaSourceOptions { get; } =
@@ -260,8 +273,15 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
 
     public void Load()
     {
-        ApplyFromSettings(_settingsRepository.Load());
+        var settings = _settingsRepository.Load();
+        ApplyFromSettings(settings);
+        var publishSettings = ReferenceEquals(_publishEpisodeSettingsRepository, _settingsRepository)
+            ? settings
+            : _publishEpisodeSettingsRepository.Load();
+        (PublishMinimumEpisodeCount, PublishMaximumEpisodeCount) =
+            OverLimitEpisodePolicy.ResolveEpisodeBounds(publishSettings);
         ProjectConcurrencySettings.Load();
+        PlatformAiKeys?.Load();
         MainDatabasePath = _settingsRepository.DatabasePath;
     }
 
@@ -436,7 +456,6 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         settings.TiktokProofDeclarantCompanyName = TiktokProofDeclarantCompanyName.Trim();
         settings.TiktokProofSealPath = TiktokProofSealPath.Trim();
         settings.TiktokProofKeepDocx = TiktokProofKeepDocx;
-        settings.TiktokExcelAutoExportEnabled = TiktokExcelAutoExportEnabled;
         settings.TiktokSyncWorkspaceRoot = TiktokSyncWorkspaceRoot.Trim();
         return settings;
     }
@@ -641,12 +660,22 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     {
         LastSaveSucceeded = false;
         SaveMessage = "";
+        if (includeConcurrency == true && PublishMinimumEpisodeCount > PublishMaximumEpisodeCount)
+        {
+            SaveMessage = "剧集最小集数不能大于最大集数。";
+            StatusRequested?.Invoke(SaveMessage);
+            return;
+        }
+
         try
         {
             ClientSettings? saved;
             if (includeConcurrency == true)
             {
-                var result = await ProjectConcurrencySettings.SaveWithSystemSettingsAsync(_settingsRepository, PersistSystemSettings);
+                var credentials = PlatformAiKeys?.PrepareSave();
+                var useMainRepository = ReferenceEquals(_publishEpisodeSettingsRepository, _settingsRepository);
+                var result = await ProjectConcurrencySettings.SaveWithSystemSettingsAsync(_settingsRepository,
+                    applyProjectLimits => PersistSystemSettings(applyProjectLimits, useMainRepository));
                 saved = result.Settings;
                 LastSaveSucceeded = result.Succeeded;
                 SaveMessage = result.Succeeded
@@ -654,6 +683,21 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
                     : saved is null
                         ? ProjectConcurrencySettings.SaveMessage
                         : $"主库配置已保存。{ProjectConcurrencySettings.SaveMessage}";
+                if (result.Succeeded)
+                {
+                    try
+                    {
+                        if (!useMainRepository)
+                            _publishEpisodeSettingsRepository.Update(ApplyPublishEpisodeLimits);
+                        if (credentials is not null)
+                            PlatformAiKeys!.Save(credentials);
+                    }
+                    catch (InvalidOperationException ex)
+                    {
+                        LastSaveSucceeded = false;
+                        SaveMessage = $"系统设置已保存。{ex.Message}";
+                    }
+                }
             }
             else
             {
@@ -676,7 +720,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         StatusRequested?.Invoke(SaveMessage);
     }
 
-    private ClientSettings PersistSystemSettings(Action<ClientSettings>? applyProjectLimits)
+    private ClientSettings PersistSystemSettings(Action<ClientSettings>? applyProjectLimits, bool savePublishEpisodeLimits = false)
     {
         PersistHghighMastersFromForm();
         _settingsRepository.Update(settings =>
@@ -685,6 +729,8 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
             var storedInstallId = settings.HongguoAppInstallId;
             ApplySystemSettingsForm(settings);
             applyProjectLimits?.Invoke(settings);
+            if (savePublishEpisodeLimits)
+                ApplyPublishEpisodeLimits(settings);
             if (string.IsNullOrWhiteSpace(HongguoAppDeviceId) &&
                 string.IsNullOrWhiteSpace(HongguoAppInstallId) &&
                 string.IsNullOrWhiteSpace(_hongguoAppPlaybackLoadedDeviceId) &&
@@ -696,6 +742,12 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
             }
         });
         return _settingsRepository.Load();
+    }
+
+    private void ApplyPublishEpisodeLimits(ClientSettings settings)
+    {
+        settings.PublishMinimumEpisodeCount = PublishMinimumEpisodeCount;
+        settings.PublishMaximumEpisodeCount = PublishMaximumEpisodeCount;
     }
 
     [RelayCommand]
@@ -1218,7 +1270,6 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         TiktokProofDeclarantCompanyName = settings.TiktokProofDeclarantCompanyName;
         TiktokProofSealPath = settings.TiktokProofSealPath;
         TiktokProofKeepDocx = settings.TiktokProofKeepDocx;
-        TiktokExcelAutoExportEnabled = settings.TiktokExcelAutoExportEnabled;
         TiktokSyncWorkspaceRoot = settings.TiktokSyncWorkspaceRoot;
     }
 

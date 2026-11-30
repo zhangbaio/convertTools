@@ -20,7 +20,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
 
     // 测试队列使用隔离的客户端设置。
     private readonly IDisposable _settingsScope = ClientSettingsStore.UseSettingsForTests(
-        () => new ClientSettings());
+        () => new ClientSettings { PublishMinimumEpisodeCount = 1 });
     private readonly string _previousLicenseDirectory = LicenseStore.StateDirectory;
     private readonly DirectoryInfo _testLicenseDirectory = Directory.CreateTempSubdirectory("queue-runner-license-");
 
@@ -94,6 +94,56 @@ public sealed class QueueWorkerRunnerTests : IDisposable
                 limited.StepStates[QueueStepKeys.Download]);
             Assert.Equal(QueueStepStatus.Pending, limited.StepStates[QueueStepKeys.VideoDedup]);
             Assert.Equal(QueueStepStatus.Pending, limited.StepStates[QueueStepKeys.UploadSeries]);
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Automatic_queue_skips_preparation_for_quota_limited_account_only()
+    {
+        using var settings = ClientSettingsStore.UseSettingsForTests(() => new ClientSettings
+        {
+            DramaSourceChain = "dramabox",
+        });
+        var workspace = Directory.CreateTempSubdirectory("queue-auto-quota-");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            var fullAccount = CreateCommandAccount(workspace.FullName);
+            var availableAccount = new TikTokAccountProfile { Id = "available", Name = "available" };
+            var held = CreateReadyToUploadItem(1, fullAccount, workspace.FullName);
+            var ready = CreateReadyToUploadItem(2, availableAccount, workspace.FullName);
+            foreach (var item in new[] { held, ready })
+            {
+                item.EpisodeCount = 2;
+                item.StepStates[QueueStepKeys.Download] = QueueStepStatus.Pending;
+                WriteDownloadSourceMaterials(item.ProjectDir);
+                File.WriteAllText(Path.Combine(item.ProjectDir, "shortdrama-project.json"),
+                    """{"bookId":"dramabox:book","episodeCount":2}""");
+            }
+
+            var calls = new List<string>();
+            var downloader = new CallbackDownloader(request =>
+            {
+                calls.Add(request.ProjectDir);
+                File.WriteAllBytes(Path.Combine(request.OutputDir, "episode-2.mp4"), TinyMp4Bytes.Value);
+                return new DramaDownloadResult(true, request.OutputDir, 2);
+            });
+            var runner = new QueueWorkerRunner((_, _, _, _) => Task.FromResult(""), dramaDownloader: downloader)
+            {
+                IsUploadQuotaFull = accountId => accountId == fullAccount.Id,
+            };
+            await runner.RunAsync(workspace.FullName, [held, ready],
+                new QueueRunOptions { EnabledSteps = [QueueStepKeys.Download], IsXingeAutoPublish = true },
+                new ImmediatePublishHost(), CreateAccountStore([fullAccount, availableAccount], fullAccount.Id),
+                FinalAction.None, null, null, timeout.Token);
+
+            Assert.Equal(new[] { ready.ProjectDir }, calls);
+            Assert.Equal(QueueStepStatus.Pending, held.StepStates[QueueStepKeys.Download]);
+            Assert.Equal(QueueStepStatus.Completed, ready.StepStates[QueueStepKeys.Download]);
         }
         finally
         {
@@ -590,6 +640,8 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     [InlineData(true)]
     public async Task Queue_rejects_a_short_series_before_generating_more_materials(bool alreadyDeduplicated)
     {
+        using var settings = ClientSettingsStore.UseSettingsForTests(
+            () => new ClientSettings { PublishMinimumEpisodeCount = 32 });
         var workspace = Directory.CreateTempSubdirectory("tiktok-dedup-count-");
         try
         {
@@ -609,7 +661,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
             };
 
             var summary = await new QueueWorkerRunner().RunAsync(
-                workspace.FullName, [item], options, host, CreateAccountStore(account, minimumEpisodeCount: 32), FinalAction.None,
+                workspace.FullName, [item], options, host, CreateAccountStore(account), FinalAction.None,
                 onProgress: null, onPersist: null, CancellationToken.None);
 
             summary.FailedCount.Should().Be(1);
@@ -618,7 +670,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
             item.StepStates[QueueStepRegistry.MaterialValidate].Should().Be(
                 alreadyDeduplicated ? QueueStepStatus.Failed : QueueStepStatus.Pending);
             item.StepStates[QueueStepRegistry.RewriteInfo].Should().Be(QueueStepStatus.Pending);
-            item.LastError.Should().Contain("低于账号配置的最小集数 32");
+            item.LastError.Should().Contain("低于平台配置的最小集数 32");
             if (alreadyDeduplicated)
                 item.LastError.Should().Contain("实际视频 27 集");
             host.PublishedProjectDirs.Should().BeEmpty();
@@ -805,6 +857,39 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         await action.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*未匹配到可执行的队列项目*");
         host.PublishedProjectDirs.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Automatic_queue_retries_a_failed_upload_before_starting_the_next_drama()
+    {
+        var account = new TikTokAccountProfile
+        {
+            Id = "acct-automatic-retry",
+            Name = "automatic-retry",
+            TiktokCopyrightMaterialTypes = ["work_registration_certificate"],
+        };
+        var first = CreateReadyToUploadItem(1, account);
+        var next = CreateReadyToUploadItem(2, account);
+        var host = new FirstUploadFailsHost(false);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        var summary = await CreateRunnerWithSerialUploads().RunAsync(
+            Path.GetDirectoryName(first.ProjectDir)!,
+            [first, next],
+            new QueueRunOptions
+            {
+                EnabledSteps = [QueueStepRegistry.UploadSeries],
+                ProjectConcurrency = 1,
+                PrioritizeFailedProjects = true,
+            },
+            host, CreateAccountStore(account), FinalAction.None, null, null, timeout.Token,
+            projectDirFilter: [first.ProjectDir, next.ProjectDir]);
+
+        host.PublishedProjectDirs.Should().Equal(first.ProjectDir, first.ProjectDir, next.ProjectDir);
+        first.AutomaticRetryAttempts.Should().Be(1);
+        QueueProjectItem.FromPayload(first.ToPayload()).AutomaticRetryAttempts.Should().Be(1);
+        summary.SuccessCount.Should().Be(2);
+        summary.FailedCount.Should().Be(0);
     }
 
     [Fact]
@@ -1975,6 +2060,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     {
         using var settings = ClientSettingsStore.UseSettingsForTests(() => new ClientSettings
         {
+            PublishMinimumEpisodeCount = 1,
             ServerDispatchMode = QueueProjectSlotCoordinator.ServerFillFirstMode,
             TiktokGlobalProjectConcurrency = 1,
             TiktokUploadConcurrency = 1,
@@ -2463,13 +2549,12 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         return new QueueWorkerRunner(sharedUploadSlots: uploadSlots);
     }
 
-    private static AccountStore CreateAccountStore(TikTokAccountProfile account, int minimumEpisodeCount = 1) =>
-        CreateAccountStore([account], account.Id, minimumEpisodeCount);
+    private static AccountStore CreateAccountStore(TikTokAccountProfile account) =>
+        CreateAccountStore([account], account.Id);
 
     private static AccountStore CreateAccountStore(
         IEnumerable<TikTokAccountProfile> profiles,
-        string activeAccountId,
-        int minimumEpisodeCount = 1)
+        string activeAccountId)
     {
         var store = new AccountStore();
         var accountsField = typeof(AccountStore).GetField("_accounts", BindingFlags.Instance | BindingFlags.NonPublic)
@@ -2477,11 +2562,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         var activeField = typeof(AccountStore).GetField("_activeAccountId", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("AccountStore active account field not found.");
         var accounts = (List<TikTokAccountProfile>)accountsField.GetValue(store)!;
-        foreach (var profile in profiles)
-        {
-            profile.TiktokMinimumEpisodeCount = minimumEpisodeCount;
-            accounts.Add(profile);
-        }
+        accounts.AddRange(profiles);
         activeField.SetValue(store, activeAccountId);
         return store;
     }

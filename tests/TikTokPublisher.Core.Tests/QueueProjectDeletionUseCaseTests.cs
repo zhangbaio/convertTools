@@ -3,6 +3,7 @@ using FluentAssertions;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
 using TikTokPublisher.Core.Queue;
+using TikTokPublisher.Core.Remote;
 using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.Services;
 
@@ -38,6 +39,44 @@ public sealed class QueueProjectDeletionUseCaseTests : IDisposable
         File.WriteAllText(newlyCreated, "new content");
         WorkspaceQueueService.ScanProjects(Root).Select(item => item.ProjectDir).Should().Equal(kept.Item.ProjectDir);
         File.Exists(newlyCreated).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("failed", false, 1, true)]
+    [InlineData("success", false, 0, true)]
+    [InlineData("", true, 0, false)]
+    public async Task DispatchReleaseRequiresCommittedDeletionAndNoSuccessfulOrUnconfirmedUpload(
+        string finalStatus, bool confirmationPending, int expectedReleases, bool deleted)
+    {
+        var project = CreateProject("dispatched");
+        project.Item.UploadConfirmationPending = confirmationPending;
+        WorkspaceQueueDatabase.Save(Root, [project.Item]);
+        var marker = new XingeAutoPublishAssignment(12, "", "series", "account", "dispatched", "scope");
+        XingeAutoPublishMarkerStore.Write(project.Item.ProjectDir, marker);
+        if (finalStatus.Length > 0)
+            XingeAutoPublishMarkerStore.MarkFinal(project.Item.ProjectDir, 12, finalStatus);
+        var outbox = new XingeDeletedAssignmentOutbox(Path.Combine(_temp.FullName, "release"), "/assignments");
+
+        var result = await CreateUseCase(releaseOutbox: outbox).ExecuteAsync(Request([project.Item], project.Item.ProjectDir));
+
+        result.PendingDispatchReleases.Should().Be(expectedReleases);
+        outbox.Contains("scope", 12).Should().Be(expectedReleases > 0);
+        Directory.Exists(project.Item.ProjectDir).Should().Be(!deleted);
+    }
+
+    [Fact]
+    public async Task FailedFilesystemDeleteDoesNotReleaseDispatch()
+    {
+        var project = CreateProject("dispatched");
+        WorkspaceQueueDatabase.Save(Root, [project.Item]);
+        XingeAutoPublishMarkerStore.Write(project.Item.ProjectDir, new(12, "", "series", "account", "dispatched", "scope"));
+        var outbox = new XingeDeletedAssignmentOutbox(Path.Combine(_temp.FullName, "release-failed"), "/assignments");
+        var result = await CreateUseCase(move: (_, _) => throw new IOException("目录被占用"), releaseOutbox: outbox)
+            .ExecuteAsync(Request([project.Item], project.Item.ProjectDir));
+
+        result.PendingDispatchReleases.Should().Be(0);
+        outbox.Contains("scope", 12).Should().BeFalse();
+        AssertIntact(project.Item, project.Workflow);
     }
 
     [Fact]
@@ -275,10 +314,11 @@ public sealed class QueueProjectDeletionUseCaseTests : IDisposable
         new(Root, new TikTokAccountProfile { Id = "account", TiktokUploadProfilePath = Root }, [projectDir], snapshot);
 
     private QueueProjectDeletionUseCase CreateUseCase(Func<string, IDisposable?>? reserve = null,
-        Action<string, string>? move = null, Action<string, string>? commit = null, Action<string>? purge = null) =>
+        Action<string, string>? move = null, Action<string, string>? commit = null, Action<string>? purge = null,
+        XingeDeletedAssignmentOutbox? releaseOutbox = null) =>
         new(reserve ?? new WorkspaceQueueOrchestrator().TryReserveWorkspaceForDeletion,
             move ?? Directory.Move, commit ?? WorkspaceQueueService.CommitProjectDeletion,
-            purge ?? (path => Directory.Delete(path, recursive: true)), History);
+            purge ?? (path => Directory.Delete(path, recursive: true)), History, releaseOutbox);
 
     private (QueueProjectItem Item, string Workflow) CreateProject(string name)
     {

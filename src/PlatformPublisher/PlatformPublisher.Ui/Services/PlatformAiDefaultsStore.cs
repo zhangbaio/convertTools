@@ -7,9 +7,13 @@ using TikTokPublisher.Core.Services;
 
 namespace PlatformPublisher.Desktop.Services;
 
-/// <summary>Stores each platform's defaults as an encrypted, machine-local setting.</summary>
-public sealed class PlatformAiDefaultsStore(ISecureBlobStore blobs, IDataProtector protector) : IPlatformAiDefaultsStore
+/// <summary>Stores the shared catalog and independent credentials as encrypted, machine-local settings.</summary>
+public sealed class PlatformAiDefaultsStore(ISecureBlobStore blobs, IDataProtector protector)
+    : IPlatformAiDefaultsStore, ITikTokAiKeyProtector
 {
+    byte[] ITikTokAiKeyProtector.Protect(byte[] data) => protector.Protect(data);
+    byte[] ITikTokAiKeyProtector.Unprotect(byte[] data) => protector.Unprotect(data);
+
     public static bool IsSupported => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
 
     public static void ConfigureForDesktop()
@@ -22,9 +26,20 @@ public sealed class PlatformAiDefaultsStore(ISecureBlobStore blobs, IDataProtect
             new SecureBlobStore(new PlatformDatabase(PlatformPublisherPaths.MainDatabasePath)), protector);
     }
 
-    public PlatformAiKeyConfiguration? Load(PlatformAiTarget platform)
+    private const string SharedIdentity = "platform.ai.models.shared";
+
+    public PlatformAiKeyConfiguration? Load(PlatformAiTarget platform) =>
+        LoadShared()?.ForPlatform(platform) ?? Read<PlatformAiKeyConfiguration>(SettingKey(platform));
+
+    public SharedPlatformAiModels? LoadShared() => Read<SharedPlatformAiModels>(SharedIdentity)?.UseSharedKeys().UseDoubaoImages();
+
+    public void SaveShared(SharedPlatformAiModels settings) => Write(SharedIdentity, settings.UseSharedKeys().UseDoubaoImages());
+
+    public void Save(PlatformAiTarget platform, PlatformAiKeyConfiguration settings) =>
+        Write(SettingKey(platform), settings);
+
+    private T? Read<T>(string identity) where T : class
     {
-        var identity = SettingKey(platform);
         var encrypted = blobs.Load(identity, identity);
         if (encrypted is null)
             return null;
@@ -33,7 +48,7 @@ public sealed class PlatformAiDefaultsStore(ISecureBlobStore blobs, IDataProtect
             var plaintext = protector.Unprotect(encrypted);
             try
             {
-                return JsonSerializer.Deserialize<PlatformAiKeyConfiguration>(plaintext) ?? new();
+                return JsonSerializer.Deserialize<T>(plaintext) ?? throw new JsonException("AI 配置为空。");
             }
             finally
             {
@@ -46,9 +61,8 @@ public sealed class PlatformAiDefaultsStore(ISecureBlobStore blobs, IDataProtect
         }
     }
 
-    public void Save(PlatformAiTarget platform, PlatformAiKeyConfiguration settings)
+    private void Write<T>(string identity, T settings)
     {
-        var identity = SettingKey(platform);
         var plaintext = JsonSerializer.SerializeToUtf8Bytes(settings);
         try
         {

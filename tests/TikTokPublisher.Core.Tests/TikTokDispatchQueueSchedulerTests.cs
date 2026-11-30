@@ -39,6 +39,32 @@ public class TikTokDispatchQueueSchedulerTests
         Assert.Equal("b", Assert.Single(scheduler.Take(1, roundRobin)).AccountId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Existing_failures_get_the_next_slot_without_blocking_another_account(bool roundRobin)
+    {
+        var scheduler = new TikTokDispatchQueueScheduler();
+        var a = Path.Combine(Path.GetTempPath(), "retry-account-a");
+        var b = Path.Combine(Path.GetTempPath(), "retry-account-b");
+        var fresh = Path.Combine(a, "fresh");
+        var failed = Path.Combine(a, "failed");
+        var other = Path.Combine(b, "fresh");
+
+        scheduler.Note(a, "a", 0, [fresh, failed]);
+        scheduler.Note(a, "a", 0, [failed], retry: true);
+        scheduler.Note(b, "b", 1, [other]);
+        Assert.False(scheduler.RetryProjects(a)[failed]);
+
+        var starts = scheduler.Take(2, roundRobin);
+        Assert.Equal(failed, Assert.Single(starts[0].ProjectDirs));
+        Assert.Equal(other, Assert.Single(starts[1].ProjectDirs));
+        Assert.True(scheduler.RetryProjects(a)[failed]);
+        scheduler.Complete(a);
+        Assert.Empty(scheduler.RetryProjects(a));
+        Assert.Equal(fresh, Assert.Single(Assert.Single(scheduler.Take(2, roundRobin)).ProjectDirs));
+    }
+
     [Fact]
     public void Ready_account_can_register_while_a_preparing_account_is_still_running()
     {

@@ -13,6 +13,32 @@ namespace PlatformPublisher.Materials.Tests;
 public sealed class KuaishouAccountAiSettingsTests
 {
     [Fact]
+    public void Platform_presets_support_distinct_text_and_image_services_and_account_key_precedence()
+    {
+        var text = new PlatformAiModelPreset("platform-ai:text", "文本", "https://text.example.test/v1", "platform-text",
+            Timeout: 55, ApiKey: "platform-text-key");
+        var image = new PlatformAiModelPreset("platform-ai:image", "图片", "https://image.example.test/v1", "platform-image",
+            Size: "9:16", Quality: "2K", ApiKey: "platform-image-key");
+        var platform = new PlatformAiKeyConfiguration
+        {
+            TextPresets = [text],
+            ImagePresets = [image],
+            DefaultTextPresetId = text.Id,
+            DefaultImagePresetId = image.Id,
+        };
+        var settings = KuaishouAccountAiSettings.Apply(MakeDefaults(),
+            new() { ImageKeys = { [image.Endpoint] = "account-image-key" } }, platform);
+
+        Assert.Equal("platform-text", settings.AiTextModel);
+        Assert.Equal(55, settings.AiTextTimeoutSeconds);
+        Assert.Equal("platform-text-key", settings.AiTextApiKey);
+        Assert.Equal("doubao", settings.ImageProvider);
+        Assert.Equal("9:16", settings.DoubaoImageRatio);
+        Assert.Equal("2K", settings.DoubaoImageResolution);
+        Assert.Equal("account-image-key", settings.ImageModelApiKey);
+    }
+
+    [Fact]
     public void Queue_preflight_requires_fast_account_keys_for_AI_steps_only()
     {
         var defaults = MakeDefaults();
@@ -77,21 +103,59 @@ public sealed class KuaishouAccountAiSettingsTests
     }
 
     [Fact]
-    public void OFox_default_also_requires_the_fast_accounts_key()
+    public void Retired_account_image_preset_uses_the_doubao_default_and_its_matching_key()
     {
         var defaults = MakeDefaults();
         defaults.ImageProvider = "ofox_image2";
-        defaults.OfoxImage2Endpoint = "https://ofox.example/v1";
-        var empty = KuaishouAccountAiSettings.Apply(defaults, new());
-        Assert.Empty(empty.OfoxImage2ApiKey);
-        Assert.Empty(empty.ImageModelApiKey);
-
-        var configured = KuaishouAccountAiSettings.Apply(defaults, new()
+        const string oldEndpoint = "https://ofox.example/v1";
+        var options = new KuaishouAccountAiOptions()
         {
-            ImageKeys = { [defaults.OfoxImage2Endpoint] = "fast-ofox-key" },
+            ImagePresetId = "old-openai",
+            ImagePresets = [new("old-openai", "旧图片", oldEndpoint, "image2", "ofox_image2", "auto", "medium")],
+            ImageKeys = { [oldEndpoint] = "old-image-key", [defaults.ImageModelEndpoint] = "doubao-key" },
+        };
+
+        var result = KuaishouAccountAiSettings.Apply(defaults, options);
+
+        Assert.Equal("doubao", result.ImageProvider);
+        Assert.Equal(defaults.ImageModelEndpoint, result.ImageModelEndpoint);
+        Assert.Equal(defaults.ImageModelId, result.ImageModelId);
+        Assert.Equal("doubao-key", result.ImageModelApiKey);
+        Assert.Empty(result.OfoxImage2ApiKey);
+    }
+
+    [Fact]
+    public void Shared_catalog_encrypts_one_key_for_both_platforms()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) return;
+        var blobs = new MemoryBlobs();
+        var encryptionKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var store = new PlatformAiDefaultsStore(blobs, OperatingSystem.IsMacOS()
+            ? new MacKeychainDataProtector(_ => encryptionKey.ToArray()) : new WindowsDataProtector());
+        var model = new PlatformAiModelPreset(SharedPlatformAiModels.SystemTextId, "系统默认",
+            "https://shared.example.test/v1", "shared-text");
+        var image = new PlatformAiModelPreset(SharedPlatformAiModels.SystemImageId, "系统默认",
+            "https://shared.example.test/images", "shared-image");
+        store.SaveShared(new([new(model)], [new(image)], model.Id, image.Id)
+        {
+            ServiceKeys = [PlatformAiServiceKey.Create(model.Endpoint, "test-only-shared-key")!],
         });
-        Assert.Equal("fast-ofox-key", configured.OfoxImage2ApiKey);
-        Assert.Empty(configured.ImageModelApiKey);
+
+        const string identity = "platform.ai.models.shared";
+        var encrypted = Assert.IsType<byte[]>(blobs.Load(identity, identity));
+        var content = Encoding.UTF8.GetString(encrypted);
+        Assert.DoesNotContain("test-only-shared-key", content);
+        Assert.False(blobs.Contains("platform.ai.defaults.tiktok"));
+        Assert.False(blobs.Contains("platform.ai.defaults.kuaishou"));
+
+        var tikTok = store.Load(PlatformAiTarget.TikTok)!;
+        var kuaishou = store.Load(PlatformAiTarget.Kuaishou)!;
+        var applied = KuaishouAccountAiSettings.Apply(MakeDefaults(), new(), kuaishou);
+        Assert.Equal(tikTok.FindText(null)!.Model, applied.AiTextModel);
+        Assert.Equal(tikTok.FindDoubaoImage(null)!.Model, applied.ImageModelId);
+        Assert.Equal("test-only-shared-key", tikTok.Resolve(model.Endpoint));
+        Assert.Equal("test-only-shared-key", applied.AiTextApiKey);
+        Assert.Equal("test-only-shared-key", applied.ImageModelApiKey);
     }
 
     [Fact]
@@ -111,7 +175,7 @@ public sealed class KuaishouAccountAiSettingsTests
             TextPresets = [new("a", "文本 A", customText + "/", "text-a", 46)],
             TextKeys = { [customText] = "private-text-key-a" },
             ImagePresetId = "a",
-            ImagePresets = [new("a", "图片 A", customImage, "image-a", "ofox_image2", "1024x1536", "high")],
+            ImagePresets = [new("a", "图片 A", customImage, "image-a", "doubao", "9:16", "2K")],
             ImageKeys = { [customImage] = "private-image-key-a" },
             PublishPrompt = "账号 A 发布提示词",
             PosterMode = ClientSettingsDefaults.PosterModeDirect,
@@ -122,7 +186,7 @@ public sealed class KuaishouAccountAiSettingsTests
         var b = a with
         {
             TextPresets = [new("a", "文本 B", customText + "/other", "text-b", 62)],
-            ImagePresets = [new("a", "图片 B", customImage + "/other", "image-b", "ofox_image2", "auto", "medium")],
+            ImagePresets = [new("a", "图片 B", customImage + "/other", "image-b", "doubao", "3:4", "2K")],
             PosterMode = ClientSettingsDefaults.PosterModeEraseFixedTitle,
             HorizontalErasePrompt = "横屏去字 B",
         };
@@ -135,10 +199,10 @@ public sealed class KuaishouAccountAiSettingsTests
         Assert.Equal("text-a", settingsA.AiTextModel);
         Assert.Equal(46, settingsA.AiTextTimeoutSeconds);
         Assert.Equal("private-text-key-a", settingsA.AiTextApiKey);
-        Assert.Equal("private-image-key-a", settingsA.OfoxImage2ApiKey);
+        Assert.Equal("private-image-key-a", settingsA.ImageModelApiKey);
         Assert.Equal("text-b", settingsB.AiTextModel);
         Assert.Empty(settingsB.AiTextApiKey);
-        Assert.Empty(settingsB.OfoxImage2ApiKey);
+        Assert.Empty(settingsB.ImageModelApiKey);
         Assert.Equal("账号 A 发布提示词", ClientSettingsPolicy.ResolveKuaishouPublishInfoPrompt(settingsA));
         Assert.Equal("竖屏 A", ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settingsA, false, settingsA.PosterMode));
         Assert.Equal("横屏 A", ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settingsA, true, settingsA.PosterMode));

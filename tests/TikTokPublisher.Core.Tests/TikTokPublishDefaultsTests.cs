@@ -10,21 +10,17 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class TikTokPublishDefaultsTests
 {
     [Fact]
-    public void Excel_auto_export_requires_a_new_explicit_opt_in()
+    public void Saving_settings_removes_both_legacy_Excel_auto_export_keys()
     {
-        var legacy = JsonNode.Parse("""{"tiktok_excel_auto_export_enabled":true}""")!.AsObject();
-        ClientSettingsPolicy.Decode(null).TiktokExcelAutoExportEnabled.Should().BeFalse();
+        var legacy = JsonNode.Parse("""
+            {"tiktok_excel_auto_export_enabled":true,"tiktok_excel_auto_export_opt_in":true,"tiktok_global_project_concurrency":3}
+            """)!.AsObject();
         var settings = ClientSettingsPolicy.Decode(legacy);
-        settings.TiktokExcelAutoExportEnabled.Should().BeFalse();
 
-        settings.TiktokExcelAutoExportEnabled = true;
         ClientSettingsPolicy.Merge(legacy, settings);
         legacy.ContainsKey("tiktok_excel_auto_export_enabled").Should().BeFalse();
-        ClientSettingsPolicy.Decode(legacy).TiktokExcelAutoExportEnabled.Should().BeTrue();
-
-        settings.TiktokExcelAutoExportEnabled = false;
-        ClientSettingsPolicy.Merge(legacy, settings);
-        ClientSettingsPolicy.Decode(legacy).TiktokExcelAutoExportEnabled.Should().BeFalse();
+        legacy.ContainsKey("tiktok_excel_auto_export_opt_in").Should().BeFalse();
+        ClientSettingsPolicy.Decode(legacy).TiktokGlobalProjectConcurrency.Should().Be(3);
     }
 
     [Theory]

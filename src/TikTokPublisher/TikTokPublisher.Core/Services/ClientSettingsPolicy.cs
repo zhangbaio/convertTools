@@ -148,6 +148,7 @@ public static class ClientSettingsPolicy
         existing.Remove("tiktok_project_image_fable_cut_root");
         existing.Remove("tiktok_project_image_fable_cut_clip_count");
         existing.Remove("tiktok_excel_auto_export_enabled");
+        existing.Remove("tiktok_excel_auto_export_opt_in");
         existing.Remove("tiktok_proof_pdf_renderer");
         existing.Remove("tiktok_minimum_episode_count");
         existing.Remove("tiktok_maximum_episode_count");
@@ -311,6 +312,8 @@ public static class ClientSettingsPolicy
         settings.ForeignSearchSource = ForeignPlayletClient.NormalizeSource(settings.ForeignSearchSource);
         settings.ForeignLanguage = ForeignPlayletClient.NormalizeLanguage(settings.ForeignLanguage);
         settings.TiktokMaterialValidateConcurrency = Math.Clamp(settings.TiktokMaterialValidateConcurrency, 1, 16);
+        (settings.PublishMinimumEpisodeCount, settings.PublishMaximumEpisodeCount) =
+            OverLimitEpisodePolicy.ResolveEpisodeBounds(settings);
         settings.TiktokGlobalProjectConcurrency =
             QueueProjectSlotCoordinator.NormalizeCapacity(settings.TiktokGlobalProjectConcurrency);
         settings.KuaishouGlobalProjectConcurrency = QueueProjectSlotCoordinator.NormalizeCapacity(

@@ -59,6 +59,8 @@ public sealed class KuaishouPersonalUploadService
         var submitted = false;
         if (submit && !state.ReviewSubmitted && check.Inspection.CanSubmit)
         {
+            state.CurrentStage = "submission_pending";
+            await _stateStore.SaveAsync(workflow, state, cancellationToken, job.Platform);
             submitted = await KuaishouDraftSubmission.SubmitAsync(
                 session, state.MiniSeriesId, state.VideoBatchEpisodeCount, cancellationToken);
         }

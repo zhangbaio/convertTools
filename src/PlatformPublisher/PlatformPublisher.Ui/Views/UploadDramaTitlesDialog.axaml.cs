@@ -3,6 +3,7 @@ using Avalonia.Interactivity;
 using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Desktop.ViewModels;
 using TikTokPublisher.Core.Drama;
+using TikTokPublisher.Core.Services;
 
 namespace PlatformPublisher.Desktop.Views;
 
@@ -13,7 +14,17 @@ public partial class UploadDramaTitlesDialog : Window
 
     public UploadDramaTitlesDialog() => InitializeComponent();
 
-    public static Task<string?> ShowAsync(Window owner) => new UploadDramaTitlesDialog().ShowDialog<string?>(owner);
+    public static Task<string?> ShowAsync(Window owner, bool isKuaishou)
+    {
+        var (minimum, maximum) = isKuaishou
+            ? OverLimitEpisodePolicy.ResolveEpisodeBounds()
+            : (DramaTitleImportService.MinimumEpisodes, DramaTitleImportService.MaximumEpisodes);
+        var dialog = new UploadDramaTitlesDialog();
+        if (isKuaishou)
+            dialog.Title = "上传短剧 - 快手";
+        dialog.LimitsText.Text = $"导入集数范围 {minimum}–{maximum} 集。";
+        return dialog.ShowDialog<string?>(owner);
+    }
 
     internal static Task<UploadRequest?> ShowWeixinUploadAsync(Window owner, MainWindowViewModel.WeixinTitleUploadTarget target)
     {

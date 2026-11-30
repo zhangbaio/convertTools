@@ -9,7 +9,7 @@
       <TextBlock x:Name="TargetText" IsVisible="False" FontWeight="SemiBold" TextWrapping="Wrap" />
       <TextBlock x:Name="InstructionsText" Text="一行输入一个短剧名称。确定后会按精确搜索模式匹配短剧，创建项目并加入项目执行队列。"
                  TextWrapping="Wrap" />
-      <TextBlock x:Name="LimitsText" Text="当前导入集数限制：最少 10 集、最多 200 集；超出范围的结果会自动过滤。下载队列与项目队列相互独立。"
+      <TextBlock x:Name="LimitsText"
                  TextWrapping="Wrap" Foreground="#64748B" />
     </StackPanel>
     <StackPanel x:Name="MatchOptions" Grid.Row="1" Spacing="5" IsVisible="False">

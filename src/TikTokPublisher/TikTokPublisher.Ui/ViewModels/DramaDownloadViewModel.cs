@@ -1080,8 +1080,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             return;
         }
 
-        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds(
-            AccountProfileRequested?.Invoke(target.AccountProfileId));
+        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds();
         var accepted = new List<DramaSearchItem>();
         var dirs = new List<string>();
         foreach (var item in selected)
@@ -1305,10 +1304,9 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         Func<TikTokQueueImportRequest, Task> import,
         List<string> errors)
     {
-        TikTokAccountProfile? profile = null;
         if ((account.Target.PlatformKey is "" or DramaQueuePlatforms.TikTok) && AccountProfileRequested is { } findAccount)
         {
-            profile = findAccount(account.Target.AccountProfileId);
+            var profile = findAccount(account.Target.AccountProfileId);
             var workspace = await Task.Run(() => profile?.ResolveWorkspacePath() ?? "");
             if (workspace.Length == 0 ||
                 !string.Equals(Path.TrimEndingDirectorySeparator(workspace),
@@ -1329,7 +1327,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
         var failed = new List<QueueImportItem>();
         var prepared = new List<QueueImportItem>();
-        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds(profile);
+        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds();
         foreach (var item in account.Items)
         {
             try
@@ -2334,7 +2332,9 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     private static string ResolveQueueEpisodeLimitError(
         DramaSearchItem item, TikTokQueueImportTarget target, (int Minimum, int Maximum) episodeBounds)
     {
-        if (target.PlatformKey is not ("" or DramaQueuePlatforms.TikTok) || item.EpisodeTotal <= 0)
+        if (target.PlatformKey is not ("" or DramaQueuePlatforms.TikTok or DramaQueuePlatforms.Kuaishou
+                or DramaQueuePlatforms.KuaishouPersonal or DramaQueuePlatforms.KuaishouEnterprise) ||
+            item.EpisodeTotal <= 0)
             return "";
         return UploadTitleImportService.ResolveEpisodeLimitError(item, episodeBounds.Minimum, episodeBounds.Maximum);
     }

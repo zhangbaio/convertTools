@@ -18,13 +18,10 @@ public sealed record KuaishouPosterSettings(
     string VerticalSafeRetryPrompt,
     string HorizontalPrompt,
     string HorizontalSafeRetryPrompt,
-    string ImageProvider,
     string ImageModelId,
     string ImageModelApiKey,
     string ImageModelEndpoint,
     string ImageEditPath,
-    string ImageQuality,
-    string HorizontalRequestSize,
     string ChatEndpoint,
     string ChatApiKey,
     string ChatModel,
@@ -42,6 +39,8 @@ public sealed class KuaishouPosterService(HttpClient? imageClient = null)
     public const int VerticalHeight = 1600;
     public const int HorizontalWidth = 1600;
     public const int HorizontalHeight = 1000;
+    public const string VerticalRequestSize = "1776x2368";
+    public const string HorizontalRequestSize = "2560x1600";
     public const string VerticalPosterFileName = "快手竖屏海报.jpg";
     public const string HorizontalCoverFileName = "快手横屏封面.jpg";
     public const string ErasedPosterFileName = "海报处理_已清除标题.png";
@@ -87,7 +86,7 @@ public sealed class KuaishouPosterService(HttpClient? imageClient = null)
             var portraitBytes = await renamer.EditFullPosterAsync(source,
                 ComposePrompt(settings.VerticalPrompt, title, horizontal: false, settings.EraseMode),
                 ComposePrompt(settings.VerticalSafeRetryPrompt, title, horizontal: false, settings.EraseMode),
-                VerticalRequestSize(settings.ImageProvider), Log, cancellationToken);
+                VerticalRequestSize, Log, cancellationToken);
             var artworkPath = Path.Combine(pending, settings.EraseMode ? ErasedPosterFileName : "海报图片.png");
             using (var image = Image.Load<Rgba32>(portraitBytes))
             {
@@ -147,7 +146,7 @@ public sealed class KuaishouPosterService(HttpClient? imageClient = null)
             var bytes = await renamer.EditFullPosterAsync(seedPath,
                 ComposePrompt(settings.HorizontalPrompt, title, horizontal: true, settings.EraseMode),
                 ComposePrompt(settings.HorizontalSafeRetryPrompt, title, horizontal: true, settings.EraseMode),
-                settings.HorizontalRequestSize, log, cancellationToken);
+                HorizontalRequestSize, log, cancellationToken);
             using var expanded = Image.Load<Rgba32>(bytes);
             if (expanded.Width <= expanded.Height)
                 throw new InvalidOperationException("模型未返回横屏背景。");
@@ -191,15 +190,6 @@ public sealed class KuaishouPosterService(HttpClient? imageClient = null)
         FitPortrait(image);
         await image.SaveAsPngAsync(path, cancellationToken);
     }
-
-    private static bool UsesOpenAiSizes(string? provider) =>
-        (provider ?? "").Trim().ToLowerInvariant() is "ofox_image2" or "openai_image2";
-
-    public static string VerticalRequestSize(string? provider) =>
-        UsesOpenAiSizes(provider) ? "1024x1536" : "1776x2368";
-
-    public static string HorizontalRequestSize(string? provider) =>
-        UsesOpenAiSizes(provider) ? "1536x1024" : "2560x1600";
 
     public static string ComposePrompt(string prompt, string title, bool horizontal, bool eraseMode)
     {
@@ -276,7 +266,7 @@ public sealed class KuaishouPosterService(HttpClient? imageClient = null)
     {
         return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["ImageProvider"] = settings.ImageProvider,
+            ["ImageProvider"] = "doubao",
             ["ImageModelId"] = settings.ImageModelId,
             ["ImageModelApiKey"] = settings.ImageModelApiKey,
             ["ImageModelEndpoint"] = settings.ImageModelEndpoint,
@@ -284,7 +274,7 @@ public sealed class KuaishouPosterService(HttpClient? imageClient = null)
             ["ImageEditApiKey"] = settings.ImageModelApiKey,
             ["ImageEditEndpoint"] = settings.ImageModelEndpoint,
             ["ImageEditPath"] = settings.ImageEditPath,
-            ["ImageQuality"] = settings.ImageQuality,
+            ["ImageQuality"] = "2K",
             ["ChatModelEndpoint"] = settings.ChatEndpoint,
             ["ChatModelApiKey"] = settings.ChatApiKey,
             ["ChatModelId"] = settings.ChatModel,

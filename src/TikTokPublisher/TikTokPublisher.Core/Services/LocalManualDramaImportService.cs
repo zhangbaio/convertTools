@@ -194,7 +194,7 @@ public static class LocalManualDramaImportService
         var sourceEpisodeCount = videos.Count;
         if (account is not null)
         {
-            var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds(account);
+            var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds();
             if (sourceEpisodeCount < minimum)
                 throw new InvalidOperationException($"本地剧集共 {sourceEpisodeCount} 集，低于最小限制 {minimum} 集。");
             if (sourceEpisodeCount > maximum)

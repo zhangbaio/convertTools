@@ -1,4 +1,6 @@
+using System.Text.Json;
 using TikTokPublisher.Ui.Services;
+using TikTokPublisher.Ui.ViewModels;
 
 namespace TikTokPublisher.Core.Tests;
 
@@ -53,6 +55,40 @@ public sealed class XingeStartupRegistrationTests
             timeout.Token));
 
         Assert.True(Assert.Single(registered).DispatchSyncing);
+    }
+
+    [Fact]
+    public void Automatic_quota_gate_includes_the_local_platform_limit_for_only_that_account()
+    {
+        var service = new XingeRemoteCommandService
+        {
+            IsLocalDailyLimitReached = id => id == "limited",
+        };
+
+        Assert.True(service.IsAccountQuotaFull(" limited "));
+        Assert.False(service.IsAccountQuotaFull("available"));
+        Assert.False(service.IsAccountQuotaFull(null));
+        service.IsLocalDailyLimitReached = _ => false;
+        Assert.False(service.IsAccountQuotaFull("limited"));
+    }
+
+    [Theory]
+    [InlineData("local-marker", "local-folder", "server-account", "local-marker")]
+    [InlineData(null, "local-folder", "server-account", "local-folder")]
+    [InlineData(null, null, "server-account", "server-account")]
+    [InlineData(null, null, "", "command-only")]
+    public void Recovery_resolves_the_account_even_when_the_local_project_is_not_imported(
+        string? marker, string? location, string serverAccount, string expected)
+    {
+        var assignment = new XingeRemoteCommandService.XingeOpenAutoPublishAssignment
+        {
+            AccountProfileId = serverAccount,
+            Command = JsonSerializer.Deserialize<JsonElement>("""
+                {"command":"tiktok_upload_series","titles":["Drama"],"auto_publish_assignment_id":17,"account_profile_id":"command-only"}
+                """),
+        };
+
+        Assert.Equal(expected, MainViewModel.RecoveryAccountId(assignment, marker, location));
     }
 
     private static XingeRemoteRegistrationSnapshot CreateSnapshot() =>

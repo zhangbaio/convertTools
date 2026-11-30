@@ -26,11 +26,16 @@ public sealed class KuaishouPersonalProjectDataService
 {
     private readonly IProjectScanner _projectScanner;
     private readonly KuaishouPersonalUploadStateStore _uploadStates;
+    private readonly Func<int, string>? _validateUploadEpisodeCount;
 
-    public KuaishouPersonalProjectDataService(IProjectScanner projectScanner, KuaishouPersonalUploadStateStore? uploadStates = null)
+    public KuaishouPersonalProjectDataService(
+        IProjectScanner projectScanner,
+        KuaishouPersonalUploadStateStore? uploadStates = null,
+        Func<int, string>? validateUploadEpisodeCount = null)
     {
         _projectScanner = projectScanner;
         _uploadStates = uploadStates ?? new KuaishouPersonalUploadStateStore();
+        _validateUploadEpisodeCount = validateUploadEpisodeCount;
     }
 
     public async Task<KuaishouPersonalProjectData> ResolveForUploadAsync(
@@ -63,6 +68,7 @@ public sealed class KuaishouPersonalProjectDataService
                     if (!file.Exists || file.Length == 0)
                         throw new InvalidOperationException($"第 {index + 1} 集原片缺失或为空：{file.Name}。");
                 }
+                EnsureUploadEpisodeCount(data.VideoPaths.Count);
                 progress?.Report($"{label}：本次使用原片，共 {data.VideoPaths.Count} 集。");
                 return (data, lease);
             }
@@ -82,6 +88,7 @@ public sealed class KuaishouPersonalProjectDataService
                 var source = bound ? "沿用草稿绑定的去重批次" : "本次使用已校验去重成片";
                 progress?.Report($"{label}：{source}，共 {batch.Paths.Count} 集。");
             }
+            EnsureUploadEpisodeCount(data.VideoPaths.Count);
             return (data, lease);
         }
         catch
@@ -89,6 +96,12 @@ public sealed class KuaishouPersonalProjectDataService
             await lease.DisposeAsync();
             throw;
         }
+    }
+
+    private void EnsureUploadEpisodeCount(int count)
+    {
+        if (count > 0 && _validateUploadEpisodeCount?.Invoke(count) is { Length: > 0 } episodeError)
+            throw new InvalidOperationException(episodeError);
     }
 
     public async Task<KuaishouPersonalProjectData> ResolveAsync(

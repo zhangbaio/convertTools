@@ -1,3 +1,4 @@
+using TikTokPublisher.Core.Queue;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -29,6 +30,7 @@ public sealed record XingeRemoteAccountSnapshot(
     bool QueueRunning = false,
     string DramaMarket = "",
     string DramaSource = "",
+    TikTokRetryQueueState? RetryState = null,
     XingeLocalQueueSnapshot? LocalQueue = null);
 
 public sealed record XingeLocalRunningDrama(long AssignmentId, string SeriesId, string Title, bool UploadUnconfirmed = false);
@@ -47,7 +49,17 @@ public sealed class XingeRemoteCommandService
     private readonly object _restartPauseLock = new();
     private long _registrationRevision;
 
-    public void RequestAccountRosterSync() => Interlocked.Increment(ref _registrationRevision);
+    private readonly SemaphoreSlim _registrationWake = new(0, 1);
+
+    public void RequestAccountRosterSync()
+    {
+        Interlocked.Increment(ref _registrationRevision);
+        if (_registrationWake.CurrentCount == 0)
+        {
+            try { _registrationWake.Release(); }
+            catch (SemaphoreFullException) { }
+        }
+    }
 
     private readonly SemaphoreSlim _registrationGate = new(1, 1);
     private readonly object _sync = new();
@@ -66,6 +78,7 @@ public sealed class XingeRemoteCommandService
     public Func<long, bool>? AssignmentVerifiedMissing { get; set; }
 
     public Func<IReadOnlyList<long>>? LocalStoppedAssignmentIds { get; set; }
+    internal Func<string, bool>? IsLocalDailyLimitReached { get; set; }
 
     public Func<TikTokRemoteCommand, CancellationToken, Task<TikTokRemoteCommand>>? PrepareConfirmedUploadAsync { get; set; }
     public Func<IDisposable>? BeginDispatchImportBatch { get; set; }
@@ -197,6 +210,7 @@ public sealed class XingeRemoteCommandService
                 if (config.NeedsProvisioning)
                     await ProvisionForLoginAsync(config, ct).ConfigureAwait(false);
 
+                await FlushDeletedAssignmentsAsync(http, config, log, ct).ConfigureAwait(false);
                 var registrationRevision = Interlocked.Read(ref _registrationRevision);
                 if ((replay is null || config.DispatchPauseDate.Length > 0) &&
                     (registrationRevision != registeredRevision || DateTimeOffset.UtcNow - lastRegisteredAt >= RegistrationInterval))
@@ -242,7 +256,8 @@ public sealed class XingeRemoteCommandService
                         }
                         if (config.StoppedReclaimDone)
                         {
-                            var open = await ListOpenAutoPublishAsync(http, config, ct).ConfigureAwait(false);
+                            var open = (await ListOpenAutoPublishAsync(http, config, ct).ConfigureAwait(false))
+                                .Where(item => !XingeDeletedAssignmentOutbox.TikTok.Contains(config.ConnectionScope, item.Id)).ToArray();
                             await SyncRestartPausesAsync(http, config, open, ct).ConfigureAwait(false);
                             foreach (var forced in open.Where(item => item.Step == "force_resume_pending" &&
                                          item.MessageStatus == "sent" && item.Command.ValueKind == JsonValueKind.Object))
@@ -294,9 +309,15 @@ public sealed class XingeRemoteCommandService
                 config.Confirm.ExpireIfDue(DateTimeOffset.Now);
                 var decision = config.Confirm.DecisionTask;
                 if (decision is { IsCompleted: false })
-                    await Task.WhenAny(Task.Delay(config.PollInterval, ct), decision).ConfigureAwait(false);
+                {
+                    using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    await Task.WhenAny(_registrationWake.WaitAsync(config.PollInterval, wait.Token), decision).ConfigureAwait(false);
+                    wait.Cancel();
+                }
                 else if (decision is null)
-                    await Task.Delay(config.PollInterval, ct).ConfigureAwait(false);
+                {
+                    await _registrationWake.WaitAsync(config.PollInterval, ct).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested || !config.IsCurrentLogin)
             {
@@ -362,19 +383,15 @@ public sealed class XingeRemoteCommandService
             var forced = IsForcedResume(message);
             if (!forced && IsRestartPaused(config, item.AssignmentId))
                 continue;
+            if (IsAccountQuotaFull(accountId))
+            {
+                await SkipQuotaBlockedCommandAsync(http, config, message, forced, log, ct).ConfigureAwait(false);
+                continue;
+            }
             if (!forced && delivery.BatchId.Length == 0 && AssignmentAlreadyLocal?.Invoke(item.AssignmentId) == true)
             {
                 log?.Invoke($"派单 {item.Title} 的本地项目还在，直接续跑，不再当作新派单。");
                 await HandleCommandAsync(http, config, message, executeAsync, log, ct).ConfigureAwait(false);
-                continue;
-            }
-            if (IsAccountQuotaFull(accountId))
-            {
-                log?.Invoke($"账号今日上传已达上限，跳过 TikTok 自动派单：{item.Title}");
-                var result = forced
-                    ? TikTokRemoteCommandResult.Failed("tiktok_upload_series", "账号今日上传已达上限")
-                    : TikTokRemoteCommandResult.Success("tiktok_upload_series", "账号今日上传已达上限，已跳过");
-                await CompleteAsync(http, config, message.ID, result, ct).ConfigureAwait(false);
                 continue;
             }
             if (forced)
@@ -428,6 +445,17 @@ public sealed class XingeRemoteCommandService
         return new XingeRemoteDelivery(delivery.BatchId, deferred);
     }
 
+    private async Task SkipQuotaBlockedCommandAsync(
+        HttpClient http, XingeRemoteConfig config, XingeRemoteMessage message, bool forced,
+        Action<string>? log, CancellationToken ct)
+    {
+        log?.Invoke($"账号今日上传已达上限，跳过 TikTok 自动派单 {message.ID}。");
+        var result = forced
+            ? TikTokRemoteCommandResult.Failed("tiktok_upload_series", "账号今日上传已达上限")
+            : TikTokRemoteCommandResult.Success("tiktok_upload_series", "账号今日上传已达上限，已跳过");
+        await CompleteAsync(http, config, message.ID, result, ct).ConfigureAwait(false);
+    }
+
     internal static async Task<XingeRemoteRegistrationSnapshot> RegisterStartupAsync(
         XingeRemoteRegistrationSnapshot presence,
         Func<CancellationToken, Task<XingeRemoteRegistrationSnapshot>> loadFullSnapshot,
@@ -475,6 +503,8 @@ public sealed class XingeRemoteCommandService
     {
         if (string.IsNullOrWhiteSpace(accountId))
             return false;
+        if (IsLocalDailyLimitReached?.Invoke(accountId.Trim()) == true)
+            return true;
         var now = DateTimeOffset.UtcNow;
         lock (_quotaFullLock)
         {
@@ -571,6 +601,7 @@ public sealed class XingeRemoteCommandService
                 project_slot_capacity = ClientSettingsStore.Load().TiktokGlobalProjectConcurrency,
                 xinge_managed_dispatch = true,
                 tiktok_dispatch_syncing = snapshot.DispatchSyncing,
+                tiktok_retry_state_supported = true,
                 tiktok_account_roster_complete = profiles.Length == present.AccountProfiles.Count,
                 account_profiles = profiles.Select(account =>
                 {
@@ -597,6 +628,11 @@ public sealed class XingeRemoteCommandService
                             }),
                             stopped_assignment_ids = local.StoppedAssignmentIds,
                         };
+                    }
+                    if (account.RetryState is { } retryState)
+                    {
+                        profile["tiktok_retry_pending"] = retryState.Pending;
+                        profile["tiktok_retry_running"] = retryState.Running;
                     }
                     if (account.UploadedToday is not null)
                     {
@@ -733,7 +769,8 @@ public sealed class XingeRemoteCommandService
                             CancellationToken = ct,
                         }, async (index, token) =>
                         {
-                            if (commands[index] is not { IsUploadCommand: true, IsAutoPublishAssignment: true } command)
+                            if (commands[index] is not { IsUploadCommand: true, IsAutoPublishAssignment: true } command ||
+                                IsAccountQuotaFull(command.AccountProfileId))
                                 return;
                             try
                             {
@@ -821,9 +858,17 @@ public sealed class XingeRemoteCommandService
     {
         TikTokRemoteCommandResult result;
         var command = preparedCommand ?? ParseRemoteMessage(message);
+        if (command is { IsAutoPublishAssignment: true } &&
+            XingeDeletedAssignmentOutbox.TikTok.Contains(config.ConnectionScope, command.AutoPublishAssignmentId))
+            return false;
 
         var forceDate = ForcedResumeDate(message);
         var forcedResume = forceDate.Length > 0;
+        if (command is { IsAutoPublishAssignment: true } && IsAccountQuotaFull(command.AccountProfileId))
+        {
+            await SkipQuotaBlockedCommandAsync(http, config, message, forcedResume, log, ct).ConfigureAwait(false);
+            return false;
+        }
         if (command is { IsAutoPublishAssignment: true } &&
             (forcedResume || AssignmentAlreadyLocal?.Invoke(command.AutoPublishAssignmentId) != true))
         {
@@ -883,8 +928,10 @@ public sealed class XingeRemoteCommandService
         return result.Status == "accepted";
     }
 
-    public async Task<bool> TryStartRecoveredAssignmentAsync(long assignmentId, string connectionScope)
+    public async Task<bool> TryStartRecoveredAssignmentAsync(long assignmentId, string connectionScope, string accountId)
     {
+        if (IsAccountQuotaFull(accountId))
+            return false;
         var config = XingeRemoteConfig.FromCurrentLogin();
         if (config is null || !config.HasClientCredentials || XingeRuntimeConnection.ScopeForClient(config.BaseUrl, config.ClientId) != connectionScope)
             return false;
@@ -1040,6 +1087,22 @@ public sealed class XingeRemoteCommandService
         }
     }
 
+    private static async Task FlushDeletedAssignmentsAsync(HttpClient http, XingeRemoteConfig config, Action<string>? log, CancellationToken ct)
+    {
+        try
+        {
+            config.RequireCurrentLogin(ct);
+            var connection = new XingeConnectionCredentials(config.BaseUrl, config.ClientId, config.ClientToken, config.ConnectionScope);
+            await XingeDeletedAssignmentOutbox.TikTok.FlushAsync(http, connection,
+                (entry, _) => Task.FromResult(Directory.Exists(entry.Workspace) &&
+                    WorkspaceQueueDatabase.LoadDeletedProjectDirs(entry.Workspace).Contains(entry.LocalKey)), log, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log?.Invoke($"XINGE 删除派单回报暂未完成：{ex.Message}");
+        }
+    }
+
     private static async Task ProvisionForLoginAsync(XingeRemoteConfig config, CancellationToken ct)
     {
         var session = config.RequireCurrentLogin(ct);
@@ -1192,6 +1255,7 @@ public sealed class XingeRemoteCommandService
         public bool StoppedReclaimDone { get; set; }
         public string DispatchPauseDate { get; set; } = "";
         public string BaseUrl => SoftwareSession.BaseUrl;
+        public string ConnectionScope => XingeRuntimeConnection.ScopeForClient(BaseUrl, ClientId);
         public string ClientId { get; private set; }
         public string ClientToken { get; private set; }
         public string ClientName => "TikTokPublisher";

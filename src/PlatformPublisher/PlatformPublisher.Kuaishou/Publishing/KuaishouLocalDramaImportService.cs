@@ -46,7 +46,8 @@ public static class KuaishouLocalDramaImportService
         return candidates;
     }
 
-    public static KuaishouLocalDramaBootstrapResult Bootstrap(string projectDirectory)
+    public static KuaishouLocalDramaBootstrapResult Bootstrap(
+        string projectDirectory, Func<int, string>? validateEpisodeCount = null)
     {
         if (!Directory.Exists(projectDirectory))
             throw new DirectoryNotFoundException($"本地短剧目录不存在: {projectDirectory}");
@@ -62,6 +63,9 @@ public static class KuaishouLocalDramaImportService
             Text(external, "intro"),
             Text(external, "description"));
         var episodeCount = Math.Max(CountVideos(projectDir), Math.Max(Number(metadata, "episodeCount"), Number(external, "episode_count")));
+        if (validateEpisodeCount?.Invoke(episodeCount) is { Length: > 0 } episodeError)
+            throw new InvalidOperationException(episodeError);
+
         var workflowName = First(Text(metadata, "workflowDirName"), "_" + SafeDirectoryName(title));
         var workflowDir = First(Text(metadata, "workflowProjectDir"));
         if (string.IsNullOrWhiteSpace(workflowDir) || !Directory.Exists(workflowDir))

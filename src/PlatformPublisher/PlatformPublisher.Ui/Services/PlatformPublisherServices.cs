@@ -11,6 +11,7 @@ using ShortDrama.Infrastructure.DependencyInjection;
 using ShortDrama.Core.Interfaces;
 using ShortDrama.Infrastructure.Rendering;
 using TikTokPublisher.Core.Drama;
+using OverLimitEpisodePolicy = TikTokPublisher.Core.Services.OverLimitEpisodePolicy;
 using TikTokPublisher.Ui.ViewModels;
 using PlatformPublisher.Adx.Automation;
 using PlatformPublisher.Adx.Security;
@@ -147,7 +148,14 @@ internal static class PlatformPublisherServices
         services.AddSingleton<KuaishouPersonalSessionService>();
         services.AddSingleton<KuaishouAdxBatchResolver>();
         services.AddSingleton<KuaishouPersonalAdxPublishService>();
-        services.AddSingleton<KuaishouPersonalProjectDataService>();
+        services.AddSingleton(provider => new KuaishouPersonalProjectDataService(
+            provider.GetRequiredService<IProjectScanner>(),
+            provider.GetRequiredService<KuaishouPersonalUploadStateStore>(),
+            count =>
+            {
+                var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds();
+                return UploadTitleImportService.ResolveEpisodeLimitError(count, minimum, maximum);
+            }));
         services.AddSingleton<KuaishouPersonalPreparationService>();
         services.AddSingleton<KuaishouPersonalFirstPageService>();
         services.AddSingleton<KuaishouPersonalEpisodeUploadService>();

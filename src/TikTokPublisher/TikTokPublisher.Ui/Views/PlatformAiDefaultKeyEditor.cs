@@ -1,151 +1,131 @@
 using Avalonia.Controls;
+using Avalonia.Data;
 using Avalonia.Layout;
 using Avalonia.Media;
 using TikTokPublisher.Core.Services;
+using TikTokPublisher.Ui.ViewModels;
 
 namespace TikTokPublisher.Ui.Views;
 
 public sealed class PlatformAiDefaultKeyEditor : UserControl
 {
-    public void Configure(bool showsTikTok, bool showsKuaishou)
+    public void Configure(PlatformAiKeySettingsViewModel? settings, bool show)
     {
+        IsVisible = show;
+        if (!show)
+            return;
         var panel = new StackPanel { Spacing = 14 };
         Content = panel;
-        IsVisible = showsTikTok || showsKuaishou;
-        if (!IsVisible)
-            return;
-
-        panel.Children.Add(new TextBlock { Text = "平台 AI Key", FontWeight = FontWeight.Bold });
-        if (PlatformAiDefaults.Store is not { } store)
+        panel.Children.Add(new TextBlock { Text = "共享 AI 模型", FontWeight = FontWeight.Bold });
+        if (settings is null)
         {
-            panel.Children.Add(Summary("当前系统无法保存平台 AI Key。"));
+            panel.Children.Add(new TextBlock { Text = "当前系统无法保存 AI 配置。", Classes = { "pageSummary" } });
             return;
         }
 
-        panel.Children.Add(Summary("该平台账号默认使用这里的 Key。账号专用 Key 优先，同一服务地址的文本和图片模型可共用一个 Key。"));
-        if (showsTikTok)
-            panel.Children.Add(BuildPlatform(store, PlatformAiTarget.TikTok, "TikTok"));
-        if (showsKuaishou)
-            panel.Children.Add(BuildPlatform(store, PlatformAiTarget.Kuaishou, "快手"));
+        var presets = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 24 };
+        var textPreset = BuildPresetPicker(settings, image: false);
+        var imagePreset = BuildPresetPicker(settings, image: true);
+        Grid.SetColumn(imagePreset, 1);
+        presets.Children.Add(textPreset);
+        presets.Children.Add(imagePreset);
+        panel.Children.Add(presets);
+
+        var status = new TextBlock { Classes = { "pageSummary" }, TextWrapping = TextWrapping.Wrap };
+        status.Bind(TextBlock.TextProperty, new Binding(nameof(settings.Status)) { Source = settings });
+        status.Bind(IsVisibleProperty, new Binding(nameof(settings.Status))
+        {
+            Source = settings,
+            Converter = Avalonia.Data.Converters.StringConverters.IsNotNullOrEmpty,
+        });
+        panel.Children.Add(status);
         panel.Children.Add(new Separator());
     }
 
-    private static Control BuildPlatform(IPlatformAiDefaultsStore store, PlatformAiTarget platform, string name)
+    private Control BuildPresetPicker(PlatformAiKeySettingsViewModel settings, bool image)
     {
-        var primary = new CredentialFields();
-        var secondary = new CredentialFields();
-        var additional = new Expander
+        var combo = new ComboBox
         {
-            Header = "第二个服务（可选）",
-            Content = secondary.Form,
             HorizontalAlignment = HorizontalAlignment.Stretch,
+            DisplayMemberBinding = new Binding(nameof(SharedPlatformAiPreset.Name)),
+            PlaceholderText = "选择共享默认模型",
+            Classes = { "configurationInput" },
         };
-        var status = Summary("");
-        var save = new Button { Content = $"保存{name} AI Key" };
-        var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
-        footer.Children.Add(save);
-        Grid.SetColumn(status, 1);
-        footer.Children.Add(status);
-
-        try
+        combo.Bind(ItemsControl.ItemsSourceProperty, new Binding(image ? nameof(settings.ImageChoices) : nameof(settings.TextChoices))
         {
-            var config = store.Load(platform);
-            primary.Load(config?.Primary);
-            secondary.Load(config?.Secondary);
-            additional.IsExpanded = config?.Secondary is not null;
-            status.Text = config is null && platform == PlatformAiTarget.TikTok
-                ? "尚未配置平台默认 Key。若本机有旧版 TikTok 默认 Key，将暂时沿用。"
-                : config?.Primary is null && config?.Secondary is null ? "尚未配置默认 Key。" : "已配置默认 Key。";
-        }
-        catch (Exception)
+            Source = settings,
+        });
+        combo.Bind(ComboBox.SelectedItemProperty, new Binding(image ? nameof(settings.SelectedImagePreset) : nameof(settings.SelectedTextPreset))
         {
-            status.Text = "读取失败，请重新填写此平台的 AI Key。";
-        }
+            Source = settings, Mode = BindingMode.TwoWay,
+        });
 
-        save.Click += (_, _) =>
-        {
-            try
-            {
-                var first = primary.Read();
-                var second = secondary.Read();
-                if (first is not null && second is not null &&
-                    string.Equals(first.Origin, second.Origin, StringComparison.OrdinalIgnoreCase))
-                    throw new ArgumentException("同一个服务地址只需配置一次。");
-                var config = new PlatformAiKeyConfiguration(first ?? second, first is null ? null : second);
-                store.Save(platform, config);
-                primary.Load(config.Primary);
-                secondary.Load(config.Secondary);
-                additional.IsExpanded = config.Secondary is not null;
-                status.Text = config.Primary is null ? "已清除默认 Key。" : "已保存，后续任务将使用此配置。";
-            }
-            catch (ArgumentException ex)
-            {
-                status.Text = ex.Message;
-            }
-            catch (Exception)
-            {
-                status.Text = "保存失败，请重试。";
-            }
-        };
-
+        var detail = new Button { Content = "详细配置…" };
+        var add = new Button { Content = "新建预设…" };
+        detail.Click += async (_, _) => await EditPresetAsync(settings, image, create: false);
+        add.Click += async (_, _) => await EditPresetAsync(settings, image, create: true);
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 8 };
+        Grid.SetColumn(detail, 1);
+        Grid.SetColumn(add, 2);
+        row.Children.Add(combo);
+        row.Children.Add(detail);
+        row.Children.Add(add);
         return new StackPanel
         {
-            Spacing = 8,
-            Children =
-            {
-                new TextBlock { Text = $"{name} 默认 AI Key", FontWeight = FontWeight.SemiBold },
-                primary.Form,
-                additional,
-                footer,
-            },
+            Spacing = 4,
+            Children = { new TextBlock { Text = image ? "图片模型预设" : "文本模型预设" }, row },
         };
     }
 
-    private static TextBlock Summary(string text)
+    private async Task EditPresetAsync(PlatformAiKeySettingsViewModel settings, bool image, bool create)
     {
-        var label = new TextBlock
+        if (TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        var systemId = image ? SharedPlatformAiModels.SystemImageId : SharedPlatformAiModels.SystemTextId;
+        var selected = (image ? settings.SelectedImagePreset : settings.SelectedTextPreset) ?? settings.FindPreset(image, systemId);
+        if (selected is null)
+            return;
+
+        var preset = selected.Model;
+        var form = new AiModelPresetForm(preset, image, readOnly: false, create);
+        if (!create && preset.Id == systemId)
+            form.Name.IsReadOnly = true;
+        var originalKey = settings.FindServiceKey(preset.Endpoint);
+        var originalOrigin = PlatformAiServiceKey.OriginOf(preset.Endpoint);
+        var key = Secret(originalKey);
+        var dialog = new AccountAiEditor.DetailWindow(owner, image ? "AI 图片详细配置" : "AI 文本详细配置", create,
+            "快手和 TikTok 共用此服务地址的 API Key。点「确定」保留修改，再点「保存设置」生效。");
+        form.AddTo(dialog);
+        dialog.Fields.Children.Add(AccountAiEditor.KeyRow("API Key", key));
+
+        dialog.Validate = () =>
         {
-            Text = text,
-            TextWrapping = TextWrapping.Wrap,
-            VerticalAlignment = VerticalAlignment.Center,
+            if (form.Validate() is { } error)
+                return error;
+            if (Read(key).Length > 0 && Read(key) == originalKey &&
+                !string.Equals(PlatformAiServiceKey.OriginOf(Read(form.Endpoint)), originalOrigin, StringComparison.OrdinalIgnoreCase))
+                return "服务地址已变更，请清除旧 Key 或填写新地址的 Key。";
+            return null;
         };
-        label.Classes.Add("pageSummary");
-        return label;
+        if (!await dialog.ShowDialog<bool>(owner))
+            return;
+        var id = create ? $"platform-ai:{Guid.NewGuid():N}" : preset.Id;
+        var edited = form.Build(preset, id);
+        var entry = create ? new SharedPlatformAiPreset(edited) : selected with { Model = edited };
+        settings.EditPreset(image, entry, create);
+        var editedKey = Read(key);
+        if (editedKey.Length > 0 ||
+            string.Equals(PlatformAiServiceKey.OriginOf(edited.Endpoint), originalOrigin, StringComparison.OrdinalIgnoreCase))
+            settings.SetServiceKey(edited.Endpoint, editedKey);
     }
 
-    private sealed class CredentialFields
+    private static TextBox Secret(string value) => new()
     {
-        private readonly TextBox _endpoint = new() { Watermark = "例如 https://api.example.com" };
-        private readonly TextBox _key = new() { PasswordChar = '●' };
+        Text = value,
+        Watermark = "填写此服务地址的 API Key",
+        PasswordChar = '●',
+        Classes = { "configurationInput" },
+    };
 
-        public CredentialFields()
-        {
-            _endpoint.Classes.Add("configurationInput");
-            _key.Classes.Add("configurationInput");
-            var addressLabel = new TextBlock { Text = "服务地址", VerticalAlignment = VerticalAlignment.Center };
-            var keyLabel = new TextBlock { Text = "API Key", VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(_endpoint, 1);
-            Grid.SetRow(keyLabel, 1);
-            Grid.SetRow(_key, 1);
-            Grid.SetColumn(_key, 1);
-            Form = new Grid
-            {
-                ColumnDefinitions = new ColumnDefinitions("100,*"),
-                RowDefinitions = new RowDefinitions("Auto,Auto"),
-                ColumnSpacing = 10,
-                RowSpacing = 8,
-                Children = { addressLabel, _endpoint, keyLabel, _key },
-            };
-        }
-
-        public Grid Form { get; }
-
-        public void Load(PlatformAiServiceKey? key)
-        {
-            _endpoint.Text = key?.Origin ?? "";
-            _key.Text = key?.Value ?? "";
-        }
-
-        public PlatformAiServiceKey? Read() => PlatformAiServiceKey.Create(_endpoint.Text ?? "", _key.Text ?? "");
-    }
+    private static string Read(TextBox input) => input.Text?.Trim() ?? "";
 }

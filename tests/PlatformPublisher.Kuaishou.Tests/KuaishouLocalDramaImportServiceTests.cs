@@ -23,6 +23,29 @@ public sealed class KuaishouLocalDramaImportServiceTests
     }
 
     [Fact]
+    public void Bootstrap_checks_the_episode_count_before_writing_project_files()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var project = root.CreateSubdirectory("本地短剧");
+            File.WriteAllText(Path.Combine(project.FullName, "1.mp4"), "video");
+            File.WriteAllText(Path.Combine(project.FullName, "2.mp4"), "video");
+
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                KuaishouLocalDramaImportService.Bootstrap(project.FullName, count => count == 2 ? "集数 2，超过限制" : ""));
+
+            Assert.Equal("集数 2，超过限制", error.Message);
+            Assert.False(File.Exists(Path.Combine(project.FullName, "shortdrama-project.json")));
+            Assert.False(Directory.Exists(Path.Combine(root.FullName, "workflow")));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void Bootstrap_writes_project_metadata_and_keeps_rewritten_title()
     {
         var root = Directory.CreateTempSubdirectory();

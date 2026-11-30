@@ -21,6 +21,7 @@ using TikTokPublisher.Core.Drama;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
 using TikTokPublisher.Core.Queue;
+using TikTokPublisher.Core.Remote;
 using TikTokPublisher.Ui.ViewModels;
 using TikTokPublisher.Ui.Views;
 using GlobalAccount = ChannelsPublisher.Core.Models.PublishAccount;
@@ -34,6 +35,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public event Action<string, string>? KuaishouDailyUploadLimitReached;
     internal event Action<string>? KuaishouAccountRunChanged;
     internal event Action? KuaishouQueueRowsRefreshed;
+    internal event Action? WorkflowSettingsSaved;
     internal KuaishouAccountAiStore AccountAiStore { get; }
 
     private readonly object _ksDailyLimitGate = new();
@@ -1270,13 +1272,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         var imported = new List<string>();
         var failed = new List<string>();
+        var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds();
         await Task.Run(() =>
         {
             foreach (var directory in directories)
             {
                 try
                 {
-                    var projectDirectory = KuaishouLocalDramaImportService.Bootstrap(directory).ProjectDirectory;
+                    var projectDirectory = KuaishouLocalDramaImportService.Bootstrap(directory,
+                        count => UploadTitleImportService.ResolveEpisodeLimitError(count, minimum, maximum)).ProjectDirectory;
                     KuaishouWorkspaceProjects.Invalidate(projectDirectory);
                     imported.Add(projectDirectory);
                 }
@@ -1386,7 +1390,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
             try
             {
                 StatusMessage="正在按剧名精确搜索并创建短剧项目…";AppendActivityLog(StatusMessage);
-                var outcome=await _dramaTitleImportService.ImportAsync(DraftProjectDirectory,titlesText,AppendActivityLog,cancellationToken);
+                var outcome = await _dramaTitleImportService.ImportAsync(DraftProjectDirectory, titlesText,
+                    AppendActivityLog, cancellationToken, usePlatformEpisodeLimits: IsKuaishouPlatform);
                 var added=await AddImportedProjectJobsAsync(outcome.ProjectDirectories, platform: SelectedPlatform.Value);
                 var existing=outcome.ProjectDirectories.Count-added;
                 StatusMessage=$"上传短剧完成：请求 {outcome.RequestedCount} 个，新增 {added} 个，已存在 {existing} 个，失败 {outcome.Failures.Count} 个。";
@@ -1785,9 +1790,19 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private async Task SaveWorkflowSettingsAsync()
     {
-        await _workflowSettingsStore.SaveAsync(CreateWorkflowSettings());
+        try
+        {
+            await _workflowSettingsStore.SaveAsync(CreateWorkflowSettings());
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"步骤设置保存失败：{ex.Message}";
+            AppendActivityLog(StatusMessage);
+            return;
+        }
         StatusMessage = "步骤勾选已保存。";
         AppendActivityLog(StatusMessage);
+        WorkflowSettingsSaved?.Invoke();
     }
 
     private static string ResolveScannedWeixinConfig(string? workflowProjectDirectory)
@@ -2277,9 +2292,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             if (_shuttingDown)
                 return;
-            if (_kuaishouAccountRuns.ContainsKey(key))
+            if (_kuaishouAccountRuns.ContainsKey(key) || string.Equals(key, _ksSettleDeletionKey, StringComparison.OrdinalIgnoreCase))
             {
-                StatusMessage = $"账号「{account.Name}」的勾选队列已在执行。";
+                StatusMessage = $"账号「{account.Name}」的勾选队列正在执行或删除项目。";
                 return;
             }
 
@@ -2737,24 +2752,17 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var horizontal = ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settings, horizontal: true, settings.PosterMode);
 
         const string safePrefix = "这是合规的短剧海报设计。人物着装和动作保持得体，画面避免暴力、血腥、裸露或低俗暗示。\n\n";
-        var provider = PosterImageConfigHelper.NormalizeImageProvider(settings.ImageProvider);
-        var payload = new Dictionary<string, object?>(StringComparer.Ordinal);
-        PosterImageConfigHelper.ApplyPosterRuntimeConfig(payload, settings);
-        string Value(string key) => payload.TryGetValue(key, out var value) ? value?.ToString()?.Trim() ?? "" : "";
-        var endpoint = Value("ImageEditEndpoint");
+        var endpoint = settings.ImageModelEndpoint?.Trim() ?? "";
         return new KuaishouPosterSettings(
             erase,
             vertical,
             safePrefix + vertical,
             horizontal,
             safePrefix + horizontal,
-            provider,
-            Value("ImageEditModelId"),
-            Value("ImageEditApiKey"),
+            settings.ImageModelId?.Trim() ?? "",
+            settings.ImageModelApiKey?.Trim() ?? "",
             endpoint,
-            FirstPosterSetting(Value("ImageEditPath"), PosterImageConfigHelper.DefaultImageEditPath(endpoint)),
-            Value("ImageQuality"),
-            KuaishouPosterService.HorizontalRequestSize(provider),
+            PosterImageConfigHelper.DefaultImageEditPath(endpoint),
             settings.AiTextEndpoint,
             settings.AiTextApiKey,
             settings.AiTextModel,
@@ -2763,9 +2771,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
             settings.PosterTitleVerifyAiRetryCount,
             ClientSettingsDefaults.PosterLayoutDetectPrompt);
     }
-
-    private static string FirstPosterSetting(params string?[] values) =>
-        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim() ?? "";
 
     private static bool KuaishouArtifactDone(KuaishouArtifactColumnStatus? artifacts, string assistantKey)
     {
@@ -3933,69 +3938,180 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private async Task DeleteCheckedKuaishouProjectsAsync(PublishJob[] targets)
     {
+        var workspace = DraftProjectDirectory;
+        var key = CurrentKuaishouRunKey();
         var owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
         var confirmed = await ConfirmDialog.ShowAsync(
             owner,
             "确认删除勾选",
-            $"确认删除勾选的 {targets.Length} 部剧？将删除工作目录中对应的文件夹，此操作不可撤销。",
-            480,
-            200);
+            $"确认删除勾选的 {targets.Length} 部剧？将删除对应文件夹，未上传成功的派单会在删除后通知 XINGE 释放。",
+            520,
+            220);
         if (!confirmed)
             return;
+        if (!string.Equals(key, CurrentKuaishouRunKey(), StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(workspace, DraftProjectDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            StatusMessage = "当前账号或工作目录已切换，请重新勾选后删除。";
+            return;
+        }
+        if (!await _ksSettleImportDeletionGate.WaitAsync(0))
+        {
+            StatusMessage = "快手正在导入或恢复派单，请稍后再删除。";
+            return;
+        }
+        try
+        {
+            lock (_kuaishouRunGate)
+            {
+                if (key is null || _kuaishouAccountRuns.ContainsKey(key))
+                {
+                    StatusMessage = "该账号正在执行队列，请先停止后再删除项目。";
+                    return;
+                }
+                _ksSettleDeletionKey = key;
+            }
+            await DeleteIdleKuaishouProjectsAsync(workspace, targets);
+        }
+        finally
+        {
+            lock (_kuaishouRunGate)
+                _ksSettleDeletionKey = null;
+            _ksSettleImportDeletionGate.Release();
+        }
+    }
 
-        var workspace = DraftProjectDirectory;
-        var removed = 0;
+    private async Task DeleteIdleKuaishouProjectsAsync(string workspace, IReadOnlyList<PublishJob> targets)
+    {
+        var removed = new List<(PublishJob Job, XingeDeletedAssignment? Release, KuaishouCheckedProjectDeletion.StagedRemoval Files)>();
         var deletedDirectories = 0;
         var errors = new List<string>();
+        var outbox = YunfanXingeDispatchService.DeletedAssignments;
         foreach (var job in targets)
         {
-            var plan = KuaishouCheckedProjectDeletion.Resolve(workspace, job.ProjectDirectory);
-            if (plan.Refusal is not null)
+            XingeDeletedAssignment? prepared = null;
+            KuaishouCheckedProjectDeletion.Plan? plan = null;
+            try
             {
-                errors.Add($"{job.ProjectName}：{plan.Refusal}");
-                continue;
-            }
+                if (!_jobs.Contains(job) || job.Status == PublishJobStatus.Running)
+                    throw new InvalidOperationException("任务正在执行或已移出队列。");
+                plan = KuaishouCheckedProjectDeletion.Resolve(workspace, job.ProjectDirectory);
+                if (plan.Refusal is not null)
+                    throw new InvalidOperationException(plan.Refusal);
 
-            var failed = false;
-            foreach (var path in plan.Directories)
-            {
-                try
+                var release = BuildKuaishouDeletionRelease(job);
+                if (release is not null)
                 {
-                    var deleted = await Task.Run(() =>
-                    {
-                        if (!Directory.Exists(path))
-                            return false;
-                        Directory.Delete(path, recursive: true);
-                        return true;
-                    });
+                    outbox.Prepare(release);
+                    prepared = release;
+                }
+                var files = await Task.Run(() => KuaishouCheckedProjectDeletion.Stage(workspace, plan));
+                foreach (var path in plan.Directories)
                     KuaishouWorkspaceProjects.Invalidate(path);
-                    if (deleted)
-                        deletedDirectories++;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    failed = true;
-                    errors.Add($"{job.ProjectName}：{ex.Message}");
-                }
+
+                _jobs.Remove(job);
+                removed.Add((job, release, files));
             }
-
-            if (Directory.Exists(job.ProjectDirectory))
-                continue;
-
-            _jobs.Remove(job);
-            _jobRowCache.Remove(job.Id);
-            removed++;
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                if (prepared is not null && plan is not null && plan.Directories.All(Directory.Exists))
+                {
+                    try { outbox.Cancel(prepared); }
+                    catch (Exception cancel) when (cancel is IOException or UnauthorizedAccessException)
+                    {
+                        errors.Add($"{job.ProjectName}：{cancel.Message}");
+                    }
+                }
+                errors.Add($"{job.ProjectName}：{ex.Message}");
+            }
         }
 
-        if (removed > 0)
-            await PersistAsync();
+        var pending = 0;
+        if (removed.Count > 0)
+        {
+            try
+            {
+                await PersistAsync();
+            }
+            catch (Exception ex)
+            {
+                _jobs.AddRange(removed.Select(item => item.Job));
+                foreach (var (job, release, files) in removed)
+                {
+                    try
+                    {
+                        await Task.Run(files.Restore);
+                        if (release is not null)
+                            outbox.Cancel(release);
+                    }
+                    catch (Exception restore) when (restore is IOException or UnauthorizedAccessException)
+                    {
+                        AppendActivityLog($"恢复「{job.ProjectName}」失败：{restore.Message}");
+                    }
+                }
+                RefreshVisibleJobs();
+                StatusMessage = $"快手队列删除尚未保存，未释放派单：{ex.Message}";
+                AppendActivityLog(StatusMessage);
+                return;
+            }
+
+            foreach (var (job, release, files) in removed)
+            {
+                _jobRowCache.Remove(job.Id);
+                try
+                {
+                    await Task.Run(files.Purge);
+                    deletedDirectories += files.Count;
+                }
+                catch (Exception purge) when (purge is IOException or UnauthorizedAccessException)
+                {
+                    errors.Add($"{job.ProjectName}：暂存目录清理失败。{purge.Message}");
+                }
+                if (release is null)
+                    continue;
+                pending++;
+                try { outbox.ConfirmDeleted(release); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    errors.Add($"{job.ProjectName}：派单释放待恢复。{ex.Message}");
+                }
+            }
+        }
+
         RefreshVisibleJobs();
-        StatusMessage = errors.Count == 0
-            ? $"已删除 {removed} 部剧，共 {deletedDirectories} 个文件夹。"
-            : $"已删除 {removed} 部剧，{errors.Count} 部失败。";
+        StatusMessage = $"已删除 {removed.Count} 部剧，共 {deletedDirectories} 个文件夹";
+        if (pending > 0)
+            StatusMessage += $"，{pending} 条派单待 XINGE 确认释放";
+        if (errors.Count > 0)
+            StatusMessage += $"，{errors.Count} 项异常";
         AppendActivityLog(StatusMessage);
         foreach (var error in errors.Take(5))
-            AppendActivityLog($"删除失败：{error}");
+            AppendActivityLog($"删除异常：{error}");
+    }
+
+    private static XingeDeletedAssignment? BuildKuaishouDeletionRelease(PublishJob job)
+    {
+        var marker = KsSettleMarker.Read(job.ProjectDirectory);
+        if (marker is null && File.Exists(Path.Combine(job.ProjectDirectory, KsSettleAutoPublishRecovery.MarkerFileName)))
+            throw new InvalidOperationException("无法读取派单记录，请核对项目后再删除。");
+        if (marker is not { AssignmentId: > 0 })
+            return null;
+        var preparationOnly = marker.Steps is { Length: > 0 } &&
+            !marker.Steps.Contains("upload_series", StringComparer.OrdinalIgnoreCase);
+        if (!preparationOnly && marker.FinalStatus == "success")
+            return null;
+
+        var upload = KuaishouArtifactColumnStatusReader.ReadUploadDeletionState(job.ProjectDirectory,
+            job.Platform == PublishPlatform.KuaishouEnterpriseRevenue);
+        if (upload == KuaishouUploadDeletionState.Submitted)
+            return null;
+        if (upload == KuaishouUploadDeletionState.Unconfirmed)
+            throw new InvalidOperationException("上传结果待确认，请先核对平台记录后再删除。");
+
+        var scope = string.IsNullOrWhiteSpace(marker.ConnectionScope)
+            ? YunfanXingeDispatchService.CurrentDeletionScope() : marker.ConnectionScope;
+        return new(marker.AssignmentId, job.AccountId, scope,
+            string.IsNullOrWhiteSpace(marker.SeriesId) ? job.ProjectName : marker.SeriesId, job.ProjectDirectory, job.Id);
     }
 
     private async Task RunRunnableAsync()

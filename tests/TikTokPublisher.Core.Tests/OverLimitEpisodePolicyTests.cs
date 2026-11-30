@@ -9,16 +9,20 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class OverLimitEpisodePolicyTests
 {
     [Fact]
-    public void Episode_bounds_use_defaults_for_legacy_accounts_and_keep_account_overrides_independent()
+    public void Episode_bounds_default_for_existing_settings_and_round_trip_through_platform_settings()
     {
-        var legacy = JsonSerializer.Deserialize<TikTokAccountProfile>("{}")!;
-        var configured = new TikTokAccountProfile { TiktokMinimumEpisodeCount = 42, TiktokMaximumEpisodeCount = 165 };
-        var saved = JsonSerializer.Deserialize<TikTokAccountProfile>(JsonSerializer.Serialize(configured))!;
+        var raw = new System.Text.Json.Nodes.JsonObject { ["tiktok_minimum_episode_count"] = 18 };
+        var settings = ClientSettingsPolicy.Decode(raw);
+        OverLimitEpisodePolicy.ResolveEpisodeBounds(settings).Should().Be((30, 300));
 
-        OverLimitEpisodePolicy.ResolveEpisodeBounds(null).Should().Be((30, 300));
-        OverLimitEpisodePolicy.ResolveEpisodeBounds(legacy).Should().Be((30, 300));
-        OverLimitEpisodePolicy.ResolveEpisodeBounds(saved).Should().Be((42, 165));
-        var options = TikTokMaterialValidationService.Options.FromAccount(saved);
+        settings.PublishMinimumEpisodeCount = 42;
+        settings.PublishMaximumEpisodeCount = 165;
+        ClientSettingsPolicy.Merge(raw, settings.Clone());
+        var saved = ClientSettingsPolicy.Decode(raw);
+
+        using var scope = ClientSettingsStore.UseSettingsForTests(() => saved);
+        OverLimitEpisodePolicy.ResolveEpisodeBounds().Should().Be((42, 165));
+        var options = TikTokMaterialValidationService.Options.FromSettings(saved);
         (options.MinimumEpisodeCount, options.MaximumEpisodeCount).Should().Be((42, 165));
     }
 

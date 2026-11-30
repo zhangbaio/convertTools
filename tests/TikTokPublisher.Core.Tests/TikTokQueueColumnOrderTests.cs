@@ -38,7 +38,7 @@ public sealed class TikTokQueueColumnOrderTests
 
         xaml.Should().NotContain("Text=\"账号槽\"");
         xaml.Should().NotContain("Content=\"时间戳\"").And.NotContain("Text=\"时间戳\"");
-        xaml.Should().MatchRegex("Grid\\.Column=\"15\"\\s+Classes=\"queueRemarkBox\"");
+        xaml.Should().NotContain("Text=\"备注\"").And.NotContain("Text=\"{Binding Remark");
     }
 
     [Fact]
@@ -58,6 +58,7 @@ public sealed class TikTokQueueColumnOrderTests
         var table = document.Descendants().Single(element => (string?)element.Attribute(x + "Name") == "QueueTableRootGrid");
         var grids = table.Descendants().Where(element => element.Name.LocalName == "QueueTableGrid").ToArray();
         grids.Should().HaveCount(2);
+        defaults.Should().HaveCount(15);
         minimums.Should().HaveCount(defaults.Length);
         ((int?)table.Attribute("Width")).Should().Be(defaults.Sum(int.Parse));
 
@@ -75,7 +76,7 @@ public sealed class TikTokQueueColumnOrderTests
         var handles = header.Elements()
             .Where(element => (string?)element.Attribute("Classes") == "queueColumnResizer")
             .Select(element => ((int)element.Attribute("Grid.Column")!, (int)element.Attribute("Tag")!));
-        handles.Should().Equal(Enumerable.Range(0, defaults.Length - 1).Select(column => (column, column)));
+        handles.Should().Equal(Enumerable.Range(0, defaults.Length).Select(column => (column, column)));
     }
 
     private static string[] ReadArray(string code, string fieldName) =>

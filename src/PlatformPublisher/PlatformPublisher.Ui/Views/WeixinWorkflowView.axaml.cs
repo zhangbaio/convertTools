@@ -80,11 +80,23 @@ public partial class WeixinWorkflowView : UserControl
         if (ReferenceEquals(_queueViewModel, viewModel))
             return;
         if (_queueViewModel is not null)
+        {
             _queueViewModel.KuaishouQueueRowsRefreshed -= ScheduleKuaishouQueueArtifactRefresh;
+            _queueViewModel.WorkflowSettingsSaved -= OnWorkflowSettingsSaved;
+        }
         _queueViewModel = viewModel;
         if (_queueViewModel is not null)
+        {
             _queueViewModel.KuaishouQueueRowsRefreshed += ScheduleKuaishouQueueArtifactRefresh;
+            _queueViewModel.WorkflowSettingsSaved += OnWorkflowSettingsSaved;
+        }
         ScheduleKuaishouQueueArtifactRefresh();
+    }
+
+    private async void OnWorkflowSettingsSaved()
+    {
+        if (!_isKuaishouMode && TopLevel.GetTopLevel(this) is Window { IsVisible: true } owner)
+            await InfoDialog.ShowSaveSuccessAsync(owner, "步骤设置已保存成功。");
     }
 
     private void ScheduleKuaishouQueueArtifactRefresh()
@@ -434,7 +446,8 @@ public partial class WeixinWorkflowView : UserControl
             if(openSettings)SettingsRequested?.Invoke(this,EventArgs.Empty);
             return;
         }
-        var titles=await UploadDramaTitlesDialog.ShowAsync(owner);if(string.IsNullOrWhiteSpace(titles))return;
+        var titles = await UploadDramaTitlesDialog.ShowAsync(owner, ViewModel.IsKuaishouPlatform);
+        if (string.IsNullOrWhiteSpace(titles)) return;
         UploadDramasButton.IsEnabled=false;
         KuaishouUploadDramasButton.IsEnabled=false;
         UploadDramasButton.Content="正在处理…";

@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
 using TikTokPublisher.Core.Queue;
@@ -385,7 +385,8 @@ public sealed class AccountStore
         account.TiktokRewriteFollowsSourceLanguage =
             TikTokAccountProfile.RewriteFollowsImportedLanguage(account.TiktokDramaMarket);
         (account.TiktokMinimumEpisodeCount, account.TiktokMaximumEpisodeCount) =
-            OverLimitEpisodePolicy.ResolveEpisodeBounds(account);
+            TikTokAccountProfile.NormalizeEpisodeCountBounds(
+                account.TiktokMinimumEpisodeCount, account.TiktokMaximumEpisodeCount);
         if (account.TiktokProfilePreviewEpisodes <= 0) account.TiktokProfilePreviewEpisodes = 3;
         if (account.TiktokFreePreviewEpisodes <= 0) account.TiktokFreePreviewEpisodes = 3;
         if (account.TiktokProjectConcurrency <= 0) account.TiktokProjectConcurrency = 4;
