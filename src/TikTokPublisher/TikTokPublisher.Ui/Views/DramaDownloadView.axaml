@@ -86,8 +86,6 @@
                     </WrapPanel>
 
                     <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                        <Button Content="◀ 上页" Command="{Binding PreviousPageCommand}" Margin="0,0,8,8" />
-                        <Button Content="下页 ▶" Command="{Binding NextPageCommand}" Margin="0,0,8,8" />
                         <ComboBox Width="120" ItemsSource="{Binding SearchViewModeOptions}" SelectedItem="{Binding SearchViewMode}" SelectionChanged="OnSearchViewModeChanged" Margin="0,0,8,8" />
                         <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,8,8">
                             <TextBlock Text="最小集数" VerticalAlignment="Center" />
