@@ -2,8 +2,10 @@ using System.Text.Json;
 using Avalonia.Threading;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Common.Publishing;
+using PlatformPublisher.Common.Services;
 using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Kuaishou.Publishing;
+using PlatformPublisher.Persistence;
 using TikTokPublisher.Core.Archive;
 using TikTokPublisher.Core.Remote;
 using TikTokPublisher.Core.Services;
@@ -67,6 +69,7 @@ public sealed partial class MainWindowViewModel
     public IReadOnlyList<KsSettleRegistrationAccount> KsSettleRegistrationAccounts()
     {
         var accounts = new List<KsSettleRegistrationAccount>();
+        var configStore = new AccountJsonSettingStore(new PlatformDatabase(PlatformPublisherPaths.MainDatabasePath));
         foreach (var account in _globalAccounts)
         {
             if (!KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
@@ -80,7 +83,7 @@ public sealed partial class MainWindowViewModel
                 : account.KuaishouPersonalAuthStatePath;
             accounts.Add(new KsSettleRegistrationAccount(
                 account.Id,
-                account.Name,
+                KuaishouAccountConfig.SidebarName(account, configStore),
                 edition,
                 workspace,
                 !string.IsNullOrWhiteSpace(authPath) && File.Exists(authPath),
