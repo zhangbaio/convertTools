@@ -7,6 +7,28 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class QueueAccountActivityTests
 {
     [Fact]
+    public void Full_quota_badge_overrides_waiting_state_until_the_next_business_day()
+    {
+        var account = new AccountItemViewModel(new TikTokAccountProfile())
+        {
+            QueueActivity = WorkspaceQueueActivity.WaitingForProjectSlot,
+            TodayUploadCount = 5,
+            QuotaReachedText = "已达上限 5/5",
+        };
+
+        Assert.True(account.HasQueueActivity);
+        Assert.True(account.IsQuotaReached);
+        Assert.Equal("已达上限 5/5", account.QueueActivityText);
+        var notices = new List<string?>();
+        account.PropertyChanged += (_, args) => notices.Add(args.PropertyName);
+
+        account.QuotaReachedText = "";
+        Assert.False(account.IsQuotaReached);
+        Assert.Contains(nameof(AccountItemViewModel.IsQuotaReached), notices);
+        Assert.Equal("等名额", account.QueueActivityText);
+    }
+
+    [Fact]
     public void Waiting_requires_all_runnable_projects_to_be_blocked_and_none_active()
     {
         var first = new QueueProjectItem { Enabled = true };

@@ -48,7 +48,8 @@ public sealed class XingeRemoteCommandService
     private readonly SemaphoreSlim _registrationGate = new(1, 1);
     private readonly object _sync = new();
     private readonly object _quotaFullLock = new();
-    private Dictionary<string, DateTimeOffset> _quotaFullUntil = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, (DateTimeOffset Until, int? Uploaded, int? Limit)> _quotaFullUntil = new(StringComparer.OrdinalIgnoreCase);
+    public event Action? QuotaFullAccountsChanged;
     private CancellationTokenSource? _cts;
     private Task? _worker;
 
@@ -166,6 +167,7 @@ public sealed class XingeRemoteCommandService
         catch { }
         lock (_quotaFullLock)
             _quotaFullUntil.Clear();
+        QuotaFullAccountsChanged?.Invoke();
         if (cts is null)
             return;
 
@@ -489,7 +491,7 @@ public sealed class XingeRemoteCommandService
         lock (_quotaFullLock)
         {
             return _quotaFullUntil.TryGetValue(accountId.Trim(), out var until)
-                   && XingeQuotaFull.IsHeld(until, now);
+                   && XingeQuotaFull.IsHeld(until.Until, now);
         }
     }
 
@@ -501,7 +503,7 @@ public sealed class XingeRemoteCommandService
         {
             foreach (var pair in _quotaFullUntil)
             {
-                if (XingeQuotaFull.IsHeld(pair.Value, now))
+                if (XingeQuotaFull.IsHeld(pair.Value.Until, now))
                     full.Add(pair.Key);
             }
         }
@@ -509,11 +511,24 @@ public sealed class XingeRemoteCommandService
         return full;
     }
 
+    public string QuotaReachedText(string accountId)
+    {
+        lock (_quotaFullLock)
+        {
+            if (!_quotaFullUntil.TryGetValue(accountId, out var quota) ||
+                !XingeQuotaFull.IsHeld(quota.Until, DateTimeOffset.UtcNow))
+                return "";
+            return quota.Uploaded is { } uploaded && quota.Limit is > 0
+                ? $"已达上限 {uploaded}/{quota.Limit}"
+                : "已达上限";
+        }
+    }
+
     private void RememberQuotaFullAccounts(List<XingeQuotaFullAccount>? accounts)
     {
         if (accounts is null)
             return;
-        var next = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+        var next = new Dictionary<string, (DateTimeOffset Until, int? Uploaded, int? Limit)>(StringComparer.OrdinalIgnoreCase);
         foreach (var account in accounts)
         {
             var id = account.Id?.Trim() ?? "";
@@ -521,11 +536,18 @@ public sealed class XingeRemoteCommandService
                 continue;
             if (!DateTimeOffset.TryParse(account.Until, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var until))
                 continue;
-            next[id] = until;
+            next[id] = (until, account.Uploaded, account.Limit);
         }
 
         lock (_quotaFullLock)
+        {
+            var changed = _quotaFullUntil.Count != next.Count || next.Any(pair =>
+                !_quotaFullUntil.TryGetValue(pair.Key, out var previous) || previous != pair.Value);
+            if (!changed)
+                return;
             _quotaFullUntil = next;
+        }
+        QuotaFullAccountsChanged?.Invoke();
     }
 
     private async Task<List<XingeQuotaFullAccount>?> RegisterAsync(
@@ -1334,6 +1356,12 @@ public sealed class XingeRemoteCommandService
 
         [JsonPropertyName("until")]
         public string Until { get; set; } = "";
+
+        [JsonPropertyName("uploaded")]
+        public int? Uploaded { get; set; }
+
+        [JsonPropertyName("limit")]
+        public int? Limit { get; set; }
     }
 
     private sealed record XingeRemoteDelivery(string BatchId, IReadOnlyList<XingeRemoteMessage> Messages);

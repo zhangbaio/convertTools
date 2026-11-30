@@ -26,10 +26,15 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasQueueActivity), nameof(QueueActivityText), nameof(QueueActivityBrush))]
     private WorkspaceQueueActivity _queueActivity;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsQuotaReached), nameof(HasQueueActivity), nameof(QueueActivityText), nameof(QueueActivityBrush))]
+    private string _quotaReachedText = "";
 
-    public bool HasQueueActivity => QueueActivity != WorkspaceQueueActivity.Idle;
+    public bool IsQuotaReached => QuotaReachedText.Length > 0;
 
-    public string QueueActivityText => QueueActivity switch
+    public bool HasQueueActivity => IsQuotaReached || QueueActivity != WorkspaceQueueActivity.Idle;
+
+    public string QueueActivityText => IsQuotaReached ? QuotaReachedText : QueueActivity switch
     {
         WorkspaceQueueActivity.Running => "执行中",
         WorkspaceQueueActivity.WaitingForProjectSlot => "等名额",
@@ -38,7 +43,7 @@ public sealed partial class AccountItemViewModel : ViewModelBase
         _ => "",
     };
 
-    public IBrush QueueActivityBrush => QueueActivity switch
+    public IBrush QueueActivityBrush => IsQuotaReached ? QueueRunningBrush : QueueActivity switch
     {
         WorkspaceQueueActivity.Running => QueueRunningBrush,
         WorkspaceQueueActivity.WaitingForProjectSlot or WorkspaceQueueActivity.WaitingForDownloadRateLimit => QueueWaitingBrush,

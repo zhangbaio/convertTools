@@ -368,6 +368,8 @@ public sealed partial class MainViewModel : ViewModelBase
     {
         SystemServices.SettingsSaved += RestartXingeRemoteCommandService;
         SystemServices.ComputerNameSaved += _xingeRemoteCommandService.RequestAccountRosterSync;
+        _xingeRemoteCommandService.QuotaFullAccountsChanged += () =>
+            Avalonia.Threading.Dispatcher.UIThread.Post(RefreshAccountQueueActivities);
         _xingeRemoteCommandService.AssignmentAlreadyLocal = AssignmentAlreadyLocal;
         _xingeRemoteCommandService.AssignmentVerifiedMissing = assignmentId =>
         {
@@ -1165,6 +1167,7 @@ public sealed partial class MainViewModel : ViewModelBase
                 (waitingIds.Contains(account.Id) ||
                  (waitingRoots.Count > 0 && waitingRoots.Contains(NormalizeWorkspaceRootKey(account.Model.ResolveWorkspacePath())))))
                 activity = WorkspaceQueueActivity.WaitingForProjectSlot;
+            account.QuotaReachedText = _xingeRemoteCommandService.QuotaReachedText(account.Id);
             account.QueueActivity = activity;
         }
     }
