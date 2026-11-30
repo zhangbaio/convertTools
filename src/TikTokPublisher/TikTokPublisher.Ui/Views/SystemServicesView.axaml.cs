@@ -229,10 +229,12 @@ public partial class SystemServicesView : UserControl
                 !Directory.Exists(d.Local)).ToArray();
             string Summary()
             {
-                if (directories.Length == 0) return preparation.Summary;
+                var replace = preparation.Commitments.Count(item => item.UseCloud);
+                var summary = preparation.Summary + (replace > 0 ? $"\n另有 {replace} 个账号已选用云端承诺函。" : "");
+                if (directories.Length == 0) return summary;
                 var kept = directories.Count(d => d.KeepLocal);
                 var needsFolder = directories.Count(d => d.KeepLocal && !Directory.Exists(d.Local));
-                return preparation.Summary + $"\n\n上传工作目录将保留本机 {kept} 项，更新 {directories.Length - kept} 项。" +
+                return summary + $"\n\n上传工作目录将保留本机 {kept} 项，更新 {directories.Length - kept} 项。" +
                     (needsFolder > 0 ? $"\n其中 {needsFolder} 项本机目录为空或不可用，可在「目录差异」中选择。" : "");
             }
 
@@ -245,6 +247,11 @@ public partial class SystemServicesView : UserControl
                 editDetails: directories.Length == 0 ? null : async dialog =>
                 {
                     await ConfirmCloudDirectoriesAsync(dialog, directories);
+                    return Summary();
+                },
+                editCommitments: preparation.Commitments.Count == 0 ? null : async dialog =>
+                {
+                    await ConfirmCloudCommitmentsAsync(dialog, preparation.Commitments);
                     return Summary();
                 });
             if (!confirmed)
@@ -268,6 +275,33 @@ public partial class SystemServicesView : UserControl
         {
             vm.IsBusy = false;
         }
+    }
+
+    private static async Task ConfirmCloudCommitmentsAsync(Window owner, IReadOnlyList<CloudCommitmentChoice> choices)
+    {
+        var dialog = new Window { Title = "承诺函差异", Width = 720, Height = 420, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var body = new StackPanel { Spacing = 10 };
+        var selections = new List<CheckBox>();
+        foreach (var item in choices)
+        {
+            var checkbox = new CheckBox { Content = "使用云端承诺函", IsChecked = item.UseCloud };
+            selections.Add(checkbox);
+            body.Children.Add(new StackPanel { Spacing = 4, Children =
+            {
+                new TextBlock { Text = item.Account, FontWeight = FontWeight.SemiBold },
+                new TextBlock { Text = $"本机  {item.LocalPath}", TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = $"云端  {item.CloudFile}", TextWrapping = TextWrapping.Wrap },
+                checkbox
+            } });
+        }
+        var cancel = new Button { Content = "取消", IsCancel = true };
+        cancel.Click += (_, _) => dialog.Close(false);
+        var done = new Button { Content = "确定", IsDefault = true };
+        done.Click += (_, _) => dialog.Close(true);
+        dialog.Content = MessageDialogLayout.Create(body, new StackPanel { Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Children = { cancel, done } });
+        if (await dialog.ShowDialog<bool>(owner))
+            for (var i = 0; i < choices.Count; i++) choices[i].UseCloud = selections[i].IsChecked == true;
     }
 
     private static async Task<bool> ConfirmCloudDirectoriesAsync(Window owner, IReadOnlyList<CloudDirectoryConflict> original)

@@ -13,6 +13,13 @@ public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
 public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> Apply)
 {
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
+    public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
+    public Func<CancellationToken, Task>? PrepareSelectedPDFs { get; init; }
+}
+
+public sealed record CloudCommitmentChoice(string AccountId, string Account, string LocalPath, string CloudFile)
+{
+    public bool UseCloud { get; set; }
 }
 
 public sealed class CloudDirectoryConflict(string accountId, string account, string local, string cloud,
@@ -105,4 +112,5 @@ public sealed record CloudConfigRestorePreparation(
     bool Ok, string Message, string Summary, Func<Task<TikTokConfigSyncResult>>? Apply = null)
 {
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
+    public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
 }

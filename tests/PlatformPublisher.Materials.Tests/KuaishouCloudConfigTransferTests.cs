@@ -13,6 +13,46 @@ namespace PlatformPublisher.Materials.Tests;
 public sealed class KuaishouCloudConfigTransferTests
 {
     [Fact]
+    public async Task ExistingLocalCommitmentIsRetainedUntilCloudReplacementIsSelected()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-local-pdf-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            var local = Path.Combine(root.FullName, "local.pdf");
+            var cloud = Path.Combine(root.FullName, "cloud.pdf");
+            var cloudBytes = "%PDF-1.7\ncloud\n%%EOF"u8.ToArray();
+            File.WriteAllBytes(cloud, cloudBytes);
+            File.WriteAllBytes(local, "%PDF-1.7\nlocal\n%%EOF"u8.ToArray());
+            source.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "personal" },
+                new KuaishouPersonalConfig { CommitmentPdfPath = cloud });
+            target.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "personal" },
+                new KuaishouPersonalConfig { CommitmentPdfPath = local });
+            var downloads = 0;
+            var data = source.Transfer.Export()!.Data;
+            var plan = await target.Transfer.PrepareRestoreAsync(data, (_, _) =>
+            {
+                downloads++;
+                return Task.FromResult(cloudBytes);
+            }, CancellationToken.None);
+            var choice = Assert.Single(plan.Commitments);
+            Assert.False(choice.UseCloud);
+            plan.Apply();
+            Assert.Equal(0, downloads);
+            string ReadPath() => KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "acct", PublishPlatform.KuaishouPersonalRevenue)!.CommitmentPdfPath;
+            Assert.Equal(local, ReadPath());
+            choice.UseCloud = true;
+            await plan.PrepareSelectedPDFs!(CancellationToken.None);
+            plan.Apply();
+            Assert.Equal(1, downloads);
+            Assert.Equal(cloudBytes, File.ReadAllBytes(ReadPath()));
+            Assert.True(File.Exists(local));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task SharedCommitmentIsDownloadedOnceAndRestoredForEachEdition()
     {
         var root = Directory.CreateTempSubdirectory("ks-cloud-pdf-");

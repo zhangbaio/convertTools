@@ -56,9 +56,15 @@ public sealed partial class TikTokManagementConfigSyncService
                         + Environment.NewLine + ksPlan.Summary
                 }.Where(text => text.Length > 0));
             return new(true, "", summary,
-                () => Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct))
+                async () =>
+                {
+                    if (ksPlan?.PrepareSelectedPDFs is { } prepare)
+                        await prepare(ct).ConfigureAwait(false);
+                    return await Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct).ConfigureAwait(false);
+                })
             {
-                Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])]
+                Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])],
+                Commitments = ksPlan?.Commitments ?? []
             };
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
