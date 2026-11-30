@@ -365,6 +365,7 @@
             <TabItem x:Name="PlatformSettingsTab" Header="平台配置">
                 <ScrollViewer HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Spacing="24" Margin="4" MaxWidth="1080">
+                        <views:PlatformAiDefaultKeyEditor x:Name="PlatformAiKeys" />
                         <StackPanel Spacing="14">
                             <TextBlock Text="并发管理" FontWeight="Bold" />
                             <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="10">

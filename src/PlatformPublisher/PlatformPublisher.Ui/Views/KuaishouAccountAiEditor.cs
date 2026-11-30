@@ -164,49 +164,23 @@ public sealed class KuaishouAccountAiEditor : UserControl
     private void ShowTextKey()
     {
         var preset = _textPresets.SelectedItem as KuaishouTextPreset ?? KuaishouAccountAiSettings.DefaultText(_defaults);
-        if (SharedAiPresetStore.IsShared(preset.Id))
-        {
-            _shownTextAddress = "";
-            ShowSharedKey(_textKey);
-            return;
-        }
         _shownTextAddress = KuaishouAccountAiOptions.EndpointKey(preset.Endpoint);
-        ShowKey(_textKey, _draft.TextKeys, _shownTextAddress,
-            KuaishouAccountAiOptions.EndpointKey(_defaults.AiTextEndpoint), _defaults.AiTextApiKey);
+        ShowKey(_textKey, _draft.TextKeys, _shownTextAddress);
     }
 
     private void ShowImageKey()
     {
-        var defaults = KuaishouAccountAiSettings.DefaultImage(_defaults);
-        var preset = _imagePresets.SelectedItem as KuaishouImagePreset ?? defaults;
-        if (SharedAiPresetStore.IsShared(preset.Id))
-        {
-            _shownImageAddress = "";
-            ShowSharedKey(_imageKey);
-            return;
-        }
+        var preset = _imagePresets.SelectedItem as KuaishouImagePreset ?? KuaishouAccountAiSettings.DefaultImage(_defaults);
         _shownImageAddress = KuaishouAccountAiOptions.EndpointKey(preset.Endpoint);
-        ShowKey(_imageKey, _draft.ImageKeys, _shownImageAddress,
-            preset.Provider == defaults.Provider ? KuaishouAccountAiOptions.EndpointKey(defaults.Endpoint) : "",
-            defaults.Provider == "ofox_image2" ? _defaults.OfoxImage2ApiKey : _defaults.ImageModelApiKey);
+        ShowKey(_imageKey, _draft.ImageKeys, _shownImageAddress);
     }
 
-    private static void ShowKey(TextBox box, Dictionary<string, string> keys, string address, string defaultAddress, string defaultKey)
+    private static void ShowKey(TextBox box, Dictionary<string, string> keys, string address)
     {
         box.RevealPassword = false;
         box.Text = keys.GetValueOrDefault(address) ?? "";
-        box.Watermark = address.Length == 0 ? "请先配置接口地址"
-            : address == defaultAddress && !string.IsNullOrWhiteSpace(defaultKey) ? "留空使用本机 API Key"
-            : "为当前接口地址填写 API Key";
+        box.Watermark = address.Length == 0 ? "请先配置接口地址" : "留空使用快手平台默认 Key";
         box.IsEnabled = address.Length > 0;
-    }
-
-    private static void ShowSharedKey(TextBox box)
-    {
-        box.RevealPassword = false;
-        box.Text = "";
-        box.Watermark = "使用共享预设的 API Key";
-        box.IsEnabled = false;
     }
 
     private static void StoreKey(Dictionary<string, string> keys, string address, string? value)
@@ -320,12 +294,12 @@ public sealed class KuaishouAccountAiEditor : UserControl
             var image = KuaishouAccountAiSettings.DefaultImage(_defaults);
             SelectPreset(_textPresets, text, _draft.TextPresets.Concat(_sharedPresets
                 .Where(preset => preset.Kind == SharedAiPresetKind.Text)
-                .Select(preset => new KuaishouTextPreset(preset.Id, $"共享 · {preset.Name}", preset.Endpoint, preset.Model, preset.Timeout))),
-                preset => preset.Id, textId, text with { Id = textId, Name = "共享预设缺失（请选择其他预设）" });
+                .Select(KuaishouAccountAiSettings.SharedText)),
+                preset => preset.Id, textId, text with { Id = textId, Name = "共享预设缺失（请选择其他预设）", Endpoint = "" });
             SelectPreset(_imagePresets, image, _draft.ImagePresets.Concat(_sharedPresets
                 .Where(preset => preset.Kind == SharedAiPresetKind.Image)
-                .Select(preset => new KuaishouImagePreset(preset.Id, $"共享 · {preset.Name}", preset.Endpoint, preset.Model, "doubao", preset.Ratio, "2K"))),
-                preset => preset.Id, imageId, image with { Id = imageId, Name = "共享预设缺失（请选择其他预设）" });
+                .Select(KuaishouAccountAiSettings.SharedImage)),
+                preset => preset.Id, imageId, image with { Id = imageId, Name = "共享预设缺失（请选择其他预设）", Endpoint = "" });
         }
         finally { _loading = wasLoading; }
     }

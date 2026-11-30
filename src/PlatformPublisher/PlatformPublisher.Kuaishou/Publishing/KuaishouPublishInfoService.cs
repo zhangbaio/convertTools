@@ -63,7 +63,7 @@ public sealed class KuaishouPublishInfoService
         if (!rewrite && !autoFill)
             return;
         if (string.IsNullOrWhiteSpace(ai.Endpoint) || string.IsNullOrWhiteSpace(ai.ApiKey) || string.IsNullOrWhiteSpace(ai.Model))
-            throw new InvalidOperationException("请在快手发布配置的 AI 文本中填写模型和 API Key，或使用本机默认。");
+            throw new InvalidOperationException("请在快手发布配置中补全 AI 文本模型，并在系统设置 → 平台配置中填写快手默认 Key，或填写账号专用 Key。");
 
         var directories = KuaishouArtifactColumnStatusReader.ResolveDirectories(projectDirectory);
         var infoPath = Path.Combine(directories.WorkflowDirectory, "短剧信息.txt");

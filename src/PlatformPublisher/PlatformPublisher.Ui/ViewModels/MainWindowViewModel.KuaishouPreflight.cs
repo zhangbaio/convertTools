@@ -121,7 +121,7 @@ public sealed partial class MainWindowViewModel
             if (string.IsNullOrWhiteSpace(model)) missing.Add("模型名称");
             if (string.IsNullOrWhiteSpace(key)) missing.Add("API Key");
             if (missing.Count > 0)
-                issues.Add($"{step}：缺少{string.Join("、", missing)}。请在快手 → 发布配置 → AI 生成 → {section}中填写；使用「本机默认」时也可补全对应的本机配置。");
+                issues.Add($"{step}：缺少{string.Join("、", missing)}。请在快手 → 发布配置 → AI 生成 → {section}中补全模型信息。默认 Key 在系统设置 → 平台配置中填写，也可配置账号专用 Key。");
         }
     }
 }

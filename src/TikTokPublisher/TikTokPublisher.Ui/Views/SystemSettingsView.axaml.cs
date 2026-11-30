@@ -75,6 +75,7 @@ public partial class SystemSettingsView : UserControl
         }
 
         _vm = vm;
+        PlatformAiKeys.Configure(vm.ProjectConcurrencySettings.ShowsTikTok, vm.ProjectConcurrencySettings.ShowsKuaishou);
         if (vm.ShowsKuaishouPublishPrompt && SharedTextPresetEditor.Content is null)
         {
             SharedTextPresetEditor.Configure(SharedAiPresetKind.Text);

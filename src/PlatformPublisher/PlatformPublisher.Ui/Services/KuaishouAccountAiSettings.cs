@@ -9,7 +9,7 @@ internal static class KuaishouAccountAiSettings
     internal static ClientSettings Load(string accountId, KuaishouAccountAiStore store)
     {
         var defaults = YunfanClientSettingsRepository.Shared.Load();
-        return string.IsNullOrWhiteSpace(accountId) ? defaults : Apply(defaults, store.Load(accountId));
+        return Apply(defaults, string.IsNullOrWhiteSpace(accountId) ? new() : store.Load(accountId));
     }
 
     internal static KuaishouTextPreset DefaultText(ClientSettings settings) =>
@@ -26,29 +26,61 @@ internal static class KuaishouAccountAiSettings
                 settings.DoubaoImageRatio, settings.DoubaoImageResolution);
     }
 
-    internal static string ResolveKey(Dictionary<string, string> keys, string endpoint, string defaultEndpoint, string defaultKey)
+    internal static KuaishouTextPreset SharedText(SharedAiPreset preset) =>
+        new(preset.Id, $"共享 · {preset.Name}", preset.Endpoint, preset.Model, preset.Timeout);
+
+    internal static KuaishouImagePreset SharedImage(SharedAiPreset preset) =>
+        new(preset.Id, $"共享 · {preset.Name}", preset.Endpoint, preset.Model, "doubao", preset.Ratio, "2K");
+
+    internal static ClientSettings WithoutAiKeys(ClientSettings defaults)
+    {
+        var settings = defaults.Clone();
+        settings.AiTextApiKey = "";
+        settings.ImageModelApiKey = "";
+        settings.OfoxImage2ApiKey = "";
+        return settings;
+    }
+
+    private static string ResolveKey(IReadOnlyDictionary<string, string> keys, string endpoint,
+        PlatformAiKeyConfiguration? platformKeys)
     {
         var address = KuaishouAccountAiOptions.EndpointKey(endpoint);
-        if (address.Length > 0 && keys.TryGetValue(address, out var key))
-            return key;
-        return address.Length > 0 && address == KuaishouAccountAiOptions.EndpointKey(defaultEndpoint) ? defaultKey : "";
+        if (address.Length == 0)
+            return "";
+        if (keys.TryGetValue(address, out var key) && !string.IsNullOrWhiteSpace(key))
+            return key.Trim();
+        return platformKeys?.Resolve(endpoint) ?? "";
+    }
+
+    private static SharedAiPreset? ResolveSharedPreset(IReadOnlyList<SharedAiPreset> presets, string id, SharedAiPresetKind kind)
+    {
+        if (!SharedAiPresetStore.IsShared(id))
+            return null;
+        return presets.FirstOrDefault(preset => preset.Id == id && preset.Kind == kind)
+            ?? throw new InvalidOperationException($"本机缺少所选的共享{(kind == SharedAiPresetKind.Text ? "文本" : "图片")}模型预设，请在快手发布配置中重新选择。");
     }
 
     internal static ClientSettings Apply(ClientSettings defaults, KuaishouAccountAiOptions options)
     {
-        var settings = defaults.Clone();
-        if (!SharedAiPresetStore.ApplyText(settings, options.TextPresetId))
-        {
-            var defaultText = DefaultText(defaults);
-            var text = options.TextPresets.FirstOrDefault(preset => preset.Id == options.TextPresetId) ?? defaultText;
-            settings.AiTextEndpoint = text.Endpoint;
-            settings.AiTextModel = text.Model;
-            settings.AiTextTimeoutSeconds = text.Timeout;
-            settings.AiTextApiKey = ResolveKey(options.TextKeys, text.Endpoint, defaultText.Endpoint, defaults.AiTextApiKey);
-        }
+        var settings = WithoutAiKeys(defaults);
+        var platformKeys = PlatformAiDefaults.Load(PlatformAiTarget.Kuaishou);
+        IReadOnlyList<SharedAiPreset> shared = SharedAiPresetStore.IsShared(options.TextPresetId) || SharedAiPresetStore.IsShared(options.ImagePresetId)
+            ? SharedAiPresetStore.List()
+            : [];
+        var sharedText = ResolveSharedPreset(shared, options.TextPresetId, SharedAiPresetKind.Text);
+        var text = sharedText is not null
+            ? SharedText(sharedText)
+            : options.TextPresets.FirstOrDefault(preset => preset.Id == options.TextPresetId) ?? DefaultText(defaults);
+        settings.AiTextEndpoint = text.Endpoint;
+        settings.AiTextModel = text.Model;
+        settings.AiTextTimeoutSeconds = text.Timeout;
+        settings.AiTextApiKey = ResolveKey(options.TextKeys, text.Endpoint, platformKeys);
 
-        if (!SharedAiPresetStore.ApplyImage(settings, options.ImagePresetId))
-            ApplyLocalImage(settings, defaults, options);
+        var sharedImage = ResolveSharedPreset(shared, options.ImagePresetId, SharedAiPresetKind.Image);
+        var image = sharedImage is not null
+            ? SharedImage(sharedImage)
+            : options.ImagePresets.FirstOrDefault(preset => preset.Id == options.ImagePresetId) ?? DefaultImage(defaults);
+        ApplyImage(settings, image, ResolveKey(options.ImageKeys, image.Endpoint, platformKeys));
 
         if (options.PublishPrompt.Length > 0) settings.KuaishouPublishInfoPrompt = options.PublishPrompt;
         if (options.PosterMode.Length > 0) settings.PosterMode = options.PosterMode;
@@ -59,14 +91,9 @@ internal static class KuaishouAccountAiSettings
         return settings;
     }
 
-    private static void ApplyLocalImage(ClientSettings settings, ClientSettings defaults, KuaishouAccountAiOptions options)
+    private static void ApplyImage(ClientSettings settings, KuaishouImagePreset image, string imageKey)
     {
-        var defaultImage = DefaultImage(defaults);
-        var image = options.ImagePresets.FirstOrDefault(preset => preset.Id == options.ImagePresetId) ?? defaultImage;
         settings.ImageProvider = image.Provider;
-        var defaultImageKey = defaultImage.Provider == "ofox_image2" ? defaults.OfoxImage2ApiKey : defaults.ImageModelApiKey;
-        var imageKey = ResolveKey(options.ImageKeys, image.Endpoint,
-            image.Provider == defaultImage.Provider ? defaultImage.Endpoint : "", defaultImageKey);
         if (image.Provider == "ofox_image2")
         {
             settings.OfoxImage2Endpoint = image.Endpoint;
@@ -83,6 +110,5 @@ internal static class KuaishouAccountAiSettings
             settings.DoubaoImageResolution = image.Quality;
             settings.ImageModelApiKey = imageKey;
         }
-
     }
 }

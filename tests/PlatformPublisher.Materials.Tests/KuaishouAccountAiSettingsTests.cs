@@ -13,17 +13,24 @@ namespace PlatformPublisher.Materials.Tests;
 public sealed class KuaishouAccountAiSettingsTests
 {
     [Fact]
-    public void Queue_preflight_accepts_effective_machine_defaults_and_reports_each_missing_ai_section()
+    public void Queue_preflight_requires_fast_account_keys_for_AI_steps_only()
     {
-        var ai = KuaishouAccountAiSettings.Apply(MakeDefaults(), new());
-        Assert.Empty(MainWindowViewModel.CheckKuaishouAiConfiguration(ai, true, true));
-        ai.AiTextApiKey = "";
-        ai.ImageModelApiKey = "";
+        var defaults = MakeDefaults();
+        var ai = KuaishouAccountAiSettings.Apply(defaults, new());
         var issues = MainWindowViewModel.CheckKuaishouAiConfiguration(ai, true, true);
         Assert.Equal(2, issues.Count);
         Assert.Contains(issues, issue => issue.Contains("AI 文本") && issue.Contains("API Key"));
         Assert.Contains(issues, issue => issue.Contains("AI 图片") && issue.Contains("API Key"));
         Assert.Empty(MainWindowViewModel.CheckKuaishouAiConfiguration(ai, false, false));
+
+        var own = KuaishouAccountAiSettings.Apply(defaults, new()
+        {
+            TextKeys = { [defaults.AiTextEndpoint] = "own-text-key" },
+            ImageKeys = { [defaults.ImageModelEndpoint] = "own-image-key" },
+        });
+        Assert.Empty(MainWindowViewModel.CheckKuaishouAiConfiguration(own, true, true));
+        Assert.Equal("own-text-key", own.AiTextApiKey);
+        Assert.Equal("own-image-key", own.ImageModelApiKey);
     }
 
     [Fact]
@@ -51,18 +58,40 @@ public sealed class KuaishouAccountAiSettingsTests
     }
 
     [Fact]
-    public void ExistingAccountsInheritTheMachinesEffectiveModelsAndPrompts()
+    public void ExistingAccountsInheritModelParametersAndPromptsWithoutKeys()
     {
         var defaults = MakeDefaults();
         var settings = KuaishouAccountAiSettings.Apply(defaults, new());
 
         Assert.Equal(defaults.AiTextModel, settings.AiTextModel);
-        Assert.Equal(defaults.AiTextApiKey, settings.AiTextApiKey);
-        Assert.Equal(defaults.ImageModelApiKey, settings.ImageModelApiKey);
+        Assert.Empty(settings.AiTextApiKey);
+        Assert.Empty(settings.ImageModelApiKey);
+        Assert.Empty(settings.OfoxImage2ApiKey);
+        Assert.Equal("system-text-key", defaults.AiTextApiKey);
+        Assert.Equal("system-image-key", defaults.ImageModelApiKey);
+        Assert.Equal("system-ofox-key", defaults.OfoxImage2ApiKey);
         Assert.Equal(defaults.PosterMode, settings.PosterMode);
         Assert.Equal(defaults.KuaishouPublishInfoPrompt, ClientSettingsPolicy.ResolveKuaishouPublishInfoPrompt(settings));
         Assert.Equal(defaults.KuaishouPosterHorizontalErasePrompt,
             ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settings, true, settings.PosterMode));
+    }
+
+    [Fact]
+    public void OFox_default_also_requires_the_fast_accounts_key()
+    {
+        var defaults = MakeDefaults();
+        defaults.ImageProvider = "ofox_image2";
+        defaults.OfoxImage2Endpoint = "https://ofox.example/v1";
+        var empty = KuaishouAccountAiSettings.Apply(defaults, new());
+        Assert.Empty(empty.OfoxImage2ApiKey);
+        Assert.Empty(empty.ImageModelApiKey);
+
+        var configured = KuaishouAccountAiSettings.Apply(defaults, new()
+        {
+            ImageKeys = { [defaults.OfoxImage2Endpoint] = "fast-ofox-key" },
+        });
+        Assert.Equal("fast-ofox-key", configured.OfoxImage2ApiKey);
+        Assert.Empty(configured.ImageModelApiKey);
     }
 
     [Fact]
@@ -126,6 +155,7 @@ public sealed class KuaishouAccountAiSettingsTests
         ImageProvider = "doubao",
         ImageModelEndpoint = "https://image-system.example/v1",
         ImageModelApiKey = "system-image-key",
+        OfoxImage2ApiKey = "system-ofox-key",
         KuaishouPublishInfoPrompt = "本机发布信息提示词",
         PosterMode = ClientSettingsDefaults.PosterModeEraseFixedTitle,
         KuaishouPosterHorizontalErasePrompt = "本机横屏去字提示词",

@@ -75,6 +75,7 @@ public partial class App : Application
             var workspaceLease = KuaishouWorkspaceLease.Acquire();
             desktop.Exit += (_, _) => workspaceLease.Dispose();
             ShortDramaDramaServices.UseSettingsRepository(YunfanClientSettingsRepository.Shared);
+            PlatformAiDefaultsStore.ConfigureForDesktop();
             _services = PlatformPublisherServices.Build();
             _ = _services.GetRequiredService<AnalyticsRepository>();
             _services.GetRequiredService<LegacyDatabaseImporter>().Import(

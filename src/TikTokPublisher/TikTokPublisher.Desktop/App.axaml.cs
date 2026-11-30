@@ -1,4 +1,5 @@
-﻿using PublisherShared.Licensing.Ui;
+﻿using PlatformPublisher.Desktop.Services;
+using PublisherShared.Licensing.Ui;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -48,6 +49,7 @@ public partial class App : Application
             return;
         }
 
+        PlatformAiDefaultsStore.ConfigureForDesktop();
         await Task.Run(TikTokUnifiedPublishPromptMigration.ApplyOnce);
         var mainWindow = new MainWindow();
         desktop.MainWindow = mainWindow;

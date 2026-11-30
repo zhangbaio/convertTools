@@ -2967,7 +2967,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     }
                     else
                     {
-                        var runtimeSettings = _dramaSettings.LoadClientSettings();
+                        var runtimeSettings = KuaishouAccountAiSettings.WithoutAiKeys(_dramaSettings.LoadClientSettings());
                         AppendActivityLog($"下载链路：{VisibleDramaSource.Label(runtimeSettings.DramaSourceChain)}（本土剧）", projectName);
                         var runtimeConfigPath = PrepareWeixinRuntimeConfig(runtimeSettings, directories.SourceDirectory, "");
                         try
@@ -3450,7 +3450,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             () => AppendActivityLog($"等待全局工程图名额：{title}", title));
         await UpdateStepStateAsync(job, row, "project-image", "生成工程图", PublishJobStepStatus.Running, "正在生成工程图");
 
-        var settings = YunfanClientSettingsRepository.Shared.Load().Clone();
+        var settings = KuaishouAccountAiSettings.WithoutAiKeys(YunfanClientSettingsRepository.Shared.Load());
         var selectedPlatform = platform ?? SelectedPlatform.Value;
         var config = KuaishouPersonalConfig.Load(new PublishJob
         {

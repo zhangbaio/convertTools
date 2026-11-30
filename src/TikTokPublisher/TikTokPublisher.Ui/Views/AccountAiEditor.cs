@@ -288,22 +288,17 @@ public sealed class AccountAiEditor : UserControl
             return;
 
         _draftKeys = ReadKeys();
-        var sharedText = SharedAiPresetStore.IsShared(SelectedId(_textPresets));
-        var sharedImage = SharedAiPresetStore.IsShared(SelectedId(_imagePresets));
-        _shownTextEndpoint = sharedText ? null : SelectedText()?.Endpoint;
-        _shownImageEndpoint = sharedImage ? null : SelectedImage()?.Endpoint;
-        ShowKey(_textKey, sharedText, _shownTextEndpoint, _draftKeys.Text,
-            _defaults.AiTextEndpoint, _defaults.AiTextApiKey, out _shownTextKey);
-        ShowKey(_imageKey, sharedImage, _shownImageEndpoint, _draftKeys.Image,
-            TikTokAccountAiSettings.DefaultImage(_defaults).Endpoint, _defaults.ImageModelApiKey, out _shownImageKey);
+        _shownTextEndpoint = SelectedText()?.Endpoint;
+        _shownImageEndpoint = SelectedImage()?.Endpoint;
+        ShowKey(_textKey, _shownTextEndpoint, _draftKeys.Text, out _shownTextKey);
+        ShowKey(_imageKey, _shownImageEndpoint, _draftKeys.Image, out _shownImageKey);
     }
 
-    private static void ShowKey(TextBox box, bool shared, string? endpoint, TikTokAccountAiSettings.BoundKey? key,
-        string defaultEndpoint, string defaultKey, out string displayed)
+    private static void ShowKey(TextBox box, string? endpoint, TikTokAccountAiSettings.BoundKey? key, out string displayed)
     {
-        box.IsEnabled = !shared;
-        box.Watermark = shared ? "使用共享预设的 API Key" : "";
-        displayed = endpoint is null ? "" : TikTokAccountAiSettings.ResolveKey(key, endpoint, defaultEndpoint, defaultKey);
+        box.IsEnabled = !string.IsNullOrWhiteSpace(endpoint);
+        box.Watermark = box.IsEnabled ? "留空使用 TikTok 平台默认 Key" : "请先配置接口地址";
+        displayed = box.IsEnabled ? TikTokAccountAiSettings.ResolveKey(key, endpoint!, "", "") : "";
         box.Text = displayed;
     }
 
