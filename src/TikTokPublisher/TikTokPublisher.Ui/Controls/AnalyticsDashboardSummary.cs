@@ -59,7 +59,7 @@ public sealed class AnalyticsDashboardSummary : StackPanel
         {
             var values = series.Select(item => item.Points[index].Value).Where(double.IsFinite).ToArray();
             var total = values.Length == 0 ? double.NaN : values.Sum();
-            return new AnalyticsChartPoint(point.Label, total, $"{point.Label} · {total:N0}");
+            return AnalyticsChartPoint.ForPlayback(point.Label, total, point.Label);
         }).ToArray());
     }
 }

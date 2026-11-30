@@ -4,7 +4,11 @@ using Avalonia.Media;
 
 namespace TikTokPublisher.Ui.Controls;
 
-public sealed record AnalyticsChartPoint(string Label, double Value, string ToolTip);
+public sealed record AnalyticsChartPoint(string Label, double Value, string ToolTip)
+{
+    public static AnalyticsChartPoint ForPlayback(string label, double value, string period) =>
+        new(label, value, double.IsFinite(value) ? $"{period}  {AnalyticsDashboardSummary.Format(value)}" : "");
+}
 
 public sealed record AnalyticsChartSeries(string Name, Color Color, IReadOnlyList<AnalyticsChartPoint> Points);
 

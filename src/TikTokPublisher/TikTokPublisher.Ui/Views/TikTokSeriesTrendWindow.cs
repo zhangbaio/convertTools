@@ -99,22 +99,13 @@ public sealed class TikTokSeriesTrendWindow : Window
                 days.Select(snapshot =>
                 {
                     var value = ValueOf(_metric)(snapshot);
-                    var shown = _metric == SeriesGrowthMetric.Views ? FormatPlay(value) : value.ToString("N0", CultureInfo.InvariantCulture);
-                    return new AnalyticsChartPoint(
-                        snapshot.SnapshotDate.ToString("MM-dd"),
-                        value,
-                        $"{snapshot.SnapshotDate:yyyy-MM-dd}  {shown}");
+                    var label = snapshot.SnapshotDate.ToString("MM-dd");
+                    var date = snapshot.SnapshotDate.ToString("yyyy-MM-dd");
+                    return _metric == SeriesGrowthMetric.Views
+                        ? AnalyticsChartPoint.ForPlayback(label, value, date)
+                        : new AnalyticsChartPoint(label, value, $"{date}  {value.ToString("N0", CultureInfo.InvariantCulture)}");
                 }).ToList())
         ];
-    }
-
-    private static string FormatPlay(long value)
-    {
-        var abs = Math.Abs(value);
-        var text = abs > 10_000
-            ? (value / 10_000d).ToString("0.##", CultureInfo.InvariantCulture) + "万"
-            : value.ToString(CultureInfo.InvariantCulture);
-        return text;
     }
 
     private static Func<TikTokSeriesSnapshot, long> ValueOf(SeriesGrowthMetric metric) => metric switch
