@@ -8,6 +8,8 @@ public sealed record KuaishouCloudConfigPdf(string Sha256, string FileName, stri
 public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
 {
     public IReadOnlyList<KuaishouCloudConfigPdf> PDFs { get; init; } = [];
+    public int LoginStateCount { get; init; }
+    public Func<string, byte[]>? ProtectLoginStates { get; init; }
 }
 
 public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> Apply)
@@ -15,6 +17,7 @@ public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> App
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
     public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
     public Func<CancellationToken, Task>? PrepareSelectedPDFs { get; init; }
+    public Func<string, bool, string?>? UnlockLoginStates { get; init; }
 }
 
 public sealed record CloudCommitmentChoice(string AccountId, string Account, string LocalPath, string CloudFile)
@@ -113,4 +116,5 @@ public sealed record CloudConfigRestorePreparation(
 {
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
     public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
+    public Func<string, bool, string?>? UnlockKuaishouLoginStates { get; init; }
 }

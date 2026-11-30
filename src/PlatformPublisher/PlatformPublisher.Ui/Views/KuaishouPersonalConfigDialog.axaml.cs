@@ -736,7 +736,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
     private void UpdateLoginStatus()
     {
-        LoginStatusText.Text = _account is null ? "请选择发布账号" : File.Exists(_config.AuthStatePath)
+        LoginStatusText.Text = _account is null ? "请选择发布账号" : File.Exists(_config.SessionAuthStatePath)
             ? "检测到本地快手登录态文件（有效性待验证）"
             : "没有本地快手登录态文件";
     }

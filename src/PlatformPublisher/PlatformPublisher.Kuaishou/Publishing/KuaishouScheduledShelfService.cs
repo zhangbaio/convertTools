@@ -113,7 +113,7 @@ public sealed class KuaishouScheduledShelfService
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(config.AuthStatePath) || !File.Exists(config.AuthStatePath))
+        if (string.IsNullOrWhiteSpace(config.SessionAuthStatePath) || !File.Exists(config.SessionAuthStatePath))
             throw new InvalidOperationException("请先打开经营者管理平台登录。");
 
         var max = Math.Clamp(config.ScheduledShelfMaxItemsPerRound, 1, 200);
@@ -123,7 +123,7 @@ public sealed class KuaishouScheduledShelfService
         var scanned = 0;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         progress?.Report("使用接口上架，不打开浏览器。");
-        using var session = KuaishouApiSession.Open(config.AuthStatePath);
+        using var session = KuaishouApiSession.Open(config.SessionAuthStatePath);
         var client = new KuaishouShelfApiClient();
         var page = 1;
         var passes = 0;

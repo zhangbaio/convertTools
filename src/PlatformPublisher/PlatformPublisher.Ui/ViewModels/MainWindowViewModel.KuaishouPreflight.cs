@@ -88,8 +88,8 @@ public sealed partial class MainWindowViewModel
             try
             {
                 if (KuaishouUploadTransport.IsApi(config.UploadTransport))
-                    _ = KuaishouAuthCookies.Load(config.AuthStatePath);
-                else if (!File.Exists(config.AuthStatePath))
+                    _ = KuaishouAuthCookies.Load(config.SessionAuthStatePath);
+                else if (!File.Exists(config.SessionAuthStatePath))
                     throw new FileNotFoundException();
             }
             catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)

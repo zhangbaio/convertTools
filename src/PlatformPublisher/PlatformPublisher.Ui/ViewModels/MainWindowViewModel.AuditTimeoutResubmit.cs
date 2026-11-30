@@ -45,7 +45,7 @@ public sealed partial class MainWindowViewModel
                 });
                 var service = new KuaishouAuditTimeoutResubmitService(
                     new AccountJsonSettingStore(new PlatformDatabase(PlatformPublisherPaths.MainDatabasePath)), account.Id);
-                using var session = KuaishouApiSession.Open(config.AuthStatePath);
+                using var session = KuaishouApiSession.Open(config.SessionAuthStatePath);
                 var targets = await service.ListAsync(session, progress, ct);
                 ct.ThrowIfCancellationRequested();
                 if (targets.Count == 0)

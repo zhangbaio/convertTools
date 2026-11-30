@@ -73,6 +73,8 @@ public sealed partial class TikTokManagementConfigSyncService
             }
             var ksPlan = parts.Kuaishou is null ? null :
                 await _kuaishou.PrepareRestoreAsync(parts.Kuaishou, DownloadKuaishouPDFAsync, ct).ConfigureAwait(false);
+            var unlockLogins = ksPlan?.UnlockLoginStates;
+            var loginsUnlocked = unlockLogins is null;
             var ttDirectories = parts.TikTok is null ? [] : PublisherConfigTransfer.CompareCloudDirectories(parts.TikTok, tiktok?.SourceDeviceName ?? "");
             foreach (var directory in ksPlan?.Directories ?? [])
                 directory.SourceDevice = kuaishou?.SourceDeviceName ?? "";
@@ -86,13 +88,22 @@ public sealed partial class TikTokManagementConfigSyncService
             return new(true, "", summary,
                 async () =>
                 {
+                    ct.ThrowIfCancellationRequested();
+                    if (!loginsUnlocked)
+                        return new(false, "请先输入快手登录状态的备份口令。");
                     if (ksPlan?.PrepareSelectedPDFs is { } prepare)
                         await prepare(ct).ConfigureAwait(false);
                     return await Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct).ConfigureAwait(false);
                 })
             {
                 Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])],
-                Commitments = ksPlan?.Commitments ?? []
+                Commitments = ksPlan?.Commitments ?? [],
+                UnlockKuaishouLoginStates = unlockLogins is null ? null : (passphrase, replace) =>
+                {
+                    var error = unlockLogins(passphrase, replace);
+                    loginsUnlocked = error is null;
+                    return error;
+                }
             };
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)

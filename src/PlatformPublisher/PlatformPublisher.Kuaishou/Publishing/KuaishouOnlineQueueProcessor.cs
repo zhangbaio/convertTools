@@ -33,9 +33,9 @@ public sealed class KuaishouOnlineQueueProcessor
         {
             if (KuaishouUploadTransport.IsApi(config.UploadTransport))
             {
-                if (string.IsNullOrWhiteSpace(config.AuthStatePath) || !File.Exists(config.AuthStatePath))
+                if (string.IsNullOrWhiteSpace(config.SessionAuthStatePath) || !File.Exists(config.SessionAuthStatePath))
                     throw new InvalidOperationException("请先打开经营者管理平台登录。");
-                session = KuaishouApiSession.Open(config.AuthStatePath);
+                session = KuaishouApiSession.Open(config.SessionAuthStatePath);
                 shelf = new KuaishouShelfApiClient();
             }
             else

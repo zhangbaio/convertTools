@@ -17,7 +17,7 @@ public sealed class KuaishouPersonalSessionService
         var saved = false;
         await RunBrowserAsync(config, headless: false, async (page, context, ct) =>
         {
-            saved = await OpenLoginInContextAsync(page, context, config.EntryUrl, config.AuthStatePath, timeout, ct);
+            saved = await OpenLoginInContextAsync(page, context, config.EntryUrl, config.SessionAuthStatePath, timeout, ct);
         }, cancellationToken, allowInvalidStateFallback: true, saveStorageState: false);
         return saved;
     }
@@ -162,7 +162,7 @@ public sealed class KuaishouPersonalSessionService
         try
         {
             var options = new BrowserNewContextOptions { ViewportSize = headless ? new ViewportSize { Width = 1920, Height = 1030 } : ViewportSize.NoViewport };
-            if (File.Exists(config.AuthStatePath)) options.StorageStatePath = config.AuthStatePath;
+            if (File.Exists(config.SessionAuthStatePath)) options.StorageStatePath = config.SessionAuthStatePath;
             context = await CreateContextAsync(browser, options, allowInvalidStateFallback);
             var page = await context.NewPageAsync();
             var succeeded = false;
@@ -196,7 +196,7 @@ public sealed class KuaishouPersonalSessionService
                 try
                 {
                     if (saveStorageState && succeeded && !page.IsClosed && !IsLoginPage(page.Url))
-                        await SaveStorageStateAsync(context, config.AuthStatePath, cancellationToken);
+                        await SaveStorageStateAsync(context, config.SessionAuthStatePath, cancellationToken);
                 }
                 catch { /* 登录态保存失败由下次校验暴露。 */ }
             }

@@ -18,17 +18,31 @@ public sealed class TikTokManagementConfigSyncServiceTests
     [Fact]
     public async Task KuaishouUploadContainsOnlyItsOwnSection()
     {
-        var config = new KuaishouCloudConfigExport("{}"u8.ToArray(), 1);
+        var config = new KuaishouCloudConfigExport("{}"u8.ToArray(), 1)
+        {
+            LoginStateCount = 1,
+            ProtectLoginStates = passphrase =>
+            {
+                passphrase.Should().Be("fixture-backup-passphrase");
+                return """{"encrypted":"fixture"}"""u8.ToArray();
+            }
+        };
         using var http = new HttpClient(new StubHandler(async request =>
         {
             request.RequestUri!.AbsolutePath.Should().Be("/client-api/config-backup");
             using var archive = new ZipArchive(new MemoryStream(await request.Content!.ReadAsByteArrayAsync()), ZipArchiveMode.Read);
             archive.Entries.Select(entry => entry.FullName).Should().Equal("kuaishou.json");
+            using var section = new StreamReader(archive.Entries.Single().Open());
+            (await section.ReadToEndAsync()).Should().Be("""{"encrypted":"fixture"}""");
             return Json(HttpStatusCode.OK, """{"ok":true}""");
         }));
         var service = CreateService(http, kuaishou: new TestKuaishouSection { Exported = config });
         using var package = service.PrepareUpload(kuaishouOnly: true);
         package.Ok.Should().BeTrue(package.Message);
+        package.NeedsKuaishouBackupPassphrase.Should().BeTrue();
+        (await service.UploadAsync(package)).Ok.Should().BeFalse();
+        package.SetKuaishouBackupPassphrase("fixture-backup-passphrase");
+        package.NeedsKuaishouBackupPassphrase.Should().BeFalse();
         var result = await service.UploadAsync(package);
         result.Ok.Should().BeTrue(result.Message);
     }
@@ -140,7 +154,11 @@ public sealed class TikTokManagementConfigSyncServiceTests
     [InlineData(false)]
     public async Task CombinedDownloadPreviewsBeforeApplyingAndChecksTheSectionHash(bool validHash)
     {
-        var section = new TestKuaishouSection();
+        var section = new TestKuaishouSection
+        {
+            UnlockLoginStates = (passphrase, replace) =>
+                passphrase == "fixture-backup-passphrase" && replace ? null : "无法解密"
+        };
         var bytes = Encoding.UTF8.GetBytes("kuaishou test configuration");
         var sha = validHash ? Convert.ToHexString(SHA256.HashData(bytes)) : new string('0', 64);
         using var buffer = new MemoryStream();
@@ -175,6 +193,11 @@ public sealed class TikTokManagementConfigSyncServiceTests
         prepared.Ok.Should().BeTrue(prepared.Message);
         prepared.Summary.Should().Contain("快手配置 · 云端版本 2");
         section.Read.Should().Equal(bytes);
+        (await prepared.Apply!()).Ok.Should().BeFalse();
+        prepared.UnlockKuaishouLoginStates!("wrong-passphrase", true).Should().Be("无法解密");
+        (await prepared.Apply!()).Ok.Should().BeFalse();
+        section.Applied.Should().BeFalse();
+        prepared.UnlockKuaishouLoginStates("fixture-backup-passphrase", true).Should().BeNull();
         var result = await prepared.Apply!();
         result.Ok.Should().BeTrue(result.Message);
         section.Applied.Should().BeTrue();
@@ -185,11 +208,15 @@ public sealed class TikTokManagementConfigSyncServiceTests
         public byte[]? Read { get; private set; }
         public bool Applied { get; private set; }
         public KuaishouCloudConfigExport? Exported { get; init; }
+        public Func<string, bool, string?>? UnlockLoginStates { get; init; }
         public KuaishouCloudConfigExport? Export() => Exported;
         public KuaishouCloudConfigRestore PrepareRestore(byte[] data)
         {
             Read = data;
-            return new("快手恢复预览", () => { Applied = true; return "快手已恢复"; });
+            return new("快手恢复预览", () => { Applied = true; return "快手已恢复"; })
+            {
+                UnlockLoginStates = UnlockLoginStates
+            };
         }
     }
 

@@ -184,6 +184,14 @@ public partial class SystemServicesView : UserControl
             if (!confirmed)
                 return;
 
+            if (package.NeedsKuaishouBackupPassphrase &&
+                !await CloudLoginPassphraseDialog.ShowAsync(owner, uploading: true, (passphrase, _) =>
+                {
+                    package.SetKuaishouBackupPassphrase(passphrase);
+                    return null;
+                }))
+                return;
+
             var result = await service.UploadAsync(package);
             await InfoDialog.ShowAsync(
                 owner,
@@ -253,6 +261,10 @@ public partial class SystemServicesView : UserControl
                     return Summary();
                 });
             if (!confirmed)
+                return;
+
+            if (preparation.UnlockKuaishouLoginStates is { } unlock &&
+                !await CloudLoginPassphraseDialog.ShowAsync(owner, uploading: false, unlock))
                 return;
 
             var result = await apply();
