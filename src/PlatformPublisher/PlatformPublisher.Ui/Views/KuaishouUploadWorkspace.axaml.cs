@@ -322,9 +322,10 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         }
     }
 
-    private void AccountSearch_TextChanged(object? sender, TextChangedEventArgs e) => RefreshSidebar();
+    private void AccountSearch_TextChanged(object? sender, TextChangedEventArgs e) =>
+        RefreshSidebar(refreshNames: false);
 
-    private void RefreshSidebar()
+    private void RefreshSidebar(bool refreshNames = true)
     {
         if (_accounts is null || AccountList is null)
             return;
@@ -333,6 +334,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         {
             var keyword = AccountSearch.Text?.Trim() ?? "";
             var now = DateTimeOffset.UtcNow;
+            var configStore = _services?.GetRequiredService<AccountJsonSettingStore>();
             var visible = new List<SidebarAccount>();
             var stale = _sidebarAccounts.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var account in WorkspaceAccounts)
@@ -344,10 +346,14 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                     _sidebarAccounts.Add(account.Id, row);
                 }
 
-                row.UpdateAccount(account, AccountSummary(account));
+                var name = refreshNames && configStore is not null
+                    ? KuaishouAccountConfig.SidebarName(account, configStore)
+                    : row.Name;
+                row.UpdateAccount(account, name, AccountSummary(account));
                 row.UploadCountText = FormatUploadCount(account);
                 row.QueueStatus = ReadQueueStatus(account, now);
-                if (account.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                if (row.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                    account.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Id.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Nickname.Contains(keyword, StringComparison.OrdinalIgnoreCase))
                     visible.Add(row);
@@ -670,10 +676,10 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         public string Name => _name;
         public string Summary => _summary;
 
-        public void UpdateAccount(Account value, string summary)
+        public void UpdateAccount(Account value, string name, string summary)
         {
             Account = value;
-            SetProperty(ref _name, value.Name, nameof(Name));
+            SetProperty(ref _name, name, nameof(Name));
             SetProperty(ref _summary, summary, nameof(Summary));
         }
 
