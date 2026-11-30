@@ -124,6 +124,13 @@ public partial class App : Application
                 highlightScheduler.Start();
             desktop.MainWindow = mainWindow;
             desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            desktop.ShutdownRequested += (_, args) =>
+            {
+                if (mainWindow.IsExitReady)
+                    return;
+                args.Cancel = true;
+                mainWindow.RequestExit();
+            };
             desktop.Exit += (_, _) =>
             {
                 mainWindow.StopYunfanLicenseVerifyTimer();

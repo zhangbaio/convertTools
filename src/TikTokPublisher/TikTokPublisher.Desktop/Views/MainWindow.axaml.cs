@@ -1,4 +1,5 @@
-﻿using PublisherShared.Licensing.Ui;
+﻿using PublisherShared.Scheduling;
+using PublisherShared.Licensing.Ui;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -31,7 +32,8 @@ public partial class MainWindow : Window
     private string _activeNavTag = "queue";
     private string _tikTokSubPage = "queue";
     private bool _navigationPending;
-    private bool _weixinClosePending;
+    private bool _exitPending;
+    private bool _exitReady;
     private bool _licenseRequiresClose;
     private bool _historyKuaishou;
     private const double CollapsedRailWidth = 52;
@@ -116,8 +118,8 @@ public partial class MainWindow : Window
         SettingsView.Bind(_viewModel.SystemSettings);
         SettingsView.BindServices(_viewModel.SystemServices);
         _viewModel.SystemServices.GetKuaishouCloudConfigAsync = KuaishouWorkspace.GetCloudConfigSectionAsync;
-        ClientUpdateCoordinator.Bind(() => _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
-            WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning);
+        ClientUpdateCoordinator.Bind(() => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
+            WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning || _viewModel.DramaDownload.IsDownloading);
         _viewModel.SystemServices.ConfirmClientUpdate = message =>
             ConfirmDialog.ShowAsync(this, "客户端升级", message);
         _viewModel.SystemServices.ConfigImported += () =>
@@ -314,43 +316,70 @@ public partial class MainWindow : Window
 
     protected override void OnClosing(WindowClosingEventArgs e)
     {
-        if (!_licenseRequiresClose && WeixinWorkspace.HasActiveUploads)
+        if (!_exitReady)
         {
             e.Cancel = true;
-            if (!_weixinClosePending)
-                _ = StopWeixinBeforeClosingAsync();
+            RequestExit();
         }
         base.OnClosing(e);
     }
 
-    private async Task StopWeixinBeforeClosingAsync()
+    internal bool IsExitReady => _exitReady;
+
+    internal void RequestExit()
     {
-        _weixinClosePending = true;
-        try
-        {
-            if (!await ConfirmDialog.ShowAsync(this, "关闭短剧助手", "微信视频号还有任务在运行。停止任务并保存进度后退出？"))
-                return;
-            WeixinWorkspace.StopUploads();
-            while (WeixinWorkspace.HasActiveUploads)
-                await Task.Delay(150);
-            Close();
-        }
-        finally
-        {
-            _weixinClosePending = false;
-        }
+        if (_exitPending || _exitReady)
+            return;
+        _exitPending = true;
+        Dispatcher.UIThread.Post(async () => await PrepareToExitAsync());
     }
 
-    private async Task DisposeWeixinWorkspaceAsync()
+    private async Task PrepareToExitAsync()
     {
         try
         {
+            if (!_licenseRequiresClose && WeixinWorkspace.HasActiveUploads &&
+                !await ConfirmDialog.ShowAsync(this, "关闭短剧助手", "微信视频号还有任务在运行。停止任务并保存进度后退出？"))
+                return;
+
+            IsEnabled = false;
+            _licenseVerifyTimer?.Stop();
+            _featurePermissionTimer.Stop();
+            _viewModel.StatusMessage = "正在停止任务、保存进度并等待转码进程退出…";
+
+            MaterialClipPage.Stop();
+            WeixinWorkspace.StopUploads();
+            await Task.WhenAll(
+                _viewModel.StopQueuesForExitAsync(),
+                _viewModel.DramaDownload.StopForExitAsync(),
+                KuaishouWorkspace.StopForExitAsync(),
+                WaitForOtherWorkToStopAsync(),
+                MediaProcessGroup.Shared.StopAsync());
+
             await WeixinWorkspace.CloseWorkspaceAsync();
+            _viewModel.FlushActiveAccountSelection();
+            _exitReady = true;
+            Close();
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Trace.TraceError("关闭视频号工作区失败：{0}", ex);
+            IsEnabled = true;
+            var message = $"无法退出，停止任务或保存进度失败：{ex.Message}";
+            _viewModel.StatusMessage = message;
+            _viewModel.AppendLog(message);
+            System.Diagnostics.Trace.TraceError("退出前清理失败：{0}", ex);
+            await ConfirmDialog.ShowAsync(this, "无法退出短剧助手", message);
         }
+        finally
+        {
+            _exitPending = false;
+        }
+    }
+
+    private async Task WaitForOtherWorkToStopAsync()
+    {
+        while (WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning)
+            await Task.Delay(50);
     }
 
     private async Task<string?> SendClippedMaterialsToWeixinAsync(IReadOnlyList<string> paths)
@@ -384,18 +413,9 @@ public partial class MainWindow : Window
         _viewModel.StopXingeRemoteCommandService();
         _accountInventorySync.StatusChanged -= _viewModel.AppendLog;
         _accountInventorySync.Dispose();
-        _ = DisposeWeixinWorkspaceAsync();
         KuaishouWorkspace.Dispose();
         MaterialClipPage.Stop();
         _browserHost.CloseAll();
-        try
-        {
-            _viewModel.FlushActiveAccountSelection();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            System.Diagnostics.Trace.TraceWarning("保存当前账号失败：{0}", ex.Message);
-        }
     }
 
     public void StartLicenseVerifyTimer()

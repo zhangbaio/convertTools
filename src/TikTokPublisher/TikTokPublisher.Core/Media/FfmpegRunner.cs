@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -9,8 +10,10 @@ public static class FfmpegRunner
     public static async Task RunAsync(string binary, IReadOnlyList<string> args, CancellationToken ct, bool belowNormal = false)
     {
         ct.ThrowIfCancellationRequested();
-        using var proc = Start(binary, args, belowNormal: belowNormal);
-        using var cancellation = ct.Register(static state => Stop((Process)state!), proc);
+        using var proc = Create(binary, args);
+        await using var run = MediaProcessGroup.Shared.Start(proc, ct);
+        if (belowNormal)
+            LowerPriority(proc);
         var stderr = await proc.StandardError.ReadToEndAsync(ct);
         await proc.WaitForExitAsync(ct);
         ct.ThrowIfCancellationRequested();
@@ -24,25 +27,13 @@ public static class FfmpegRunner
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        using var proc = Start(binary, args, captureStdout: true);
-        using var cancellation = ct.Register(static state => Stop((Process)state!), proc);
+        using var proc = Create(binary, args, captureStdout: true);
+        await using var run = MediaProcessGroup.Shared.Start(proc, ct);
         var outTask = proc.StandardOutput.ReadToEndAsync(ct);
         var errTask = proc.StandardError.ReadToEndAsync(ct);
         await proc.WaitForExitAsync(ct);
         ct.ThrowIfCancellationRequested();
         return (proc.ExitCode, await outTask, await errTask);
-    }
-
-    private static void Stop(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-                process.Kill(entireProcessTree: true);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-        }
     }
 
     public static async Task<double> ProbeDurationSecondsAsync(string ffprobe, string path, CancellationToken ct)
@@ -57,7 +48,7 @@ public static class FfmpegRunner
         return duration;
     }
 
-    private static Process Start(string binary, IReadOnlyList<string> args, bool captureStdout = false, bool belowNormal = false)
+    private static Process Create(string binary, IReadOnlyList<string> args, bool captureStdout = false)
     {
         var psi = new ProcessStartInfo
         {
@@ -70,19 +61,12 @@ public static class FfmpegRunner
         };
         if (captureStdout) psi.StandardOutputEncoding = Encoding.UTF8;
         foreach (var arg in args) psi.ArgumentList.Add(arg);
-        var proc = new Process { StartInfo = psi };
-        if (!proc.Start()) throw new InvalidOperationException($"无法启动：{binary}");
-        if (belowNormal)
-        {
-            try
-            {
-                proc.PriorityClass = ProcessPriorityClass.BelowNormal;
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
-            {
-            }
-        }
+        return new Process { StartInfo = psi };
+    }
 
-        return proc;
+    private static void LowerPriority(Process process)
+    {
+        try { process.PriorityClass = ProcessPriorityClass.BelowNormal; }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
     }
 }

@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -69,10 +70,11 @@ public sealed class EpisodeRowViewModel
                          "-of", "json", path,
                      })
                 start.ArgumentList.Add(argument);
-            using var process = Process.Start(start);
-            if (process is null) return ("-", "-", "无法启动 ffprobe");
+            using var process = new Process { StartInfo = start };
+            await using var run = MediaProcessGroup.Shared.Start(process, cancellationToken);
             var output = await process.StandardOutput.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
             await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             if (process.ExitCode != 0) return ("-", "-", "视频信息读取失败");
             var root = JsonNode.Parse(output)?.AsObject();
             var stream = root?["streams"]?.AsArray().FirstOrDefault()?.AsObject();

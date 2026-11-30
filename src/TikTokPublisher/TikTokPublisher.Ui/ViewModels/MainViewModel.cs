@@ -91,6 +91,7 @@ public sealed partial class MainViewModel : ViewModelBase
     private readonly AccountContextService _context;
     private readonly WorkspaceQueueOrchestrator _queueOrchestrator = new();
     private readonly QueueExecutionUseCase _queueExecution;
+    private volatile bool _exiting;
     private readonly QueueRetryUseCase _queueRetry;
     private readonly QueueStatePersistService _queueStatePersist = new();
     private readonly XingeRemoteCommandService _xingeRemoteCommandService = new();
@@ -385,6 +386,14 @@ public sealed partial class MainViewModel : ViewModelBase
         RestartXingeRemoteCommandService();
     }
 
+    public async Task StopQueuesForExitAsync()
+    {
+        _exiting = true;
+        StopXingeRemoteCommandService();
+        await _queueExecution.StopForExitAsync();
+        await _queueStatePersist.FlushForExitAsync();
+    }
+
     public void StopXingeRemoteCommandService()
     {
         _xingeRemoteCommandService.Stop();
@@ -394,6 +403,8 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private void RestartXingeRemoteCommandService()
     {
+        if (_exiting)
+            return;
         _xingeRemoteCommandService.PrepareConfirmedUploadAsync = PrepareConfirmedUploadAsync;
         _xingeRemoteCommandService.Restart(
             ExecuteXingeRemoteCommandAsync,
@@ -3798,14 +3809,14 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private async Task PumpAutoPublishQueuesAsync()
     {
-        if (!await _dispatchPump.WaitAsync(0).ConfigureAwait(true))
+        if (_exiting || !await _dispatchPump.WaitAsync(0).ConfigureAwait(true))
             return;
         try
         {
             var settings = ClientSettingsStore.Load();
             var roundRobin = QueueProjectSlotCoordinator.ServerUsesRoundRobin(settings.ServerDispatchMode);
             var global = settings.TiktokGlobalProjectConcurrency;
-            while (true)
+            while (!_exiting)
             {
                 var starts = _dispatchScheduler.Take(global, roundRobin, IsWorkspaceQueueBusy);
                 if (starts.Count == 0)

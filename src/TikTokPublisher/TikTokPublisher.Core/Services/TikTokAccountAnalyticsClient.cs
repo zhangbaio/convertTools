@@ -10,6 +10,21 @@ public sealed class TikTokAccountAnalyticsClient
 {
     private const string Origin = "https://www.tiktokdramacenter.com";
 
+    internal Task<string> PostCatalogPageAsync(
+        string site,
+        string cookieHeader,
+        TikTokProxyHelper.ProxyConfig? proxy,
+        int pageIndex,
+        int pageSize,
+        CancellationToken ct)
+    {
+        var origin = TikTokApiSites.Origin(site);
+        return SendAsync(HttpMethod.Post,
+            origin + "/api/content-partner/series/v2/list",
+            origin + "/series/list",
+            cookieHeader, proxy, JsonSerializer.Serialize(new { pageIndex, pageSize }), ct, allowAutoRedirect: false);
+    }
+
     public async Task<string> PostDailyStatsAsync(
         string cookieHeader,
         TikTokProxyHelper.ProxyConfig? proxy,
@@ -85,7 +100,9 @@ public sealed class TikTokAccountAnalyticsClient
             null,
             ct).ConfigureAwait(false);
 
-    public static string ReadCookieHeader(string storageStatePath)
+    public static string ReadCookieHeader(string storageStatePath) => ReadCookieHeader(storageStatePath, null);
+
+    internal static string ReadCookieHeader(string storageStatePath, string? host)
     {
         using var document = JsonDocument.Parse(File.ReadAllText(storageStatePath));
         if (!document.RootElement.TryGetProperty("cookies", out var cookies))
@@ -96,6 +113,9 @@ public sealed class TikTokAccountAnalyticsClient
             var domain = cookie.TryGetProperty("domain", out var domainNode) ? domainNode.GetString() ?? "" : "";
             if (!domain.Contains("tiktokdramacenter.com", StringComparison.OrdinalIgnoreCase) &&
                 !domain.Contains("tiktok.com", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (host is not null && !host.Equals(domain.TrimStart('.'), StringComparison.OrdinalIgnoreCase) &&
+                !(domain.StartsWith('.') && host.EndsWith(domain, StringComparison.OrdinalIgnoreCase)))
                 continue;
             var name = cookie.TryGetProperty("name", out var nameNode) ? nameNode.GetString() : "";
             var value = cookie.TryGetProperty("value", out var valueNode) ? valueNode.GetString() : "";
@@ -114,11 +134,13 @@ public sealed class TikTokAccountAnalyticsClient
         string cookieHeader,
         TikTokProxyHelper.ProxyConfig? proxy,
         string? jsonBody,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool allowAutoRedirect = true)
     {
         using var handler = new HttpClientHandler
         {
             UseCookies = false,
+            AllowAutoRedirect = allowAutoRedirect,
             AutomaticDecompression = DecompressionMethods.All,
             UseProxy = false,
         };
@@ -135,13 +157,14 @@ public sealed class TikTokAccountAnalyticsClient
 
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(90) };
         Exception? lastError = null;
+        var origin = new Uri(url).GetLeftPart(UriPartial.Authority);
         for (var attempt = 1; attempt <= 3; attempt++)
         {
             ct.ThrowIfCancellationRequested();
             using var request = new HttpRequestMessage(method, url);
             request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0");
             request.Headers.TryAddWithoutValidation("Accept", "application/json");
-            request.Headers.TryAddWithoutValidation("Origin", Origin);
+            request.Headers.TryAddWithoutValidation("Origin", origin);
             request.Headers.TryAddWithoutValidation("Referer", referer);
             request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
             if (jsonBody is not null)

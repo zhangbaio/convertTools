@@ -548,6 +548,16 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             throw new InvalidOperationException(_viewModel.StatusMessage);
     }
 
+    public async Task StopForExitAsync()
+    {
+        _disposed = true;
+        _dispatch?.Stop();
+        if (_viewModel is not null)
+            await _viewModel.ShutdownAsync();
+        if (_initialization is not null)
+            await _initialization;
+    }
+
     public void Dispose()
     {
         _disposed = true;

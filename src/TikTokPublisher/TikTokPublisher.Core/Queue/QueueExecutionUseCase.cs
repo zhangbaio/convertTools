@@ -22,23 +22,28 @@ public sealed class QueueExecutionUseCase
     private readonly WorkspaceQueueOrchestrator _runner;
     private readonly object _gate = new();
     private readonly Dictionary<string, Session> _sessions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CancellationTokenSource _shutdown = new();
+    private bool _closing;
 
     public QueueExecutionUseCase(WorkspaceQueueOrchestrator runner) => _runner = runner;
 
     public async Task<T> InSessionAsync<T>(IReadOnlyList<WorkspaceQueueTarget> targets, AccountStore accounts,
         Func<IReadOnlyList<QueueExecutionTarget>, CancellationToken, Task<T>> execute, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
+        using var command = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
+        command.Token.ThrowIfCancellationRequested();
         var resolved = targets.Select(target => ResolveTarget(target, accounts)).ToArray();
         var roots = resolved.Select(target => target.Target.WorkspaceRoot).ToArray();
         if (roots.Distinct(StringComparer.OrdinalIgnoreCase).Count() != roots.Length)
             throw new InvalidOperationException("执行目标中包含重复工作目录，已取消启动");
 
-        var sessions = resolved.Select(target => new Session(target.Account.Id, ct)).ToArray();
+        var sessions = resolved.Select(target => new Session(target.Account.Id, command.Token)).ToArray();
         try
         {
             lock (_gate)
             {
+                if (_closing)
+                    throw new OperationCanceledException("软件正在退出，队列已停止启动。", _shutdown.Token);
                 var busy = roots.FirstOrDefault(root => _sessions.ContainsKey(root) || _runner.IsWorkspaceOccupied(root));
                 if (busy is not null)
                     throw new InvalidOperationException($"目标工作目录队列正在准备、运行、收尾或删除项目：{busy}");
@@ -47,7 +52,7 @@ public sealed class QueueExecutionUseCase
                     _sessions.Add(roots[index], sessions[index]);
             }
 
-            var token = sessions.Length == 1 ? sessions[0].Token : ct;
+            var token = sessions.Length == 1 ? sessions[0].Token : command.Token;
             return await execute(resolved, token).ConfigureAwait(true);
         }
         finally
@@ -221,6 +226,19 @@ public sealed class QueueExecutionUseCase
                 session.Cancel();
         }
         return true;
+    }
+
+    public async Task StopForExitAsync()
+    {
+        Task[] completions;
+        lock (_gate)
+        {
+            _closing = true;
+            completions = _sessions.Values.Select(session => session.Completion).ToArray();
+        }
+        await _shutdown.CancelAsync().ConfigureAwait(false);
+        _runner.StopAll();
+        await Task.WhenAll(completions).ConfigureAwait(false);
     }
 
     public IDisposable? TryReserveWorkspaceForDeletion(string workspaceRoot)

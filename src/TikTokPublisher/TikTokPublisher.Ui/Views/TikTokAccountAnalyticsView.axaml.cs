@@ -44,8 +44,12 @@ public partial class TikTokAccountAnalyticsView : UserControl
     private int _fullSyncCount;
     private DispatcherTimer? _morningTimer;
     private bool _viewReady;
+    private DateOnly _listingDate;
+    private Dictionary<string, ListingDisplay> _listings = new(StringComparer.Ordinal);
     private const int MorningSyncHour = 8;
-    private const string MorningSyncMarker = "morning_series_sync";
+    private const string MorningSyncMarker = "morning_series_catalog_sync";
+
+    private sealed record ListingDisplay(int Listed, int? AddedToday, DateTimeOffset? FetchedAt);
 
     public TikTokAccountAnalyticsView()
     {
@@ -75,6 +79,7 @@ public partial class TikTokAccountAnalyticsView : UserControl
         }
 
         _store ??= new TikTokAccountAnalyticsStore();
+        RefreshOverview();
         EnsureMorningTimer();
     }
 
@@ -88,15 +93,26 @@ public partial class TikTokAccountAnalyticsView : UserControl
     private void LoadVisiblePage()
     {
         if (!_enabled || _viewReady || _store is null) return;
-        BuildRevenueCards();
-        BuildCharts();
         _viewReady = true;
-        StatusText.Text = "显示全部账号。剧集每日新增从第一次同步那天开始计算。";
+        RefreshOverview();
+        StatusText.Text = "显示全部账号。今日新增上架按北京时间统计。";
     }
 
     private void RefreshOverview()
     {
         if (!_viewReady || _store is null) return;
+        _listingDate = TikTokSeriesCatalogSyncService.BeijingDate(DateTimeOffset.UtcNow);
+        _listings = _accounts.ToDictionary(account => account.Id, account =>
+        {
+            var catalog = _store.GetCatalogSummary(account.Id, account.Model.TiktokApiSite, _listingDate);
+            if (catalog is null)
+                return new ListingDisplay(_store.GetListingCounts(account.Id, _listingDate).Listed, null, null);
+            var current = TikTokSeriesCatalogSyncService.BeijingDate(catalog.FetchedAt) == _listingDate;
+            return new ListingDisplay(catalog.Listed, current ? catalog.AddedToday : null, catalog.FetchedAt);
+        }, StringComparer.Ordinal);
+        var updated = _listings.Values.Count(item => item.AddedToday.HasValue);
+        var latest = _listings.Values.Select(item => item.FetchedAt).DefaultIfEmpty().Max();
+        ListingFetchedText.Text = $"今日上架统计 · 已更新 {updated}/{_listings.Count} 个账号 · {FormatListingFetchedAt(latest)}";
         BuildRevenueCards();
         BuildCharts();
     }
@@ -105,7 +121,12 @@ public partial class TikTokAccountAnalyticsView : UserControl
     {
         if (!_enabled || _morningTimer is not null) return;
         _morningTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
-        _morningTimer.Tick += (_, _) => _ = CheckMorningSyncAsync();
+        _morningTimer.Tick += (_, _) =>
+        {
+            if (_viewReady && _listingDate != TikTokSeriesCatalogSyncService.BeijingDate(DateTimeOffset.UtcNow))
+                RefreshOverview();
+            _ = CheckMorningSyncAsync();
+        };
         _morningTimer.Start();
         _ = CheckMorningSyncAsync();
     }
@@ -128,11 +149,13 @@ public partial class TikTokAccountAnalyticsView : UserControl
     private async Task CheckMorningSyncAsync()
     {
         if (!_enabled || _store is null || _accounts.Count == 0 || _runningSyncs.Count > 0) return;
-        var now = DateTime.Now;
+        var now = DateTimeOffset.UtcNow.ToOffset(TikTokSeriesCatalogSyncService.BeijingOffset);
         if (now.Hour < MorningSyncHour) return;
-        var today = DateOnly.FromDateTime(now);
+        var today = DateOnly.FromDateTime(now.DateTime);
         if (_store.GetMarkerDate(MorningSyncMarker) == today) return;
-        if (_accounts.All(account => _store.HasSeriesSnapshot(account.Id, today)))
+        if (_accounts.All(account => _store.HasSeriesSnapshot(account.Id, today) &&
+            _store.GetCatalogSummary(account.Id, account.Model.TiktokApiSite, today) is { } catalog &&
+            TikTokSeriesCatalogSyncService.BeijingDate(catalog.FetchedAt) == today))
         {
             _store.SetMarkerDate(MorningSyncMarker, today);
             return;
@@ -199,7 +222,8 @@ public partial class TikTokAccountAnalyticsView : UserControl
                             StatusText.Text = message;
                             _log?.Invoke(message);
                         }),
-                        cts.Token);
+                        cts.Token,
+                        () => Dispatcher.UIThread.Post(RefreshOverview));
                 }
                 catch (OperationCanceledException)
                 {
@@ -228,7 +252,11 @@ public partial class TikTokAccountAnalyticsView : UserControl
         }
         catch (OperationCanceledException)
         {
-            await Dispatcher.UIThread.InvokeAsync(() => StatusText.Text = "已停止更新");
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                RefreshOverview();
+                StatusText.Text = "已停止更新";
+            });
         }
         finally
         {
@@ -265,11 +293,10 @@ public partial class TikTokAccountAnalyticsView : UserControl
             Padding = new Thickness(8, 6),
             Child = CreateRevenueRow(["账号 / 公司", "总收入", "待结算", "已完成", "已上架", "今日新增"], header: true),
         });
-        var today = DateOnly.FromDateTime(DateTime.Now);
         foreach (var account in _accounts)
         {
             var revenue = _store!.GetRevenue(account.Id);
-            var listing = _store.GetListingCounts(account.Id, today);
+            var listing = _listings[account.Id];
             var title = string.IsNullOrWhiteSpace(revenue?.CompanyName) ? account.DisplayName : $"{account.DisplayName} · {revenue.CompanyName}";
             var row = CreateRevenueRow([
                 title,
@@ -277,8 +304,9 @@ public partial class TikTokAccountAnalyticsView : UserControl
                 FormatMoney(revenue?.PendingAmount, revenue?.Currency),
                 FormatMoney(revenue?.CompletedAmount, revenue?.Currency),
                 FormatCount(listing.Listed),
-                FormatCount(listing.AddedToday),
+                listing.AddedToday is { } added ? FormatCount(added) : "—",
             ]);
+            ToolTip.SetTip(row.Children[5], FormatListingFetchedAt(listing.FetchedAt));
             var update = new Button { Content = "更新", VerticalAlignment = VerticalAlignment.Center };
             update.Click += (_, _) => _ = SyncAccountsAsync([account]);
             Grid.SetColumn(update, 6);
@@ -365,10 +393,10 @@ public partial class TikTokAccountAnalyticsView : UserControl
         DailyHoverText.Text = "";
         DailyChart.Series = compare ? daily : selected < 0 ? [AnalyticsDashboardSummary.Aggregate(accounts, "全部账号")] : [daily[selected]];
         MonthlyChart.Series = compare ? monthly : selected < 0 ? [AnalyticsDashboardSummary.Aggregate(monthlyAccounts, "全部账号")] : [monthly[selected]];
-        var listings = loaded.Select(item => _store.GetListingCounts(item.account.Id, today)).ToArray();
+        var refreshed = _listings.Values.Where(item => item.AddedToday.HasValue).ToArray();
         DashboardSummary.Update(accounts,
-            ("已上架", FormatCount(listings.Sum(item => (long)item.Listed))),
-            ("今日新增上架", FormatCount(listings.Sum(item => (long)item.AddedToday))));
+            ("已上架", FormatCount(_listings.Values.Sum(item => (long)item.Listed))),
+            ("今日新增上架", refreshed.Length == 0 ? "—" : FormatCount(refreshed.Sum(item => (long)item.AddedToday!.Value))));
         AccountRanking.Update(accounts, compare ? null : _trendAccountId, key =>
         {
             _trendAccountId = key;
@@ -390,6 +418,11 @@ public partial class TikTokAccountAnalyticsView : UserControl
         MonthlyChart.IsVisible = monthly;
         DailyHoverText.Text = "";
     }
+
+    private static string FormatListingFetchedAt(DateTimeOffset? fetchedAt) =>
+        fetchedAt is { } time
+            ? $"最近拉取 {time.ToOffset(TikTokSeriesCatalogSyncService.BeijingOffset):yyyy-MM-dd HH:mm}（北京时间）"
+            : "尚未拉取上架数据";
 
     private static string FormatCount(long value) => value.ToString("N0", CultureInfo.InvariantCulture);
 

@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -212,14 +213,11 @@ public static class TikTokAiGenerationScreenshotService
                 psi.ArgumentList.Add(argument);
             }
 
-            using var process = Process.Start(psi);
-            if (process is null) return [];
+            using var process = new Process { StartInfo = psi };
+            using var run = MediaProcessGroup.Shared.Start(process, cancellationToken);
             var timeoutMilliseconds = (int)Math.Clamp(duration * 2000d, 30_000d, 180_000d);
             if (!process.WaitForExit(timeoutMilliseconds))
-            {
-                try { process.Kill(entireProcessTree: true); } catch { }
                 return [];
-            }
             cancellationToken.ThrowIfCancellationRequested();
             if (process.ExitCode != 0) return [];
 
@@ -1469,13 +1467,10 @@ public static class TikTokAiGenerationScreenshotService
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
-            using var process = Process.Start(psi);
-            if (process is null)
-            {
+            using var process = new Process { StartInfo = psi };
+            using var run = MediaProcessGroup.Shared.Start(process, cancellationToken);
+            if (!process.WaitForExit(20_000))
                 return null;
-            }
-
-            process.WaitForExit(20000);
             cancellationToken.ThrowIfCancellationRequested();
             if (process.ExitCode != 0 || !File.Exists(temp) || new FileInfo(temp).Length <= 0)
             {

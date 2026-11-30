@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using ShortDrama.Core.Interfaces;
 using ShortDrama.Core.Models;
 using ShortDrama.Infrastructure;
@@ -2319,41 +2320,16 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
             EnableRaisingEvents = true
         };
 
-        if (!process.Start())
-        {
-            throw new InvalidOperationException($"Failed to start process: {startInfo.FileName}");
-        }
+        await using var run = MediaProcessGroup.Shared.Start(process, cancellationToken);
 
         var outputTask = process.StandardOutput.ReadToEndAsync();
         var errorTask = process.StandardError.ReadToEndAsync();
-        try
-        {
-            await process.WaitForExitAsync(cancellationToken);
-        }
-        catch
-        {
-            TryKillProcess(process);
-            throw;
-        }
+        await process.WaitForExitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var standardOutput = await outputTask;
         var standardError = await errorTask;
         return new ProcessRunResult(process.ExitCode, standardOutput, standardError);
-    }
-
-    private static void TryKillProcess(System.Diagnostics.Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-        }
-        catch
-        {
-            // Ignore process cleanup failures.
-        }
     }
 
     private static string ResolveFfmpegBinary() => BundledToolResolver.TryResolveBinary("ffmpeg") ?? "ffmpeg";

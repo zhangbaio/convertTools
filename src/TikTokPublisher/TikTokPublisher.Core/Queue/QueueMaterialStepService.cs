@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -2825,7 +2826,7 @@ public static partial class QueueMaterialStepService
         foreach (var arg in new[] { "-hide_banner", "-loglevel", "error", "-y", "-i", inputPath, outputPath })
             process.StartInfo.ArgumentList.Add(arg);
 
-        process.Start();
+        await using var run = MediaProcessGroup.Shared.Start(process, ct);
         var stderr = await process.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
         await process.WaitForExitAsync(ct).ConfigureAwait(false);
         if (process.ExitCode != 0 || !File.Exists(outputPath) || new FileInfo(outputPath).Length <= 0)

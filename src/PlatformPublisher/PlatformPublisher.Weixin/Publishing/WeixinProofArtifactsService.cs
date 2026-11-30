@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using PlatformPublisher.Common.Models;
 using PublisherShared.Certificates;
 using SixLabors.Fonts;
@@ -208,10 +209,14 @@ public sealed class WeixinProofArtifactsService
     {
         var start = new ProcessStartInfo(fileName) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException($"无法启动 {fileName}");
-        var output = await process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var error = await process.StandardError.ReadToEndAsync(cancellationToken);
+        using var process = new Process { StartInfo = start };
+        await using var run = MediaProcessGroup.Shared.Start(process, cancellationToken);
+        var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
         await process.WaitForExitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var output = await outputTask;
+        var error = await errorTask;
         if (process.ExitCode != 0) throw new InvalidOperationException($"{fileName} 执行失败：{error.Trim()}");
         return output;
     }

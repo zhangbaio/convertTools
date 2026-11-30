@@ -312,7 +312,7 @@ public sealed partial class MainWindowViewModel
                 var started = false;
                 lock (_kuaishouRunGate)
                 {
-                    if (!_kuaishouAccountRuns.ContainsKey(key))
+                    if (!_shuttingDown && !_kuaishouAccountRuns.ContainsKey(key))
                     {
                         _kuaishouAccountRuns[key] = cts;
                         started = true;
@@ -583,21 +583,25 @@ public sealed partial class MainWindowViewModel
         IReadOnlyList<KsSettleLaneWork> started;
         lock (_ksSettleLaneGate)
         {
-            if (!_ksSettleLanes.TryGetValue(key, out var lane) || lane.Cts.IsCancellationRequested)
+            lock (_kuaishouRunGate)
             {
-                lane = new KsSettleAccountLane { Parallelism = request.Parallelism };
-                _ksSettleLanes[key] = lane;
-                lock (_kuaishouRunGate)
+                if (_shuttingDown)
+                    throw new OperationCanceledException("软件正在退出，快手队列已停止启动。");
+                if (!_ksSettleLanes.TryGetValue(key, out var lane) || lane.Cts.IsCancellationRequested)
+                {
+                    lane = new KsSettleAccountLane { Parallelism = request.Parallelism };
+                    _ksSettleLanes[key] = lane;
                     _kuaishouAccountRuns[key] = lane.Cts;
-                NotifyCommands();
+                    NotifyCommands();
+                }
+                else
+                {
+                    lane.Parallelism = request.Parallelism;
+                }
+                foreach (var dir in directories)
+                    lane.Directories.Add(dir);
+                started = lane.Scheduler.Enqueue(work, lane.Parallelism);
             }
-            else
-            {
-                lane.Parallelism = request.Parallelism;
-            }
-            foreach (var dir in directories)
-                lane.Directories.Add(dir);
-            started = lane.Scheduler.Enqueue(work, lane.Parallelism);
         }
         foreach (var item in started)
             _ = RunKsSettleLaneItemAsync(item);
