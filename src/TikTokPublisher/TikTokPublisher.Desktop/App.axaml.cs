@@ -52,6 +52,13 @@ public partial class App : Application
         var mainWindow = new MainWindow();
         desktop.MainWindow = mainWindow;
         desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+        desktop.ShutdownRequested += (_, args) =>
+        {
+            if (mainWindow.IsExitReady)
+                return;
+            args.Cancel = true;
+            mainWindow.RequestExit();
+        };
         mainWindow.Show();
         mainWindow.StartLicenseVerifyTimer();
         _ = mainWindow.CheckClientUpdateOnStartupAsync();

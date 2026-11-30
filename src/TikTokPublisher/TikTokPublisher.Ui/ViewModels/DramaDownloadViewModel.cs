@@ -1624,6 +1624,17 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     [RelayCommand]
     private void StopDownloadQueue() => _downloadCts?.Cancel();
 
+    public async Task StopForExitAsync()
+    {
+        var wasDownloading = IsDownloading;
+        StopDownloadQueue();
+        _existenceCancellation?.Cancel();
+        while (IsDownloading)
+            await Task.Delay(50);
+        if (wasDownloading)
+            SaveState();
+    }
+
     [RelayCommand]
     private async Task ImportCompletedToQueueAsync()
     {

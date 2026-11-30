@@ -1,3 +1,5 @@
+using PublisherShared.Scheduling;
+using Avalonia.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -33,9 +35,12 @@ public partial class MainWindow : Window
     private DatabaseBackupService? _databaseBackupService;
     private IJsonSettingStore? _windowSettings;
     private YunfanXingeDispatchService? _xingeDispatch;
+    private WeixinSeriesUploadView? _weixinSeriesUpload;
     private bool _isGlobalSidebarCollapsed;
     private bool _compactLayout;
     private bool _startupLayoutApplied;
+    private bool _exitPending;
+    private bool _exitReady;
     private bool _suspendPlacementTracking;
     private MainWindowPlacement? _normalPlacement;
 
@@ -78,6 +83,65 @@ public partial class MainWindow : Window
         PositionChanged += (_, _) => RememberNormalPlacement();
     }
 
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (!_exitReady)
+        {
+            e.Cancel = true;
+            RequestExit();
+        }
+        base.OnClosing(e);
+    }
+
+    public bool IsExitReady => _exitReady;
+
+    public void RequestExit()
+    {
+        if (_exitPending || _exitReady)
+            return;
+        _exitPending = true;
+        Dispatcher.UIThread.Post(async () => await PrepareToExitAsync());
+    }
+
+    private async Task PrepareToExitAsync()
+    {
+        try
+        {
+            IsEnabled = false;
+            StopYunfanLicenseVerifyTimer();
+            _xingeDispatch?.Stop();
+            WeixinPublisherView.StopWorkspace();
+            _weixinSeriesUpload?.Stop();
+
+            var stopping = Task.CompletedTask;
+            if (ViewModel is { } viewModel)
+            {
+                viewModel.StatusMessage = "正在停止任务、保存进度并等待转码进程退出…";
+                stopping = viewModel.ShutdownAsync();
+            }
+
+            await Task.WhenAll(stopping, MediaProcessGroup.Shared.StopAsync());
+            while (WeixinPublisherView.HasActivePublish || _weixinSeriesUpload?.IsRunning == true)
+                await Task.Delay(50);
+            await WeixinPublisherView.DisposeWorkspaceAsync();
+            _exitReady = true;
+            Close();
+        }
+        catch (Exception ex)
+        {
+            IsEnabled = true;
+            var message = $"无法退出，停止任务或保存进度失败：{ex.Message}";
+            if (ViewModel is { } viewModel)
+                viewModel.StatusMessage = message;
+            System.Diagnostics.Trace.TraceError("退出前清理失败：{0}", ex);
+            await ConfirmDialog.ShowAsync(this, "无法退出云帆助手", message);
+        }
+        finally
+        {
+            _exitPending = false;
+        }
+    }
+
     public void BindWindowPlacement(IJsonSettingStore settingsStore) => _windowSettings = settingsStore;
 
     public void BindSettings(SystemSettingsViewModel viewModel)
@@ -96,9 +160,9 @@ public partial class MainWindow : Window
 
     public void BindWeixinSeries(IPlatformPublishAdapter adapter)
     {
-        var seriesView = new WeixinSeriesUploadView();
-        seriesView.Bind(adapter, () => WeixinPublisherView.SelectedAccountProfile);
-        WeixinPublisherView.SetSeriesPublishContent(seriesView);
+        _weixinSeriesUpload = new WeixinSeriesUploadView();
+        _weixinSeriesUpload.Bind(adapter, () => WeixinPublisherView.SelectedAccountProfile);
+        WeixinPublisherView.SetSeriesPublishContent(_weixinSeriesUpload);
     }
 
     public void BindWeixinWorkflow(MainWindowViewModel viewModel, IProjectScanner projectScanner,

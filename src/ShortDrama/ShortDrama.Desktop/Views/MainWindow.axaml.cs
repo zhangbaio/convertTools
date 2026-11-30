@@ -1,4 +1,6 @@
-﻿using Avalonia;
+﻿using PublisherShared.Scheduling;
+using Avalonia.Threading;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -9,12 +11,53 @@ namespace ShortDrama.Desktop.Views;
 
 public partial class MainWindow : Window
 {
+    private bool _exitPending;
+    internal bool IsExitReady { get; private set; }
+
     public MainWindow()
     {
         InitializeComponent();
     }
 
     private MainWindowViewModel? ViewModel => DataContext as MainWindowViewModel;
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (!IsExitReady)
+        {
+            e.Cancel = true;
+            RequestExit();
+        }
+        base.OnClosing(e);
+    }
+
+    internal void RequestExit()
+    {
+        if (_exitPending || IsExitReady)
+            return;
+        _exitPending = true;
+        Dispatcher.UIThread.Post(async () =>
+        {
+            try
+            {
+                IsEnabled = false;
+                await Task.WhenAll(ViewModel?.StopForExitAsync() ?? Task.CompletedTask, MediaProcessGroup.Shared.StopAsync());
+                IsExitReady = true;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                IsEnabled = true;
+                if (ViewModel is { } viewModel)
+                    viewModel.StatusMessage = $"无法退出，停止任务或保存进度失败：{ex.Message}";
+                System.Diagnostics.Trace.TraceError("退出前清理失败：{0}", ex);
+            }
+            finally
+            {
+                _exitPending = false;
+            }
+        });
+    }
 
     private async void PickRootDir_Click(object? sender, RoutedEventArgs e)
     {

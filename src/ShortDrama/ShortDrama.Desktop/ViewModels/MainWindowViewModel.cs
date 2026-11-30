@@ -88,6 +88,7 @@ public partial class MainWindowViewModel : ViewModelBase
     private static readonly Regex DownloadEpisodeNameRegex = new(@"第\s*0*(\d+)\s*集", RegexOptions.Compiled);
     private static readonly Regex DownloadTrailingNumberRegex = new(@"(\d+)(?!.*\d)", RegexOptions.Compiled);
     private CancellationTokenSource? _currentOperationCts;
+    private bool _exiting;
     private WorkflowInteractionRequest? _currentInteractionRequest;
     private string _searchMode = SearchModeKeyword;
     private string _lastSearchKeyword = string.Empty;
@@ -3518,6 +3519,8 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private async Task RunBusyAsync(string busyMessage, Func<CancellationToken, Task> action)
     {
+        if (_exiting)
+            return;
         IsBusy = true;
         StatusMessage = busyMessage;
         AppendLog(busyMessage);
@@ -3546,6 +3549,15 @@ public partial class MainWindowViewModel : ViewModelBase
             IsBusy = false;
             RefreshCommandStates();
         }
+    }
+
+    public async Task StopForExitAsync()
+    {
+        _exiting = true;
+        StopCurrentRun();
+        while (IsBusy)
+            await Task.Delay(50);
+        PersistState();
     }
 
     private void StopCurrentRun()

@@ -236,6 +236,73 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Exit_cancels_all_workspaces_and_waits_for_terminal_persistence()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var first = CreateCommandAccount(directory.CreateSubdirectory("first").FullName);
+            var second = new TikTokAccountProfile
+            {
+                Id = "second", Name = "second", TiktokUploadProfilePath = directory.CreateSubdirectory("second").FullName,
+            };
+            var store = CreateAccountStore([first, second], first.Id);
+            var targets = new WorkspaceQueueTarget[]
+            {
+                new(first.TiktokUploadProfilePath, "first", first.Id),
+                new(second.TiktokUploadProfilePath, "second", second.Id),
+            };
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var http = new HttpClient();
+            var execution = new QueueExecutionUseCase(CreateCommandRunner(http, directory.FullName));
+            using var persistence = new QueueStatePersistService(TimeSpan.Zero);
+            var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var batch = execution.InSessionAsync(targets, store, async (workspaces, token) =>
+            {
+                using var registration = token.Register(() => stopping.TrySetResult());
+                running.TrySetResult();
+                await finish.Task.WaitAsync(timeout.Token);
+                foreach (var workspace in workspaces)
+                {
+                    var item = CreateCommandProject(workspace.Target.WorkspaceRoot, workspace.Account);
+                    item.StatusText = QueueStepStatus.Stopped;
+                    persistence.Enqueue(workspace.Target.WorkspaceRoot, [item], new QueueRunOptions());
+                }
+                await persistence.FlushForExitAsync();
+                return token.IsCancellationRequested;
+            }, timeout.Token);
+
+            try
+            {
+                await running.Task.WaitAsync(timeout.Token);
+                var exit = execution.StopForExitAsync();
+                await stopping.Task.WaitAsync(timeout.Token);
+                exit.IsCompleted.Should().BeFalse();
+                Func<Task> startAgain = () => execution.InSessionAsync([targets[0]], store,
+                    (_, _) => Task.FromResult(true), timeout.Token);
+                await startAgain.Should().ThrowAsync<OperationCanceledException>();
+                finish.TrySetResult();
+                await exit.WaitAsync(timeout.Token);
+                (await batch).Should().BeTrue();
+                foreach (var target in targets)
+                    WorkspaceQueueDatabase.Load(target.WorkspaceRoot).Items.Single().StatusText.Should().Be(QueueStepStatus.Stopped);
+            }
+            finally
+            {
+                finish.TrySetResult();
+                await batch;
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static TikTokAccountProfile CreateCommandAccount(string root) => new()
     {
         Id = "command-test", Name = "test", TiktokUploadProfilePath = root,

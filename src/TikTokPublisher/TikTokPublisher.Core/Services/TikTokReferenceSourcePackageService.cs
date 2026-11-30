@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
@@ -3208,7 +3209,7 @@ face_visible 只有在眼睛、鼻子、嘴和整体脸型均清楚可辨时才�
                          "-i", video, "-frames:v", "1", "-vf", "scale=1280:-2", "-q:v", "2", output,
                      })
                 process.StartInfo.ArgumentList.Add(arg);
-            process.Start();
+            await using var run = MediaProcessGroup.Shared.Start(process, ct);
             var stderrTask = process.StandardError.ReadToEndAsync(ct);
             await process.WaitForExitAsync(ct).ConfigureAwait(false);
             var stderr = await stderrTask.ConfigureAwait(false);

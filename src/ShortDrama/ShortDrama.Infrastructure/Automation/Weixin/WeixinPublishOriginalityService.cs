@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using ShortDrama.Core.Models;
 using ShortDrama.Infrastructure.Automation.Weixin.Pages;
 using System.Diagnostics;
@@ -324,11 +325,12 @@ public sealed class WeixinPublishOriginalityService
             startInfo.ArgumentList.Add(arg);
         }
 
-        using var process = System.Diagnostics.Process.Start(startInfo)
-                            ?? throw new InvalidOperationException("无法启动 ffmpeg。");
+        using var process = new System.Diagnostics.Process { StartInfo = startInfo };
+        await using var run = MediaProcessGroup.Shared.Start(process, cancellationToken);
         var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
         var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
         await process.WaitForExitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         var stderr = await stderrTask;
         _ = await stdoutTask;
         if (process.ExitCode != 0)

@@ -15,6 +15,7 @@ public sealed class QueueStatePersistService : IDisposable
 
     private readonly Dictionary<string, PendingWorkspace> _pending = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _activeWorkspaces = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (PendingWorkspace Snapshot, Exception Error)> _failed = new(StringComparer.OrdinalIgnoreCase);
 
     public QueueStatePersistService(TimeSpan? batchInterval = null)
     {
@@ -78,6 +79,32 @@ public sealed class QueueStatePersistService : IDisposable
         return false;
     }
 
+    public async Task FlushForExitAsync()
+    {
+        var retried = false;
+        while (true)
+        {
+            lock (_lock)
+            {
+                if (_pending.Count == 0 && _activeWorkspaces.Count == 0)
+                {
+                    if (_failed.Count == 0)
+                        return;
+                    if (retried)
+                    {
+                        var failure = _failed.First();
+                        throw new IOException($"队列进度保存失败：{failure.Key}", failure.Value.Error);
+                    }
+                    foreach (var (workspace, failure) in _failed)
+                        _pending.Add(workspace, failure.Snapshot);
+                    retried = true;
+                }
+                _workAvailable.Set();
+            }
+            await Task.Delay(50).ConfigureAwait(false);
+        }
+    }
+
     public bool HasPending(string workspaceRoot)
     {
         var workspaceKey = NormalizeWorkspace(workspaceRoot);
@@ -127,6 +154,7 @@ public sealed class QueueStatePersistService : IDisposable
 
             foreach (var (workspaceKey, pending) in batch)
             {
+                Exception? failure = null;
                 try
                 {
                     if (pending.Items is null || pending.Items.Length == 0)
@@ -141,14 +169,20 @@ public sealed class QueueStatePersistService : IDisposable
                         ThreadPool.QueueUserWorkItem(_ => callback(capturedKey));
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // Persistence must not break queue execution.
+                    failure = ex;
                 }
                 finally
                 {
                     lock (_lock)
+                    {
+                        if (failure is null)
+                            _failed.Remove(workspaceKey);
+                        else
+                            _failed[workspaceKey] = (pending, failure);
                         _activeWorkspaces.Remove(workspaceKey);
+                    }
                 }
             }
 

@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
@@ -108,9 +109,10 @@ public sealed class ClipGenerator
             psi.ArgumentList.Add(a);
 
         using var proc = new Process { StartInfo = psi };
-        if (!proc.Start()) throw new Exception($"无法启动 ffprobe：{ffprobe}");
+        await using var run = MediaProcessGroup.Shared.Start(proc, ct);
         var outTask = proc.StandardOutput.ReadToEndAsync();
         await proc.WaitForExitAsync(ct);
+        ct.ThrowIfCancellationRequested();
         var stdout = (await outTask).Trim();
         if (proc.ExitCode != 0 || !double.TryParse(stdout, NumberStyles.Float, Inv, out var d) || d <= 0)
             throw new Exception($"ffprobe 读时长失败：{stdout}");

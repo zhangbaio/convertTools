@@ -200,6 +200,50 @@ public sealed class FfmpegVideoTranscoderTests
         runner.FfmpegOutputs.Should().ContainInOrder(outputPath1, outputPath2, outputPath3);
     }
 
+    [Fact]
+    public async Task CancelledOverwritePreservesTheCompletedEpisodeAndRemovesThePartialFile()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var input = directory.CreateSubdirectory("input");
+            var output = directory.CreateSubdirectory("output");
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "短剧信息.txt"), """
+                原剧名: 原剧名
+                新剧名: 退出测试
+                时长: 8 分钟
+                集数: 1
+                成本: 1 万元
+                制作公司: 湖北云漫科技有限公司
+                """);
+            var inputPath = Path.Combine(input.FullName, "第1集.mp4");
+            var outputPath = Path.Combine(output.FullName, "退出测试-第1集.mp4");
+            await File.WriteAllTextAsync(inputPath, "source");
+            await File.WriteAllTextAsync(outputPath, "previous completed output");
+
+            using var cancel = new CancellationTokenSource();
+            var probe = new ProbeScenario(35, 1080, 1920, 5_500_000, 128_000);
+            var runner = new ScriptedProcessRunner(new Dictionary<string, ProbeScenario>
+            {
+                [inputPath] = probe,
+                [outputPath] = probe,
+            }) { AfterWritingVideo = cancel.Cancel };
+            var transcoder = new FfmpegVideoTranscoder(new TxtProjectInfoParser(), runner,
+                NullLogger<FfmpegVideoTranscoder>.Instance);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => transcoder.TranscodeAsync(
+                new VideoTranscodeRequest(directory.FullName, input.FullName, output.FullName, Overwrite: true),
+                progress: null, cancel.Token));
+
+            Assert.Equal("previous completed output", File.ReadAllText(outputPath));
+            Assert.Equal(outputPath, Assert.Single(Directory.EnumerateFiles(output.FullName)));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private sealed class RecordingProcessRunner : IExternalProcessRunner
     {
         public List<(string FileName, IReadOnlyList<string> Arguments, string? WorkingDirectory)> Invocations { get; } = [];
@@ -226,6 +270,11 @@ public sealed class FfmpegVideoTranscoderTests
     {
         private readonly IReadOnlyDictionary<string, ProbeScenario> _probes;
         public List<string> FfmpegOutputs { get; } = [];
+        public Action? AfterWritingVideo { get; init; }
+
+        private string FinalPath(string pending) => _probes.Keys.Single(path =>
+            string.Equals(Path.GetDirectoryName(path), Path.GetDirectoryName(pending), StringComparison.Ordinal) &&
+            Path.GetFileName(pending).StartsWith("." + Path.GetFileNameWithoutExtension(path) + ".", StringComparison.Ordinal));
 
         public ScriptedProcessRunner(IReadOnlyDictionary<string, ProbeScenario> probes)
         {
@@ -241,7 +290,7 @@ public sealed class FfmpegVideoTranscoderTests
             if (fileName.Contains("ffprobe", StringComparison.OrdinalIgnoreCase))
             {
                 var path = arguments[^1];
-                var probe = _probes[path];
+                var probe = _probes.TryGetValue(path, out var direct) ? direct : _probes[FinalPath(path)];
                 var totalBitrate = probe.VideoBitrateBps + probe.AudioBitrateBps;
 
                 return Task.FromResult(new ExternalProcessResult(
@@ -272,8 +321,10 @@ public sealed class FfmpegVideoTranscoderTests
             if (fileName.Contains("ffmpeg", StringComparison.OrdinalIgnoreCase))
             {
                 var outputPath = arguments[^1];
-                FfmpegOutputs.Add(outputPath);
+                FfmpegOutputs.Add(FinalPath(outputPath));
                 File.WriteAllBytes(outputPath, [9, 8, 7]);
+                AfterWritingVideo?.Invoke();
+                cancellationToken.ThrowIfCancellationRequested();
                 return Task.FromResult(new ExternalProcessResult(0, string.Empty, string.Empty));
             }
 
