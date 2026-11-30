@@ -1,5 +1,8 @@
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
+using TikTokPublisher.Ui.Common;
 using TikTokPublisher.Ui.ViewModels;
 
 namespace TikTokPublisher.Core.Tests;
@@ -26,6 +29,50 @@ public sealed class QueueAccountActivityTests
         Assert.False(account.IsQuotaReached);
         Assert.Contains(nameof(AccountItemViewModel.IsQuotaReached), notices);
         Assert.Equal("等名额", account.QueueActivityText);
+    }
+
+    [Fact]
+    public void Replacing_account_profile_preserves_the_current_status_row()
+    {
+        var row = new AccountItemViewModel(new TikTokAccountProfile { Id = "account-a", Name = "Previous" })
+        {
+            Status = AccountStatus.Online,
+            QueueActivity = WorkspaceQueueActivity.Running,
+            QuotaReachedText = "已达上限",
+            TodayUploadCount = 2,
+        };
+        var latest = new TikTokAccountProfile { Id = "account-a", Name = "Renamed" };
+        row.ReplaceProfile(latest);
+
+        Assert.Same(latest, row.Model);
+        Assert.Equal("Renamed", row.Name);
+        Assert.Equal(AccountStatus.Online, row.Status);
+        Assert.Equal("已达上限 · 执行中", row.QueueActivityText);
+        Assert.Equal(2, row.TodayUploadCount);
+        row.QueueActivity = WorkspaceQueueActivity.Idle;
+        Assert.Equal("已达上限", row.QueueActivityText);
+    }
+
+    [Fact]
+    public void Refreshing_sidebar_membership_reuses_existing_rows_without_a_collection_reset()
+    {
+        var current = new AccountItemViewModel(new TikTokAccountProfile { Id = "current" })
+        {
+            QuotaReachedText = "已达上限",
+        };
+        var removed = new AccountItemViewModel(new TikTokAccountProfile { Id = "removed" });
+        var added = new AccountItemViewModel(new TikTokAccountProfile { Id = "added" });
+        var rows = new ObservableCollection<AccountItemViewModel> { current, removed };
+        var changes = new List<NotifyCollectionChangedAction>();
+        rows.CollectionChanged += (_, args) => changes.Add(args.Action);
+
+        SidebarListState.UpdateRows(rows, [current, removed]);
+        Assert.Empty(changes);
+
+        SidebarListState.UpdateRows(rows, [current, added]);
+        Assert.Equal(new[] { NotifyCollectionChangedAction.Remove, NotifyCollectionChangedAction.Add }, changes);
+        Assert.Same(current, rows[0]);
+        Assert.Equal("已达上限", rows[0].QueueActivityText);
     }
 
     [Fact]

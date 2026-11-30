@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using TikTokPublisher.Ui.Common;
 using TikTokPublisher.Ui.ViewModels;
 
 namespace TikTokPublisher.Ui.Views;
@@ -19,10 +20,12 @@ public partial class AccountSidebarView : UserControl
     private ListBoxItem? _dropRow;
     private readonly DispatcherTimer _uploadDateTimer = new() { Interval = TimeSpan.FromSeconds(15) };
     private DateTime _lastUploadDate;
+    private readonly SidebarListState _listState;
 
     public AccountSidebarView()
     {
         InitializeComponent();
+        _listState = new SidebarListState(AccountList);
         DragDrop.SetAllowDrop(AccountList, true);
         AccountList.AddHandler(DragDrop.DragOverEvent, OnAccountDragOver);
         AccountList.AddHandler(DragDrop.DragLeaveEvent, (_, _) => ClearDropIndicator());
@@ -37,13 +40,27 @@ public partial class AccountSidebarView : UserControl
         {
             if (_lastUploadDate != DateTime.Today)
                 RefreshUploadCounts();
+            else if (IsEffectivelyVisible && DataContext is MainViewModel vm)
+                vm.RefreshAccountQueueActivities();
         };
         DataContextChanged += (_, _) => RefreshUploadCounts();
         PropertyChanged += (_, e) =>
         {
             if (e.Property == IsVisibleProperty && IsVisible)
+            {
+                if (DataContext is MainViewModel vm && !ReferenceEquals(AccountList.SelectedItem, vm.SidebarSelectedAccount))
+                    AccountList.SetCurrentValue(ListBox.SelectedItemProperty, vm.SidebarSelectedAccount);
                 RefreshUploadCounts();
+                _listState.RestoreScroll();
+            }
         };
+    }
+
+    public void SetAccountPanelVisible(bool visible)
+    {
+        if (!visible)
+            _listState.CaptureScroll();
+        IsVisible = visible;
     }
 
     private void RefreshUploadCounts()
@@ -51,6 +68,7 @@ public partial class AccountSidebarView : UserControl
         if (DataContext is not MainViewModel vm)
             return;
         _lastUploadDate = DateTime.Today;
+        vm.RefreshAccountQueueActivities();
         vm.RefreshSidebarTodayUploadCounts();
         vm.RefreshTodayUploadCount();
     }
@@ -198,8 +216,8 @@ public partial class AccountSidebarView : UserControl
 
     private async void OnAccountSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (_changingAccount || DataContext is not MainViewModel vm ||
-            AccountList.SelectedItem is not AccountItemViewModel account ||
+        if (_changingAccount || !IsEffectivelyVisible || DataContext is not MainViewModel vm ||
+            vm.IsRefreshingSidebarAccounts || AccountList.SelectedItem is not AccountItemViewModel account ||
             ReferenceEquals(account, vm.SelectedAccount))
             return;
 

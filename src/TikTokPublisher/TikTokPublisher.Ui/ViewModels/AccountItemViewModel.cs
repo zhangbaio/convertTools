@@ -11,7 +11,7 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     private static readonly IBrush QueueWaitingBrush = Brush.Parse("#955800");
     private static readonly IBrush QueueAttentionBrush = Brush.Parse("#B52934");
 
-    public TikTokAccountProfile Model { get; }
+    public TikTokAccountProfile Model { get; private set; }
 
     public AccountItemViewModel(TikTokAccountProfile model)
     {
@@ -34,7 +34,11 @@ public sealed partial class AccountItemViewModel : ViewModelBase
 
     public bool HasQueueActivity => IsQuotaReached || QueueActivity != WorkspaceQueueActivity.Idle;
 
-    public string QueueActivityText => IsQuotaReached ? QuotaReachedText : QueueActivity switch
+    public string QueueActivityText => IsQuotaReached
+        ? QueueActivity == WorkspaceQueueActivity.Running ? $"{QuotaReachedText} · 执行中" : QuotaReachedText
+        : ActivityText;
+
+    private string ActivityText => QueueActivity switch
     {
         WorkspaceQueueActivity.Running => "执行中",
         WorkspaceQueueActivity.WaitingForProjectSlot => "等名额",
@@ -85,6 +89,13 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     {
         Model.Status = value;
         OnPropertyChanged(nameof(StatusText));
+    }
+
+    internal void ReplaceProfile(TikTokAccountProfile profile)
+    {
+        profile.Status = Status;
+        Model = profile;
+        RefreshFromModel();
     }
 
     public void RefreshFromModel()

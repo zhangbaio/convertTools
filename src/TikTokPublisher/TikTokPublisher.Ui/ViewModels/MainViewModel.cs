@@ -124,7 +124,9 @@ public sealed partial class MainViewModel : ViewModelBase
     private bool _queueExcelExportDebounceScheduled;
 
     public ObservableCollection<AccountItemViewModel> Accounts { get; } = new();
-    public IReadOnlyList<AccountItemViewModel> FilteredAccounts { get; private set; } = [];
+    private readonly ObservableCollection<AccountItemViewModel> _filteredAccounts = new();
+    public IReadOnlyList<AccountItemViewModel> FilteredAccounts => _filteredAccounts;
+    internal bool IsRefreshingSidebarAccounts => _refreshingFilteredAccounts;
     private Avalonia.Threading.DispatcherTimer? _accountSearchTimer;
     private bool _refreshingFilteredAccounts;
     private bool _accountWorkspaceRefreshPending;
@@ -1262,8 +1264,9 @@ public sealed partial class MainViewModel : ViewModelBase
         RefreshAccountQueueActivities();
     }
 
-    private void RefreshAccountQueueActivities()
+    internal void RefreshAccountQueueActivities()
     {
+        var today = DateOnly.FromDateTime(DateTime.Today);
         var running = _queueOrchestrator.Snapshot().Where(run => run.IsRunning).ToArray();
         var byAccount = new Dictionary<string, WorkspaceQueueActivity>(StringComparer.OrdinalIgnoreCase);
         var byWorkspace = new Dictionary<string, WorkspaceQueueActivity>(StringComparer.OrdinalIgnoreCase);
@@ -1294,7 +1297,10 @@ public sealed partial class MainViewModel : ViewModelBase
                 (waitingIds.Contains(account.Id) ||
                  (waitingRoots.Count > 0 && waitingRoots.Contains(NormalizeWorkspaceRootKey(account.Model.ResolveWorkspacePath())))))
                 activity = WorkspaceQueueActivity.WaitingForProjectSlot;
-            account.QuotaReachedText = _xingeRemoteCommandService.QuotaReachedText(account.Id);
+            var remoteQuota = _xingeRemoteCommandService.QuotaReachedText(account.Id);
+            account.QuotaReachedText = remoteQuota.Length > 0
+                ? remoteQuota
+                : _dailyLimitReportedAccounts.TryGetValue(account.Id, out var day) && day == today ? "已达上限" : "";
             account.QueueActivity = activity;
         }
     }
@@ -1732,8 +1738,7 @@ public sealed partial class MainViewModel : ViewModelBase
         _refreshingFilteredAccounts = true;
         try
         {
-            FilteredAccounts = matches;
-            OnPropertyChanged(nameof(FilteredAccounts));
+            SidebarListState.UpdateRows(_filteredAccounts, matches);
             OnPropertyChanged(nameof(SidebarSelectedAccount));
         }
         finally
@@ -5218,13 +5223,16 @@ public sealed partial class MainViewModel : ViewModelBase
             !text.Contains("已停止", StringComparison.Ordinal))
             return;
 
-        var accountId = progress.Item?.AccountProfileId?.Trim() ?? "";
-        if (accountId.Length > 0)
+        var accountId = progress.Item?.AccountProfileId?.Trim();
+        if (string.IsNullOrEmpty(accountId))
+            accountId = GetWorkspaceQueueExecutionContext(progress.WorkspaceRoot)?.Account?.Id;
+        if (!string.IsNullOrWhiteSpace(accountId))
         {
-            var today = DateOnly.FromDateTime(DateTime.Now);
+            var today = DateOnly.FromDateTime(DateTime.Today);
             if (!_dailyLimitReportedAccounts.TryGetValue(accountId, out var reportedDay) || reportedDay != today)
             {
                 _dailyLimitReportedAccounts[accountId] = today;
+                RefreshAccountQueueActivities();
                 _xingeRemoteCommandService.ReportDailySeriesLimit(accountId);
             }
         }
@@ -5943,13 +5951,32 @@ public sealed partial class MainViewModel : ViewModelBase
     public void ReloadAccounts()
     {
         var selectedId = SelectedAccount?.Id ?? _store.ActiveAccountId;
-        Accounts.Clear();
-        foreach (var account in _store.Accounts)
-            Accounts.Add(new AccountItemViewModel(account));
-        SelectedAccount = Accounts.FirstOrDefault(a => a.Id == selectedId)
-                          ?? Accounts.FirstOrDefault(a => a.Id == _store.ActiveAccountId)
-                          ?? Accounts.FirstOrDefault();
+        var existing = Accounts.ToDictionary(account => account.Id, StringComparer.OrdinalIgnoreCase);
+        var rows = new List<AccountItemViewModel>();
+        foreach (var profile in _store.Accounts)
+        {
+            if (!existing.Remove(profile.Id, out var row))
+                row = new AccountItemViewModel(profile);
+            else
+                row.ReplaceProfile(profile);
+            rows.Add(row);
+        }
+
+        SidebarListState.UpdateRows(Accounts, rows);
+        var selected = Accounts.FirstOrDefault(a => string.Equals(a.Id, selectedId, StringComparison.OrdinalIgnoreCase))
+                       ?? Accounts.FirstOrDefault(a => a.Id == _store.ActiveAccountId)
+                       ?? Accounts.FirstOrDefault();
+        if (selected is not null && ReferenceEquals(SelectedAccount, selected))
+        {
+            OnSelectedAccountChanged(selected);
+            OnPropertyChanged(nameof(SelectedAccount));
+        }
+        else
+        {
+            SelectedAccount = selected;
+        }
         RefreshFilteredAccounts();
+        RefreshAccountQueueActivities();
         RefreshWorkspaceFromActiveAccount();
     }
 

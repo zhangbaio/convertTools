@@ -310,7 +310,7 @@ public partial class MainWindow : Window
         AccountPanelHost.IsHitTestVisible = showAccounts;
         if (!hasAccounts || showAccounts)
             AccountPanelHost.IsVisible = showAccounts;
-        AccountSidebar.IsVisible = _activeNavTag == "queue";
+        AccountSidebar.SetAccountPanelVisible(_activeNavTag == "queue");
         KuaishouWorkspace.SetAccountPanelVisible(_activeNavTag == "kuaishou");
         WeixinWorkspace.SetAccountPanelVisible(_activeNavTag == "weixin");
 

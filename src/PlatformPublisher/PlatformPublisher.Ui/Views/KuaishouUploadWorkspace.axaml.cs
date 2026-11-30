@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -13,6 +14,7 @@ using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Desktop.ViewModels;
 using PlatformPublisher.Kuaishou.Publishing;
 using PlatformPublisher.Persistence;
+using TikTokPublisher.Ui.Common;
 using TikTokPublisher.Ui.ViewModels;
 using TikTokPublisher.Ui.Views;
 using Account = ChannelsPublisher.Core.Models.PublishAccount;
@@ -25,6 +27,9 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 {
     private const string SelectedAccountKey = "ui.kuaishou_active_account";
     private readonly DispatcherTimer _queueStatusTimer = new() { Interval = TimeSpan.FromSeconds(10) };
+    private readonly ObservableCollection<SidebarAccount> _visibleSidebarAccounts = new();
+    private readonly Dictionary<string, SidebarAccount> _sidebarAccounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SidebarListState _sidebarListState;
     private ServiceProvider? _services;
     private FileStream? _lease;
     private WorkspaceViewModel? _viewModel;
@@ -50,6 +55,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     public KuaishouUploadWorkspace()
     {
         InitializeComponent();
+        _sidebarListState = new SidebarListState(AccountList);
+        AccountList.ItemsSource = _visibleSidebarAccounts;
         _queueStatusTimer.Tick += (_, _) => RefreshSidebarQueueStatuses();
         Workflow.UseEmbeddedUploadLayout();
         Configuration.UseWorkspaceNavigation();
@@ -71,7 +78,16 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         host.Children.Add(Sidebar);
     }
 
-    public void SetAccountPanelVisible(bool visible) => Sidebar.IsVisible = visible;
+    public void SetAccountPanelVisible(bool visible)
+    {
+        if (Sidebar.IsVisible == visible)
+            return;
+        if (!visible)
+            _sidebarListState.CaptureScroll();
+        Sidebar.IsVisible = visible;
+        if (visible)
+            _sidebarListState.RestoreScroll();
+    }
 
     public async Task ActivateAsync()
     {
@@ -317,17 +333,33 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         {
             var keyword = AccountSearch.Text?.Trim() ?? "";
             var now = DateTimeOffset.UtcNow;
-            var rows = WorkspaceAccounts
-                .Where(account => account.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+            var visible = new List<SidebarAccount>();
+            var stale = _sidebarAccounts.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var account in WorkspaceAccounts)
+            {
+                stale.Remove(account.Id);
+                if (!_sidebarAccounts.TryGetValue(account.Id, out var row))
+                {
+                    row = new SidebarAccount(account);
+                    _sidebarAccounts.Add(account.Id, row);
+                }
+
+                row.UpdateAccount(account, AccountSummary(account));
+                row.UploadCountText = FormatUploadCount(account);
+                row.QueueStatus = ReadQueueStatus(account, now);
+                if (account.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Id.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Nickname.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-                .Select(account => new SidebarAccount(account, AccountSummary(account), FormatUploadCount(account))
-                {
-                    QueueStatus = ReadQueueStatus(account, now),
-                })
-                .ToArray();
-            AccountList.ItemsSource = rows;
-            AccountList.SelectedItem = rows.FirstOrDefault(row => row.Account.Id == _selectedAccount?.Id);
+                    visible.Add(row);
+            }
+
+            foreach (var id in stale)
+                _sidebarAccounts.Remove(id);
+            SidebarListState.UpdateRows(_visibleSidebarAccounts, visible);
+            var selected = visible.FirstOrDefault(row =>
+                string.Equals(row.Account.Id, _selectedAccount?.Id, StringComparison.OrdinalIgnoreCase));
+            if (!ReferenceEquals(AccountList.SelectedItem, selected))
+                AccountList.SelectedItem = selected;
         }
         finally
         {
@@ -348,9 +380,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     private void RefreshSidebarUploadCounts()
     {
-        if (AccountList.ItemsSource is IEnumerable<SidebarAccount> rows)
-            foreach (var row in rows)
-                row.UploadCountText = FormatUploadCount(row.Account);
+        foreach (var row in _sidebarAccounts.Values)
+            row.UploadCountText = FormatUploadCount(row.Account);
     }
 
     private KuaishouAccountQueueStatus ReadQueueStatus(Account account, DateTimeOffset now)
@@ -367,10 +398,10 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     private void RefreshSidebarQueueStatuses(string? accountId = null)
     {
-        if (_disposed || AccountList.ItemsSource is not IEnumerable<SidebarAccount> rows)
+        if (_disposed)
             return;
         var now = DateTimeOffset.UtcNow;
-        foreach (var row in rows)
+        foreach (var row in _sidebarAccounts.Values)
         {
             if (accountId is null || string.Equals(row.Account.Id, accountId, StringComparison.OrdinalIgnoreCase))
                 row.QueueStatus = ReadQueueStatus(row.Account, now);
@@ -382,8 +413,9 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     private async void AccountList_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (_updatingSelection || _changingAccount || AccountList.SelectedItem is not SidebarAccount row ||
-            row.Account.Id == _selectedAccount?.Id)
+        if (_updatingSelection || _changingAccount || !Sidebar.IsEffectivelyVisible ||
+            AccountList.SelectedItem is not SidebarAccount row ||
+            string.Equals(row.Account.Id, _selectedAccount?.Id, StringComparison.OrdinalIgnoreCase))
             return;
         _changingAccount = true;
         try
@@ -628,13 +660,23 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         _lease = null;
     }
 
-    private sealed class SidebarAccount(Account account, string summary, string uploadCountText) : ObservableObject
+    private sealed class SidebarAccount(Account account) : ObservableObject
     {
-        private string _uploadCountText = uploadCountText;
+        private string _name = account.Name;
+        private string _summary = "";
+        private string _uploadCountText = "—";
         private KuaishouAccountQueueStatus _queueStatus;
-        public Account Account { get; } = account;
-        public string Name => Account.Name;
-        public string Summary { get; } = summary;
+        public Account Account { get; private set; } = account;
+        public string Name => _name;
+        public string Summary => _summary;
+
+        public void UpdateAccount(Account value, string summary)
+        {
+            Account = value;
+            SetProperty(ref _name, value.Name, nameof(Name));
+            SetProperty(ref _summary, summary, nameof(Summary));
+        }
+
         public string UploadCountText
         {
             get => _uploadCountText;
