@@ -120,7 +120,7 @@ public sealed class XingeRemoteAccountService(HttpClient http)
     }
 
     public async Task<XingeRemoteClientCredentials> ProvisionFromSoftwareSessionAsync(
-        XingeSoftwareSession session, string clientName, CancellationToken ct)
+        XingeSoftwareSession session, string clientName, CancellationToken ct, string product = "tiktok")
     {
         var body = new Dictionary<string, string>
         {
@@ -128,7 +128,8 @@ public sealed class XingeRemoteAccountService(HttpClient http)
             ["token"] = session.Token,
             ["client_name"] = clientName,
         };
-        var remote = await PostAsync<XingeRemoteClientData>(session.BaseUrl + "/client-api/tt/account/remote-client", body, ct, softwareSession: true).ConfigureAwait(false);
+        var route = product == "kuaishou" ? "/client-api/kuaishou/account/remote-client" : "/client-api/tt/account/remote-client";
+        var remote = await PostAsync<XingeRemoteClientData>(session.BaseUrl + route, body, ct, softwareSession: true).ConfigureAwait(false);
 
         if (string.IsNullOrWhiteSpace(remote.Item?.ClientId) || string.IsNullOrWhiteSpace(remote.ClientToken))
             throw new InvalidOperationException("XINGE 未返回设备凭据");

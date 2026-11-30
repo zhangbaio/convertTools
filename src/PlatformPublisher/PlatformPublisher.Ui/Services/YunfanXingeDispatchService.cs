@@ -42,7 +42,10 @@ public sealed class YunfanXingeDispatchService
     private readonly YunfanDramaSettingsProvider? _dramaSettings;
     private readonly CancellationTokenSource _cts = new();
     private readonly KuaishouDispatchQuota _dispatchQuota = new();
-    private readonly DispatchConfirmCoordinator _confirm = new();
+    private DispatchConfirmCoordinator _confirm = new();
+    private readonly bool _followSoftwareLogin;
+    private RemoteConfig? _softwareConfig;
+    private RemoteConfig? _executingConfig;
     private readonly Dictionary<long, RemoteMessage> _heldConfirmMessages = new();
     private string _dispatchPauseDate = "";
     private string _status = "";
@@ -50,10 +53,11 @@ public sealed class YunfanXingeDispatchService
     public event Action<string>? StatusChanged;
     internal event Action? QuotaFullAccountsChanged;
 
-    public YunfanXingeDispatchService(MainWindowViewModel viewModel, YunfanDramaSettingsProvider? dramaSettings = null)
+    public YunfanXingeDispatchService(MainWindowViewModel viewModel, YunfanDramaSettingsProvider? dramaSettings = null, bool followSoftwareLogin = false)
     {
         _viewModel = viewModel;
         _dramaSettings = dramaSettings;
+        _followSoftwareLogin = followSoftwareLogin;
     }
 
     public void Start()
@@ -75,8 +79,8 @@ public sealed class YunfanXingeDispatchService
         try
         {
             var settings = YunfanClientSettingsRepository.Shared.Load();
-            var config = RemoteConfig.From(settings);
-            if (!settings.XingeRemoteEnabled || !config.IsReady)
+            var config = _executingConfig ?? ResolveConfig(settings);
+            if ((!_followSoftwareLogin && !settings.XingeRemoteEnabled) || !config.IsReady)
                 return;
             if (config.NeedsProvisioning)
                 await ProvisionAsync(config, ct).ConfigureAwait(false);
@@ -112,19 +116,30 @@ public sealed class YunfanXingeDispatchService
         var handling = false;
         var nextRegister = DateTimeOffset.MinValue;
         var registeredName = "";
+        var lastSession = "";
         var nextUploadSync = DateTimeOffset.MinValue;
         RemoteMessage? replay = null;
         while (!ct.IsCancellationRequested)
         {
             var settings = YunfanClientSettingsRepository.Shared.Load();
-            var config = RemoteConfig.From(settings);
+            var config = ResolveConfig(settings);
             var delay = config.PollInterval;
             try
             {
-                if (!settings.XingeRemoteEnabled || !config.IsReady)
+                var sessionKey = config.SoftwareSession?.SessionKey ?? "";
+                if (sessionKey != lastSession)
+                {
+                    lastSession = sessionKey;
+                    nextRegister = DateTimeOffset.MinValue;
+                    nextUploadSync = DateTimeOffset.MinValue;
+                    replay = null;
+                    _confirm = new DispatchConfirmCoordinator();
+                    _heldConfirmMessages.Clear();
+                }
+                if ((!_followSoftwareLogin && !settings.XingeRemoteEnabled) || !config.IsReady)
                 {
                     delay = TimeSpan.FromSeconds(15);
-                    Notify(!settings.XingeRemoteEnabled
+                    Notify(_followSoftwareLogin ? "等待软件授权登录" : !settings.XingeRemoteEnabled
                         ? "XINGE 未启用"
                         : "XINGE 未配置用户名/密码、客户端 ID/Token 或服务地址");
                 }
@@ -136,6 +151,8 @@ public sealed class YunfanXingeDispatchService
                         await ProvisionAsync(config, ct).ConfigureAwait(false);
                         Notify("XINGE 账号已登录");
                     }
+                    if (config.SoftwareSession is not null && config.UploadSince is null)
+                        config.UploadSince = KuaishouUploadRecordStore.BeginSoftwareUploadScope(config.ConnectionScope, DateTimeOffset.Now);
                     if (!handling)
                         await FlushDeletedAssignmentsAsync(config, ct).ConfigureAwait(false);
                     if (DateTimeOffset.UtcNow >= nextUploadSync)
@@ -166,10 +183,12 @@ public sealed class YunfanXingeDispatchService
                     }
                     if (!handling)
                     {
+                        if (_followSoftwareLogin && XingeRuntimeConnection.ReadSoftwareSession()?.SessionKey != sessionKey) continue;
                         if (await ConsumeConfirmAsync(http, config, ct).ConfigureAwait(false))
                             continue;
                         var message = replay ?? await PollAsync(http, config, ct).ConfigureAwait(false);
                         replay = null;
+                        if (_followSoftwareLogin && XingeRuntimeConnection.ReadSoftwareSession()?.SessionKey != sessionKey) continue;
                         if (message is not null && string.Equals(message.MessageType, "command", StringComparison.OrdinalIgnoreCase))
                         {
                             if (TryReadConfirmItem(message, out var item))
@@ -212,6 +231,7 @@ public sealed class YunfanXingeDispatchService
                             else
                             {
                                 handling = true;
+                                _executingConfig = config;
                                 try
                                 {
                                     await HandleAsync(http, config, message, ct).ConfigureAwait(false);
@@ -219,6 +239,7 @@ public sealed class YunfanXingeDispatchService
                                 finally
                                 {
                                     handling = false;
+                                    _executingConfig = null;
                                 }
                             }
                             continue;
@@ -336,7 +357,7 @@ public sealed class YunfanXingeDispatchService
     private static async Task SyncSuccessfulUploadsAsync(HttpClient http, RemoteConfig config, CancellationToken ct)
     {
         var destination = $"{config.BaseUrl}|{config.ClientId}";
-        var pending = KuaishouUploadRecordStore.ListPendingUploads(destination, 50);
+        var pending = KuaishouUploadRecordStore.ListPendingUploads(destination, 50, since: config.UploadSince);
         if (pending.Count == 0)
             return;
 
@@ -385,9 +406,7 @@ public sealed class YunfanXingeDispatchService
     private async Task RegisterAsync(HttpClient http, RemoteConfig config, string deviceName, CancellationToken ct)
     {
         var version = typeof(YunfanXingeDispatchService).Assembly.GetName().Version?.ToString() ?? "unknown";
-        var machineId = MachineFingerprintHelper.GetMachineFingerprint();
-        if (string.IsNullOrWhiteSpace(machineId))
-            machineId = Environment.MachineName;
+        var machineId = XingeRuntimeConnection.ResolveMachineId(config.SoftwareSession);
         var settings = YunfanClientSettingsRepository.Shared.Load();
         var dramaSource = _dramaSettings?.LoadClientSettings().DramaSourceChain ?? settings.DramaSourceChain ?? "";
         var accounts = _viewModel.KsSettleRegistrationAccounts();
@@ -421,7 +440,8 @@ public sealed class YunfanXingeDispatchService
                 };
                 if (TryListTodayUploads(account, out var uploads))
                 {
-                    profile["uploaded_today"] = uploads.Select(item => new
+                    profile["uploaded_today"] = uploads.Where(item => config.UploadSince is not { } since ||
+                        (DateTimeOffset.TryParse(item.CompletedAt, out var uploadedAt) && uploadedAt > since)).Select(item => new
                     {
                         series_id = "",
                         title = item.Title,
@@ -711,6 +731,15 @@ public sealed class YunfanXingeDispatchService
 
     private static async Task ProvisionAsync(RemoteConfig config, CancellationToken ct)
     {
+        if (config.SoftwareSession is { } session)
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            var automatic = await new XingeRemoteAccountService(http)
+                .ProvisionFromSoftwareSessionAsync(session, "云帆快手分账", ct, "kuaishou").ConfigureAwait(false);
+            config.ClientId = automatic.ClientId;
+            config.ClientToken = automatic.ClientToken;
+            return;
+        }
         var credentials = await XingeRemoteAccountService.ProvisionAsync(config.Settings, ct).ConfigureAwait(false);
         YunfanClientSettingsRepository.Shared.Update(persisted =>
         {
@@ -723,6 +752,20 @@ public sealed class YunfanXingeDispatchService
         });
         config.ClientId = credentials.ClientId;
         config.ClientToken = credentials.ClientToken;
+    }
+
+    private RemoteConfig ResolveConfig(ClientSettings settings)
+    {
+        if (!_followSoftwareLogin) return RemoteConfig.From(settings);
+        var session = XingeRuntimeConnection.ReadSoftwareSession();
+        if (session is null)
+        {
+            _softwareConfig = null;
+            return RemoteConfig.FromSoftware(null);
+        }
+        if (_softwareConfig?.SoftwareSession?.SessionKey != session.SessionKey)
+            _softwareConfig = RemoteConfig.FromSoftware(session);
+        return _softwareConfig!;
     }
 
     private static async Task<T> SendAsync<T>(
@@ -827,10 +870,15 @@ public sealed class YunfanXingeDispatchService
         public string BaseUrl { get; private set; } = "";
         public string ClientId { get; set; } = "";
         public string ClientToken { get; set; } = "";
+        public XingeSoftwareSession? SoftwareSession { get; private set; }
+        public DateTimeOffset? UploadSince { get; set; }
         public string ConnectionScope => XingeRuntimeConnection.ScopeForClient(BaseUrl, ClientId);
         public TimeSpan PollInterval { get; private set; } = TimeSpan.FromSeconds(3);
-        public bool NeedsProvisioning => XingeRemoteAccountService.NeedsProvisioning(Settings);
-        public bool IsReady => BaseUrl.Length > 0 && (ClientId.Length > 0 && ClientToken.Length > 0 || XingeRemoteAccountService.HasPasswordCredentials(Settings));
+        public bool NeedsProvisioning => SoftwareSession is not null ? ClientId.Length == 0 || ClientToken.Length == 0 :
+            XingeRemoteAccountService.NeedsProvisioning(Settings);
+        public bool IsReady => BaseUrl.Length > 0 && (SoftwareSession is not null || ClientId.Length > 0 && ClientToken.Length > 0 || XingeRemoteAccountService.HasPasswordCredentials(Settings));
+
+        public static RemoteConfig FromSoftware(XingeSoftwareSession? session) => new() { SoftwareSession = session, BaseUrl = session?.BaseUrl ?? "" };
 
         public static RemoteConfig From(ClientSettings settings)
         {

@@ -223,7 +223,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             _services.GetRequiredService<KuaishouOnlineQueueWorker>().Start();
             _dispatch = new YunfanXingeDispatchService(
                 _viewModel,
-                _services.GetRequiredService<YunfanDramaSettingsProvider>());
+                _services.GetRequiredService<YunfanDramaSettingsProvider>(),
+                followSoftwareLogin: true);
             _viewModel.KuaishouDailyUploadLimitReached += OnDailyLimitReached;
             _dispatch.QuotaFullAccountsChanged += OnQuotaFullAccountsChanged;
             _dispatch.Start();

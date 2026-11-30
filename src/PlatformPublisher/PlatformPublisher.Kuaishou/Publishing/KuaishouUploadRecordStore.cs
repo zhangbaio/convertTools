@@ -33,7 +33,26 @@ public static class KuaishouUploadRecordStore
 
     public sealed record PendingUpload(string ProjectKey, string Timestamp, string SourceSeriesId, KuaishouUploadRecord Record);
 
-    public static IReadOnlyList<PendingUpload> ListPendingUploads(string destination, int limit, string? storeRoot = null)
+    public static DateTimeOffset BeginSoftwareUploadScope(string scope, DateTimeOffset now, string? storeRoot = null)
+    {
+        lock (Gate)
+        {
+            using var connection = Open(storeRoot);
+            EnsureSchema(connection);
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO kuaishou_xinge_active_identity(id,scope,started_at) VALUES (1,$scope,$stamp)
+                ON CONFLICT(id) DO UPDATE SET started_at=CASE WHEN scope=excluded.scope THEN started_at ELSE excluded.started_at END,
+                    scope=excluded.scope
+                RETURNING started_at
+                """;
+            command.Parameters.AddWithValue("$scope", scope);
+            command.Parameters.AddWithValue("$stamp", now.ToString("O"));
+            return DateTimeOffset.Parse((string)command.ExecuteScalar()!, System.Globalization.CultureInfo.InvariantCulture);
+        }
+    }
+
+    public static IReadOnlyList<PendingUpload> ListPendingUploads(string destination, int limit, string? storeRoot = null, DateTimeOffset? since = null)
     {
         lock (Gate)
         {
@@ -45,7 +64,7 @@ public static class KuaishouUploadRecordStore
                        r.author,r.episode_count,r.project_directory,r.error,r.edition,r.project_key,COALESCE(p.source_series_id,'')
                 FROM kuaishou_upload_records r
                 LEFT JOIN kuaishou_upload_sources p USING (edition,account_id,project_key)
-                WHERE r.status='成功' AND NOT EXISTS (
+                WHERE r.status='成功' AND ($since='' OR r.recorded_at>$since) AND NOT EXISTS (
                     SELECT 1 FROM kuaishou_xinge_upload_sync s WHERE s.destination=$destination
                     AND s.edition=r.edition AND s.account_id=r.account_id AND s.project_key=r.project_key
                     AND s.recorded_at=r.recorded_at)
@@ -53,6 +72,7 @@ public static class KuaishouUploadRecordStore
                 """;
             command.Parameters.AddWithValue("$destination", destination);
             command.Parameters.AddWithValue("$limit", limit);
+            command.Parameters.AddWithValue("$since", since?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "");
             using var reader = command.ExecuteReader();
             var pending = new List<PendingUpload>();
             while (reader.Read())
@@ -510,6 +530,10 @@ public static class KuaishouUploadRecordStore
               project_key TEXT NOT NULL,
               recorded_at TEXT NOT NULL,
               PRIMARY KEY(destination,edition,account_id,project_key));
+            CREATE TABLE IF NOT EXISTS kuaishou_xinge_active_identity(
+              id INTEGER PRIMARY KEY CHECK(id=1),
+              scope TEXT NOT NULL,
+              started_at TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS kuaishou_upload_sources(
               edition TEXT NOT NULL,
               account_id TEXT NOT NULL,
