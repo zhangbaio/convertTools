@@ -71,7 +71,7 @@ public static class VideoDedupService
             OverLimitEpisodePolicy.ResolveEpisodeBounds(account).Minimum,
             force,
             log,
-            ct);
+            ct, allowMacHybrid: true);
 
     public static async Task<IReadOnlyList<string>> RunStagedSeriesAsync(
         string directory,
@@ -131,7 +131,8 @@ public static class VideoDedupService
         Action<int, int>? progress = null,
         IReadOnlyList<string?>? reusableEpisodes = null,
         bool stagedSeries = false,
-        DirectSeries? directOutput = null)
+        DirectSeries? directOutput = null,
+        bool allowMacHybrid = false)
     {
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(item.ProjectDir) || !Directory.Exists(item.ProjectDir))
@@ -415,16 +416,26 @@ public static class VideoDedupService
                                 return;
 
                             var jobEncoder = await GetCompatibleEncoderAsync().ConfigureAwait(false);
-                            Write($"第 {episode}/{totalEpisodes} 集兼容转码 · CPU 解码和滤镜 · {jobEncoder}");
+                            var hybrid = MacHybridTranscoding.ShouldUse(allowMacHybrid, jobEncoder, preset, clips, slices);
+                            if (hybrid)
+                                WriteEpisode("Mac 混合加速：第 4 路使用 libx264（2 个编码线程）。");
+                            else
+                                Write($"第 {episode}/{totalEpisodes} 集兼容转码 · CPU 解码和滤镜 · {jobEncoder}");
                             while (true)
                             {
-                                var arguments = VideoDedupPlanner.BuildArguments(preset, clips, slices, temp, jobEncoder, seed);
+                                var arguments = VideoDedupPlanner.BuildArguments(preset, clips, slices, temp,
+                                    hybrid ? "libx264" : jobEncoder, seed, macHybrid: hybrid);
                                 try
                                 {
                                     await RunFfmpegAsync(arguments, encodingTime, token).ConfigureAwait(false);
                                     if (!File.Exists(temp) || new FileInfo(temp).Length == 0)
                                         throw new InvalidOperationException($"去重未生成有效文件：{Path.GetFileName(entry.job.Destination)}");
                                     return;
+                                }
+                                catch (InvalidOperationException ex) when (hybrid && !token.IsCancellationRequested)
+                                {
+                                    hybrid = false;
+                                    WriteEpisode($"Mac 混合软编码失败，本集使用 {jobEncoder} 重新编码：{FirstLine(ex.Message)}");
                                 }
                                 catch (InvalidOperationException ex) when (
                                     AllowsCpuFallback(preset) && IsHardwareEncoderFailure(jobEncoder, ex.Message))

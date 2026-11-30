@@ -2081,7 +2081,7 @@ public sealed class QueueWorkerRunner
                     materialOptions.MinimumEpisodeCount,
                     options.ForceRerunCompletedSteps,
                     log,
-                    ct).ConfigureAwait(false);
+                    ct, allowMacHybrid: true).ConfigureAwait(false);
                 break;
             case QueueStepRegistry.RewriteInfo:
                 await QueueMaterialStepService.RunRewriteAsync(

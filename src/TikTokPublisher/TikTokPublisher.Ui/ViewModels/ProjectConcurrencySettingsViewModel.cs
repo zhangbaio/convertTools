@@ -12,6 +12,9 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
     IClientSettingsRepository? kuaishouRepository) : ViewModelBase
 {
     private VideoProcessingConcurrencySettings _savedVideoSettings = new();
+    private bool _savedMacHybrid;
+    public bool ShowsMacHybrid => ShowsTikTok && MacHybridTranscoding.Supported;
+    [ObservableProperty] private bool _macHybridEnabled;
 
     public bool ShowsTikTok => tikTokRepository is not null;
     public bool ShowsKuaishou => kuaishouRepository is not null;
@@ -58,6 +61,7 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
         _savedVideoSettings = VideoProcessingConcurrency.LoadSettings();
         VideoAutomatic = _savedVideoSettings.Automatic;
         VideoManualLimit = _savedVideoSettings.ManualLimit;
+        MacHybridEnabled = _savedMacHybrid = ShowsMacHybrid && MacHybridTranscoding.Enabled;
         RefreshVideoProcessingUsage();
         OnPropertyChanged(nameof(VideoProcessingStatus));
         SaveMessage = string.Join("。", errors);
@@ -165,6 +169,20 @@ public sealed partial class ProjectConcurrencySettingsViewModel(
             {
                 succeeded = false;
                 results.Add($"共享视频处理上限保存失败：{ex.Message}");
+            }
+        }
+        if (ShowsMacHybrid && MacHybridEnabled != _savedMacHybrid)
+        {
+            try
+            {
+                MacHybridTranscoding.SetEnabled(MacHybridEnabled);
+                _savedMacHybrid = MacHybridEnabled;
+                results.Add(MacHybridEnabled ? "本机 Mac 混合加速已开启" : "本机 Mac 混合加速已关闭");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                succeeded = false;
+                results.Add($"本机 Mac 混合加速保存失败：{ex.Message}");
             }
         }
         if (kuaishouRepository is not null && !savesKuaishouWithSystem)

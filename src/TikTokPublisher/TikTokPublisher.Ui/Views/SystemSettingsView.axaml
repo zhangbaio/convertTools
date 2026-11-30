@@ -405,6 +405,12 @@
                         <ContentControl Content="{Binding ProjectConcurrencySettings}"
                                         ContentTemplate="{StaticResource SharedVideoProcessingSettings}" />
 
+                        <StackPanel Spacing="6" IsVisible="{Binding ProjectConcurrencySettings.ShowsMacHybrid, FallbackValue=False}">
+                            <CheckBox Content="Mac 混合转码加速（仅本机）"
+                                      IsChecked="{Binding ProjectConcurrencySettings.MacHybridEnabled, Mode=TwoWay}" />
+                            <TextBlock Classes="pageSummary" TextWrapping="Wrap"
+                                       Text="仅用于 TikTok 去重。共享上限为 4 路且满载时，1080p H.264 可变码率、硬件优先模式的第 4 路使用 CPU 编码。保存后对后续分集生效，不随账号同步。" />
+                        </StackPanel>
                         <StackPanel Spacing="14">
                             <TextBlock Text="TikTok 证明材料" FontWeight="Bold" />
                             <TextBlock Text="所有账号共用这里的 Word 模板生成权利声明 PDF。留空时使用内置中文模板。PDF 默认由 WPS 渲染，公司和印章在各账号配置中填写。" Classes="pageSummary" TextWrapping="Wrap" />

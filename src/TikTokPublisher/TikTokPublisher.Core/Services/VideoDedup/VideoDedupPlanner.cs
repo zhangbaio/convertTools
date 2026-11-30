@@ -424,7 +424,8 @@ internal static partial class VideoDedupPlanner
         string outputPath,
         string videoEncoder,
         int seed,
-        VideoDedupHardwareDevice? outputDevice = null)
+        VideoDedupHardwareDevice? outputDevice = null,
+        bool macHybrid = false)
     {
         if (slices.Count == 0)
             throw new InvalidOperationException("没有可编码的视频。");
@@ -433,7 +434,8 @@ internal static partial class VideoDedupPlanner
         var opened = OpenInputs(slices);
         var args = new List<string> { "-y", "-hide_banner", "-loglevel", "error" };
         outputDevice?.AppendDevice(args);
-        var threads = VideoDedupCpuBudget.ThreadsFor(Environment.ProcessorCount, IsHardwareEncoder(videoEncoder));
+        var threads = macHybrid ? new VideoDedupCpuBudget.EncodeThreads(1, 2, 1)
+            : VideoDedupCpuBudget.ThreadsFor(Environment.ProcessorCount, IsHardwareEncoder(videoEncoder));
         AppendFilterThreadLimits(args, threads);
         for (var index = 0; index < opened.Inputs.Count; index++)
         {
@@ -499,7 +501,8 @@ internal static partial class VideoDedupPlanner
         args.AddRange(["-threads:v", threads.EncoderThreads.ToString(CultureInfo.InvariantCulture)]);
         AppendEncoder(args, preset, videoEncoder, hasAudio, ResolveSourceAudioBitrateKbps(clips, slices),
             hardwareFrames: outputDevice is not null,
-            videoBitrateMbps: ResolveVideoBitrate(preset, clips, slices).Mbps);
+            videoBitrateMbps: ResolveVideoBitrate(preset, clips, slices).Mbps,
+            softwareThreads: macHybrid ? threads.EncoderThreads : null);
         args.AddRange(["-movflags", "+faststart", outputPath]);
         return args;
     }
@@ -575,7 +578,8 @@ internal static partial class VideoDedupPlanner
         bool includeAudio,
         int sourceAudioBitrateKbps = 0,
         bool hardwareFrames = false,
-        double? videoBitrateMbps = null)
+        double? videoBitrateMbps = null,
+        int? softwareThreads = null)
     {
         var rate = preset.Fps.ToString(CultureInfo.InvariantCulture);
         args.AddRange(["-r", rate, "-c:v", videoEncoder]);
@@ -590,7 +594,7 @@ internal static partial class VideoDedupPlanner
         else if (videoEncoder.Contains("videotoolbox", StringComparison.OrdinalIgnoreCase))
             AppendVideoToolbox(args, preset, target);
         else
-            AppendSoftwareVideo(args, preset, videoEncoder, target);
+            AppendSoftwareVideo(args, preset, videoEncoder, target, softwareThreads);
         // QSV 只接收 NV12，直接给 yuv420p 会被拒或多一次隐式转换。
         if (!hardwareFrames)
             args.AddRange(["-pix_fmt", qsv ? "nv12" : "yuv420p"]);
@@ -707,7 +711,7 @@ internal static partial class VideoDedupPlanner
             args.AddRange(["-b:v", BitrateToken(target), "-maxrate", IsCbr(preset) ? BitrateToken(target) : MaxRateToken(target), "-bufsize", BufferToken(target)]);
     }
 
-    private static void AppendSoftwareVideo(List<string> args, VideoDedupPreset preset, string videoEncoder, double target)
+    private static void AppendSoftwareVideo(List<string> args, VideoDedupPreset preset, string videoEncoder, double target, int? softwareThreads)
     {
         var hevc = IsHevcEncoder(videoEncoder);
         args.AddRange(["-profile:v", "main", "-preset", "veryfast"]);
@@ -718,11 +722,11 @@ internal static partial class VideoDedupPlanner
             args.AddRange(["-b:v", bitrate, "-minrate", bitrate, "-maxrate", bitrate, "-bufsize", bitrate]);
         else
             args.AddRange(["-b:v", bitrate, "-maxrate", MaxRateToken(target), "-bufsize", BufferToken(target)]);
-        var threads = VideoDedupCpuBudget.ThreadsFor(Environment.ProcessorCount, hardwareEncoder: false);
+        var threads = softwareThreads ?? VideoDedupCpuBudget.ThreadsFor(Environment.ProcessorCount, hardwareEncoder: false).EncoderThreads;
         if (hevc)
-            args.AddRange(["-x265-params", $"log-level=error:pools={threads.EncoderThreads.ToString(CultureInfo.InvariantCulture)}"]);
+            args.AddRange(["-x265-params", $"log-level=error:pools={threads.ToString(CultureInfo.InvariantCulture)}"]);
         else
-            args.AddRange(["-x264-params", $"threads={threads.EncoderThreads.ToString(CultureInfo.InvariantCulture)}:lookahead-threads=1"]);
+            args.AddRange(["-x264-params", $"threads={threads.ToString(CultureInfo.InvariantCulture)}:lookahead-threads=1"]);
     }
 
     private static void AppendFilterThreadLimits(List<string> args, VideoDedupCpuBudget.EncodeThreads threads)
