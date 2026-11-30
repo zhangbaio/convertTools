@@ -27,14 +27,14 @@ public sealed class YunfanXingeDispatchService
     private readonly MainWindowViewModel _viewModel;
     private readonly YunfanDramaSettingsProvider? _dramaSettings;
     private readonly CancellationTokenSource _cts = new();
-    private readonly object _quotaFullLock = new();
+    private readonly KuaishouDispatchQuota _dispatchQuota = new();
     private readonly DispatchConfirmCoordinator _confirm = new();
     private readonly Dictionary<long, RemoteMessage> _heldConfirmMessages = new();
-    private Dictionary<string, DateTimeOffset> _quotaFullUntil = new(StringComparer.OrdinalIgnoreCase);
     private string _dispatchPauseDate = "";
     private string _status = "";
 
     public event Action<string>? StatusChanged;
+    internal event Action? QuotaFullAccountsChanged;
 
     public YunfanXingeDispatchService(MainWindowViewModel viewModel, YunfanDramaSettingsProvider? dramaSettings = null)
     {
@@ -417,7 +417,8 @@ public sealed class YunfanXingeDispatchService
             .ConfigureAwait(false);
         if (!envelope.Ok)
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(envelope.Message) ? "register failed" : envelope.Message);
-        RememberQuotaFullAccounts(envelope.QuotaFullAccounts);
+        if (_dispatchQuota.Replace(envelope.QuotaFullAccounts))
+            QuotaFullAccountsChanged?.Invoke();
         RememberDispatchPause(envelope);
         RememberDispatchMode(envelope.DispatchMode);
     }
@@ -441,35 +442,11 @@ public sealed class YunfanXingeDispatchService
         }
     }
 
-    private bool IsAccountQuotaFull(string? accountId)
-    {
-        if (string.IsNullOrWhiteSpace(accountId))
-            return false;
-        var now = DateTimeOffset.UtcNow;
-        lock (_quotaFullLock)
-        {
-            return _quotaFullUntil.TryGetValue(accountId.Trim(), out var until) && now < until;
-        }
-    }
+    private bool IsAccountQuotaFull(string? accountId) =>
+        _dispatchQuota.IsFull(accountId, DateTimeOffset.UtcNow);
 
-    private void RememberQuotaFullAccounts(List<QuotaFullAccount>? accounts)
-    {
-        if (accounts is null)
-            return;
-        var next = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
-        foreach (var account in accounts)
-        {
-            var id = account.Id?.Trim() ?? "";
-            if (id.Length == 0)
-                continue;
-            if (!DateTimeOffset.TryParse(account.Until, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var until))
-                continue;
-            next[id] = until;
-        }
-
-        lock (_quotaFullLock)
-            _quotaFullUntil = next;
-    }
+    internal bool IsAccountQuotaFull(string accountId, PublishPlatform platform, DateTimeOffset now) =>
+        _dispatchQuota.IsFull(accountId, now, platform);
 
     private static async Task<RemoteMessage?> PollAsync(HttpClient http, RemoteConfig config, CancellationToken ct)
     {
@@ -849,7 +826,7 @@ public sealed class YunfanXingeDispatchService
         public T? Data { get; set; }
 
         [JsonPropertyName("quota_full_accounts")]
-        public List<QuotaFullAccount>? QuotaFullAccounts { get; set; }
+        public List<KuaishouDispatchQuota.Account>? QuotaFullAccounts { get; set; }
 
         [JsonPropertyName("can_start")]
         public bool CanStart { get; set; }
@@ -865,18 +842,6 @@ public sealed class YunfanXingeDispatchService
 
         [JsonPropertyName("dispatch_mode")]
         public string DispatchMode { get; set; } = "";
-    }
-
-    private sealed class QuotaFullAccount
-    {
-        [JsonPropertyName("id")]
-        public string Id { get; set; } = "";
-
-        [JsonPropertyName("edition")]
-        public string Edition { get; set; } = "";
-
-        [JsonPropertyName("until")]
-        public string Until { get; set; } = "";
     }
 
     private sealed class RemoteMessage

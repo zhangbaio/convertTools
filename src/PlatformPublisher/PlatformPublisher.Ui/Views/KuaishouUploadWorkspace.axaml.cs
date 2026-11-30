@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.DependencyInjection;
 using PlatformPublisher.Adx.Automation;
@@ -23,6 +24,7 @@ namespace PlatformPublisher.Desktop.Views;
 public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 {
     private const string SelectedAccountKey = "ui.kuaishou_active_account";
+    private readonly DispatcherTimer _queueStatusTimer = new() { Interval = TimeSpan.FromSeconds(10) };
     private ServiceProvider? _services;
     private FileStream? _lease;
     private WorkspaceViewModel? _viewModel;
@@ -48,6 +50,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     public KuaishouUploadWorkspace()
     {
         InitializeComponent();
+        _queueStatusTimer.Tick += (_, _) => RefreshSidebarQueueStatuses();
         Workflow.UseEmbeddedUploadLayout();
         Configuration.UseWorkspaceNavigation();
         Workflow.KuaishouConfigRequested += async (_, _) => await ShowPageAsync("config");
@@ -78,6 +81,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             _viewModel?.SetKuaishouQueueStatusVisible(Workflow.IsVisible);
             RefreshSidebar();
             _viewModel?.RefreshKuaishouSidebarUploadCounts();
+            _queueStatusTimer.Start();
             RefreshHistory();
         }
     }
@@ -85,6 +89,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     public void Deactivate()
     {
         _active = false;
+        _queueStatusTimer.Stop();
         _viewModel?.SetKuaishouQueueStatusVisible(false);
     }
 
@@ -182,6 +187,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             _lease = lease;
             _viewModel = viewModel;
             _viewModel.KuaishouTodayUploadCountsChanged += RefreshSidebarUploadCounts;
+            _viewModel.KuaishouAccountRunChanged += RefreshSidebarQueueStatuses;
             lease = null;
             services = null;
             viewModel = null;
@@ -203,6 +209,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                 _viewModel,
                 _services.GetRequiredService<YunfanDramaSettingsProvider>());
             _viewModel.KuaishouDailyUploadLimitReached += OnDailyLimitReached;
+            _dispatch.QuotaFullAccountsChanged += OnQuotaFullAccountsChanged;
             _dispatch.Start();
             ApplyPage();
             RuntimeChanged?.Invoke();
@@ -309,11 +316,15 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         try
         {
             var keyword = AccountSearch.Text?.Trim() ?? "";
+            var now = DateTimeOffset.UtcNow;
             var rows = WorkspaceAccounts
                 .Where(account => account.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Id.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Nickname.Contains(keyword, StringComparison.OrdinalIgnoreCase))
-                .Select(account => new SidebarAccount(account, AccountSummary(account), FormatUploadCount(account)))
+                .Select(account => new SidebarAccount(account, AccountSummary(account), FormatUploadCount(account))
+                {
+                    QueueStatus = ReadQueueStatus(account, now),
+                })
                 .ToArray();
             AccountList.ItemsSource = rows;
             AccountList.SelectedItem = rows.FirstOrDefault(row => row.Account.Id == _selectedAccount?.Id);
@@ -341,6 +352,33 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             foreach (var row in rows)
                 row.UploadCountText = FormatUploadCount(row.Account);
     }
+
+    private KuaishouAccountQueueStatus ReadQueueStatus(Account account, DateTimeOffset now)
+    {
+        if (_viewModel is not { } viewModel ||
+            !KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
+            return default;
+
+        return new KuaishouAccountQueueStatus(
+            viewModel.IsKuaishouPublishRunning(account.Id, platform),
+            viewModel.IsKuaishouDailyUploadLimited(account.Id) ||
+            _dispatch?.IsAccountQuotaFull(account.Id, platform, now) == true);
+    }
+
+    private void RefreshSidebarQueueStatuses(string? accountId = null)
+    {
+        if (_disposed || AccountList.ItemsSource is not IEnumerable<SidebarAccount> rows)
+            return;
+        var now = DateTimeOffset.UtcNow;
+        foreach (var row in rows)
+        {
+            if (accountId is null || string.Equals(row.Account.Id, accountId, StringComparison.OrdinalIgnoreCase))
+                row.QueueStatus = ReadQueueStatus(row.Account, now);
+        }
+    }
+
+    private void OnQuotaFullAccountsChanged() =>
+        Dispatcher.UIThread.Post(() => RefreshSidebarQueueStatuses());
 
     private async void AccountList_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
@@ -456,8 +494,11 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         _viewModel?.RefreshKuaishouSidebarUploadCounts();
     }
 
-    private void OnDailyLimitReached(string accountId, string message) =>
+    private void OnDailyLimitReached(string accountId, string message)
+    {
+        RefreshSidebarQueueStatuses(accountId);
         _dispatch?.ReportDailyUploadLimit(accountId);
+    }
 
     private async Task OpenAdxAsync(KuaishouAdxRequestedEventArgs request)
     {
@@ -566,12 +607,18 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     private void ReleaseRuntime()
     {
-        _dispatch?.Stop();
-        _dispatch = null;
+        _queueStatusTimer.Stop();
+        if (_dispatch is not null)
+        {
+            _dispatch.QuotaFullAccountsChanged -= OnQuotaFullAccountsChanged;
+            _dispatch.Stop();
+            _dispatch = null;
+        }
         if (_viewModel is not null)
         {
             _viewModel.KuaishouDailyUploadLimitReached -= OnDailyLimitReached;
             _viewModel.KuaishouTodayUploadCountsChanged -= RefreshSidebarUploadCounts;
+            _viewModel.KuaishouAccountRunChanged -= RefreshSidebarQueueStatuses;
             _viewModel.Shutdown();
             _viewModel = null;
         }
@@ -584,6 +631,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     private sealed class SidebarAccount(Account account, string summary, string uploadCountText) : ObservableObject
     {
         private string _uploadCountText = uploadCountText;
+        private KuaishouAccountQueueStatus _queueStatus;
         public Account Account { get; } = account;
         public string Name => Account.Name;
         public string Summary { get; } = summary;
@@ -592,5 +640,21 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             get => _uploadCountText;
             set => SetProperty(ref _uploadCountText, value);
         }
+
+        public KuaishouAccountQueueStatus QueueStatus
+        {
+            set
+            {
+                if (!SetProperty(ref _queueStatus, value))
+                    return;
+                OnPropertyChanged(nameof(HasQueueStatus));
+                OnPropertyChanged(nameof(QueueStatusText));
+                OnPropertyChanged(nameof(IsQuotaReached));
+            }
+        }
+
+        public bool HasQueueStatus => _queueStatus.IsVisible;
+        public string QueueStatusText => _queueStatus.Text;
+        public bool IsQuotaReached => _queueStatus.IsQuotaReached;
     }
 }

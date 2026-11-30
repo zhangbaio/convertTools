@@ -32,6 +32,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 {
     public event Action? ActiveAccountWorkRootDirectoryChanged;
     public event Action<string, string>? KuaishouDailyUploadLimitReached;
+    internal event Action<string>? KuaishouAccountRunChanged;
     internal event Action? KuaishouQueueRowsRefreshed;
     internal KuaishouAccountAiStore AccountAiStore { get; }
 
@@ -2287,6 +2288,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         NotifyCommands();
+        NotifyKuaishouAccountRunChanged(account.Id);
         var otherPlatform = SelectedPlatform.Value == PublishPlatform.KuaishouEnterpriseRevenue
             ? PublishPlatform.KuaishouPersonalRevenue
             : PublishPlatform.KuaishouEnterpriseRevenue;
@@ -2325,9 +2327,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
             cts.Dispose();
             NotifyCommands();
+            NotifyKuaishouAccountRunChanged(account.Id);
             NotifyKuaishouLogProjectsChanged();
         }
     }
+
+    private void NotifyKuaishouAccountRunChanged(string accountId) =>
+        PostUi(() => KuaishouAccountRunChanged?.Invoke(accountId));
 
     private static string KuaishouRunKey(string accountId, PublishPlatform platform) =>
         accountId + "|" + (int)platform;

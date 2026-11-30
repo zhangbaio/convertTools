@@ -324,6 +324,7 @@ public sealed partial class MainWindowViewModel
                 return new YunfanRemoteCommandResult("failed", "当前已有快手分账队列在执行，请等待完成后再发起新任务。", "queue_busy");
             }
             NotifyCommands();
+            NotifyKuaishouAccountRunChanged(account.Id);
             _ = RunDispatchPipelineAsync(account, key, cts, dirs.ToArray(), request, command, reportAsync);
             return new YunfanRemoteCommandResult("accepted", $"已开始执行「{command.Title}」");
         }
@@ -384,6 +385,7 @@ public sealed partial class MainWindowViewModel
             }
             cts.Dispose();
             PostUi(NotifyCommands);
+            NotifyKuaishouAccountRunChanged(account.Id);
             NotifyKuaishouLogProjectsChanged();
         }
     }
@@ -581,6 +583,7 @@ public sealed partial class MainWindowViewModel
             ReportAsync = reportAsync,
         };
         IReadOnlyList<KsSettleLaneWork> started;
+        var laneStarted = false;
         lock (_ksSettleLaneGate)
         {
             lock (_kuaishouRunGate)
@@ -592,6 +595,7 @@ public sealed partial class MainWindowViewModel
                     lane = new KsSettleAccountLane { Parallelism = request.Parallelism };
                     _ksSettleLanes[key] = lane;
                     _kuaishouAccountRuns[key] = lane.Cts;
+                    laneStarted = true;
                     NotifyCommands();
                 }
                 else
@@ -603,6 +607,8 @@ public sealed partial class MainWindowViewModel
                 started = lane.Scheduler.Enqueue(work, lane.Parallelism);
             }
         }
+        if (laneStarted)
+            NotifyKuaishouAccountRunChanged(account.Id);
         foreach (var item in started)
             _ = RunKsSettleLaneItemAsync(item);
     }
@@ -747,11 +753,11 @@ public sealed partial class MainWindowViewModel
         }
         finally
         {
-            ReleaseKsSettleLaneItem(work.Key, lane, token.IsCancellationRequested);
+            ReleaseKsSettleLaneItem(work.Key, work.Account.Id, lane, token.IsCancellationRequested);
         }
     }
 
-    private void ReleaseKsSettleLaneItem(string key, KsSettleAccountLane lane, bool stopStarting)
+    private void ReleaseKsSettleLaneItem(string key, string accountId, KsSettleAccountLane lane, bool stopStarting)
     {
         IReadOnlyList<KsSettleLaneWork> next;
         var idle = false;
@@ -773,6 +779,7 @@ public sealed partial class MainWindowViewModel
             }
             lane.Cts.Dispose();
             PostUi(NotifyCommands);
+            NotifyKuaishouAccountRunChanged(accountId);
         }
         foreach (var item in next)
             _ = RunKsSettleLaneItemAsync(item);
