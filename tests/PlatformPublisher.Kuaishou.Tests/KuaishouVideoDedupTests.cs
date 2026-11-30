@@ -1,6 +1,7 @@
 using System.Text.Json;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Kuaishou.Publishing;
+using PlatformPublisher.Persistence;
 using Xunit;
 
 namespace PlatformPublisher.Kuaishou.Tests;
@@ -74,11 +75,128 @@ public sealed class KuaishouVideoDedupTests
 
             blocked.PreparedUploadVideos = null;
             blocked.UseOriginalUploadVideos = true;
+            var bypassed = await dataService.ResolveForUploadAsync(blocked, config, CancellationToken.None);
+            Assert.Equal(2, bypassed.VideoPaths.Count);
+            Assert.Empty(bypassed.VideoBatchIdentity);
+            Assert.True(File.Exists(Path.Combine(videos.FullName, KuaishouSettlementEpisodeVideoService.DedupWritingName)));
+            Assert.Equal("merged output", File.ReadAllText(merged));
+
             File.Delete(Path.Combine(root.FullName, "第1集.mp4"));
             File.Delete(Path.Combine(root.FullName, "第2集.mp4"));
             var failure = await Assert.ThrowsAsync<InvalidOperationException>(
                 () => dataService.ResolveForUploadAsync(blocked, config, CancellationToken.None));
             Assert.Contains("未找到可上传的原片", failure.Message);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, false)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, true)]
+    public async Task UploadWithoutDedupStillUsesTheOriginalBatchOfABoundDraft(PublishPlatform platform, bool historical)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            const string account = "test-account";
+            var identity = new string('A', 64);
+            File.WriteAllText(Path.Combine(root.FullName, "短剧信息.txt"), "剧名：测试剧集");
+            File.WriteAllText(Path.Combine(root.FullName, "第1集.mp4"), "original video");
+            var current = root.CreateSubdirectory(KuaishouSettlementEpisodeVideoService.VideosDirectoryName);
+            var batchDirectory = historical
+                ? root.CreateSubdirectory(KuaishouSettlementEpisodeVideoService.DedupOutputDirectoryName)
+                    .CreateSubdirectory("批次-" + Guid.NewGuid().ToString("N"))
+                : current;
+            var episode = historical ? "第0001集.mp4" : "第1集.mp4";
+            var boundPath = Path.Combine(batchDirectory.FullName, episode);
+            File.WriteAllText(boundPath, "validated video bound to the draft");
+            File.WriteAllText(Path.Combine(batchDirectory.FullName, KuaishouSettlementEpisodeVideoService.DedupManifestName),
+                JsonSerializer.Serialize(new
+                {
+                    Identity = identity,
+                    AccountKey = KuaishouSettlementEpisodeVideoService.BatchAccountKey(account),
+                    Files = new[] { episode },
+                    EpisodeKeys = new[] { "episode" },
+                }));
+            if (historical)
+                File.WriteAllText(Path.Combine(current.FullName, KuaishouSettlementEpisodeVideoService.DedupWritingName), "[]");
+
+            var documents = new ProjectStateDocumentStore();
+            var store = new KuaishouPersonalUploadStateStore(documents);
+            await store.SaveAsync(root.FullName, new KuaishouPersonalUploadState
+            {
+                MiniSeriesId = "100",
+                VideoBatchIdentity = identity,
+                VideoBatchEpisodeCount = 1,
+            }, CancellationToken.None, platform);
+            File.Delete(KuaishouPersonalUploadStateStore.GetPath(root.FullName, platform));
+
+            var dataService = new KuaishouPersonalProjectDataService(null!, store);
+            var job = new PublishJob
+            {
+                AccountId = account,
+                Platform = platform,
+                ProjectDirectory = root.FullName,
+                UseOriginalUploadVideos = true,
+            };
+
+            var data = await dataService.ResolveForUploadAsync(job, new KuaishouPersonalConfig(), CancellationToken.None);
+            Assert.Equal(boundPath, Assert.Single(data.VideoPaths));
+            Assert.Equal(identity, data.VideoBatchIdentity);
+
+            File.Delete(boundPath);
+            File.WriteAllText(Path.Combine(current.FullName, "第1集.mp4"), "a different batch");
+            File.WriteAllText(Path.Combine(current.FullName, KuaishouSettlementEpisodeVideoService.DedupManifestName),
+                JsonSerializer.Serialize(new KuaishouSettlementEpisodeVideoService.DedupManifest(
+                    new string('B', 64), KuaishouSettlementEpisodeVideoService.BatchAccountKey(account), ["第1集.mp4"])));
+            File.Delete(Path.Combine(current.FullName, KuaishouSettlementEpisodeVideoService.DedupWritingName));
+
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                dataService.ResolveForUploadAsync(job, new KuaishouPersonalConfig(), CancellationToken.None));
+            Assert.Contains("请恢复原批次后续传", failure.Message);
+            Assert.Equal(identity, store.Load(root.FullName, platform).VideoBatchIdentity);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OriginalUploadReadsExistingFilesInOrderAndRejectsEmptyEpisodes(bool emptyEpisode)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "短剧信息.txt"), "剧名：测试剧集");
+            var first = Path.Combine(root.FullName, "1.mp4");
+            var second = Path.Combine(root.FullName, "2.mp4");
+            File.WriteAllText(second, emptyEpisode ? "" : "second");
+            File.WriteAllText(first, "first");
+            var dataService = new KuaishouPersonalProjectDataService(null!);
+            var job = new PublishJob { ProjectDirectory = root.FullName, UseOriginalUploadVideos = true };
+
+            if (emptyEpisode)
+            {
+                var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    dataService.ResolveForUploadAsync(job, new KuaishouPersonalConfig(), CancellationToken.None));
+                Assert.Contains("第 2 集原片缺失或为空", failure.Message);
+            }
+            else
+            {
+                var data = await dataService.ResolveForUploadAsync(job, new KuaishouPersonalConfig(), CancellationToken.None);
+                Assert.Equal(new[] { first, second }, data.VideoPaths);
+            }
+
+            Assert.True(File.Exists(first));
+            Assert.True(File.Exists(second));
+            Assert.False(Directory.Exists(Path.Combine(root.FullName, "videos")));
         }
         finally
         {

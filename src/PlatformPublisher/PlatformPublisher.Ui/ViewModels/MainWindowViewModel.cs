@@ -3251,7 +3251,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     AppendActivityLog(line, projectName);
                 });
                 trackedJob.PreparedUploadVideos = preparedVideos;
-                trackedJob.UseOriginalUploadVideos = request.RemoteVideoDedup == false;
+                trackedJob.UseOriginalUploadVideos = !request.RunVideoDedup;
                 try
                 {
                     await adapter.RunAsync(trackedJob, uploadProgress, cancellationToken);

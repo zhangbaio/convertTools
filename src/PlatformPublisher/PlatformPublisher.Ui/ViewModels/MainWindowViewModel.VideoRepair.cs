@@ -185,7 +185,7 @@ public sealed partial class MainWindowViewModel
         var state = new KuaishouPersonalUploadStateStore().Load(workflow, session.Platform);
         if (!string.IsNullOrWhiteSpace(state.VideoBatchIdentity))
         {
-            var dedup = KuaishouVideoDedup.ReadValidatedVideos(workflow, session.AccountId, state.VideoBatchIdentity);
+            var dedup = KuaishouSettlementEpisodeVideoService.ReadValidatedDedupVideos(workflow, session.AccountId, state.VideoBatchIdentity);
             var available = new List<int>();
             foreach (var episode in episodes.Distinct().Order())
             {

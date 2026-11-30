@@ -12,6 +12,10 @@ public static class KuaishouSettlementEpisodeVideoService
     public const string DedupOriginalsDirectoryName = "原片";
     public const string DedupManifestName = ".validated.json";
     public const string DedupWritingName = ".kuaishou-dedup-writing.json";
+    public const string MissingDraftBatchMessage = "已有快手草稿绑定的去重成片缺失或未通过校验。请恢复原批次后续传，或按新分集另建草稿。";
+    private const string BatchPrefix = "批次-";
+
+    private sealed record PublishedManifest(string Identity, string AccountKey, string[] Files, string[] EpisodeKeys);
 
     public sealed record DedupManifest(string Identity, string AccountKey, string[] Files, string? PresetFingerprint = null);
 
@@ -54,6 +58,113 @@ public static class KuaishouSettlementEpisodeVideoService
         var paths = manifest.Files.Select(file => Path.Combine(directory, file)).ToArray();
         EnsureDedupEpisodeOrder(paths);
         return new PublishVideoBatch(manifest.Identity, paths);
+    }
+
+    public static PublishVideoBatch ReadBoundDedupBatch(string workflowDirectory, string accountId, string identity)
+    {
+        Exception? currentFailure = null;
+        try
+        {
+            if (ReadCurrentDedupBatch(workflowDirectory, accountId) is { } current && current.Identity == identity)
+                return current;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or JsonException)
+        {
+            currentFailure = ex;
+        }
+
+        try
+        {
+            var paths = ReadHistoricalDedupVideos(workflowDirectory, accountId, identity);
+            if (paths.Count > 0)
+            {
+                EnsureDedupEpisodeOrder(paths);
+                return new PublishVideoBatch(identity, paths);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or JsonException)
+        {
+            throw new InvalidOperationException(MissingDraftBatchMessage, ex);
+        }
+
+        throw new InvalidOperationException(MissingDraftBatchMessage, currentFailure);
+    }
+
+    public static IReadOnlyList<string> ReadValidatedDedupVideos(string workflowDirectory, string accountId, string identity)
+    {
+        if (!IsBatchIdentity(identity))
+            return [];
+        if (ReadCurrentDedupBatch(workflowDirectory, accountId) is { } current)
+            return current.Identity == identity ? current.Paths : [];
+        return ReadHistoricalDedupVideos(workflowDirectory, accountId, identity);
+    }
+
+    private static IReadOnlyList<string> ReadHistoricalDedupVideos(string workflowDirectory, string accountId, string identity)
+    {
+        if (!IsBatchIdentity(identity))
+            return [];
+        var accountKey = BatchAccountKey(accountId);
+        var publishedRoot = Path.Combine(workflowDirectory, DedupOutputDirectoryName);
+        foreach (var (_, batchAccountKey, batch) in ReadPublishedDedupBatches(publishedRoot))
+        {
+            if (batchAccountKey == accountKey && batch.Identity == identity)
+                return batch.Paths;
+        }
+
+        var legacyDirectory = Path.Combine(workflowDirectory, DedupDirectoryName, accountKey[..16], identity[..32]);
+        var legacyManifest = Path.Combine(legacyDirectory, DedupManifestName);
+        return File.Exists(legacyManifest)
+            ? ResolveHistoricalPaths(legacyDirectory, JsonSerializer.Deserialize<string[]>(File.ReadAllText(legacyManifest)) ?? [])
+            : [];
+    }
+
+    private static bool IsBatchIdentity(string identity) => identity.Length == 64 && identity.All(Uri.IsHexDigit);
+
+    public static IEnumerable<(string Directory, string AccountKey, PublishVideoBatch Batch)> ReadPublishedDedupBatches(string root)
+    {
+        if (!Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            yield break;
+        foreach (var directory in Directory.EnumerateDirectories(root, BatchPrefix + "*").OrderByDescending(Directory.GetLastWriteTimeUtc))
+        {
+            if (!Guid.TryParseExact(Path.GetFileName(directory)[BatchPrefix.Length..], "N", out _) ||
+                (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 ||
+                ReadPublishedManifest(directory) is not { } manifest)
+                continue;
+            var paths = ResolveHistoricalPaths(directory, manifest.Files);
+            if (paths.Length > 0)
+                yield return (directory, manifest.AccountKey, new PublishVideoBatch(manifest.Identity, paths));
+        }
+    }
+
+    private static PublishedManifest? ReadPublishedManifest(string directory)
+    {
+        var path = Path.Combine(directory, DedupManifestName);
+        if (!File.Exists(path))
+            return null;
+        try
+        {
+            var manifest = JsonSerializer.Deserialize<PublishedManifest>(File.ReadAllText(path));
+            return manifest is { Identity.Length: 64, AccountKey.Length: 64, Files.Length: > 0, EpisodeKeys: not null } &&
+                manifest.Identity.All(Uri.IsHexDigit) && manifest.AccountKey.All(Uri.IsHexDigit) ? manifest : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string[] ResolveHistoricalPaths(string directory, string[] names)
+    {
+        var paths = new string[names.Length];
+        for (var index = 0; index < names.Length; index++)
+        {
+            var name = names[index];
+            if (string.IsNullOrWhiteSpace(name) || Path.GetFileName(name) != name ||
+                !name.StartsWith($"第{index + 1:D4}集.", StringComparison.Ordinal))
+                return [];
+            paths[index] = Path.Combine(directory, name);
+        }
+        return paths;
     }
 
     public static async Task<FileStream> AcquireOutputLockAsync(string workflowDirectory, CancellationToken cancellationToken)

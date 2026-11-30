@@ -123,9 +123,8 @@ public sealed partial class MainWindowViewModel
         var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(job.ProjectDirectory).WorkflowDirectory;
         try
         {
-            var batch = KuaishouSettlementEpisodeVideoService.ReadCurrentDedupBatch(workflow, job.AccountId);
-            return batch is not null && batch.Identity == check.BatchIdentity &&
-                batch.Paths.Count == check.Inspection.ExpectedEpisodes;
+            var batch = KuaishouSettlementEpisodeVideoService.ReadBoundDedupBatch(workflow, job.AccountId, check.BatchIdentity);
+            return batch.Paths.Count == check.Inspection.ExpectedEpisodes;
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or JsonException)
         {

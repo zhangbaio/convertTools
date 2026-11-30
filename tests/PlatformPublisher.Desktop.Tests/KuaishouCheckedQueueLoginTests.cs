@@ -13,8 +13,10 @@ namespace PlatformPublisher.Desktop.Tests;
 
 public sealed class KuaishouCheckedQueueLoginTests
 {
-    [Fact]
-    public async Task UploadLoginFailurePreservesPreparationAndContinuesWithTheNextCheckedProject()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task UploadWithoutDedupUsesOriginalsAndContinuesAfterLoginFailure(bool? remoteVideoDedup)
     {
         var root = Directory.CreateTempSubdirectory("kuaishou-checked-login-");
         try
@@ -42,14 +44,14 @@ public sealed class KuaishouCheckedQueueLoginTests
                 var requestType = vmType.GetNestedType("KuaishouPipelineRequest", BindingFlags.NonPublic)!;
                 var request = Activator.CreateInstance(requestType,
                     [PublishPlatform.KuaishouEnterpriseRevenue, "", "", "", false, false, false, false, false,
-                        true, false, 1, "企业版", false, null, null])!;
+                        true, false, 1, "企业版", false, null, remoteVideoDedup])!;
                 var run = (Task<(int Succeeded, int Failed, string Error)>)vmType
                     .GetMethod("RunKuaishouCheckedProjectsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .Invoke(vm, [new[] { first.ProjectDirectory, second.ProjectDirectory }, "test", request, timeout.Token])!;
                 var result = await run.WaitAsync(timeout.Token);
 
                 Assert.Equal((1, 1, KuaishouPassTokenLogin.Message), result);
-                Assert.Equal(new[] { first.Id, second.Id }, adapter.Attempts);
+                Assert.Equal(new[] { (first.Id, true), (second.Id, true) }, adapter.Attempts);
                 var saved = await jobs.LoadAsync(PublishJobScope.Kuaishou, timeout.Token);
                 var failed = saved.Single(job => job.Id == first.Id);
                 Assert.Equal(PublishJobStepStatus.Failed, failed.StepStates["weixin-upload"].Status);
@@ -88,11 +90,11 @@ public sealed class KuaishouCheckedQueueLoginTests
         public PublishPlatform Platform => PublishPlatform.KuaishouEnterpriseRevenue;
         public bool IsAvailable => true;
         public string AvailabilityMessage => "";
-        public List<string> Attempts { get; } = [];
+        public List<(string Id, bool UsesOriginals)> Attempts { get; } = [];
 
         public Task RunAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken)
         {
-            Attempts.Add(job.Id);
+            Attempts.Add((job.Id, job.UseOriginalUploadVideos));
             return job.Id == firstJobId
                 ? Task.FromException(new InvalidOperationException(KuaishouPassTokenLogin.Message))
                 : Task.CompletedTask;

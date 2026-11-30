@@ -711,7 +711,7 @@ public sealed class KuaishouPersonalEpisodeUploadService
         var files = new List<(int Episode, string Path)>(missing.Length);
         foreach (var episode in missing)
         {
-            var path = MatchEpisodeFile(data.VideoPaths, episode);
+            var path = data.VideoPaths.ElementAtOrDefault(episode - 1);
             if (string.IsNullOrWhiteSpace(path))
                 throw new InvalidOperationException($"未找到第{episode}集的本地视频，无法补传。");
             files.Add((episode, path));

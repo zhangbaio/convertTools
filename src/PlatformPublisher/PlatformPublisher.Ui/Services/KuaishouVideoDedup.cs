@@ -15,22 +15,20 @@ internal static class KuaishouVideoDedup
     internal const string Step = "kuaishou-video-dedup";
     internal const string DispatchStep = "video_dedup";
     internal const string Label = "视频去重";
-    internal const string MissingDraftBatchMessage = "已有快手草稿绑定的去重成片缺失或未通过校验。请恢复原批次后续传，或按新分集另建草稿。";
+    internal const string MissingDraftBatchMessage = KuaishouSettlementEpisodeVideoService.MissingDraftBatchMessage;
     private static readonly PlatformDatabase Database = new(PlatformPublisherPaths.MainDatabasePath);
     private static readonly AccountJsonSettingStore Accounts = new(Database);
+    private static readonly KuaishouPersonalUploadStateStore UploadStates = new(new ProjectStateDocumentStore());
     internal const string EnabledKey = "kuaishou.video-dedup.enabled";
     private const string ManifestName = ".validated.json";
-    private const string BatchPrefix = "批次-";
 
     internal sealed class FailedException(Exception cause) : InvalidOperationException($"视频去重失败：{cause.Message}", cause)
     {
     }
 
-    internal sealed class DraftBatchUnavailableException() : InvalidOperationException(MissingDraftBatchMessage)
+    internal sealed class DraftBatchUnavailableException(Exception? inner = null) : InvalidOperationException(MissingDraftBatchMessage, inner)
     {
     }
-
-    private sealed record PublishedManifest(string Identity, string AccountKey, string[] Files, string[] EpisodeKeys);
 
     internal static bool IsEnabled(string accountId) =>
         Accounts.TryLoad<bool>(accountId, EnabledKey, out var enabled) && enabled;
@@ -62,6 +60,22 @@ internal static class KuaishouVideoDedup
 
         if (!force)
         {
+            var upload = UploadStates.Load(workflow, platform);
+            if (upload.HasBoundDedupBatch())
+            {
+                try
+                {
+                    var bound = ReadBoundDedupBatch(workflow, accountId, upload.VideoBatchIdentity);
+                    upload.BindVideoBatch(bound);
+                    log($"复用草稿绑定的 {bound.Paths.Count} 集去重成片。");
+                    return bound;
+                }
+                catch (InvalidOperationException ex)
+                {
+                    throw new DraftBatchUnavailableException(ex);
+                }
+            }
+
             PublishVideoBatch? current = null;
             string? reuseFailure = null;
             try
@@ -73,11 +87,8 @@ internal static class KuaishouVideoDedup
                 reuseFailure = ex.Message;
             }
 
-            var upload = new KuaishouPersonalUploadStateStore().Load(workflow, platform);
             if (current is null && !string.IsNullOrWhiteSpace(upload.MiniSeriesId))
             {
-                if (upload.HasBoundDedupBatch())
-                    throw new DraftBatchUnavailableException();
                 throw new InvalidOperationException(string.IsNullOrWhiteSpace(upload.VideoBatchIdentity)
                     ? "已有快手草稿使用原片。请取消视频去重后续传，或按新分集另建草稿。"
                     : MissingDraftBatchMessage);
@@ -254,90 +265,12 @@ internal static class KuaishouVideoDedup
         File.Delete(path);
     }
 
-    internal static IReadOnlyList<string> ReadValidatedVideos(string workflow, string accountId, string identity)
-    {
-        if (identity.Length != 64 || !identity.All(Uri.IsHexDigit))
-            return [];
-        if (ReadCurrentDedupBatch(workflow, accountId) is { } current)
-            return current.Identity == identity ? current.Paths : [];
-        var accountKey = BatchAccountKey(accountId);
-        if (FindPublishedBatch(Path.Combine(workflow, KuaishouSettlementEpisodeVideoService.DedupOutputDirectoryName), accountKey, identity) is { } published)
-            return published.Paths;
-        var directory = Path.Combine(workflow, KuaishouSettlementEpisodeVideoService.DedupDirectoryName, accountKey[..16], identity[..32]);
-        return ReadLegacyVideos(directory);
-    }
-
-    private static string[] ReadLegacyVideos(string directory)
-    {
-        var manifest = Path.Combine(directory, ManifestName);
-        if (!File.Exists(manifest))
-            return [];
-        var names = JsonSerializer.Deserialize<string[]>(File.ReadAllText(manifest)) ?? [];
-        return ResolveManifestPaths(directory, names);
-    }
-
-    private static string[] ResolveManifestPaths(string directory, string[] names)
-    {
-        var paths = new string[names.Length];
-        for (var index = 0; index < names.Length; index++)
-        {
-            var name = names[index];
-            if (string.IsNullOrWhiteSpace(name) || Path.GetFileName(name) != name ||
-                !name.StartsWith($"第{index + 1:D4}集.", StringComparison.Ordinal))
-                return [];
-            paths[index] = Path.Combine(directory, name);
-        }
-        return paths;
-    }
-
-    private static (string Directory, PublishedManifest Manifest, string[] Paths)? FindPublishedBatch(string root, string accountKey, string? identity)
-    {
-        foreach (var directory in ListPublishedDirectories(root).OrderByDescending(Directory.GetLastWriteTimeUtc))
-        {
-            var manifest = ReadPublishedManifest(directory);
-            if (manifest is null || manifest.AccountKey != accountKey || (identity is not null && manifest.Identity != identity))
-                continue;
-            var paths = ResolveManifestPaths(directory, manifest.Files);
-            if (paths.Length != 0)
-                return (directory, manifest, paths);
-        }
-        return null;
-    }
-
-    private static PublishedManifest? ReadPublishedManifest(string directory)
-    {
-        var path = Path.Combine(directory, ManifestName);
-        if (!File.Exists(path))
-            return null;
-        try
-        {
-            var manifest = JsonSerializer.Deserialize<PublishedManifest>(File.ReadAllText(path));
-            return manifest is { Identity.Length: 64, AccountKey.Length: 64, Files.Length: > 0, EpisodeKeys: not null } &&
-                manifest.Identity.All(Uri.IsHexDigit) && manifest.AccountKey.All(Uri.IsHexDigit) ? manifest : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    private static IEnumerable<string> ListPublishedDirectories(string root) =>
-        Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) == 0
-            ? Directory.EnumerateDirectories(root, BatchPrefix + "*").Where(path =>
-                Guid.TryParseExact(Path.GetFileName(path)[BatchPrefix.Length..], "N", out _) &&
-                (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
-            : [];
-
     private static void CleanOtherBatches(string workflow, string publishedRoot, string stagingRoot, Action<string> log)
     {
-        foreach (var directory in ListPublishedDirectories(publishedRoot).ToArray())
+        foreach (var (directory, _, batch) in ReadPublishedDedupBatches(publishedRoot).ToArray())
         {
-            if (ReadPublishedManifest(directory) is not { } manifest)
-                continue;
-            if (ResolveManifestPaths(directory, manifest.Files).Length == 0)
-                continue;
-            foreach (var file in manifest.Files)
-                DeleteOutput(directory, file);
+            foreach (var path in batch.Paths)
+                DeleteOutput(directory, Path.GetFileName(path));
             File.Delete(Path.Combine(directory, ManifestName));
             if (Directory.GetFileSystemEntries(directory).Length == 0)
                 Directory.Delete(directory);
