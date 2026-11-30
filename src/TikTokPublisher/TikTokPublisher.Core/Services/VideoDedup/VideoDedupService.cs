@@ -68,10 +68,10 @@ public static class VideoDedupService
             item,
             account,
             VideoDedupTemplateCatalog.OpenDefault().CaptureRunPreset(VideoDedupTemplateAccount.ForTikTok(account), log),
-            OverLimitEpisodePolicy.ResolveEpisodeBounds().Minimum,
+            minimumEpisodeCount: 1,
             force,
             log,
-            ct, allowMacHybrid: true);
+            ct, allowMacHybrid: true, stageForTikTok: true);
 
     public static async Task<IReadOnlyList<string>> RunStagedSeriesAsync(
         string directory,
@@ -132,7 +132,8 @@ public static class VideoDedupService
         IReadOnlyList<string?>? reusableEpisodes = null,
         bool stagedSeries = false,
         DirectSeries? directOutput = null,
-        bool allowMacHybrid = false)
+        bool allowMacHybrid = false,
+        bool stageForTikTok = false)
     {
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(item.ProjectDir) || !Directory.Exists(item.ProjectDir))
@@ -142,12 +143,18 @@ public static class VideoDedupService
         if (runPreset is null)
             log?.Invoke($"账号「{account.DisplayName}」尚未保存视频去重预设，使用内置默认方案。");
 
-        var project = Path.GetFullPath(item.ProjectDir);
+        var context = stageForTikTok ? ProjectWorkspaceService.LoadContext(item.ProjectDir) : null;
+        var project = Path.GetFullPath(context?.SourceProjectDir ?? item.ProjectDir);
+        var workflow = context?.WorkflowProjectDir;
+        var planRoot = workflow is null ? null : Path.Combine(workflow, TikTokDedupUploadBatch.PlanDirectoryName);
+        using var batchLease = planRoot is null ? null : TikTokDedupUploadBatch.Acquire(planRoot);
+        if (workflow is not null)
+            TikTokDedupUploadBatch.RecoverPrevious(workflow, planRoot!);
         var originalsRoot = Path.Combine(project, ProjectVideoResolver.SourceOriginalsDirectoryName);
         var fingerprintPath = FingerprintPath(project);
         var fingerprint = directOutput is null ? ReadFingerprint(fingerprintPath) : null;
         var visible = directOutput is null ? ListVisibleVideos(project) : [];
-        if (directOutput is null && !force && OutputsMatch(project, fingerprint, preset, visible))
+        if (workflow is null && directOutput is null && !force && OutputsMatch(project, fingerprint, preset, visible))
         {
             var kept = fingerprint!.Outputs.Count;
             EnsureMinimumEpisodeCount(kept, minimumEpisodeCount);
@@ -159,9 +166,24 @@ public static class VideoDedupService
 
         var archived = directOutput is null ? ListArchivedVideos(originalsRoot) : [];
         var (inputs, archiveCopies) = directOutput is null
-            ? ResolveInputs(project, originalsRoot, visible, archived,
+            ? ResolveInputs(project, originalsRoot, visible,
+                workflow is not null && fingerprint is null && visible.Count > 0 ? [] : archived,
                 stagedSeries && archived.Count > 0 ? null : fingerprint)
             : (directOutput.Originals.Select(path => new DedupInput(path, path)).ToList(), []);
+        string SourceIdentity() => TikTokDedupUploadBatch.IdentifySources(inputs.Select(input =>
+            (ToRelative(originalsRoot, input.ArchivePath), input.ReadPath)));
+        var sourceIdentity = workflow is null ? null : SourceIdentity();
+        if (workflow is not null && !force &&
+            TikTokDedupUploadBatch.TryRead(workflow, out var publishedBatch, out var publishedVideos) &&
+            publishedVideos.Count > 0 && publishedBatch is not null &&
+            publishedBatch.Preset == preset.Fingerprint() && publishedBatch.SourceIdentity == sourceIdentity)
+        {
+            EnsureMinimumEpisodeCount(publishedVideos.Count, minimumEpisodeCount);
+            item.EpisodeCount = publishedVideos.Count;
+            progress?.Invoke(publishedVideos.Count, publishedVideos.Count);
+            log?.Invoke($"跳过：已校验待上传成片，共 {publishedVideos.Count} 集。");
+            return;
+        }
         if (inputs.Count == 0)
             throw new InvalidOperationException("没有可去重的视频。请先完成下载。");
         if (!preset.HasDurationLimit)
@@ -189,34 +211,38 @@ public static class VideoDedupService
             if (probe.DurationSeconds <= 0)
                 throw new InvalidOperationException($"无法读取视频时长：{Path.GetFileName(input.ReadPath)}");
             // 用归档路径计算转场，与后续实际编码的切片保持一致。
-            clips.Add(new VideoDedupClip(input.ArchivePath, probe));
+            clips.Add(new VideoDedupClip(workflow is null ? input.ArchivePath : input.ReadPath, probe));
             Write($"读取第 {(inputIndex + 1).ToString(CultureInfo.InvariantCulture)}/{inputs.Count.ToString(CultureInfo.InvariantCulture)} 个原片：{DescribeClip(clips[^1])}。");
         }
 
-        var reference = preset.HasDurationLimit
-            ? VideoDedupProcessorPlan.TryRead(inputs.Select(input => input.ReadPath).ToArray(), clips, preset, ct)
+        var storedReference = planRoot is null ? null : Path.Combine(planRoot, "reference");
+        var processorWorkspace = preset.HasDurationLimit
+            ? VideoDedupProcessorPlan.ReadWorkspace(inputs.Select(input => input.ReadPath).ToArray(), clips, preset,
+                directOutput is null ? project : null, ct, storedReference)
             : null;
-        VideoDedupArrangementSource[]? arrangementSources = null;
+        var reference = processorWorkspace?.Plan;
+        var arrangementSources = processorWorkspace?.ArrangementSources;
         string? arrangementUser = null;
         if (preset.HasDurationLimit && reference is null)
         {
-            arrangementSources = new VideoDedupArrangementSource[inputs.Count];
-            for (var index = 0; index < inputs.Count; index++)
+            if (arrangementSources is null)
             {
-                ct.ThrowIfCancellationRequested();
-                var input = inputs[index];
-                var relative = directOutput is null
-                    ? Path.GetRelativePath(originalsRoot, input.ArchivePath).Replace('\\', '/')
-                    : Path.GetFileName(input.ReadPath);
-                arrangementSources[index] = new VideoDedupArrangementSource(relative, VideoDedupProcessorPlan.QuickFingerprint(input.ReadPath));
+                arrangementSources = new VideoDedupArrangementSource[inputs.Count];
+                for (var index = 0; index < inputs.Count; index++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var input = inputs[index];
+                    var relative = directOutput is null
+                        ? Path.GetRelativePath(originalsRoot, input.ArchivePath).Replace('\\', '/')
+                        : Path.GetFileName(input.ReadPath);
+                    arrangementSources[index] = new VideoDedupArrangementSource(relative, VideoDedupProcessorPlan.QuickFingerprint(input.ReadPath));
+                }
             }
             arrangementUser = VideoDedupProcessorPlan.ReadUserId();
         }
 
         var plan = reference?.Episodes.Select(episode => episode.Slices).ToArray() ?? VideoDedupPlanner.Plan(
             clips.Select(clip => clip.Probe.DurationSeconds).ToArray(), preset, arrangementSources, arrangementUser);
-        if (reference is not null)
-            Write($"沿用已保存的 SDPwh 分集与转场，共 {reference.Episodes.Count} 集。");
         if (preset.HasDurationLimit)
         {
             if (plan.Count == 0)
@@ -227,34 +253,42 @@ public static class VideoDedupService
 
         var encodeParallel = await ApplyGlobalConcurrencyAsync(ct, Write).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        foreach (var input in archiveCopies)
-            CopyToArchive(input.ReadPath, input.ArchivePath);
-        if (archiveCopies.Count > 0)
+        if (workflow is null)
         {
-            Write(archived.Count == 0
-                ? $"已把 {archiveCopies.Count.ToString(CultureInfo.InvariantCulture)} 个下载视频复制到 source-originals。"
-                : "检测到新的下载文件，已更新 source-originals 中的原片。");
+            foreach (var input in archiveCopies)
+                CopyToArchive(input.ReadPath, input.ArchivePath);
+            if (archiveCopies.Count > 0)
+            {
+                Write(archived.Count == 0
+                    ? $"已把 {archiveCopies.Count.ToString(CultureInfo.InvariantCulture)} 个下载视频复制到 source-originals。"
+                    : "检测到新的下载文件，已更新 source-originals 中的原片。");
+            }
         }
 
         var renumber = plan.Count != clips.Count || plan.Any(group => group.Count > 1);
-        var outputDirectory = directOutput is null
-            ? Path.GetDirectoryName(VisiblePathFor(project, originalsRoot, clips[0].Path)) ?? project
-            : project;
+        var outputDirectory = workflow is not null
+            ? Path.Combine(workflow, TikTokUploadStagingService.StagingDirName)
+            : directOutput is null
+                ? Path.GetDirectoryName(VisiblePathFor(project, originalsRoot, clips[0].Path)) ?? project
+                : project;
         var jobs = new List<RenderJob>();
         for (var index = 0; index < plan.Count; index++)
         {
             var slices = plan[index];
             var episodeNumber = (index + 1).ToString(stagedSeries ? "D4" : "00", CultureInfo.InvariantCulture);
-            var destination = directOutput is not null
-                ? Path.Combine(outputDirectory, $"第{(index + 1).ToString(CultureInfo.InvariantCulture)}集.mp4")
-                : renumber
-                    ? Path.Combine(outputDirectory, stagedSeries ? $"第{episodeNumber}集.mp4" : $"{episodeNumber}.mp4")
-                    : VisiblePathFor(project, originalsRoot, clips[slices[0].ClipIndex].Path);
+            var destination = workflow is not null
+                ? Path.Combine(outputDirectory, TikTokUploadStagingService.BuildDedupEpisodeName(item.Title, item.OriginalTitle, project, index + 1))
+                : directOutput is not null
+                    ? Path.Combine(outputDirectory, $"第{(index + 1).ToString(CultureInfo.InvariantCulture)}集.mp4")
+                    : renumber
+                        ? Path.Combine(outputDirectory, stagedSeries ? $"第{episodeNumber}集.mp4" : $"{episodeNumber}.mp4")
+                        : VisiblePathFor(project, originalsRoot, clips[slices[0].ClipIndex].Path);
             jobs.Add(new RenderJob(slices, destination, reference?.Episodes[index]));
         }
 
-        var workRoot = Path.Combine(originalsRoot, ".work");
-        var resumePath = Path.Combine(workRoot, ResumeFileName);
+        var workRoot = planRoot is null ? Path.Combine(originalsRoot, ".work")
+            : Path.Combine(planRoot, TikTokDedupUploadBatch.WorkingDirectoryName);
+        var resumePath = Path.Combine(planRoot ?? workRoot, ResumeFileName);
         var resumeIdentity = string.Empty;
         var completed = new System.Collections.Concurrent.ConcurrentDictionary<int, ResumeEpisode>();
         var processedCount = 0;
@@ -264,12 +298,16 @@ public static class VideoDedupService
         if (directOutput is null)
         {
             Directory.CreateDirectory(workRoot);
-            resumeIdentity = ResumeIdentity(preset, clips, originalsRoot, reference?.Id, plan);
+            resumeIdentity = ResumeIdentity(preset, clips, workflow is null ? originalsRoot : project, reference?.Id, plan);
+            if (workflow is not null)
+                resumeIdentity += "\n" + sourceIdentity + "\n" + Path.GetFileName(jobs[0].Destination);
             var resume = force ? null : ReadResume(resumePath);
             if (resume is null || !string.Equals(resume.Identity, resumeIdentity, StringComparison.Ordinal) ||
                 (resume.DropSeeds?.Length ?? 0) != dropSeeds.Length)
             {
                 ClearDirectory(workRoot);
+                if (workflow is not null)
+                    File.Delete(resumePath);
                 if (dropSeeds.Length > 0)
                     WriteResume(resumePath, resumeIdentity, [], dropSeeds);
             }
@@ -284,6 +322,24 @@ public static class VideoDedupService
         {
             directOutput.PrepareOutput(jobs.Select(job => job.Destination).ToArray());
         }
+        if (planRoot is not null)
+        {
+            var episodes = jobs.Select((job, index) => new
+            {
+                Episode = index + 1,
+                FrameDropSeed = dropSeeds.Length > 0 ? (ulong?)dropSeeds[index] : null,
+                TransitionSeed = VideoDedupPlanner.EpisodeSeed(clips[job.Slices[0].ClipIndex].Path, index),
+                Transitions = job.Reference?.Transitions,
+                Slices = job.Slices.Select(slice => new
+                {
+                    Source = ToRelative(project, clips[slice.ClipIndex].Path),
+                    slice.StartSeconds,
+                    slice.EndSeconds,
+                }).ToArray(),
+            }).ToArray();
+            WriteDedupRecord(Path.Combine(planRoot, "plan.json"), new { Preset = preset.Fingerprint(), Episodes = episodes });
+        }
+
         var resumeLock = new object();
         var hevc = preset.VideoCodec is VideoDedupPreset.CodecHevc or VideoDedupPreset.CodecH265;
         var softwareEncoder = hevc ? "libx265" : "libx264";
@@ -346,6 +402,11 @@ public static class VideoDedupService
         if (renumber && preset.TransitionsEnabled && plan.Any(group => group.Count > 1))
             Write("并集接缝使用转场；短于 0.8 秒的成片改为直接拼接。");
         var totalEpisodes = jobs.Count.ToString(CultureInfo.InvariantCulture);
+        var episodeStarts = stageForTikTok
+            ? jobs.Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray()
+            : null;
+        if (episodeStarts is not null)
+            Write("同一项目按集号启动转码，使用共享转码名额并行处理。");
 
         Exception? encodeFailure = null;
         void RecordEncodeFailure(Exception error)
@@ -366,9 +427,17 @@ public static class VideoDedupService
                 },
                 async (entry, token) =>
                 {
+                    Action? onStarted = null;
+                    if (episodeStarts is not null)
+                    {
+                        if (entry.index > 0)
+                            await episodeStarts[entry.index - 1].Task.WaitAsync(token).ConfigureAwait(false);
+                        onStarted = () => episodeStarts[entry.index].TrySetResult();
+                    }
+
                     var temp = directOutput is not null ? entry.job.Destination : Path.Combine(
-                        workRoot,
-                        $"{(entry.index + 1).ToString("00", CultureInfo.InvariantCulture)}.mp4");
+                        workRoot, workflow is not null ? Path.GetFileName(entry.job.Destination) :
+                            $"{(entry.index + 1).ToString("00", CultureInfo.InvariantCulture)}.mp4");
                     var seed = VideoDedupPlanner.EpisodeSeed(clips[entry.job.Slices[0].ClipIndex].Path, entry.index);
                     var episode = (entry.index + 1).ToString(CultureInfo.InvariantCulture);
                     if (completed.TryGetValue(entry.index, out var saved) &&
@@ -379,6 +448,7 @@ public static class VideoDedupService
                         entry.job.TempPath = temp;
                         progress?.Invoke(Interlocked.Increment(ref processedCount), jobs.Count);
                         Write($"第 {episode}/{totalEpisodes} 集已完成，跳过编码。");
+                        onStarted?.Invoke();
                         return;
                     }
 
@@ -397,6 +467,7 @@ public static class VideoDedupService
                             entry.job.TempPath = temp;
                             progress?.Invoke(Interlocked.Increment(ref processedCount), jobs.Count);
                             Write($"第 {episode}/{totalEpisodes} 集复用已校验成片。");
+                            onStarted?.Invoke();
                             return;
                         }
                         WriteEpisode($"去重准备：{DescribeJob(clips, entry.job.Slices, entry.job.Destination, preset)}");
@@ -412,7 +483,8 @@ public static class VideoDedupService
                             try
                             {
                                 return await VideoDedupHardwareTranscoder.RunTimedAsync(
-                                    FfmpegLocator.ResolveFfmpeg(), args, timeout, cancellation).ConfigureAwait(false);
+                                    FfmpegLocator.ResolveFfmpeg(), args, timeout, cancellation, fullEncode ? onStarted : null)
+                                    .ConfigureAwait(false);
                             }
                             finally
                             {
@@ -455,7 +527,8 @@ public static class VideoDedupService
                                     try
                                     {
                                         WriteEpisode($"Metal 4 转场：第 {VideoDedupCpuBudget.CurrentLane + 1} 路 · {(softLane ? "libx264" : jobEncoder)}。");
-                                        await RunFfmpegAsync(metal, encodingTime, token, MacMetalTransitions.Helper).ConfigureAwait(false);
+                                        await RunFfmpegAsync(metal, encodingTime, token, MacMetalTransitions.Helper, onStarted)
+                                            .ConfigureAwait(false);
                                         var output = await ProbeAsync(temp, token).ConfigureAwait(false);
                                         if (!VideoDedupPlanner.MetalOutputMatches(preset, clips, slices, seed, output))
                                             throw new InvalidOperationException("输出尺寸、格式或时长不符。");
@@ -480,7 +553,7 @@ public static class VideoDedupService
                                     frameDropSeed: dropSeeds.Length > 0 ? dropSeeds[entry.index] : null);
                                 try
                                 {
-                                    await RunFfmpegAsync(arguments, encodingTime, token).ConfigureAwait(false);
+                                    await RunFfmpegAsync(arguments, encodingTime, token, onStarted: onStarted).ConfigureAwait(false);
                                     if (!File.Exists(temp) || new FileInfo(temp).Length == 0)
                                         throw new InvalidOperationException($"去重未生成有效文件：{Path.GetFileName(entry.job.Destination)}");
                                     return;
@@ -500,6 +573,12 @@ public static class VideoDedupService
                         }, token, WriteEpisode, RecordEncodeFailure).ConfigureAwait(false);
 
                         var length = new FileInfo(temp).Length;
+                        if (workflow is not null)
+                        {
+                            var result = await ProbeAsync(temp, token).ConfigureAwait(false);
+                            if (length <= 0 || result.DurationSeconds <= 0 || result.Width <= 0 || result.Height <= 0)
+                                throw new InvalidOperationException($"去重成片无法读取：{Path.GetFileName(entry.job.Destination)}。");
+                        }
                         if (directOutput is null)
                         {
                             lock (resumeLock)
@@ -533,6 +612,26 @@ public static class VideoDedupService
 
         if (directOutput is not null)
             return;
+
+        if (workflow is not null)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (SourceIdentity() != sourceIdentity)
+                throw new InvalidOperationException("去重期间原片有变化，请重试后再生成待上传视频。");
+
+            new TikTokDedupUploadBatch(preset.Fingerprint(), sourceIdentity!, jobs.Count).Publish(workflow, planRoot!, workRoot);
+            if (processorWorkspace is not null && storedReference is not null)
+                VideoDedupProcessorPlan.MoveImportedReference(processorWorkspace.DirectoryPath, storedReference);
+            ResilientFileSystem.TryDeleteFile(resumePath);
+            item.SourceEpisodeCount = Math.Max(item.SourceEpisodeCount, inputs.Count);
+            item.EpisodeCount = jobs.Count;
+            ProjectWorkspaceService.EnsureWorkflowInfo(project, jobs.Count, log);
+            if (!string.Equals(workflow, project, StringComparison.OrdinalIgnoreCase))
+                UpdateDeclaredEpisodeCount(workflow, jobs.Count, log);
+            ResetStepsAfterDedup(item);
+            log?.Invoke($"视频去重完成：{inputs.Count} 个原片生成 {jobs.Count} 集待上传视频。");
+            return;
+        }
 
         PublishOutputs(project, visible, fingerprint, jobs);
         if (TikTokUploadStagingService.DiscardCopies(project))
@@ -1124,25 +1223,27 @@ public static class VideoDedupService
     }
 
     private static async Task RunFfmpegAsync(IReadOnlyList<string> arguments, Stopwatch encodingTime, CancellationToken ct,
-        string? executable = null)
+        string? executable = null, Action? onStarted = null)
     {
         encodingTime.Start();
         try
         {
             if (RunProcessForTests is not null)
             {
-                await RunProcessForTests(arguments, ct).ConfigureAwait(false);
+                var run = RunProcessForTests(arguments, ct);
+                onStarted?.Invoke();
+                await run.ConfigureAwait(false);
                 return;
             }
 
-            await RunWithFilterFileAsync(executable ?? FfmpegLocator.ResolveFfmpeg(), arguments, ct)
+            await RunWithFilterFileAsync(executable ?? FfmpegLocator.ResolveFfmpeg(), arguments, ct, onStarted)
                 .ConfigureAwait(false);
         }
         finally { encodingTime.Stop(); }
     }
 
     private static async Task RunWithFilterFileAsync(
-        string executable, IReadOnlyList<string> arguments, CancellationToken ct)
+        string executable, IReadOnlyList<string> arguments, CancellationToken ct, Action? onStarted)
     {
         string? script = null;
         try
@@ -1160,7 +1261,8 @@ public static class VideoDedupService
                 arguments = updated;
                 break;
             }
-            await FfmpegRunner.RunAsync(executable, arguments, ct, belowNormal: true).ConfigureAwait(false);
+            await FfmpegRunner.RunAsync(executable, arguments, ct, belowNormal: true, onStarted: onStarted)
+                .ConfigureAwait(false);
         }
         finally
         {
@@ -1470,9 +1572,11 @@ public static class VideoDedupService
         }
     }
 
-    private static void WriteResume(string path, string identity, IReadOnlyList<ResumeEpisode> episodes, ulong[] dropSeeds)
+    private static void WriteResume(string path, string identity, IReadOnlyList<ResumeEpisode> episodes, ulong[] dropSeeds) =>
+        WriteDedupRecord(path, new DedupResume(identity, episodes.ToList(), dropSeeds));
+
+    private static void WriteDedupRecord<T>(string path, T payload)
     {
-        var payload = new DedupResume(identity, episodes.ToList(), dropSeeds);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

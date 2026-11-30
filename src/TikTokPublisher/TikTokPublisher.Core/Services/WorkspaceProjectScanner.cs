@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using TikTokPublisher.Core.Queue;
+using TikTokPublisher.Core.Services.VideoDedup;
 
 namespace TikTokPublisher.Core.Services;
 
@@ -14,7 +15,7 @@ public static class WorkspaceProjectScanner
 
     private static readonly HashSet<string> ReservedDirNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "archive", "config", "material-clip-output", "workflow", TikTokUploadStagingService.StagingDirName,
+        "archive", "config", "material-clip-output", "workflow", TikTokUploadStagingService.StagingDirName, TikTokDedupUploadBatch.PlanDirectoryName,
         ProjectVideoResolver.SourceOriginalsDirectoryName,
     };
 
@@ -161,11 +162,12 @@ public static class WorkspaceProjectScanner
                 : projectDir;
         var workflowInfo = ProjectInfoTextHelper.ParseInfoFile(Path.Combine(workflowDir, DramaInfoFile));
 
-        var stagedVideos = ProjectVideoResolver.ResolveStagedUploadVideos(projectDir).ToList();
-        var videos = stagedVideos.Count > 0
+        var managedDedup = ProjectVideoResolver.TryResolveDedupUploadVideos(projectDir, out var deduplicated, out var dedupCount);
+        var stagedVideos = managedDedup ? deduplicated.ToList() : ProjectVideoResolver.ResolveStagedUploadVideos(projectDir).ToList();
+        var videos = managedDedup || stagedVideos.Count > 0
             ? stagedVideos
             : ProjectVideoResolver.ResolveSourceVideos(projectDir).ToList();
-        if (videos.Count == 0 && preloadedVideos is not null)
+        if (!managedDedup && videos.Count == 0 && preloadedVideos is not null)
             videos = preloadedVideos;
 
         var primaryVideo = videos.FirstOrDefault();
@@ -203,7 +205,11 @@ public static class WorkspaceProjectScanner
             metadata?["category"]?.GetValue<string>()) ?? "";
 
         var episodeCount = videos.Count;
-        if (OverLimitEpisodePolicy.TryReadKeepCount(projectDir, out var keptCount))
+        if (managedDedup && dedupCount > 0)
+        {
+            episodeCount = dedupCount;
+        }
+        else if (OverLimitEpisodePolicy.TryReadKeepCount(projectDir, out var keptCount))
         {
             episodeCount = keptCount;
         }

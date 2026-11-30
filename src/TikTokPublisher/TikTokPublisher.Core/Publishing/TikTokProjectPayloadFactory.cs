@@ -52,7 +52,8 @@ public static class TikTokProjectPayloadFactory
         {
             uploadPaths.AddRange(ProjectVideoResolver.ResolveUploadVideos(item.ProjectDir, allowStagedFallback: true));
         }
-        if (uploadPaths.Count == 0 && !string.IsNullOrWhiteSpace(item.VideoPath) && File.Exists(item.VideoPath))
+        if (uploadPaths.Count == 0 && !string.IsNullOrWhiteSpace(item.VideoPath) && File.Exists(item.VideoPath) &&
+            (string.IsNullOrWhiteSpace(item.ProjectDir) || !ProjectVideoResolver.TryResolveDedupUploadVideos(item.ProjectDir, out _, out _)))
             uploadPaths.Add(item.VideoPath);
 
         var stagedUploadVideoCount = !string.IsNullOrWhiteSpace(item.ProjectDir)
@@ -85,6 +86,10 @@ public static class TikTokProjectPayloadFactory
         int uploadVideoCount,
         int stagedUploadVideoCount)
     {
+        if (!string.IsNullOrWhiteSpace(item.ProjectDir) &&
+            ProjectVideoResolver.TryResolveDedupUploadVideos(item.ProjectDir, out _, out var dedupCount) && dedupCount > 0)
+            return dedupCount;
+
         if (!string.IsNullOrWhiteSpace(item.ProjectDir) &&
             ProjectWorkspaceService.TryResolveDownloadedEpisodeCount(item.ProjectDir, out var downloadedCount))
         {

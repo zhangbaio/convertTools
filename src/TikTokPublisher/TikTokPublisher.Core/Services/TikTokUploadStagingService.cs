@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using TikTokPublisher.Core.Services.VideoDedup;
 
 namespace TikTokPublisher.Core.Services;
 
@@ -28,13 +29,19 @@ public static class TikTokUploadStagingService
         ct.ThrowIfCancellationRequested();
         var source = Path.GetFullPath(sourceProjectDir);
         var workflow = TikTokUploadStateStore.ResolveWorkflowProjectDir(source);
+        var safeTitle = SanitizeTitle(title, originalTitle, source);
+        if (TikTokDedupUploadBatch.TryRead(workflow, out _, out var deduplicated))
+        {
+            var published = PrepareDeduplicatedUpload(workflow, safeTitle, deduplicated, repairSmallVideos, log, ct);
+            return new StagingResult(published, published);
+        }
+
         var sourceVideos = ProjectVideoResolver.ResolveSourceVideos(
             source,
             allowStagedFallback: !rebuildStaging).ToList();
         if (sourceVideos.Count == 0)
             return new StagingResult(Array.Empty<string>(), Array.Empty<string>());
 
-        var safeTitle = SanitizeTitle(title, originalTitle, source);
         var uploadPaths = PrepareUploadFiles(
             workflow,
             safeTitle,
@@ -59,6 +66,8 @@ public static class TikTokUploadStagingService
         ct.ThrowIfCancellationRequested();
         var workflow = Path.GetFullPath(workflowProjectDir);
         var stagingRoot = Path.Combine(workflow, StagingDirName);
+        if (TikTokDedupUploadBatch.TryRead(workflow, out _, out var deduplicated))
+            return PrepareDeduplicatedUpload(workflow, safeTitle, deduplicated, repairSmallVideos, log, ct);
 
         if (!rebuildStaging)
         {
@@ -113,12 +122,41 @@ public static class TikTokUploadStagingService
         return staged;
     }
 
+    private static IReadOnlyList<string> PrepareDeduplicatedUpload(
+        string workflow, string safeTitle, IReadOnlyList<string> videos, bool repairSmallVideos,
+        Action<string>? log, CancellationToken ct)
+    {
+        if (videos.Count == 0)
+            throw new InvalidOperationException("待上传的去重成片不完整，请重新执行视频去重。");
+
+        NormalizeExistingNames(Path.Combine(workflow, StagingDirName), safeTitle, log);
+        if (!TikTokDedupUploadBatch.TryRead(workflow, out _, out var normalized) || normalized.Count != videos.Count)
+            throw new InvalidOperationException("待上传的去重成片不完整，请重新执行视频去重。");
+
+        if (repairSmallVideos)
+        {
+            foreach (var path in normalized)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (TikTokSmallVideoPaddingService.NeedsPadding(path) && TikTokSmallVideoPaddingService.SupportsPadding(path))
+                    TikTokSmallVideoPaddingService.PadWithoutReencodeAsync(path, log, ct).GetAwaiter().GetResult();
+            }
+        }
+        return normalized;
+    }
+
+    internal static string BuildDedupEpisodeName(string? title, string? originalTitle, string project, int episode) =>
+        $"{SanitizeTitle(title, originalTitle, project)}-第{episode}集.mp4";
+
     /// <summary>
     /// 成片还在时，上传副本必须对得上每一集的文件名、大小和修改时间。
     /// 成片已经删掉时，现有副本继续可用。
     /// </summary>
     public static bool CopiesMatchSources(string sourceProjectDir)
     {
+        if (ProjectVideoResolver.TryResolveDedupUploadVideos(sourceProjectDir, out var deduplicated, out _))
+            return deduplicated.Count > 0;
+
         var sources = ProjectVideoResolver.ResolveSourceVideos(sourceProjectDir, allowStagedFallback: false);
         if (sources.Count == 0)
             return true;
@@ -142,7 +180,7 @@ public static class TikTokUploadStagingService
         {
             var workflow = TikTokUploadStateStore.ResolveWorkflowProjectDir(sourceProjectDir);
             var stagingRoot = Path.Combine(Path.GetFullPath(workflow), StagingDirName);
-            if (!Directory.Exists(stagingRoot))
+            if (!Directory.Exists(stagingRoot) || TikTokDedupUploadBatch.TryRead(workflow, out _, out _))
                 return false;
             return ResilientFileSystem.TryDeleteDirectory(stagingRoot);
         }
@@ -186,9 +224,9 @@ public static class TikTokUploadStagingService
             log?.Invoke($"已按当前新剧名同步上传视频文件名，共 {plan.Count} 个。");
     }
 
-    private static int ResolveEpisode(string path)
+    internal static int ResolveEpisode(string path)
     {
-        var match = EpisodePattern.Match(Path.GetFileNameWithoutExtension(path));
+        var match = EpisodePattern.Matches(Path.GetFileNameWithoutExtension(path)).LastOrDefault() ?? Match.Empty;
         return match.Success && int.TryParse(match.Groups[1].Value, out var episode) && episode > 0
             ? episode
             : int.MaxValue;

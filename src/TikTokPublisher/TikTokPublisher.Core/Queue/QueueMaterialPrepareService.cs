@@ -21,7 +21,7 @@ public static class QueueMaterialPrepareService
         var workflowDir = ProjectWorkspaceService.PrepareWorkflowProject(context.SourceProjectDir, log);
         MigrateLegacySourcePosterAlias(context.SourceProjectDir, log);
         MigrateLegacySourcePosterAlias(workflowDir, log);
-        var episodeCount = ProjectWorkspaceService.ResolveSourceEpisodeCount(projectDir);
+        var episodeCount = ProjectWorkspaceService.ResolveContentEpisodeCount(projectDir);
         ProjectWorkspaceService.EnsureWorkflowInfo(projectDir, episodeCount, log);
 
         var posterPath = EnsureSourcePoster(context.SourceProjectDir, log, ct);

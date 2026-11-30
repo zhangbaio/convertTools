@@ -64,7 +64,7 @@ public static class TikTokProjectImageService
         Directory.CreateDirectory(context.WorkflowProjectDir);
         var episodeCount = Math.Max(1, item.EpisodeCount > 0
             ? item.EpisodeCount
-            : ProjectWorkspaceService.ResolveSourceEpisodeCount(context.SourceProjectDir));
+            : ProjectWorkspaceService.ResolveContentEpisodeCount(context.SourceProjectDir));
         var workflowDir = ProjectWorkspaceService.EnsureWorkflowInfo(context.SourceProjectDir, episodeCount, log);
         var count = settings.TiktokProjectImageCount;
         var renderEpisodeLimit = settings.TiktokProjectImageRenderEpisodeLimit;

@@ -1750,7 +1750,7 @@ public static partial class QueueMaterialStepService
         if (string.IsNullOrWhiteSpace(settings.AiTextEndpoint) || string.IsNullOrWhiteSpace(settings.AiTextApiKey))
             throw new InvalidOperationException("请先在账号的发布配置中填写 AI 文本接口地址和 API Key。");
 
-        var episodeCount = ProjectWorkspaceService.ResolveSourceEpisodeCount(item.ProjectDir);
+        var episodeCount = ProjectWorkspaceService.ResolveContentEpisodeCount(item.ProjectDir);
         var workflowDir = ProjectWorkspaceService.EnsureWorkflowInfo(item.ProjectDir, episodeCount, log);
         var infoPath = Path.Combine(workflowDir, "短剧信息.txt");
         var context = ProjectWorkspaceService.LoadContext(item.ProjectDir);
@@ -2005,7 +2005,7 @@ public static partial class QueueMaterialStepService
         else
         {
             ct.ThrowIfCancellationRequested();
-            var episodeCount = ProjectWorkspaceService.ResolveSourceEpisodeCount(item.ProjectDir);
+            var episodeCount = ProjectWorkspaceService.ResolveContentEpisodeCount(item.ProjectDir);
             ProjectWorkspaceService.EnsureWorkflowInfo(item.ProjectDir, episodeCount, log);
         }
 

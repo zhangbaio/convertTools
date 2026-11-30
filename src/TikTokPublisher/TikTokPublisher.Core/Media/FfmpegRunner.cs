@@ -7,13 +7,15 @@ namespace TikTokPublisher.Core.Media;
 
 public static class FfmpegRunner
 {
-    public static async Task RunAsync(string binary, IReadOnlyList<string> args, CancellationToken ct, bool belowNormal = false)
+    public static async Task RunAsync(
+        string binary, IReadOnlyList<string> args, CancellationToken ct, bool belowNormal = false, Action? onStarted = null)
     {
         ct.ThrowIfCancellationRequested();
         using var proc = Create(binary, args);
         await using var run = MediaProcessGroup.Shared.Start(proc, ct);
         if (belowNormal)
             LowerPriority(proc);
+        onStarted?.Invoke();
         var stderr = await proc.StandardError.ReadToEndAsync(ct);
         await proc.WaitForExitAsync(ct);
         ct.ThrowIfCancellationRequested();

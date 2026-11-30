@@ -1,5 +1,6 @@
 using System.Text.Json;
 using TikTokPublisher.Core.Services;
+using TikTokPublisher.Core.Services.VideoDedup;
 
 namespace TikTokPublisher.Core.Queue;
 
@@ -28,7 +29,7 @@ public static class ProjectWorkspaceService
 
     private static readonly HashSet<string> IgnoredVideoDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "workflow", "archive", TikTokUploadStagingService.StagingDirName,
+        "workflow", "archive", TikTokUploadStagingService.StagingDirName, TikTokDedupUploadBatch.PlanDirectoryName,
     };
 
     public static ProjectWorkspaceContext LoadContext(string projectDir)
@@ -314,6 +315,10 @@ public static class ProjectWorkspaceService
 
         return workflowDir;
     }
+
+    internal static int ResolveContentEpisodeCount(string projectDir) =>
+        ProjectVideoResolver.TryResolveDedupUploadVideos(projectDir, out _, out var count) && count > 0
+            ? count : ResolveSourceEpisodeCount(projectDir);
 
     public static int ResolveSourceEpisodeCount(string projectDir)
     {

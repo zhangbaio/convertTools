@@ -1,3 +1,5 @@
+using TikTokPublisher.Core.Services.VideoDedup;
+
 namespace TikTokPublisher.Core.Services;
 
 /// <summary>对齐 Python <c>source_video_cleanup_service.py</c>：确认上传副本完整后删除源视频。</summary>
@@ -10,7 +12,7 @@ public static class TikTokSourceVideoCleanupService
 
     private static readonly HashSet<string> IgnoredDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "workflow", "archive", TikTokUploadStagingService.StagingDirName,
+        "workflow", "archive", TikTokUploadStagingService.StagingDirName, TikTokDedupUploadBatch.PlanDirectoryName,
     };
 
     public static void DeleteSourceVideos(
@@ -24,6 +26,11 @@ public static class TikTokSourceVideoCleanupService
         ct.ThrowIfCancellationRequested();
         var source = Path.GetFullPath(sourceProjectDir);
         var workflow = Path.GetFullPath(workflowProjectDir);
+        if (ProjectVideoResolver.TryResolveDedupUploadVideos(source, out _, out _))
+        {
+            log?.Invoke("原片已保留，供后续重新去重使用。");
+            return;
+        }
         var sourceVideoPaths = CollectSourceVideoPaths(source);
         if (sourceVideoPaths.Count == 0)
         {

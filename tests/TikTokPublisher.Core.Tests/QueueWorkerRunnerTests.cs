@@ -10,6 +10,7 @@ using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
 using TikTokPublisher.Core.Queue;
 using TikTokPublisher.Core.Services;
+using TikTokPublisher.Core.Services.VideoDedup;
 
 namespace TikTokPublisher.Core.Tests;
 
@@ -636,16 +637,28 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Queue_rejects_a_short_series_before_generating_more_materials(bool alreadyDeduplicated)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Queue_allows_short_series_dedup_and_enforces_the_minimum_for_upload(
+        bool alreadyDeduplicated, bool includeUpload)
     {
         using var settings = ClientSettingsStore.UseSettingsForTests(
             () => new ClientSettings { PublishMinimumEpisodeCount = 32 });
         var workspace = Directory.CreateTempSubdirectory("tiktok-dedup-count-");
+        var previousDataRoot = AppPaths.DataRootOverride;
+        var previousProbe = VideoDedupService.ProbeForTests;
+        var previousEncoder = VideoDedupService.EncoderForTests;
+        var previousRunProcess = VideoDedupService.RunProcessForTests;
         try
         {
+            AppPaths.DataRootOverride = Path.Combine(workspace.FullName, "app-data");
             var account = CreateCommandAccount(workspace.FullName);
+            VideoDedupTemplateCatalog.OpenDefault().SaveAccountConfiguration(
+                VideoDedupTemplateAccount.ForTikTok(account),
+                VideoDedupTemplateCatalog.FollowDefaultId,
+                preset: VideoDedupPreset.CreateDefault());
             var item = CreateCommandProject(workspace.FullName, account);
             for (var index = 2; index <= 27; index++)
                 await File.WriteAllBytesAsync(Path.Combine(item.ProjectDir, $"episode-{index}.mp4"), TinyMp4Bytes.Value);
@@ -654,31 +667,46 @@ public sealed class QueueWorkerRunnerTests : IDisposable
                 alreadyDeduplicated ? QueueStepStatus.Completed : QueueStepStatus.Pending;
             item.StepStates[QueueStepRegistry.RewriteInfo] = QueueStepStatus.Pending;
             item.StepStates[QueueStepRegistry.MaterialValidate] = QueueStepStatus.Pending;
+            var encoded = 0;
+            VideoDedupService.ProbeForTests = (_, _) =>
+                Task.FromResult(new VideoDedupProbe(8, 1080, 1920, true));
+            VideoDedupService.EncoderForTests = "libx264";
+            VideoDedupService.RunProcessForTests = (arguments, _) =>
+            {
+                Interlocked.Increment(ref encoded);
+                File.WriteAllBytes(arguments[^1], TinyMp4Bytes.Value);
+                return Task.CompletedTask;
+            };
+
             var host = new ImmediatePublishHost();
             var options = new QueueRunOptions
             {
-                EnabledSteps = [QueueStepRegistry.VideoDedup, QueueStepRegistry.RewriteInfo, QueueStepRegistry.MaterialValidate, QueueStepRegistry.UploadSeries],
+                EnabledSteps = includeUpload
+                    ? [QueueStepRegistry.VideoDedup, QueueStepRegistry.RewriteInfo, QueueStepRegistry.MaterialValidate, QueueStepRegistry.UploadSeries]
+                    : [QueueStepRegistry.VideoDedup],
             };
 
             var summary = await new QueueWorkerRunner().RunAsync(
                 workspace.FullName, [item], options, host, CreateAccountStore(account), FinalAction.None,
                 onProgress: null, onPersist: null, CancellationToken.None);
 
-            summary.FailedCount.Should().Be(1);
-            item.StepStates[QueueStepRegistry.VideoDedup].Should().Be(
-                alreadyDeduplicated ? QueueStepStatus.Completed : QueueStepStatus.Failed);
-            item.StepStates[QueueStepRegistry.MaterialValidate].Should().Be(
-                alreadyDeduplicated ? QueueStepStatus.Failed : QueueStepStatus.Pending);
+            encoded.Should().Be(alreadyDeduplicated ? 0 : 27);
+            item.StepStates[QueueStepRegistry.VideoDedup].Should().Be(QueueStepStatus.Completed);
             item.StepStates[QueueStepRegistry.RewriteInfo].Should().Be(QueueStepStatus.Pending);
-            item.LastError.Should().Contain("低于平台配置的最小集数 32");
-            if (alreadyDeduplicated)
-                item.LastError.Should().Contain("实际视频 27 集");
+            item.StepStates[QueueStepRegistry.MaterialValidate].Should().Be(
+                includeUpload ? QueueStepStatus.Failed : QueueStepStatus.Pending);
+            summary.FailedCount.Should().Be(includeUpload ? 1 : 0);
+            if (includeUpload)
+                item.LastError.Should().Contain("实际视频 27 集，低于平台配置的最小集数 32");
             host.PublishedProjectDirs.Should().BeEmpty();
-            Directory.Exists(Path.Combine(item.ProjectDir, "source-originals")).Should().BeFalse();
             Directory.GetFiles(item.ProjectDir, "*.mp4").Should().HaveCount(27);
         }
         finally
         {
+            VideoDedupService.ProbeForTests = previousProbe;
+            VideoDedupService.EncoderForTests = previousEncoder;
+            VideoDedupService.RunProcessForTests = previousRunProcess;
+            AppPaths.DataRootOverride = previousDataRoot;
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             workspace.Delete(recursive: true);
         }

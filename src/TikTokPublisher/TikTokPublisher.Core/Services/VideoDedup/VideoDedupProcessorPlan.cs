@@ -14,14 +14,19 @@ internal sealed record VideoDedupProcessorEpisode(
     double OutputSeconds,
     int? FrameDropInputFrames = null);
 
+internal sealed record VideoDedupProcessorWorkspace(
+    VideoDedupProcessorPlan? Plan,
+    VideoDedupArrangementSource[]? ArrangementSources,
+    string DirectoryPath);
+
 internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDedupProcessorEpisode> Episodes)
 {
-    internal static string QuickFingerprint(string path)
+    internal static string QuickFingerprint(string path, long? originalLastWriteTicks = null)
     {
         const int chunkSize = 64 * 1024;
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         var length = stream.Length;
-        var stamp = File.GetLastWriteTimeUtc(path).Ticks;
+        var stamp = originalLastWriteTicks ?? File.GetLastWriteTimeUtc(path).Ticks;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{length}:{stamp}:")));
         var buffer = new byte[(int)Math.Min(length, chunkSize)];
@@ -58,19 +63,24 @@ internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDed
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    internal static VideoDedupProcessorPlan? TryRead(
-        IReadOnlyList<string> paths, IReadOnlyList<VideoDedupClip> clips, VideoDedupPreset preset, CancellationToken ct)
+    internal static VideoDedupProcessorWorkspace? ReadWorkspace(
+        IReadOnlyList<string> paths, IReadOnlyList<VideoDedupClip> clips, VideoDedupPreset preset,
+        string? sourceProject, CancellationToken ct, string? storedReference = null)
     {
         if (paths.Count == 0 || paths.Count != clips.Count)
             return null;
-        var project = Path.GetDirectoryName(paths[0])!;
-        if (paths.Any(path => !string.Equals(Path.GetDirectoryName(path), project, StringComparison.OrdinalIgnoreCase)))
+        var parent = Path.GetDirectoryName(paths[0]);
+        if (sourceProject is null &&
+            paths.Any(path => !string.Equals(Path.GetDirectoryName(path), parent, StringComparison.OrdinalIgnoreCase)))
             return null;
 
-        var workspace = Path.Combine(project, ".sdp");
+        var project = sourceProject ?? parent;
+        if (project is null)
+            return null;
+        var workspace = storedReference is not null && File.Exists(Path.Combine(storedReference, "manifest.json"))
+            ? storedReference : Path.Combine(project, ".sdp");
         var manifestPath = Path.Combine(workspace, "manifest.json");
-        var jobs = Path.Combine(workspace, "jobs");
-        if (!File.Exists(manifestPath) || !Directory.Exists(jobs))
+        if (!File.Exists(manifestPath))
             return null;
 
         try
@@ -82,53 +92,104 @@ internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDed
 
             var byPath = items.ToDictionary(item => item.RelativePath, StringComparer.OrdinalIgnoreCase);
             var indices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var sources = new VideoDedupArrangementSource[paths.Count];
+            var hasOriginalFingerprints = true;
             for (var index = 0; index < paths.Count; index++)
             {
                 ct.ThrowIfCancellationRequested();
                 var file = new FileInfo(paths[index]);
-                if (!byPath.TryGetValue(file.Name, out var item) ||
-                    file.Length != item.Size || file.LastWriteTimeUtc != item.LastWriteTimeUtc.UtcDateTime ||
+                if (!byPath.TryGetValue(file.Name, out var item) || file.Length != item.Size ||
                     Math.Abs(clips[index].Probe.DurationSeconds * 1000 - item.DurationMs) > 1)
                     return null;
-                indices.Add(file.Name, index);
+
+                if (string.IsNullOrWhiteSpace(item.Fingerprint))
+                {
+                    if (file.LastWriteTimeUtc != item.LastWriteTimeUtc.UtcDateTime)
+                        return null;
+                    hasOriginalFingerprints = false;
+                }
+                else
+                {
+                    // The fingerprint includes the timestamp from the original NTFS file, which may
+                    // have changed on an exFAT volume. Verify the copied bytes with the original stamp.
+                    var fingerprint = QuickFingerprint(file.FullName, item.LastWriteTimeUtc.UtcDateTime.Ticks);
+                    if (!fingerprint.Equals(item.Fingerprint, StringComparison.OrdinalIgnoreCase))
+                        return null;
+                    sources[index] = new VideoDedupArrangementSource(item.RelativePath, fingerprint);
+                }
+                indices.Add(item.RelativePath, index);
             }
 
-            var fingerprint = preset.Fingerprint();
-            foreach (var path in Directory.EnumerateFiles(jobs, "job-*.json").OrderByDescending(Path.GetFileName, StringComparer.Ordinal))
-            {
-                ct.ThrowIfCancellationRequested();
-                try
-                {
-                    var job = Read<Job>(path);
-                    if (job is not { Status: "Completed", Items.Length: > 0, SchemaVersion: 1 } ||
-                        job.PresetSnapshot.ValueKind != JsonValueKind.Object ||
-                        VideoDedupPresetImporter.FromProcessorJson(job.PresetSnapshot.GetRawText()).Fingerprint() != fingerprint)
-                        continue;
-
-                    var episodes = new List<VideoDedupProcessorEpisode>(job.Items.Length);
-                    var previousClip = -1;
-                    var previousEnd = 0d;
-                    foreach (var item in job.Items)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var episode = ReadEpisode(item?.PlanSnapshot, indices, clips, preset, ref previousClip, ref previousEnd);
-                        if (episode is null)
-                            break;
-                        var frameCount = episode.FrameDropSeed is null ? null : ReadFrameDropInputCount(workspace, path, item!.ItemId);
-                        episodes.Add(episode with { FrameDropInputFrames = frameCount });
-                    }
-                    if (episodes.Count == job.Items.Length)
-                        return new VideoDedupProcessorPlan(Path.GetFileNameWithoutExtension(path), episodes);
-                }
-                catch (Exception ex) when (Unreadable(ex))
-                {
-                    // Another completed job may still match.
-                }
-            }
+            return new VideoDedupProcessorWorkspace(ReadCompletedPlan(workspace, indices, clips, preset, ct),
+                hasOriginalFingerprints ? sources : null, workspace);
         }
         catch (Exception ex) when (Unreadable(ex))
         {
-            // A moved or incomplete SDPwh workspace can still be processed from the source files.
+            // An incomplete SDPwh workspace can still be processed from the local source files.
+            return null;
+        }
+    }
+
+    internal static void MoveImportedReference(string directory, string destination)
+    {
+        if (Directory.Exists(destination) ||
+            !string.Equals(Path.GetFileName(directory), ".sdp", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        try
+        {
+            // Only relocate the imported manifest and job cache. An original workspace
+            // contains project metadata or other files belonging to the source application.
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "manifest.json", "jobs", "progress" };
+            if (Directory.EnumerateFileSystemEntries(directory).Any(path => !allowed.Contains(Path.GetFileName(path))))
+                return;
+            Directory.Move(directory, destination);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The verified source remains usable if the workspace is locked or on another disk.
+        }
+    }
+
+    private static VideoDedupProcessorPlan? ReadCompletedPlan(
+        string workspace, IReadOnlyDictionary<string, int> indices, IReadOnlyList<VideoDedupClip> clips,
+        VideoDedupPreset preset, CancellationToken ct)
+    {
+        var jobs = Path.Combine(workspace, "jobs");
+        if (!Directory.Exists(jobs))
+            return null;
+
+        var fingerprint = preset.Fingerprint();
+        foreach (var path in Directory.EnumerateFiles(jobs, "job-*.json").OrderByDescending(Path.GetFileName, StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var job = Read<Job>(path);
+                if (job is not { Status: "Completed", Items.Length: > 0, SchemaVersion: 1 } ||
+                    job.PresetSnapshot.ValueKind != JsonValueKind.Object ||
+                    VideoDedupPresetImporter.FromProcessorJson(job.PresetSnapshot.GetRawText()).Fingerprint() != fingerprint)
+                    continue;
+
+                var episodes = new List<VideoDedupProcessorEpisode>(job.Items.Length);
+                var previousClip = -1;
+                var previousEnd = 0d;
+                foreach (var item in job.Items)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var episode = ReadEpisode(item?.PlanSnapshot, indices, clips, preset, ref previousClip, ref previousEnd);
+                    if (episode is null)
+                        break;
+                    var frameCount = episode.FrameDropSeed is null ? null : ReadFrameDropInputCount(workspace, path, item!.ItemId);
+                    episodes.Add(episode with { FrameDropInputFrames = frameCount });
+                }
+                if (episodes.Count == job.Items.Length)
+                    return new VideoDedupProcessorPlan(Path.GetFileNameWithoutExtension(path), episodes);
+            }
+            catch (Exception ex) when (Unreadable(ex))
+            {
+                // Another completed job may still match.
+            }
         }
         return null;
     }
@@ -219,7 +280,7 @@ internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDed
         exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException;
 
     private sealed record Manifest(Source[]? Items);
-    private sealed record Source(string RelativePath, long Size, DateTimeOffset LastWriteTimeUtc, long DurationMs);
+    private sealed record Source(string RelativePath, long Size, DateTimeOffset LastWriteTimeUtc, long DurationMs, string? Fingerprint);
     private sealed record Job(int SchemaVersion, string Status, JsonElement PresetSnapshot, Item[]? Items);
     private sealed record Item(EpisodePlan? PlanSnapshot, string? ItemId);
     private sealed record EpisodeProgress(string Status, string ItemId, string JobId, ExecutionDiagnostics? ExecutionDiagnostics);

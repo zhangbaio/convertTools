@@ -7,6 +7,10 @@ public static class TikTokSmallVideoRepairService
     {
         try
         {
+            if (ProjectVideoResolver.TryResolveDedupUploadVideos(sourceProjectDir, out var deduplicated, out _))
+                return deduplicated.Count == 0 || deduplicated.Any(TikTokSmallVideoPaddingService.NeedsPadding) ||
+                       (checkFrames && deduplicated.Any(path => TikTokVideoFrameRepairService.NeedsRepair(path)));
+
             var sourceVideos = ProjectVideoResolver.ResolveSourceVideos(
                 sourceProjectDir,
                 allowStagedFallback: false);
@@ -44,7 +48,8 @@ public static class TikTokSmallVideoRepairService
         var preview = TikTokUploadStagingService.BuildPayload(
             sourceProjectDir, title, originalTitle,
             rebuildStaging: false, repairSmallVideos: false, log, ct);
-        var sourceVideos = ProjectVideoResolver.ResolveSourceVideos(
+        var managed = ProjectVideoResolver.TryResolveDedupUploadVideos(sourceProjectDir, out _, out _);
+        var sourceVideos = managed ? new List<string>() : ProjectVideoResolver.ResolveSourceVideos(
             sourceProjectDir,
             allowStagedFallback: false).ToList();
         var uploadPaths = preview.UploadPaths.Count > 0 ? preview.UploadPaths : preview.SourcePaths;

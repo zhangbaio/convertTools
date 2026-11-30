@@ -46,6 +46,9 @@ public static class TikTokMaterialValidationService
     /// </summary>
     public static int CountActualUploadVideos(string sourceProjectDir)
     {
+        if (ProjectVideoResolver.TryResolveDedupUploadVideos(sourceProjectDir, out var deduplicated, out _))
+            return deduplicated.Count;
+
         var sourceVideos = ProjectVideoResolver.ResolveSourceVideos(sourceProjectDir);
         if (sourceVideos.Count > 0)
             return sourceVideos.Count;

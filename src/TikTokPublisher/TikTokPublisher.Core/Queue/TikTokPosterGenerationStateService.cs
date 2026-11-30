@@ -195,7 +195,9 @@ public static class TikTokPosterGenerationStateService
         if (!string.Equals(posterMode, "video_frame", StringComparison.Ordinal))
             return string.Empty;
 
-        var videos = ProjectVideoResolver.ResolveSourceVideos(context.SourceProjectDir, allowStagedFallback: true);
+        var videos = ProjectVideoResolver.TryResolveDedupUploadVideos(context.SourceProjectDir, out var deduplicated, out _)
+            ? deduplicated
+            : ProjectVideoResolver.ResolveSourceVideos(context.SourceProjectDir, allowStagedFallback: true);
         if (videos.Count == 0)
             return "missing";
 

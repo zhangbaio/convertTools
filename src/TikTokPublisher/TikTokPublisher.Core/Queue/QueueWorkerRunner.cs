@@ -1717,7 +1717,7 @@ public sealed class QueueWorkerRunner
         foreach (var stepKey in preUploadSteps)
         {
             ct.ThrowIfCancellationRequested();
-            if (checkExistingDedup && stepKey != QueueStepRegistry.Download)
+            if (checkExistingDedup && stepKey is not (QueueStepRegistry.Download or QueueStepRegistry.VideoDedup))
             {
                 checkExistingDedup = false;
                 if (item.StepStates.GetValueOrDefault(QueueStepRegistry.VideoDedup) == QueueStepStatus.Completed)
@@ -2398,10 +2398,10 @@ public sealed class QueueWorkerRunner
                     item,
                     account,
                     dedupPreset,
-                    materialOptions.MinimumEpisodeCount,
+                    minimumEpisodeCount: 1,
                     options.ForceRerunCompletedSteps,
                     log,
-                    ct, allowMacHybrid: true).ConfigureAwait(false);
+                    ct, allowMacHybrid: true, stageForTikTok: true).ConfigureAwait(false);
                 break;
             case QueueStepRegistry.RewriteInfo:
                 await QueueMaterialStepService.RunRewriteAsync(

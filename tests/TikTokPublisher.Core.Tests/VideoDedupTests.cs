@@ -240,8 +240,10 @@ public sealed class VideoDedupTests
         preset.DurationRangeError().Should().Contain("不能大于");
     }
 
-    [Fact]
-    public async Task Direct_dedup_uses_matching_processor_cuts_and_replans_after_source_changes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Dedup_uses_a_copied_plan_after_timestamps_change_and_replans_after_bytes_change(bool uploadStaging)
     {
         var root = Directory.CreateTempSubdirectory("video-dedup-reference-");
         var source = root.CreateSubdirectory("input");
@@ -261,10 +263,13 @@ public sealed class VideoDedupTests
                     size = new FileInfo(path).Length,
                     lastWriteTimeUtc = File.GetLastWriteTimeUtc(path),
                     durationMs = 30_000,
-                }),
+                    fingerprint = VideoDedupProcessorPlan.QuickFingerprint(path),
+                }).ToArray(),
             };
             await File.WriteAllTextAsync(Path.Combine(source.FullName, ".sdp", "manifest.json"),
                 System.Text.Json.JsonSerializer.Serialize(manifest));
+            File.SetLastWriteTimeUtc(first, manifest.items[0].lastWriteTimeUtc.AddSeconds(30));
+            File.SetLastWriteTimeUtc(second, manifest.items[1].lastWriteTimeUtc.AddSeconds(45));
             const string job = """
                 {
                   "schemaVersion": 1, "status": "Completed",
@@ -304,19 +309,191 @@ public sealed class VideoDedupTests
                 return Task.CompletedTask;
             };
 
-            var run = () => VideoDedupService.RunDirectSeriesAsync(
-                output.FullName, [first, second], "a", preset, _ => { }, null, CancellationToken.None);
+            var logs = new List<string>();
+            var item = new QueueProjectItem { ProjectDir = source.FullName, NewTitle = "新剧名", EpisodeCount = 2 };
+            async Task<IReadOnlyList<string>> Run()
+            {
+                if (!uploadStaging)
+                    return await VideoDedupService.RunDirectSeriesAsync(
+                        output.FullName, [first, second], "a", preset, _ => { }, logs.Add, CancellationToken.None);
 
-            (await run()).Should().ContainSingle();
+                await VideoDedupService.RunWithPresetAsync(item, new TikTokAccountProfile { Name = "a" }, preset,
+                    1, true, logs.Add, CancellationToken.None, stageForTikTok: true);
+                return ProjectVideoResolver.ResolveStagedUploadVideos(source.FullName);
+            }
+
+            (await Run()).Should().ContainSingle();
             arguments.Should().Contain("-ss 2 -t 29").And.Contain("transition=slidedown:duration=0.4:offset=27.6");
             arguments.Should().Contain("trim=end_frame=1728").And.Contain("atrim=end_sample=2764800");
+            if (uploadStaging)
+            {
+                var workflow = ProjectWorkspaceService.ResolveWorkflowProjectDir(source.FullName);
+                File.Exists(Path.Combine(workflow, "dedup-plan", "reference", "manifest.json")).Should().BeTrue();
+                Directory.Exists(Path.Combine(source.FullName, ".sdp")).Should().BeFalse();
+            }
 
-            await File.WriteAllBytesAsync(first, [1, 3]);
-            (await run()).Should().ContainSingle();
+            preset.VideoBitrateMbps = 4;
+            logs.Clear();
+            (await Run()).Should().ContainSingle();
+            logs.Should().NotContain(line => line.Contains("SDP", StringComparison.OrdinalIgnoreCase));
+            arguments.Should().Contain("-b:v 4000k").And.NotContain("atrim=end_sample=");
+
+            preset.VideoBitrateMbps = 2;
+            await File.WriteAllBytesAsync(first, [3]);
+            logs.Clear();
+            (await Run()).Should().ContainSingle();
+            logs.Should().NotContain(line => line.Contains("SDPwh", StringComparison.Ordinal));
             arguments.Should().NotContain("-ss 2").And.NotContain("atrim=end_sample=");
         }
         finally
         {
+            VideoDedupService.ProbeForTests = null;
+            VideoDedupService.EncoderForTests = null;
+            VideoDedupService.RunProcessForTests = null;
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TikTok_dedup_publishes_one_complete_batch_and_keeps_originals_on_failure_and_rename()
+    {
+        var root = Directory.CreateTempSubdirectory("video-dedup-upload-batch-");
+        var source = root.CreateSubdirectory("原剧名");
+        var item = new QueueProjectItem { ProjectDir = source.FullName, OriginalTitle = "原剧名", EpisodeCount = 3 };
+        var account = new TikTokAccountProfile { Name = "a" };
+        var preset = LimitedPreset(28, 30);
+        var failEpisode = 2;
+        var encoded = 0;
+        var previousConcurrency = VideoDedupCpuBudget.ConcurrencyForTests;
+        try
+        {
+            for (var index = 1; index <= 3; index++)
+                await File.WriteAllBytesAsync(Path.Combine(source.FullName, $"{index}.mp4"), [(byte)index]);
+            var downloadState = Path.Combine(source.FullName, ".weixin-channel-download-state.json");
+            const string downloadJson = """{"ok":true,"video_count":3}""";
+            await File.WriteAllTextAsync(downloadState, downloadJson);
+            VideoDedupCpuBudget.ConcurrencyForTests = 1;
+            VideoDedupService.ProbeForTests = (_, _) =>
+                Task.FromResult(new VideoDedupProbe(20, 1080, 1920, true));
+            VideoDedupService.EncoderForTests = "libx264";
+            VideoDedupService.RunProcessForTests = (args, _) =>
+            {
+                Interlocked.Increment(ref encoded);
+                if (TikTokUploadStagingService.ResolveEpisode(args[^1]) == failEpisode)
+                    throw new InvalidOperationException("测试转码失败");
+                File.WriteAllBytes(args[^1], [9, 8]);
+                return Task.CompletedTask;
+            };
+            Task Run(bool force) => VideoDedupService.RunWithPresetAsync(item, account, preset, 1, force, null,
+                CancellationToken.None, stageForTikTok: true);
+
+            await ((Func<Task>)(() => Run(false))).Should().ThrowAsync<InvalidOperationException>();
+            encoded.Should().Be(2);
+            ProjectVideoResolver.ResolveStagedUploadVideos(source.FullName).Should().BeEmpty();
+            var planRoot = Path.Combine(ProjectWorkspaceService.ResolveWorkflowProjectDir(source.FullName), "dedup-plan");
+            File.Exists(Path.Combine(planRoot, "dedup-resume.json")).Should().BeTrue();
+            failEpisode = 0;
+            await Run(false);
+            encoded.Should().Be(3);
+            File.Exists(Path.Combine(planRoot, "plan.json")).Should().BeTrue();
+            File.Exists(Path.Combine(planRoot, "dedup-resume.json")).Should().BeFalse();
+            item.EpisodeCount.Should().Be(2);
+            item.SourceEpisodeCount.Should().Be(3);
+            (await File.ReadAllTextAsync(downloadState)).Should().Be(downloadJson);
+            Directory.Exists(Path.Combine(source.FullName, "source-originals")).Should().BeFalse();
+            ProjectVideoResolver.ResolveSourceVideos(source.FullName).Should().HaveCount(3);
+            for (var index = 1; index <= 3; index++)
+                (await File.ReadAllBytesAsync(Path.Combine(source.FullName, $"{index}.mp4"))).Should().Equal([(byte)index]);
+            var previous = ProjectVideoResolver.ResolveStagedUploadVideos(source.FullName);
+            previous.Should().HaveCount(2);
+            ProjectVideoResolver.ResolveMaterialVideos(source.FullName).Should().Equal(previous);
+            TikTokMaterialValidationService.CountActualUploadVideos(source.FullName).Should().Be(2);
+            TikTokUploadEpisodeConsistencyService.ValidateBeforeUpload(item).Ok.Should().BeTrue();
+            WorkspaceProjectScanner.BuildProject(source.FullName).EpisodeCount.Should().Be(2);
+
+            await Run(false);
+            encoded.Should().Be(3);
+            failEpisode = 1;
+            await ((Func<Task>)(() => Run(true))).Should().ThrowAsync<InvalidOperationException>();
+            ProjectVideoResolver.ResolveStagedUploadVideos(source.FullName).Should().Equal(previous);
+            previous.Should().OnlyContain(path => File.Exists(path) && new FileInfo(path).Length == 2);
+
+            var moved = ProjectWorkspaceService.SyncWorkflowProjectDirName(source.FullName, "改写后的剧名");
+            var payload = TikTokUploadStagingService.BuildPayload(source.FullName, "改写后的剧名", "原剧名",
+                rebuildStaging: true, repairSmallVideos: false, log: null);
+            payload.UploadPaths.Select(Path.GetFileName).Should().Equal("改写后的剧名-第1集.mp4", "改写后的剧名-第2集.mp4");
+            payload.UploadPaths.Should().OnlyContain(path => path.StartsWith(moved, StringComparison.OrdinalIgnoreCase));
+            payload.SourcePaths.Should().Equal(payload.UploadPaths);
+
+            File.Delete(payload.UploadPaths[0]);
+            TikTokUploadEpisodeConsistencyService.ValidateBeforeUpload(item).Ok.Should().BeFalse();
+            ProjectVideoResolver.ResolveUploadVideos(source.FullName, allowStagedFallback: true).Should().BeEmpty();
+        }
+        finally
+        {
+            VideoDedupCpuBudget.ConcurrencyForTests = previousConcurrency;
+            VideoDedupService.ProbeForTests = null;
+            VideoDedupService.EncoderForTests = null;
+            VideoDedupService.RunProcessForTests = null;
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TikTok_dedup_starts_episodes_in_order_with_two_parallel_encodes()
+    {
+        if (Environment.ProcessorCount < 2)
+            return;
+
+        var root = Directory.CreateTempSubdirectory("video-dedup-start-order-");
+        var source = root.CreateSubdirectory("原剧名");
+        var previousConcurrency = VideoDedupCpuBudget.ConcurrencyForTests;
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var starts = new System.Collections.Concurrent.ConcurrentQueue<int>();
+        var finishes = new System.Collections.Concurrent.ConcurrentQueue<int>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            for (var index = 1; index <= 3; index++)
+                await File.WriteAllBytesAsync(Path.Combine(source.FullName, $"{index}.mp4"), [(byte)index]);
+
+            VideoDedupCpuBudget.ConcurrencyForTests = 2;
+            VideoDedupService.ProbeForTests = (_, _) =>
+                Task.FromResult(new VideoDedupProbe(8, 1080, 1920, true));
+            VideoDedupService.EncoderForTests = "libx264";
+            VideoDedupService.RunProcessForTests = async (args, token) =>
+            {
+                var episode = TikTokUploadStagingService.ResolveEpisode(args[^1]);
+                starts.Enqueue(episode);
+                if (episode == 1)
+                    await releaseFirst.Task.WaitAsync(token);
+                File.WriteAllBytes(args[^1], [(byte)episode]);
+                finishes.Enqueue(episode);
+                if (episode == 3)
+                    thirdStarted.TrySetResult();
+            };
+
+            var item = new QueueProjectItem { ProjectDir = source.FullName, OriginalTitle = "原剧名", EpisodeCount = 3 };
+            var run = VideoDedupService.RunWithPresetAsync(item, new TikTokAccountProfile { Name = "a" },
+                VideoDedupPreset.CreateDefault(), 1, false, null, timeout.Token, stageForTikTok: true);
+            try
+            {
+                await thirdStarted.Task.WaitAsync(timeout.Token);
+                starts.Should().Equal(1, 2, 3);
+                finishes.Should().Equal(2, 3);
+            }
+            finally
+            {
+                releaseFirst.TrySetResult();
+                await run;
+            }
+            finishes.Should().Equal(2, 3, 1);
+            ProjectVideoResolver.ResolveStagedUploadVideos(source.FullName).Should().HaveCount(3);
+        }
+        finally
+        {
+            VideoDedupCpuBudget.ConcurrencyForTests = previousConcurrency;
             VideoDedupService.ProbeForTests = null;
             VideoDedupService.EncoderForTests = null;
             VideoDedupService.RunProcessForTests = null;

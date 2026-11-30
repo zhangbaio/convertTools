@@ -207,13 +207,14 @@ internal sealed class VideoDedupHardwareTranscoder
     }
 
     internal static async Task<double> RunTimedAsync(
-        string ffmpeg, IReadOnlyList<string> args, TimeSpan? maximum, CancellationToken ct)
+        string ffmpeg, IReadOnlyList<string> args, TimeSpan? maximum, CancellationToken ct, Action? onStarted = null)
     {
         using var timeout = maximum.HasValue ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
         if (maximum is { } duration)
             timeout!.CancelAfter(duration);
         var stopwatch = Stopwatch.StartNew();
-        await FfmpegRunner.RunAsync(ffmpeg, args, timeout?.Token ?? ct, belowNormal: true).ConfigureAwait(false);
+        await FfmpegRunner.RunAsync(ffmpeg, args, timeout?.Token ?? ct, belowNormal: true, onStarted: onStarted)
+            .ConfigureAwait(false);
         return stopwatch.Elapsed.TotalSeconds;
     }
 

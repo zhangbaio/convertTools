@@ -33,7 +33,9 @@ internal static class VideoFramePosterSourceService
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var videos = ProjectVideoResolver.ResolveSourceVideos(sourceProjectDir, allowStagedFallback: true);
+        var videos = ProjectVideoResolver.TryResolveDedupUploadVideos(sourceProjectDir, out var deduplicated, out _)
+            ? deduplicated
+            : ProjectVideoResolver.ResolveSourceVideos(sourceProjectDir, allowStagedFallback: true);
         if (videos.Count == 0)
             throw new InvalidOperationException($"未找到可用于抽帧生成封面的视频：{sourceProjectDir}");
 

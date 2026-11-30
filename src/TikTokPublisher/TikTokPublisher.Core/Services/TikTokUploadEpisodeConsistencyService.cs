@@ -81,6 +81,13 @@ public static class TikTokUploadEpisodeConsistencyService
                 .ResolveUploadVideos(context.SourceProjectDir, allowStagedFallback: true)
                 .ToList();
 
+        if (ProjectVideoResolver.TryResolveDedupUploadVideos(context.SourceProjectDir, out var deduplicated, out var dedupCount))
+        {
+            return deduplicated.Count > 0
+                ? Pass(dedupCount, deduplicated.Count)
+                : Fail("上传前集数校验失败：待上传的去重成片不完整，请重新执行视频去重。", dedupCount, 0, Array.Empty<int>());
+        }
+
         var declaredCounts = ResolveDeclaredEpisodeCounts(context, itemEpisodeCount).ToList();
         var expectedCount = ProjectWorkspaceService.TryResolveDownloadedEpisodeCount(
                 context.SourceProjectDir,

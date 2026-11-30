@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using TikTokPublisher.Core.Queue;
 using System.Text.Json;
+using TikTokPublisher.Core.Services.VideoDedup;
 
 namespace TikTokPublisher.Core.Services;
 
@@ -19,7 +20,7 @@ public static class ProjectVideoResolver
 
     private static readonly HashSet<string> IgnoredSourceDirectoryNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "workflow", "archive", UploadStagingDirName, SourceOriginalsDirectoryName, "去重成片",
+        "workflow", "archive", UploadStagingDirName, SourceOriginalsDirectoryName, "去重成片", TikTokDedupUploadBatch.PlanDirectoryName,
     };
 
     private static readonly string[] IncompleteDownloadSuffixes =
@@ -36,6 +37,9 @@ public static class ProjectVideoResolver
         var workflow = ProjectWorkspaceService.ResolveWorkflowProjectDir(source);
         if (string.IsNullOrWhiteSpace(workflow))
             workflow = source;
+
+        if (TikTokDedupUploadBatch.TryRead(workflow, out _, out var deduplicated))
+            return deduplicated;
 
         var sourceVideos = ResolveSourceVideosFromRoots(source, workflow);
         var stagedVideos = ResolveStagedUploadVideosFromWorkflow(workflow);
@@ -82,7 +86,17 @@ public static class ProjectVideoResolver
         if (string.IsNullOrWhiteSpace(workflow))
             workflow = source;
 
-        return ResolveStagedUploadVideosFromWorkflow(workflow);
+        return TikTokDedupUploadBatch.TryRead(workflow, out _, out var deduplicated)
+            ? deduplicated
+            : ResolveStagedUploadVideosFromWorkflow(workflow);
+    }
+
+    internal static bool TryResolveDedupUploadVideos(string sourceProjectDir, out IReadOnlyList<string> paths, out int expectedCount)
+    {
+        var workflow = ProjectWorkspaceService.ResolveWorkflowProjectDir(sourceProjectDir);
+        var managed = TikTokDedupUploadBatch.TryRead(workflow, out var batch, out paths);
+        expectedCount = batch?.EpisodeCount ?? 0;
+        return managed;
     }
 
     /// <summary>
@@ -103,6 +117,9 @@ public static class ProjectVideoResolver
         var workflow = ProjectWorkspaceService.ResolveWorkflowProjectDir(source);
         if (string.IsNullOrWhiteSpace(workflow))
             workflow = source;
+
+        if (TikTokDedupUploadBatch.TryRead(workflow, out _, out var deduplicated))
+            return deduplicated;
 
         var local = ResolveSourceVideosFromRoots(source, workflow);
         if (local.Count == 0 && allowStagedFallback)
