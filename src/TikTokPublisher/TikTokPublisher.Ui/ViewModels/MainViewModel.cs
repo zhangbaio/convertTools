@@ -3867,26 +3867,24 @@ public sealed partial class MainViewModel : ViewModelBase
                 var starts = _dispatchScheduler.Take(global, roundRobin, IsWorkspaceQueueBusy);
                 if (starts.Count == 0)
                     return;
-                var pendingStart = starts.ToList();
+                var anyStartFailed = false;
                 foreach (var start in starts)
                 {
-                    pendingStart.Remove(start);
                     try
                     {
-                        if (await StartAutoPublishSliceAsync(start, settings, roundRobin).ConfigureAwait(true))
+                        if (!_exiting && await StartAutoPublishSliceAsync(start, settings, roundRobin).ConfigureAwait(true))
                             continue;
-                        _dispatchScheduler.Restore(start.Workspace, start.ProjectDirs);
                     }
                     catch (Exception ex)
                     {
-                        _dispatchScheduler.Restore(start.Workspace, start.ProjectDirs);
                         AppendLog($"按顺序执行勾选队列失败：{ex.Message}");
                     }
 
-                    foreach (var left in pendingStart)
-                        _dispatchScheduler.Restore(left.Workspace, left.ProjectDirs);
-                    return;
+                    _dispatchScheduler.Restore(start.Workspace, start.ProjectDirs);
+                    anyStartFailed = true;
                 }
+                if (anyStartFailed)
+                    return;
             }
         }
         finally

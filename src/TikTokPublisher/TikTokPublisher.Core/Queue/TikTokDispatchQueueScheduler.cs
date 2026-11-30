@@ -3,7 +3,7 @@ namespace TikTokPublisher.Core.Queue;
 
 /// <summary>
 /// 一台电脑上的自动派单执行顺序。剧先全部进入各账号队列，再按服务端分发模式启动勾选队列。
-/// 按账号分发时，同一时间只启动 1 个账号，这个账号里的剧再受全局同时运行数量限制。
+/// 按账号分发时，按账号顺序启动多个工作目录队列，由共享剧集名额优先满足前面账号的需求。
 /// 轮流分发时，同时启动的账号数不超过全局同时运行数量，每个账号先只跑 1 部。
 /// </summary>
 public sealed class TikTokDispatchQueueScheduler
@@ -87,9 +87,7 @@ public sealed class TikTokDispatchQueueScheduler
             if (_importsInProgress != 0)
                 return [];
 
-            var limit = roundRobin
-                ? Math.Clamp(globalConcurrency <= 0 ? QueueProjectSlotCoordinator.DefaultCapacity : globalConcurrency, 1, QueueProjectSlotCoordinator.MaxCapacity)
-                : 1;
+            var limit = QueueProjectSlotCoordinator.NormalizeCapacity(globalConcurrency);
             var running = _accounts.Count(account => account.IsRunning);
             var room = limit - running;
             if (room <= 0)

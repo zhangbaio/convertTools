@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using TikTokPublisher.Core.Queue;
 using Xunit;
 
@@ -39,22 +40,43 @@ public class TikTokDispatchQueueSchedulerTests
     }
 
     [Fact]
-    public void AccountOrderStartsOneAccountAtATime()
+    public void AccountOrderStartsSeveralQueuesInAccountOrderAndReusesFreedCapacity()
     {
         var scheduler = new TikTokDispatchQueueScheduler();
         scheduler.Note(@"D:\a", "a", 0, [@"D:\a\1", @"D:\a\2"]);
         scheduler.Note(@"D:\b", "b", 1, [@"D:\b\1"]);
         scheduler.Note(@"D:\c", "c", 2, [@"D:\c\1"]);
 
-        var first = scheduler.Take(4, roundRobin: false);
-        Assert.Single(first);
-        Assert.Equal("a", first[0].AccountId);
+        var first = scheduler.Take(2, roundRobin: false);
+        Assert.Equal(new[] { "a", "b" }, first.Select(start => start.AccountId));
         Assert.Equal(2, first[0].ProjectDirs.Count);
-        Assert.Empty(scheduler.Take(4, roundRobin: false));
+        Assert.Empty(scheduler.Take(2, roundRobin: false));
 
-        scheduler.Complete(first[0].Workspace);
-        var second = scheduler.Take(4, roundRobin: false);
-        Assert.Equal("b", second[0].AccountId);
+        scheduler.Complete(first[1].Workspace);
+        Assert.Equal("c", Assert.Single(scheduler.Take(2, roundRobin: false)).AccountId);
+    }
+
+    [Fact]
+    public void AccountOrderCanStartAnotherAccountWhileTheFirstUsesOneGlobalSlot()
+    {
+        var scheduler = new TikTokDispatchQueueScheduler();
+        var slots = new QueueProjectSlotCoordinator();
+        slots.Configure(4, QueueProjectSlotCoordinator.AccountOrderMode);
+        scheduler.Note(@"D:\a", "a", 0, [@"D:\a\1"]);
+        Assert.Equal("a", Assert.Single(scheduler.Take(4, roundRobin: false)).AccountId);
+        Assert.True(slots.TryAcquire("a", 0));
+
+        scheduler.Note(@"D:\b", "b", 1, [@"D:\b\1", @"D:\b\2", @"D:\b\3", @"D:\b\4", @"D:\b\5"]);
+        var second = Assert.Single(scheduler.Take(4, roundRobin: false));
+        Assert.Equal("b", second.AccountId);
+        Assert.Equal(5, second.ProjectDirs.Count);
+
+        Assert.True(slots.TryAcquire("b", 1));
+        Assert.True(slots.TryAcquire("b", 1));
+        Assert.True(slots.TryAcquire("b", 1));
+        Assert.False(slots.TryAcquire("b", 1));
+        Assert.Equal(1, slots.ActiveFor("a"));
+        Assert.Equal(4, slots.ActiveCount);
     }
 
     [Fact]
