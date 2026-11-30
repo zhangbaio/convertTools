@@ -35,6 +35,21 @@ public sealed class TikTokAccountAnalyticsStore
                 fetched_at TEXT NOT NULL,
                 PRIMARY KEY (account_id, series_id, snapshot_date)
             );
+            CREATE TABLE IF NOT EXISTS series_catalog_sync (
+                account_id TEXT NOT NULL,
+                site TEXT NOT NULL,
+                requested_at_ms INTEGER NOT NULL,
+                fetched_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (account_id, site)
+            );
+            CREATE TABLE IF NOT EXISTS series_catalog (
+                account_id TEXT NOT NULL,
+                site TEXT NOT NULL,
+                series_id TEXT NOT NULL,
+                presentation_status INTEGER NOT NULL,
+                publish_time INTEGER,
+                PRIMARY KEY (account_id, site, series_id)
+            );
             CREATE TABLE IF NOT EXISTS analytics_meta (
                 key TEXT NOT NULL PRIMARY KEY,
                 value TEXT NOT NULL
@@ -50,6 +65,86 @@ public sealed class TikTokAccountAnalyticsStore
                 fetched_at TEXT NOT NULL
             );
             """);
+    }
+
+    internal void ReplaceSeriesCatalog(string accountId, string site, IReadOnlyCollection<TikTokSeriesCatalogEntry> entries,
+        DateTimeOffset requestedAt, DateTimeOffset fetchedAt, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var conn = Open();
+        using var tx = conn.BeginTransaction();
+        using var sync = conn.CreateCommand();
+        sync.Transaction = tx;
+        sync.CommandText = """
+            INSERT INTO series_catalog_sync (account_id, site, requested_at_ms, fetched_at_ms)
+            VALUES ($id, $site, $requested, $at)
+            ON CONFLICT(account_id, site) DO UPDATE SET
+                requested_at_ms = excluded.requested_at_ms,
+                fetched_at_ms = excluded.fetched_at_ms
+            WHERE excluded.requested_at_ms >= series_catalog_sync.requested_at_ms
+            """;
+        sync.Parameters.AddWithValue("$id", accountId);
+        sync.Parameters.AddWithValue("$site", site);
+        sync.Parameters.AddWithValue("$requested", requestedAt.ToUnixTimeMilliseconds());
+        sync.Parameters.AddWithValue("$at", fetchedAt.ToUnixTimeMilliseconds());
+        if (sync.ExecuteNonQuery() == 0)
+            return;
+
+        using var remove = conn.CreateCommand();
+        remove.Transaction = tx;
+        remove.CommandText = "DELETE FROM series_catalog WHERE account_id = $id AND site = $site";
+        remove.Parameters.AddWithValue("$id", accountId);
+        remove.Parameters.AddWithValue("$site", site);
+        remove.ExecuteNonQuery();
+
+        using var insert = conn.CreateCommand();
+        insert.Transaction = tx;
+        insert.CommandText = """
+            INSERT INTO series_catalog (account_id, site, series_id, presentation_status, publish_time)
+            VALUES ($id, $site, $series, $status, $published)
+            """;
+        insert.Parameters.AddWithValue("$id", accountId);
+        insert.Parameters.AddWithValue("$site", site);
+        var series = insert.Parameters.Add("$series", SqliteType.Text);
+        var status = insert.Parameters.Add("$status", SqliteType.Integer);
+        var published = insert.Parameters.Add("$published", SqliteType.Integer);
+        foreach (var item in entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            series.Value = item.SeriesId;
+            status.Value = item.Status;
+            published.Value = item.PublishTime is { } time ? time : DBNull.Value;
+            insert.ExecuteNonQuery();
+        }
+
+        ct.ThrowIfCancellationRequested();
+        tx.Commit();
+    }
+
+    public TikTokSeriesCatalogSummary? GetCatalogSummary(string accountId, string? site, DateOnly beijingDay)
+    {
+        var start = new DateTimeOffset(beijingDay.ToDateTime(TimeOnly.MinValue), TikTokSeriesCatalogSyncService.BeijingOffset);
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT s.fetched_at_ms, COUNT(c.series_id),
+                COUNT(CASE WHEN c.publish_time >= $start AND c.publish_time < $end THEN 1 END)
+            FROM series_catalog_sync s
+            LEFT JOIN series_catalog c ON c.account_id = s.account_id AND c.site = s.site
+                                      AND c.presentation_status = $published
+            WHERE s.account_id = $id AND s.site = $site
+            GROUP BY s.account_id, s.site, s.fetched_at_ms
+            """;
+        cmd.Parameters.AddWithValue("$id", accountId);
+        cmd.Parameters.AddWithValue("$site", TikTokApiSites.Normalize(site));
+        cmd.Parameters.AddWithValue("$published", TikTokSeriesCatalogSyncService.PublishedStatus);
+        cmd.Parameters.AddWithValue("$start", start.ToUnixTimeSeconds());
+        cmd.Parameters.AddWithValue("$end", start.AddDays(1).ToUnixTimeSeconds());
+        using var reader = cmd.ExecuteReader();
+        return reader.Read()
+            ? new TikTokSeriesCatalogSummary(reader.GetInt32(1), reader.GetInt32(2),
+                DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0)))
+            : null;
     }
 
     public bool HasSeriesSnapshot(string accountId, DateOnly date)

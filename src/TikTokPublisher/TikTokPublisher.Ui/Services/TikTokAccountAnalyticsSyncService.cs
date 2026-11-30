@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
 using TikTokPublisher.Core.Services;
@@ -11,14 +12,27 @@ public static class TikTokAccountAnalyticsSyncService
         TikTokAccountProfile account,
         TikTokAccountAnalyticsStore store,
         Action<string>? log,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action? catalogUpdated = null)
     {
         var name = string.IsNullOrWhiteSpace(account.DisplayName) ? account.Id : account.DisplayName;
-        var (cookie, proxy) = ReadConnection(account, name);
         var mode = TikTokUploadChannels.IsApi(account.TiktokUploadStrategy) ? " 接口统计 ·" : "";
         var prefix = $"[{name}]{mode}";
         var client = new TikTokAccountAnalyticsClient();
         var failures = new List<string>();
+        log?.Invoke($"{prefix} 正在拉取原剧管理上架数据");
+        try
+        {
+            var count = await TikTokSeriesCatalogSyncService.SyncAsync(account, store, ct).ConfigureAwait(false);
+            log?.Invoke($"{prefix} 已核对原剧管理共 {count} 部，更新上架统计");
+            catalogUpdated?.Invoke();
+        }
+        catch (Exception ex) when (IsRequestFailure(ex, ct) || ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            failures.Add($"上架数据更新失败，已保留原缓存：{DescribeFailure(ex)}");
+        }
+
+        var (cookie, proxy) = ReadConnection(account, name);
         var today = DateOnly.FromDateTime(DateTime.Now);
         var start = TikTokAccountAnalyticsLogic.NextDailyStart(store.LatestDailyDate(account.Id), today);
         foreach (var (windowStart, windowEnd) in TikTokAccountAnalyticsLogic.Windows(start, today))
