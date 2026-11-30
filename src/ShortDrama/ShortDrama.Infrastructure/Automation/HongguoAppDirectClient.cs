@@ -459,7 +459,7 @@ internal sealed class HongguoAppDirectClient
             {
                 throw;
             }
-            catch (Exception ex) when (HongguoGuestPlayback.IsUnsupportedCodec(ex))
+            catch (Exception ex) when (HongguoGuestPlayback.IsUnsupportedCodec(ex) || HongguoGuestPlayback.IsPlaybackRestricted(ex))
             {
                 throw;
             }
@@ -1003,7 +1003,13 @@ internal sealed class HongguoAppDirectClient
         {
             try
             {
-                return await _playback.LoadModelAsync(rawVideoId, cancellationToken, device, install, persist);
+                return await _playback.LoadModelAsync(rawVideoId, cancellationToken, device, install,
+                    (refreshedDevice, refreshedInstall) =>
+                    {
+                        device = refreshedDevice;
+                        install = refreshedInstall;
+                        persist?.Invoke(refreshedDevice, refreshedInstall);
+                    });
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -1013,11 +1019,16 @@ internal sealed class HongguoAppDirectClient
             {
                 throw;
             }
+            catch (HongguoHighException ex) when (HongguoGuestPlayback.IsPlaybackRestricted(ex))
+            {
+                throw new HongguoHighException($"链路 1 失败：{ex.Message}", ex.Code, ex);
+            }
             catch (Exception ex)
             {
                 first = ex;
                 if (!streamLink2)
-                    throw new HongguoHighException("链路 1 失败：" + ex.Message, 0, ex);
+                    throw new HongguoHighException("链路 1 失败：" + ex.Message,
+                        ex is HongguoHighException error ? error.Code : 0, ex);
             }
         }
 
@@ -1035,9 +1046,10 @@ internal sealed class HongguoAppDirectClient
         }
         catch (Exception ex)
         {
+            var code = ex is HongguoHighException playbackError ? playbackError.Code : 0;
             if (first is not null)
-                throw new HongguoHighException($"链路 1 失败：{first.Message}；链路 2 失败：{ex.Message}", 0, ex);
-            throw new HongguoHighException("链路 2 失败：" + ex.Message, 0, ex);
+                throw new HongguoHighException($"链路 1 失败：{first.Message}；链路 2 失败：{ex.Message}", code, ex);
+            throw new HongguoHighException("链路 2 失败：" + ex.Message, code, ex);
         }
     }
 
@@ -1072,14 +1084,9 @@ internal sealed class HongguoAppDirectClient
             try
             {
                 using var response = await _httpClient.SendAsync(request, cancellationToken);
-                var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
-                if (bytes.Length == 0 || bytes.All(b => b is (byte)' ' or (byte)'\n' or (byte)'\r' or (byte)'\t'))
-                    throw new InvalidOperationException("empty body");
-                var root = JsonNode.Parse(bytes) as JsonObject ?? throw new InvalidOperationException("empty body");
-                if (HongguoGuestPlayback.CodeOf(root) != 0)
-                    throw new HongguoHighException("播放地址被拒绝");
-                return HongguoGuestPlayback.ModelOf(root["data"]?["video_model"])
-                    ?? throw new HongguoHighException("播放地址为空");
+                var root = await HongguoGuestPlayback.ReadPlaybackResponseAsync(response, cancellationToken);
+                return HongguoGuestPlayback.ModelOf((root["data"] as JsonObject)?["video_model"])
+                    ?? throw new HongguoHighException(HongguoGuestPlayback.MissingPlaybackModelMessage);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

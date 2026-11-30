@@ -16,6 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="..\ShortDrama.Core\ShortDrama.Core.csproj" />
     <ProjectReference Include="..\ShortDrama.Infrastructure\ShortDrama.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\PublisherShared\PublisherShared.Scheduling\PublisherShared.Scheduling.csproj" />
     <!-- 发布素材仍复用视频号剪辑配置模型 -->
     <ProjectReference Include="..\..\ChannelsPublisher\ChannelsPublisher.Core\ChannelsPublisher.Core.csproj" />
     <!-- 纯 C# 剪辑引擎（高光） -->

@@ -127,6 +127,11 @@ internal sealed class HongguoGuestPlayback
         return (identity.DeviceId, identity.InstallId);
     }
 
+    internal const string MissingPlaybackModelMessage = "播放地址为空（响应缺少可用的播放模型）";
+
+    internal static bool IsPlaybackRestricted(Exception exception) =>
+        exception is HongguoHighException { Code: 401 or 403 or 429 };
+
     private async Task<JsonObject> ModelAsync(
         string videoId,
         string? deviceId,
@@ -140,16 +145,16 @@ internal sealed class HongguoGuestPlayback
             try
             {
                 var data = await PostAsync(videoId, refresh == 1, deviceId, installId, persist, cancellationToken);
-                var model = ModelOf(data[videoId]?["video_model"]);
+                var model = ModelOf((data[videoId] as JsonObject)?["video_model"]);
                 if (model is not null)
                     return model;
-                last = new HongguoHighException("播放地址为空");
+                last = new HongguoHighException(MissingPlaybackModelMessage);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!IsPlaybackRestricted(ex))
             {
                 last = ex;
             }
@@ -206,13 +211,8 @@ internal sealed class HongguoGuestPlayback
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         using var response = await _httpClient.SendAsync(request, timeout.Token);
-        var bytes = await ReadBodyAsync(response, timeout.Token);
-        if (bytes.Length == 0)
-            throw new HongguoHighException("播放地址为空");
-        var root = JsonNode.Parse(bytes) as JsonObject ?? throw new HongguoHighException("播放地址为空");
-        if (CodeOf(root) != 0 || root["data"] is not JsonObject data)
-            throw new HongguoHighException("播放地址被拒绝");
-        return data;
+        var root = await ReadPlaybackResponseAsync(response, timeout.Token);
+        return root["data"] as JsonObject ?? throw new HongguoHighException(MissingPlaybackModelMessage);
     }
 
     private async Task<Identity> IdentityAsync(
@@ -593,6 +593,34 @@ internal sealed class HongguoGuestPlayback
         var text = Text(meta, "definition") ?? Text(track, "definition") ?? "";
         var digits = new string(text.Where(char.IsDigit).ToArray());
         return int.TryParse(digits, out var number) ? number : 0;
+    }
+
+    internal static async Task<JsonObject> ReadPlaybackResponseAsync(
+        HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var status = (int)response.StatusCode;
+        if (!response.IsSuccessStatusCode)
+            throw new HongguoHighException($"播放请求失败（HTTP {status}）", status);
+
+        var bytes = await ReadBodyAsync(response, cancellationToken);
+        if (bytes.All(value => value is (byte)' ' or (byte)'\n' or (byte)'\r' or (byte)'\t'))
+            throw new HongguoHighException($"播放接口返回空响应（HTTP {status}，empty body）");
+
+        try
+        {
+            if (JsonNode.Parse(bytes) is JsonObject root)
+            {
+                var code = CodeOf(root);
+                if (code != 0)
+                    throw new HongguoHighException($"播放地址被拒绝（业务码 {code}）", code);
+                return root;
+            }
+        }
+        catch (JsonException)
+        {
+            // The playback response can contain credentials. Report only its format and status.
+        }
+        throw new HongguoHighException($"播放接口响应格式无效（HTTP {status}）");
     }
 
     internal static async Task<byte[]> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)

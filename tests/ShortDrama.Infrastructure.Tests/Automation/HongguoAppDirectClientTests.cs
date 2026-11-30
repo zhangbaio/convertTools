@@ -332,6 +332,110 @@ public sealed class HongguoAppDirectClientTests
         Assert.DoesNotContain(headers, name => name is "x-gorgon" or "x-helios" or "x-medusa");
     }
 
+    [Theory]
+    [InlineData("1", true)]
+    [InlineData("2", false)]
+    public async Task SecondPlaybackLinkReusesIdentityRefreshedByFirstLink(string plan, bool saveIdentity)
+    {
+        const string initialDevice = "1234567890123456";
+        const string initialInstall = "1234567890123457";
+        const string refreshedDevice = "1234567890123458";
+        const string refreshedInstall = "1234567890123459";
+        var urls = new List<string>();
+        var saves = new List<(string Device, string Install)>();
+        using var http = new HttpClient(Script(urls, request =>
+        {
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.Contains("device_register", StringComparison.Ordinal))
+                return Json($$"""{"code":0,"device_id_str":"{{refreshedDevice}}","install_id_str":"{{refreshedInstall}}"}""");
+            if (request.Method == HttpMethod.Post)
+                return Json("""{"code":0,"data":{}}""");
+            return Json(AuditModel);
+        }));
+        var client = new HongguoAppDirectClient(http);
+
+        var model = await client.GetPlaybackModelAsync(
+            HongguoHighCrypto.EncodeEpisodeId("1234567890123000", 1, "7600111222333444555"),
+            CancellationToken.None, initialDevice, initialInstall,
+            persist: saveIdentity ? (device, install) => saves.Add((device, install)) : null,
+            plan: plan);
+
+        Assert.NotNull(model["video_list"]);
+        var fallback = Assert.Single(urls, url => url.Contains("/reading/bookapi/video_tab/", StringComparison.Ordinal));
+        Assert.Contains($"device_id={refreshedDevice}", fallback, StringComparison.Ordinal);
+        Assert.Contains($"iid={refreshedInstall}", fallback, StringComparison.Ordinal);
+        Assert.Single(urls, url => url.Contains("device_register", StringComparison.Ordinal));
+        if (saveIdentity)
+            Assert.Equal((refreshedDevice, refreshedInstall), Assert.Single(saves));
+        else
+            Assert.Empty(saves);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    public async Task ExplicitPlaybackRestrictionStopsBeforeIdentityRefreshOrFallback(HttpStatusCode status)
+    {
+        var urls = new List<string>();
+        using var http = new HttpClient(Script(urls, _ => new HttpResponseMessage(status)
+        {
+            Content = new StringContent("fixture-response-body"),
+        }));
+        var client = new HongguoAppDirectClient(http);
+
+        var error = await Assert.ThrowsAsync<HongguoHighException>(() => client.GetPlaybackModelAsync(
+            HongguoHighCrypto.EncodeEpisodeId("1234567890123000", 1, "7600111222333444555"),
+            CancellationToken.None, "1234567890123456", "1234567890123457", plan: "1"));
+
+        Assert.Single(urls);
+        Assert.Equal((int)status, error.Code);
+        Assert.Contains($"链路 1 失败：播放请求失败（HTTP {(int)status}）", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("fixture-response-body", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(401, true)]
+    [InlineData(403, true)]
+    [InlineData(429, true)]
+    [InlineData(401, false)]
+    [InlineData(403, false)]
+    [InlineData(429, false)]
+    public async Task PlaybackRestrictionInSuccessfulHttpResponsePreservesCodeWithoutRetrying(int code, bool firstLink)
+    {
+        var urls = new List<string>();
+        using var http = new HttpClient(Script(urls, _ =>
+            Json($$"""{"code":{{code}},"message":"fixture-response-body"}""")));
+        var client = new HongguoAppDirectClient(http);
+
+        var error = await Assert.ThrowsAsync<HongguoHighException>(() => client.GetPlaybackModelAsync(
+            HongguoHighCrypto.EncodeEpisodeId("1234567890123000", 1, "7600111222333444555"),
+            CancellationToken.None, "1234567890123456", "1234567890123457", streamLink1: firstLink, plan: "1"));
+
+        Assert.Single(urls);
+        Assert.Equal(code, error.Code);
+        Assert.Contains(firstLink ? "链路 1 失败" : "链路 2 失败", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("fixture-response-body", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", "空响应（HTTP 200，empty body）")]
+    [InlineData("fixture-response-body", "响应格式无效（HTTP 200）")]
+    [InlineData("{\"code\":0,\"data\":{}}", "响应缺少可用的播放模型")]
+    public async Task SecondPlaybackLinkDistinguishesInvalidResponsesWithoutLoggingTheBody(string response, string diagnostic)
+    {
+        using var http = new HttpClient(Script([], _ => Json(response)));
+        var client = new HongguoAppDirectClient(http);
+
+        var error = await Assert.ThrowsAsync<HongguoHighException>(() => client.GetPlaybackModelAsync(
+            HongguoHighCrypto.EncodeEpisodeId("1234567890123000", 1, "7600111222333444555"),
+            CancellationToken.None, "1234567890123456", "1234567890123457", streamLink1: false, plan: "1"));
+
+        Assert.Contains("链路 2 失败", error.Message, StringComparison.Ordinal);
+        Assert.Contains(diagnostic, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("fixture-response-body", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task DesktopPlanLowersToHevcWhenRequestedQualityIsByteVc2()
     {
