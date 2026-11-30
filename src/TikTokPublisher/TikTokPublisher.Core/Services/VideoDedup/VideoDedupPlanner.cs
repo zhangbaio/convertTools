@@ -30,7 +30,7 @@ internal static partial class VideoDedupPlanner
     public static IReadOnlyList<IReadOnlyList<VideoDedupSlice>> Plan(
         IReadOnlyList<double> rawDurations,
         VideoDedupPreset preset,
-        IReadOnlyList<VideoDedupArrangementSource>? sources = null, string? userId = null)
+        IReadOnlyList<long>? episodeMilliseconds = null)
     {
         var count = rawDurations.Count;
         if (count == 0)
@@ -44,7 +44,15 @@ internal static partial class VideoDedupPlanner
             return single;
         }
 
-        return ArrangeTimeline(rawDurations, preset, sources, userId);
+        var source = rawDurations.Select(duration => Milliseconds(Math.Max(0, duration))).ToArray();
+        if (episodeMilliseconds is null)
+        {
+            var minimum = Milliseconds(preset.MinimumDurationSeconds);
+            var maximum = Milliseconds(preset.MaximumDurationSeconds);
+            var key = VideoDedupRandom.ArrangementKey(source, minimum, maximum, null);
+            episodeMilliseconds = ArrangeLengths(source.Sum(), minimum, maximum, VideoDedupRandom.ArrangementSeed(key));
+        }
+        return SliceTimeline(source, preset, episodeMilliseconds);
     }
 
     internal static double PredictedOutputSeconds(
@@ -71,16 +79,10 @@ internal static partial class VideoDedupPlanner
         return [new VideoDedupSlice(index, start, end)];
     }
 
-    private static List<List<VideoDedupSlice>> ArrangeTimeline(
-        IReadOnlyList<double> durations, VideoDedupPreset preset,
-        IReadOnlyList<VideoDedupArrangementSource>? sources, string? userId)
+    internal static long[] ArrangeLengths(long total, long minimum, long maximum, ulong state)
     {
-        var source = durations.Select(duration => Milliseconds(Math.Max(0, duration))).ToArray();
-        var minimum = Milliseconds(preset.MinimumDurationSeconds);
-        var maximum = Milliseconds(preset.MaximumDurationSeconds);
-        var state = VideoDedupRandom.ArrangementSeed(source, minimum, maximum, sources, userId);
         var lengths = new List<long>();
-        for (var remaining = source.Sum(); remaining > 0;)
+        for (var remaining = total; remaining > 0;)
         {
             if (remaining < minimum && lengths.Count > 0)
             {
@@ -100,7 +102,12 @@ internal static partial class VideoDedupPlanner
             lengths.Add(length);
             remaining -= length;
         }
+        return lengths.ToArray();
+    }
 
+    private static List<List<VideoDedupSlice>> SliceTimeline(
+        IReadOnlyList<long> source, VideoDedupPreset preset, IReadOnlyList<long> lengths)
+    {
         var trimStart = Milliseconds(preset.TrimStartSeconds);
         var trimEnd = Milliseconds(preset.TrimEndSeconds);
         var groups = new List<List<VideoDedupSlice>>(lengths.Count);
@@ -115,7 +122,7 @@ internal static partial class VideoDedupPlanner
             var begin = episodeStart + trimStart;
             var end = episodeStart + length - trimEnd;
             var slices = new List<VideoDedupSlice>();
-            while (sourceStart < end && clip < source.Length)
+            while (sourceStart < end && clip < source.Count)
             {
                 var sourceEnd = sourceStart + source[clip];
                 var start = Math.Max(begin, sourceStart);
@@ -133,7 +140,7 @@ internal static partial class VideoDedupPlanner
         return groups;
     }
 
-    private static long Milliseconds(double duration) =>
+    internal static long Milliseconds(double duration) =>
         checked((long)Math.Round(duration * 1000, MidpointRounding.ToEven));
 
     public static double ProcessedDuration(double rawSeconds, VideoDedupPreset preset) =>

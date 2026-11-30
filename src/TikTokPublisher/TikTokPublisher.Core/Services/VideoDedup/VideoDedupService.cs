@@ -216,33 +216,13 @@ public static class VideoDedupService
         }
 
         var storedReference = planRoot is null ? null : Path.Combine(planRoot, "reference");
-        var processorWorkspace = preset.HasDurationLimit
-            ? VideoDedupProcessorPlan.ReadWorkspace(inputs.Select(input => input.ReadPath).ToArray(), clips, preset,
-                directOutput is null ? project : null, ct, storedReference)
+        var arrangement = preset.HasDurationLimit
+            ? await new VideoDedupArrangementStore(AppPaths.DataRoot).ResolveAsync(
+                inputs.Select(input => input.ReadPath).ToArray(), clips, preset,
+                directOutput is null ? project : null, storedReference, ct).ConfigureAwait(false)
             : null;
-        var reference = processorWorkspace?.Plan;
-        var arrangementSources = processorWorkspace?.ArrangementSources;
-        string? arrangementUser = null;
-        if (preset.HasDurationLimit && reference is null)
-        {
-            if (arrangementSources is null)
-            {
-                arrangementSources = new VideoDedupArrangementSource[inputs.Count];
-                for (var index = 0; index < inputs.Count; index++)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var input = inputs[index];
-                    var relative = directOutput is null
-                        ? Path.GetRelativePath(originalsRoot, input.ArchivePath).Replace('\\', '/')
-                        : Path.GetFileName(input.ReadPath);
-                    arrangementSources[index] = new VideoDedupArrangementSource(relative, VideoDedupProcessorPlan.QuickFingerprint(input.ReadPath));
-                }
-            }
-            arrangementUser = VideoDedupProcessorPlan.ReadUserId();
-        }
-
-        var plan = reference?.Episodes.Select(episode => episode.Slices).ToArray() ?? VideoDedupPlanner.Plan(
-            clips.Select(clip => clip.Probe.DurationSeconds).ToArray(), preset, arrangementSources, arrangementUser);
+        var reference = arrangement?.Reference;
+        var plan = arrangement?.Cuts ?? VideoDedupPlanner.Plan(clips.Select(clip => clip.Probe.DurationSeconds).ToArray(), preset);
         if (preset.HasDurationLimit)
         {
             if (plan.Count == 0)
@@ -620,8 +600,8 @@ public static class VideoDedupService
                 throw new InvalidOperationException("去重期间原片有变化，请重试后再生成待上传视频。");
 
             new TikTokDedupUploadBatch(preset.Fingerprint(), sourceIdentity!, jobs.Count).Publish(workflow, planRoot!, workRoot);
-            if (processorWorkspace is not null && storedReference is not null)
-                VideoDedupProcessorPlan.MoveImportedReference(processorWorkspace.DirectoryPath, storedReference);
+            if (arrangement?.ImportedDirectory is { } importedDirectory && storedReference is not null)
+                VideoDedupProcessorPlan.MoveImportedReference(importedDirectory, storedReference);
             ResilientFileSystem.TryDeleteFile(resumePath);
             item.SourceEpisodeCount = Math.Max(item.SourceEpisodeCount, inputs.Count);
             item.EpisodeCount = jobs.Count;

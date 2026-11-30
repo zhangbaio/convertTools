@@ -5,8 +5,6 @@ using System.Text;
 
 namespace TikTokPublisher.Core.Services.VideoDedup;
 
-internal readonly record struct VideoDedupArrangementSource(string RelativePath, string Fingerprint);
-
 internal static class VideoDedupRandom
 {
     internal static ulong Next(ref ulong state)
@@ -27,21 +25,17 @@ internal static class VideoDedupRandom
         return BinaryPrimitives.ReadUInt64LittleEndian(bytes);
     }
 
-    internal static ulong ArrangementSeed(
-        IReadOnlyList<long> durations, long minimum, long maximum,
-        IReadOnlyList<VideoDedupArrangementSource>? sources, string? userId)
+    internal static byte[] ArrangementKey(
+        IReadOnlyList<long> durations, long minimum, long maximum, IReadOnlyList<string>? contentHashes)
     {
-        var text = new StringBuilder(FormattableString.Invariant($"episode-arrange-v1\n{minimum}:{maximum}\n"));
+        var text = new StringBuilder(FormattableString.Invariant($"episode-arrange-content-v1\n{minimum}:{maximum}\n"));
         for (var index = 0; index < durations.Count; index++)
         {
-            if (index > 0)
-                text.Append('\n');
-            var source = sources?[index];
-            text.Append(source?.RelativePath).Append(':').Append(source?.Fingerprint).Append(':')
-                .Append(durations[index].ToString(CultureInfo.InvariantCulture));
+            text.Append(contentHashes?[index]).Append(':')
+                .Append(durations[index].ToString(CultureInfo.InvariantCulture)).Append('\n');
         }
-        if (!string.IsNullOrWhiteSpace(userId))
-            text.Append("\nuser:").Append(userId);
-        return BinaryPrimitives.ReadUInt64LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+        return SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString()));
     }
+
+    internal static ulong ArrangementSeed(ReadOnlySpan<byte> key) => BinaryPrimitives.ReadUInt64LittleEndian(key);
 }

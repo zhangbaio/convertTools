@@ -16,8 +16,9 @@ internal sealed record VideoDedupProcessorEpisode(
 
 internal sealed record VideoDedupProcessorWorkspace(
     VideoDedupProcessorPlan? Plan,
-    VideoDedupArrangementSource[]? ArrangementSources,
-    string DirectoryPath);
+    VideoDedupArrangementRecord? Arrangement,
+    string DirectoryPath,
+    string ManifestIdentity);
 
 internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDedupProcessorEpisode> Episodes)
 {
@@ -39,26 +40,6 @@ internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDed
             hash.AppendData(buffer);
         }
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
-    }
-
-    internal static string? ReadUserId()
-    {
-        var path = Path.Combine(Path.GetDirectoryName(VideoDedupPresetImporter.DefaultProcessorDatabasePath)!,
-            "account-session.json");
-        try
-        {
-            if (!File.Exists(path))
-                return null;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var document = JsonDocument.Parse(stream);
-            return document.RootElement.ValueKind == JsonValueKind.Object &&
-                document.RootElement.TryGetProperty("UserId", out var value) && value.ValueKind == JsonValueKind.String
-                ? value.GetString() : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return null;
-        }
     }
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -92,8 +73,6 @@ internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDed
 
             var byPath = items.ToDictionary(item => item.RelativePath, StringComparer.OrdinalIgnoreCase);
             var indices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            var sources = new VideoDedupArrangementSource[paths.Count];
-            var hasOriginalFingerprints = true;
             for (var index = 0; index < paths.Count; index++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -106,7 +85,6 @@ internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDed
                 {
                     if (file.LastWriteTimeUtc != item.LastWriteTimeUtc.UtcDateTime)
                         return null;
-                    hasOriginalFingerprints = false;
                 }
                 else
                 {
@@ -115,13 +93,13 @@ internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDed
                     var fingerprint = QuickFingerprint(file.FullName, item.LastWriteTimeUtc.UtcDateTime.Ticks);
                     if (!fingerprint.Equals(item.Fingerprint, StringComparison.OrdinalIgnoreCase))
                         return null;
-                    sources[index] = new VideoDedupArrangementSource(item.RelativePath, fingerprint);
                 }
                 indices.Add(item.RelativePath, index);
             }
 
-            return new VideoDedupProcessorWorkspace(ReadCompletedPlan(workspace, indices, clips, preset, ct),
-                hasOriginalFingerprints ? sources : null, workspace);
+            var (plan, arrangement) = ReadCompletedPlan(workspace, indices, clips, preset, ct);
+            var identity = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(items)));
+            return new VideoDedupProcessorWorkspace(plan, arrangement, workspace, identity);
         }
         catch (Exception ex) when (Unreadable(ex))
         {
@@ -151,15 +129,17 @@ internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDed
         }
     }
 
-    private static VideoDedupProcessorPlan? ReadCompletedPlan(
+    private static (VideoDedupProcessorPlan? Plan, VideoDedupArrangementRecord? Arrangement) ReadCompletedPlan(
         string workspace, IReadOnlyDictionary<string, int> indices, IReadOnlyList<VideoDedupClip> clips,
         VideoDedupPreset preset, CancellationToken ct)
     {
         var jobs = Path.Combine(workspace, "jobs");
         if (!Directory.Exists(jobs))
-            return null;
+            return default;
 
         var fingerprint = preset.Fingerprint();
+        var durations = clips.Select(clip => clip.Probe.DurationSeconds).ToArray();
+        VideoDedupArrangementRecord? compatible = null;
         foreach (var path in Directory.EnumerateFiles(jobs, "job-*.json").OrderByDescending(Path.GetFileName, StringComparer.Ordinal))
         {
             ct.ThrowIfCancellationRequested();
@@ -167,32 +147,56 @@ internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDed
             {
                 var job = Read<Job>(path);
                 if (job is not { Status: "Completed", Items.Length: > 0, SchemaVersion: 1 } ||
-                    job.PresetSnapshot.ValueKind != JsonValueKind.Object ||
-                    VideoDedupPresetImporter.FromProcessorJson(job.PresetSnapshot.GetRawText()).Fingerprint() != fingerprint)
+                    job.PresetSnapshot.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                var importedPreset = VideoDedupPresetImporter.FromProcessorJson(job.PresetSnapshot.GetRawText());
+                if (importedPreset.MinimumDurationSeconds != preset.MinimumDurationSeconds ||
+                    importedPreset.MaximumDurationSeconds != preset.MaximumDurationSeconds)
                     continue;
 
                 var episodes = new List<VideoDedupProcessorEpisode>(job.Items.Length);
+                var lengths = new long[job.Items.Length];
                 var previousClip = -1;
                 var previousEnd = 0d;
                 foreach (var item in job.Items)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var episode = ReadEpisode(item?.PlanSnapshot, indices, clips, preset, ref previousClip, ref previousEnd);
+                    var snapshot = item?.PlanSnapshot;
+                    var episode = ReadEpisode(snapshot, indices, clips, importedPreset, ref previousClip, ref previousEnd);
                     if (episode is null)
                         break;
+                    lengths[episodes.Count] = VideoDedupPlanner.Milliseconds(snapshot!.Timeline?.SourceDuration.TotalSeconds ?? 0);
                     var frameCount = episode.FrameDropSeed is null ? null : ReadFrameDropInputCount(workspace, path, item!.ItemId);
                     episodes.Add(episode with { FrameDropInputFrames = frameCount });
                 }
-                if (episodes.Count == job.Items.Length)
-                    return new VideoDedupProcessorPlan(Path.GetFileNameWithoutExtension(path), episodes);
+                if (episodes.Count != job.Items.Length)
+                    continue;
+
+                var plan = new VideoDedupProcessorPlan(Path.GetFileNameWithoutExtension(path), episodes);
+                var importedFingerprint = importedPreset.Fingerprint();
+                VideoDedupArrangementRecord? arrangement = null;
+                if (VideoDedupArrangementRecord.HasValidLengths(lengths, durations.Sum(VideoDedupPlanner.Milliseconds)) &&
+                    plan.MatchesCuts(VideoDedupPlanner.Plan(durations, importedPreset, lengths)))
+                    arrangement = new VideoDedupArrangementRecord(lengths, importedFingerprint, plan);
+                if (importedFingerprint == fingerprint && arrangement is not null)
+                    return (plan, arrangement);
+                compatible ??= arrangement;
             }
             catch (Exception ex) when (Unreadable(ex))
             {
                 // Another completed job may still match.
             }
         }
-        return null;
+        return (null, compatible);
     }
+
+    internal bool MatchesCuts(IReadOnlyList<IReadOnlyList<VideoDedupSlice>> cuts) =>
+        Episodes.Count == cuts.Count && Episodes.Select((episode, index) =>
+            episode.Slices.Count == cuts[index].Count && episode.Slices.Zip(cuts[index], (left, right) =>
+                left.ClipIndex == right.ClipIndex &&
+                Math.Abs(left.StartSeconds - right.StartSeconds) < 0.0005 &&
+                Math.Abs(left.EndSeconds - right.EndSeconds) < 0.0005).All(match => match)).All(match => match);
 
     private static VideoDedupProcessorEpisode? ReadEpisode(
         EpisodePlan? plan, IReadOnlyDictionary<string, int> indices, IReadOnlyList<VideoDedupClip> clips,
@@ -289,7 +293,7 @@ internal sealed record VideoDedupProcessorPlan(string Id, IReadOnlyList<VideoDed
         int PlanVersion, Segment[]? Inputs, FrameDrop? FrameDrop, Timeline? Timeline, TimeSpan EstimatedOutputDuration);
     private sealed record Segment(string SourceRelativePath, TimeSpan Start, TimeSpan Duration);
     private sealed record FrameDrop(ulong Seed);
-    private sealed record Timeline(TransitionPlan? Transitions);
+    private sealed record Timeline(TransitionPlan? Transitions, TimeSpan SourceDuration);
     private sealed record TransitionPlan(Seam[]? Seams);
     private sealed record Seam(int LeftIndex, int RightIndex, string Kind, string Direction, TimeSpan Overlap, string? SkipReason);
 }

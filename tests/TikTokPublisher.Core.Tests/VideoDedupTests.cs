@@ -6,8 +6,20 @@ using TikTokPublisher.Core.Services.VideoDedup;
 
 namespace TikTokPublisher.Core.Tests;
 
-public sealed class VideoDedupTests
+[Collection("Video dedup account data root")]
+public sealed class VideoDedupTests : IDisposable
 {
+    private readonly DirectoryInfo dataRoot = Directory.CreateTempSubdirectory("video-dedup-data-");
+    private readonly string? previousDataRoot = AppPaths.DataRootOverride;
+
+    public VideoDedupTests() => AppPaths.DataRootOverride = dataRoot.FullName;
+
+    public void Dispose()
+    {
+        AppPaths.DataRootOverride = previousDataRoot;
+        dataRoot.Delete(recursive: true);
+    }
+
     private static Task RunWithTestPresetAsync(QueueProjectItem item, TikTokAccountProfile account, bool force,
         Action<string>? log, CancellationToken ct, int minimumEpisodeCount = 1) =>
         VideoDedupService.RunWithPresetAsync(item, account, account.VideoDedupPreset?.Clone(),
@@ -276,7 +288,10 @@ public sealed class VideoDedupTests
                   "presetSnapshot": {
                     "minimumDurationSeconds": 20, "maximumDurationSeconds": 60,
                     "transitions": { "enabled": true, "candidates": ["Push"] },
-                    "steps": [{ "type": "frameDrop", "frameDropPercent": 8 }]
+                    "steps": [
+                      { "type": "trim", "trimStartMs": 2000 },
+                      { "type": "frameDrop", "frameDropPercent": 8 }
+                    ]
                   },
                   "items": [{
                     "planSnapshot": {
@@ -287,7 +302,7 @@ public sealed class VideoDedupTests
                         { "sourceRelativePath": "2.mp4", "start": "00:00:00", "duration": "00:00:30" }
                       ],
                       "frameDrop": { "seed": 18446744073709551600 },
-                      "timeline": { "transitions": { "seams": [
+                      "timeline": { "sourceDuration": "00:01:00", "transitions": { "seams": [
                         { "leftIndex": 0, "rightIndex": 1, "kind": "Push", "direction": "Down", "overlap": "00:00:00.400" }
                       ] } }
                     }
@@ -343,7 +358,7 @@ public sealed class VideoDedupTests
             logs.Clear();
             (await Run()).Should().ContainSingle();
             logs.Should().NotContain(line => line.Contains("SDPwh", StringComparison.Ordinal));
-            arguments.Should().NotContain("-ss 2").And.NotContain("atrim=end_sample=");
+            arguments.Should().Contain("-ss 2").And.NotContain("atrim=end_sample=");
         }
         finally
         {
