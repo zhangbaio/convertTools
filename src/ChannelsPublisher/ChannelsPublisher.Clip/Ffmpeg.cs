@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -33,17 +34,11 @@ public static class Ffmpeg
         foreach (var a in args) psi.ArgumentList.Add(a);
         ct.ThrowIfCancellationRequested();
         using var proc = new Process { StartInfo = psi };
-        if (!proc.Start()) throw new Exception($"无法启动 ffmpeg：{ffmpeg}");
+        await using var run = MediaProcessGroup.Shared.Start(proc, ct);
         var outTask = proc.StandardOutput.ReadToEndAsync();
         var errTask = proc.StandardError.ReadToEndAsync();
-        try { await proc.WaitForExitAsync(ct); }
-        catch (OperationCanceledException)
-        {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-            await proc.WaitForExitAsync(CancellationToken.None);
-            throw;
-        }
+        await proc.WaitForExitAsync(ct);
+        ct.ThrowIfCancellationRequested();
         return (proc.ExitCode, await outTask, await errTask);
     }
 

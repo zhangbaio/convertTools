@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using System.Diagnostics;
 
 namespace ChannelsPublisher.Prep;
@@ -18,10 +19,11 @@ public static class FfmpegRunner
         foreach (var a in args) psi.ArgumentList.Add(a);
 
         using var proc = new Process { StartInfo = psi };
-        if (!proc.Start()) throw new Exception($"无法启动 ffmpeg：{ffmpeg}");
+        await using var run = MediaProcessGroup.Shared.Start(proc, ct);
 
         var stderrTask = proc.StandardError.ReadToEndAsync();
         await proc.WaitForExitAsync(ct);
+        ct.ThrowIfCancellationRequested();
         var stderr = await stderrTask;
 
         if (proc.ExitCode != 0)

@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using ShortDrama.Core.Interfaces;
 using ShortDrama.Core.Models;
 using System.Text;
@@ -54,15 +55,13 @@ public sealed class ExternalProcessRunner : IExternalProcessRunner
             }
         };
 
-        if (!process.Start())
-        {
-            throw new InvalidOperationException($"无法启动外部进程: {fileName}");
-        }
+        await using var run = MediaProcessGroup.Shared.Start(process, cancellationToken);
 
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
         await process.WaitForExitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         return new ExternalProcessResult(
             process.ExitCode,

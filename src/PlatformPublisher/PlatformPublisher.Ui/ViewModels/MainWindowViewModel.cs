@@ -86,6 +86,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private CancellationTokenSource? _operationCts;
     private readonly Dictionary<string, CancellationTokenSource> _kuaishouAccountRuns = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _kuaishouRunGate = new();
+    private bool _shuttingDown;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _kuaishouProjectRunLocks =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PublishJobRowViewModel> _jobRowCache = new(StringComparer.OrdinalIgnoreCase);
@@ -2296,6 +2297,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         CancellationTokenSource cts;
         lock (_kuaishouRunGate)
         {
+            if (_shuttingDown)
+                return;
             if (_kuaishouAccountRuns.ContainsKey(key))
             {
                 StatusMessage = $"账号「{account.Name}」的勾选队列已在执行。";
@@ -4441,7 +4444,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private async Task RunBusyAsync(Func<CancellationToken, Task> action)
     {
-        if (IsBusy)
+        if (IsBusy || _shuttingDown)
             return;
         if (_canStartEmbeddedWeixinWork?.Invoke() == false)
         {
@@ -4487,12 +4490,34 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         _scheduleTimer.Stop();
         _interactionService.RequestChanged -= OnInteractionRequestChanged;
-        Stop();
+        CancellationTokenSource[] runs;
         lock (_kuaishouRunGate)
         {
-            foreach (var run in _kuaishouAccountRuns.Values.ToArray())
-                run.Cancel();
+            _shuttingDown = true;
+            runs = _kuaishouAccountRuns.Values.Distinct().ToArray();
         }
+        _operationCts?.Cancel();
+        foreach (var run in runs)
+        {
+            try { run.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    public async Task ShutdownAsync()
+    {
+        Shutdown();
+        await Initialization;
+        _scheduleTimer.Stop();
+        while (HasRunningWork())
+            await Task.Delay(50);
+        await PersistAsync();
+    }
+
+    private bool HasRunningWork()
+    {
+        lock (_kuaishouRunGate)
+            return IsBusy || _kuaishouAccountRuns.Count > 0;
     }
 
     private void OnInteractionRequestChanged(WorkflowInteractionRequest? request)

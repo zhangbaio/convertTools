@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using Microsoft.Playwright;
 using PlatformPublisher.Common.Models;
 
@@ -515,21 +516,10 @@ public sealed class KuaishouPersonalFirstPageService
                 process.StartInfo.ArgumentList.Add(argument);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(8));
-            process.Start();
-            string output;
-            try
-            {
-                output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
-                await process.WaitForExitAsync(timeout.Token);
-            }
-            finally
-            {
-                if (!process.HasExited)
-                {
-                    try { process.Kill(); }
-                    catch (InvalidOperationException) { }
-                }
-            }
+            await using var run = MediaProcessGroup.Shared.Start(process, timeout.Token);
+            var output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
+            await process.WaitForExitAsync(timeout.Token);
+            timeout.Token.ThrowIfCancellationRequested();
             if (process.ExitCode != 0) return (0, 0);
             var parts = output.Trim().Split('x');
             return parts.Length == 2 && int.TryParse(parts[0], out var width) && int.TryParse(parts[1], out var height)

@@ -1,4 +1,5 @@
-﻿using Microsoft.Playwright;
+﻿using PublisherShared.Scheduling;
+using Microsoft.Playwright;
 using ShortDrama.Core.Interfaces;
 using ShortDrama.Core.Models;
 using ShortDrama.Infrastructure.Automation.Weixin;
@@ -1968,19 +1969,12 @@ public sealed class WeixinChannelUploader : IWeixinChannelUploader
             startInfo.ArgumentList.Add(arg);
         }
 
-        using var process = global::System.Diagnostics.Process.Start(startInfo)
-                            ?? throw new InvalidOperationException($"无法启动进程：{startInfo.FileName}");
+        using var process = new global::System.Diagnostics.Process { StartInfo = startInfo };
+        await using var run = MediaProcessGroup.Shared.Start(process, cancellationToken);
         var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
         var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        try
-        {
-            await process.WaitForExitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            TryKillProcess(process);
-            throw;
-        }
+        await process.WaitForExitAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var stdout = await stdoutTask;
         var stderr = await stderrTask;
@@ -2106,20 +2100,6 @@ public sealed class WeixinChannelUploader : IWeixinChannelUploader
             if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
             {
                 File.Delete(path);
-            }
-        }
-        catch
-        {
-        }
-    }
-
-    private static void TryKillProcess(global::System.Diagnostics.Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
             }
         }
         catch

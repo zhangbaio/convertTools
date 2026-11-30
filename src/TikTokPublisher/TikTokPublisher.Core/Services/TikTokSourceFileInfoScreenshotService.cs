@@ -1,3 +1,4 @@
+using PublisherShared.Scheduling;
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -1445,13 +1446,9 @@ public static class TikTokSourceFileInfoScreenshotService
                 process.StartInfo.ArgumentList.Add(arg);
             }
 
-            process.Start();
-            while (!process.WaitForExit(200))
-            {
-                if (!cancellationToken.IsCancellationRequested) continue;
-                try { process.Kill(entireProcessTree: true); } catch { }
-                cancellationToken.ThrowIfCancellationRequested();
-            }
+            using var run = MediaProcessGroup.Shared.Start(process, cancellationToken);
+            process.WaitForExit();
+            cancellationToken.ThrowIfCancellationRequested();
 
             return process.ExitCode == 0 && File.Exists(output) && new FileInfo(output).Length > 0;
         }

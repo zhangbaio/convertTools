@@ -1,3 +1,4 @@
+using Avalonia.Controls;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Data.Core;
@@ -37,11 +38,16 @@ public partial class App : Application
 
             _services = BuildServices();
             var viewModel = _services.GetRequiredService<MainWindowViewModel>();
-            desktop.MainWindow = new MainWindow
+            var window = new MainWindow { DataContext = viewModel };
+            desktop.MainWindow = window;
+            desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            desktop.ShutdownRequested += (_, args) =>
             {
-                DataContext = viewModel,
+                if (window.IsExitReady)
+                    return;
+                args.Cancel = true;
+                window.RequestExit();
             };
-            desktop.Exit += (_, _) => viewModel.PersistState();
         }
 
         base.OnFrameworkInitializationCompleted();

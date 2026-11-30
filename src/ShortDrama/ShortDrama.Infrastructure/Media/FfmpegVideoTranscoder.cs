@@ -104,10 +104,6 @@ public sealed class FfmpegVideoTranscoder : IVideoTranscoder
                 continue;
             }
 
-            if (File.Exists(outputPath) && request.Overwrite)
-            {
-                File.Delete(outputPath);
-            }
             pendingWorkItems.Add(workItem);
         }
 
@@ -186,7 +182,7 @@ public sealed class FfmpegVideoTranscoder : IVideoTranscoder
                     workItem.OutputPath,
                     Kind: "file-started",
                     Detail: BuildDetailedStartLog(workItem.InputPath, plan, inputProbe)));
-                await TranscodeWithRetryAsync(workItem.InputPath, workItem.OutputPath, request, inputProbe, plan, cancellationToken);
+                await TranscodeToFinalFileAsync(workItem, request, inputProbe, plan, cancellationToken);
                 fileStopwatch.Stop();
 
                 _logger.LogInformation(
@@ -212,7 +208,6 @@ public sealed class FfmpegVideoTranscoder : IVideoTranscoder
             }
             catch (Exception ex)
             {
-                DeleteFileIfExists(workItem.OutputPath);
                 var message = BuildFailureMessage(workItem.InputPath, ex.Message);
                 var failure = new VideoTranscodeFailure(workItem.InputPath, workItem.OutputPath, message);
                 _logger.LogError(
@@ -397,6 +392,23 @@ public sealed class FfmpegVideoTranscoder : IVideoTranscoder
             $"低质量源视频：{Path.GetFileName(inputPath)} 虽为 {probe.Width}x{probe.Height}，" +
             $"但源码率仅 {FormatMbps(bitrate.Value)}，低于最低 {FormatMbps(MinAccepted1080pSourceBitrateBps)}。" +
             "提高输出码率无法恢复画质，请切换高质量下载源后重试。");
+    }
+
+    private async Task TranscodeToFinalFileAsync(VideoWorkItem item, VideoTranscodeRequest request,
+        MediaProbeInfo inputProbe, VideoEncodingPlan plan, CancellationToken cancellationToken)
+    {
+        var pending = Path.Combine(Path.GetDirectoryName(item.OutputPath)!,
+            $".{Path.GetFileNameWithoutExtension(item.OutputPath)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await TranscodeWithRetryAsync(item.InputPath, pending, request, inputProbe, plan, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(pending, item.OutputPath, overwrite: request.Overwrite);
+        }
+        finally
+        {
+            DeleteFileIfExists(pending);
+        }
     }
 
     private async Task TranscodeWithRetryAsync(
@@ -636,7 +648,7 @@ public sealed class FfmpegVideoTranscoder : IVideoTranscoder
             arguments.AddRange(["-af", BuildAudioTempoFilter(plan.SpeedFactor)]);
         }
 
-        arguments.AddRange(["-movflags", "+faststart", outputPath]);
+        arguments.AddRange(["-movflags", "+faststart", "-f", "mp4", outputPath]);
         return arguments;
     }
 
