@@ -60,6 +60,7 @@ public sealed class QueueProjectItem
     public string CurrentStep { get; set; } = "";
     public string StatusText { get; set; } = QueueStepStatus.Pending;
     public string LastError { get; set; } = "";
+    public bool UploadConfirmationPending { get; set; }
     public string Remark { get; set; } = "";
     public string ManualUploadStatus { get; set; } = "";
     public Dictionary<string, string> StepStates { get; set; } = new();
@@ -231,6 +232,7 @@ public sealed class QueueProjectItem
             ["current_step"] = CurrentStep,
             ["status_text"] = StatusText,
             ["last_error"] = LastError,
+            ["upload_confirmation_pending"] = UploadConfirmationPending,
             ["remark"] = Remark,
             ["manual_upload_status"] = ManualUploadStatus,
             ["step_states"] = new Dictionary<string, string>(StepStates),
@@ -263,6 +265,7 @@ public sealed class QueueProjectItem
             CurrentStep = GetString(payload, "current_step"),
             StatusText = GetString(payload, "status_text", QueueStepStatus.Pending),
             LastError = GetString(payload, "last_error"),
+            UploadConfirmationPending = GetBool(payload, "upload_confirmation_pending"),
             Remark = GetString(payload, "remark"),
             ManualUploadStatus = GetString(payload, "manual_upload_status"),
             Archived = GetBool(payload, "archived"),

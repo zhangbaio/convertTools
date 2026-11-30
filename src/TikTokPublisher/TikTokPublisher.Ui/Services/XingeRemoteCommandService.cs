@@ -28,7 +28,11 @@ public sealed record XingeRemoteAccountSnapshot(
     IReadOnlyList<XingeRemoteUploadedDrama>? UploadedToday = null,
     bool QueueRunning = false,
     string DramaMarket = "",
-    string DramaSource = "");
+    string DramaSource = "",
+    XingeLocalQueueSnapshot? LocalQueue = null);
+
+public sealed record XingeLocalRunningDrama(long AssignmentId, string SeriesId, string Title, bool UploadUnconfirmed = false);
+public sealed record XingeLocalQueueSnapshot(IReadOnlyList<XingeLocalRunningDrama> Inflight, IReadOnlyList<long> StoppedAssignmentIds);
 
 public sealed class XingeRemoteCommandService
 {
@@ -49,6 +53,8 @@ public sealed class XingeRemoteCommandService
     private readonly object _sync = new();
     private readonly object _quotaFullLock = new();
     private Dictionary<string, (DateTimeOffset Until, int? Uploaded, int? Limit)> _quotaFullUntil = new(StringComparer.OrdinalIgnoreCase);
+    private volatile bool _supportsLocalQueueSnapshots;
+    public bool SupportsLocalQueueSnapshots => _supportsLocalQueueSnapshots;
     public event Action? QuotaFullAccountsChanged;
     private CancellationTokenSource? _cts;
     private Task? _worker;
@@ -167,6 +173,7 @@ public sealed class XingeRemoteCommandService
         catch { }
         lock (_quotaFullLock)
             _quotaFullUntil.Clear();
+        _supportsLocalQueueSnapshots = false;
         QuotaFullAccountsChanged?.Invoke();
         if (cts is null)
             return;
@@ -596,6 +603,20 @@ public sealed class XingeRemoteCommandService
                         ["drama_market"] = TikTokPublisher.Core.Models.TikTokAccountProfile.NormalizeDramaMarket(account.DramaMarket),
                         ["drama_source"] = string.IsNullOrWhiteSpace(account.DramaSource) ? snapshot.DramaSource : account.DramaSource,
                     };
+                    if (account.LocalQueue is { } local)
+                    {
+                        profile["tiktok_local_queue"] = new
+                        {
+                            inflight = local.Inflight.Select(item => new
+                            {
+                                assignment_id = item.AssignmentId,
+                                series_id = item.SeriesId,
+                                title = item.Title,
+                                upload_unconfirmed = item.UploadUnconfirmed,
+                            }),
+                            stopped_assignment_ids = local.StoppedAssignmentIds,
+                        };
+                    }
                     if (account.UploadedToday is not null)
                     {
                         profile["uploaded_today"] = account.UploadedToday.Select(item => new
@@ -621,6 +642,7 @@ public sealed class XingeRemoteCommandService
                 throw new InvalidOperationException(FirstNonEmpty(envelope.Message, "register failed"));
             RememberDispatchPause(config, envelope);
             ClientSettingsStore.RememberServerDispatchMode(envelope.DispatchMode);
+            _supportsLocalQueueSnapshots = envelope.TikTokLocalQueueSupported;
             return envelope.QuotaFullAccounts;
             }
         finally
@@ -1329,6 +1351,9 @@ public sealed class XingeRemoteCommandService
 
         [JsonPropertyName("batch")]
         public List<XingeRemoteMessage>? Batch { get; set; }
+
+        [JsonPropertyName("tiktok_local_queue_supported")]
+        public bool TikTokLocalQueueSupported { get; set; }
 
         [JsonPropertyName("quota_full_accounts")]
         public List<XingeQuotaFullAccount>? QuotaFullAccounts { get; set; }

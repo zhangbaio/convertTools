@@ -99,6 +99,7 @@ public sealed class QueueRunOptions
     public List<string> EnabledSteps { get; set; } = QueueStepRegistry.DefaultEnabledSteps.ToList();
     public bool AutoArchiveAfterUpload { get; set; }
     public bool ForceRerunCompletedSteps { get; set; }
+    public bool IsXingeAutoPublish { get; set; }
     public bool SyncManagementAfterUpload { get; set; }
     public int ProjectConcurrency { get; set; } = 4;
     public string UploadEntryMode { get; set; } = "";
@@ -122,6 +123,7 @@ public sealed class QueueRunOptions
         EnabledSteps = EnabledSteps.ToList(),
         AutoArchiveAfterUpload = AutoArchiveAfterUpload,
         ForceRerunCompletedSteps = ForceRerunCompletedSteps,
+        IsXingeAutoPublish = IsXingeAutoPublish,
         SyncManagementAfterUpload = SyncManagementAfterUpload,
         ProjectConcurrency = ProjectConcurrency,
         UploadEntryMode = UploadEntryMode,
@@ -139,6 +141,7 @@ public sealed class QueueRunOptions
     public void ClearTransientRunState()
     {
         ForceRerunCompletedSteps = false;
+        IsXingeAutoPublish = false;
         UploadEntryMode = "";
         ReplaceDraftTarget = "";
         ReplaceDraftTargets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

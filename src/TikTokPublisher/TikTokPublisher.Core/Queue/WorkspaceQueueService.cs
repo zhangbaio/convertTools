@@ -451,6 +451,7 @@ public static class WorkspaceQueueService
                 CurrentStep = persisted.CurrentStep,
                 StatusText = persisted.StatusText,
                 LastError = persisted.LastError,
+                UploadConfirmationPending = persisted.UploadConfirmationPending,
                 Remark = persisted.Remark,
                 ManualUploadStatus = persisted.ManualUploadStatus,
                 StepStates = new Dictionary<string, string>(persisted.StepStates),

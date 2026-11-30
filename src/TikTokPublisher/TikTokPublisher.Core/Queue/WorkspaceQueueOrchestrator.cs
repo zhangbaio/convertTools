@@ -40,6 +40,15 @@ public sealed class WorkspaceQueueOrchestrator
 
     public event Action<QueueProjectItem, string, string>? ManualInterventionPending;
     public event Action? QueueActivityChanged;
+    public event Action? ProjectOccupancyChanged;
+
+    public IReadOnlyList<(string AccountId, string ProjectDir, string Title, bool UploadUnconfirmed)> ActiveDispatchProjects()
+    {
+        lock (_lock)
+            return _runs.Values.Where(run => !run.Task.IsCompleted)
+                .SelectMany(run => run.Runner.ActiveDispatchProjects()).ToArray();
+    }
+
 
     public void ApplyProjectLimit(ClientSettings settings)
     {
@@ -137,6 +146,7 @@ public sealed class WorkspaceQueueOrchestrator
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var runner = new QueueWorkerRunner(_sharedUploadSlots, _sharedProjectSlots);
             runner.ProjectSlotWaitChanged += () => QueueActivityChanged?.Invoke();
+            runner.ProjectOccupancyChanged += () => ProjectOccupancyChanged?.Invoke();
             runner.ManualIntervention.PendingChanged += (item, message) =>
                 ManualInterventionPending?.Invoke(item, message, root);
 
@@ -311,13 +321,14 @@ public sealed class WorkspaceQueueOrchestrator
         }
     }
 
-    public int DisableAccountProjectsBeforeUpload(string workspaceRoot, string accountProfileId)
+    public int DisableAccountProjectsBeforeUpload(string workspaceRoot, string accountProfileId, bool autoPublishOnly = false)
     {
         var root = Path.GetFullPath(workspaceRoot);
         lock (_lock)
         {
-            if (_runs.TryGetValue(root, out var run) && !run.Task.IsCompleted)
-                return run.Runner.DisableAccountBeforeUpload(accountProfileId);
+            if (_runs.TryGetValue(root, out var run) && !run.Task.IsCompleted &&
+                (!autoPublishOnly || run.Options.IsXingeAutoPublish))
+                return run.Runner.DisableAccountBeforeUpload(accountProfileId, letUploadsFinish: autoPublishOnly);
         }
 
         return 0;

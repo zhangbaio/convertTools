@@ -113,6 +113,16 @@ public sealed class QueueWorkerRunner
     private readonly QueueProofMaterialPrerequisiteWithFallback _ensureProofMaterial;
     private readonly IDramaDownloader? _dramaDownloader;
     private readonly List<QueueProjectItem> _incomingItems = new();
+    internal event Action? ProjectOccupancyChanged;
+
+    internal IReadOnlyList<(string AccountId, string ProjectDir, string Title, bool UploadUnconfirmed)> ActiveDispatchProjects()
+    {
+        lock (_heldProjectSlots)
+            return _heldProjectSlots.Select(pair => (pair.Value, pair.Key.ProjectDir,
+                string.IsNullOrWhiteSpace(pair.Key.OriginalTitle) ? pair.Key.Title : pair.Key.OriginalTitle,
+                pair.Key.UploadConfirmationPending)).ToArray();
+    }
+
     private readonly List<QueueProjectItem> _incomingVisibleOnly = new();
     private readonly object _incomingLock = new();
     private bool _acceptingItems = true;
@@ -326,7 +336,7 @@ public sealed class QueueWorkerRunner
     /// <summary>
     /// 今日上传已达标时，取消该账号还没上传完成的项目。已经上传完成的保留。
     /// </summary>
-    public static int DisableAccountProjectsBeforeUpload(IEnumerable<QueueProjectItem> items, string? accountProfileId)
+    public static int DisableAccountProjectsBeforeUpload(IEnumerable<QueueProjectItem> items, string? accountProfileId, bool letUploadsFinish = false)
     {
         var accountId = (accountProfileId ?? "").Trim();
         var changed = 0;
@@ -338,7 +348,8 @@ public sealed class QueueWorkerRunner
             if (accountId.Length > 0 && id.Length > 0 &&
                 !string.Equals(id, accountId, StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (HasFinishedUpload(item))
+            if (HasFinishedUpload(item) || (letUploadsFinish &&
+                (item.UploadConfirmationPending || item.StepStates.GetValueOrDefault(QueueStepKeys.UploadSeries) == QueueStepStatus.Running)))
                 continue;
             item.Enabled = false;
             changed++;
@@ -351,7 +362,7 @@ public sealed class QueueWorkerRunner
         item.StepStates.GetValueOrDefault(QueueStepKeys.UploadSeries) == QueueStepStatus.Completed
         || !string.IsNullOrWhiteSpace(item.UploadCompletedAt);
 
-    public int DisableAccountBeforeUpload(string? accountProfileId)
+    public int DisableAccountBeforeUpload(string? accountProfileId, bool letUploadsFinish = false)
     {
         IList<QueueProjectItem>? items;
         Action<IReadOnlyList<QueueProjectItem>>? persist;
@@ -362,7 +373,7 @@ public sealed class QueueWorkerRunner
             persist = _runPersist;
             if (items is null)
                 return 0;
-            changed = DisableAccountProjectsBeforeUpload(items, accountProfileId);
+            changed = DisableAccountProjectsBeforeUpload(items, accountProfileId, letUploadsFinish);
         }
 
         if (changed > 0)
@@ -625,6 +636,7 @@ public sealed class QueueWorkerRunner
             if (!_projectSlots.TryAcquire(accountKey, accountOrder))
                 return false;
             _heldProjectSlots[item] = accountKey;
+            ProjectOccupancyChanged?.Invoke();
             return true;
         }
     }
@@ -644,7 +656,10 @@ public sealed class QueueWorkerRunner
         lock (_heldProjectSlots)
         {
             if (_heldProjectSlots.Remove(item, out var accountKey))
+            {
                 _projectSlots.Release(accountKey);
+                ProjectOccupancyChanged?.Invoke();
+            }
         }
     }
 
@@ -658,7 +673,11 @@ public sealed class QueueWorkerRunner
         {
             foreach (var accountKey in _heldProjectSlots.Values)
                 _projectSlots.Release(accountKey);
-            _heldProjectSlots.Clear();
+            if (_heldProjectSlots.Count > 0)
+            {
+                _heldProjectSlots.Clear();
+                ProjectOccupancyChanged?.Invoke();
+            }
         }
     }
 
@@ -1944,6 +1963,8 @@ public sealed class QueueWorkerRunner
                         ? "开始补全版权证明…"
                         : IsReplaceDraftRun(options) ? "开始新剧替换草稿…" : "开始上传发布…",
                     QueueStepRegistry.UploadSeries);
+                if (!copyrightProofOnly && !IsEditUploadRun(options))
+                    mutate(() => item.UploadConfirmationPending = true);
                 var result = await host.PublishProjectAsync(
                     account,
                     item,
@@ -1952,11 +1973,15 @@ public sealed class QueueWorkerRunner
                     uploadLog,
                     ct).ConfigureAwait(false);
 
+                if (!result.Ok)
+                    ct.ThrowIfCancellationRequested();
+
                 if (result.Ok)
                 {
                     mutate(() =>
                     {
                         MarkCompleted(item, QueueStepRegistry.UploadSeries);
+                        item.UploadConfirmationPending = false;
                         // Copyright-proof completion edits an existing TikTok series. It is not a
                         // new upload and must not move the historical upload time into today's count.
                         if (!copyrightProofOnly)
@@ -2025,7 +2050,11 @@ public sealed class QueueWorkerRunner
             var isDailyLimit = failureMessage.Contains("单日创建剧集上限", StringComparison.Ordinal);
             if (isDailyLimit)
             {
-                mutate(() => MarkStopped(item, QueueStepRegistry.UploadSeries));
+                mutate(() =>
+                {
+                    item.UploadConfirmationPending = false;
+                    MarkStopped(item, QueueStepRegistry.UploadSeries);
+                });
                 var accountLabel = DescribeDailyLimitAccount(account);
                 Report(onProgress, workspace, item,
                     $"账号「{accountLabel}」已达单日创建剧集上限，任务队列已停止，请明天再继续上传。",
@@ -2745,7 +2774,10 @@ public sealed class QueueWorkerRunner
     private static void MarkFailed(QueueProjectItem item, string stepKey, string error)
     {
         if (stepKey == QueueStepRegistry.UploadSeries)
+        {
             item.ManualUploadStatus = "";
+            item.UploadConfirmationPending = false;
+        }
         item.CurrentStep = "";
         item.StatusText = QueueStepStatus.Failed;
         item.StepStates[stepKey] = QueueStepStatus.Failed;
@@ -2944,6 +2976,7 @@ public sealed class QueueWorkerRunner
         target.CurrentStep = source.CurrentStep;
         target.StatusText = source.StatusText;
         target.LastError = source.LastError;
+        target.UploadConfirmationPending |= source.UploadConfirmationPending;
         target.Remark = source.Remark;
         target.ManualUploadStatus = source.ManualUploadStatus;
         target.StepStates = new Dictionary<string, string>(source.StepStates);

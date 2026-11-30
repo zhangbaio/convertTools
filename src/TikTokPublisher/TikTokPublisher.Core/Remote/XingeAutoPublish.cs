@@ -22,6 +22,7 @@ public static class XingeAutoPublishStatuses
     public const string Failed = "failed";
     public const string Interrupted = "interrupted";
     public const string UserStopped = "user_stopped";
+    public const string StoppedWithoutResume = "stopped_without_resume";
 
     // success/failed/user_stopped 都是终态：发件箱里已有终态时，迟到的 running 不能把它盖掉。
     public static bool IsTerminal(string status) =>
@@ -345,7 +346,8 @@ public static class XingeAutoPublishRecovery
     public static XingeAutoPublishRecoveryAction Decide(string? serverStatus, XingeAutoPublishMarker? marker, bool projectExists)
     {
         var status = (serverStatus ?? "").Trim().ToLowerInvariant();
-        if (status is "success" or "failed" or "released" or "retry_wait")
+        if (status is "success" or "failed" or "released" or "retry_wait" ||
+            marker?.FinalStatus == XingeAutoPublishStatuses.StoppedWithoutResume)
             return XingeAutoPublishRecoveryAction.None;
         if (string.Equals(marker?.FinalStatus, XingeAutoPublishStatuses.Success, StringComparison.OrdinalIgnoreCase))
             return XingeAutoPublishRecoveryAction.ReportSuccess;

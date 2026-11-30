@@ -22,6 +22,24 @@ public sealed class XingeAutoPublishTests : IDisposable
     }
 
     [Fact]
+    public void Released_stop_is_not_automatically_reclaimed_but_unconfirmed_stop_can_resume()
+    {
+        var marker = new XingeAutoPublishMarker
+        {
+            AssignmentId = 71,
+            FinalStatus = XingeAutoPublishStatuses.StoppedWithoutResume,
+        };
+        Assert.False(XingeAutoPublishRecovery.ShouldReclaimOnRestart(marker));
+        Assert.Equal(XingeAutoPublishRecoveryAction.None,
+            XingeAutoPublishRecovery.Decide("user_stopped", marker, projectExists: true));
+
+        marker.FinalStatus = XingeAutoPublishStatuses.UserStopped;
+        Assert.True(XingeAutoPublishRecovery.ShouldReclaimOnRestart(marker));
+        Assert.Equal(XingeAutoPublishRecoveryAction.Resume,
+            XingeAutoPublishRecovery.Decide("user_stopped", marker, projectExists: true));
+    }
+
+    [Fact]
     public void RemovingReleasedProjectFromQueueKeepsItsLocalFiles()
     {
         var project = Path.Combine(_root, "Failed drama");

@@ -1,4 +1,4 @@
-﻿using PublisherShared.Scheduling;
+using PublisherShared.Scheduling;
 using System.Collections.ObjectModel;
 using TikTokPublisher.Core.Archive;
 using TikTokPublisher.Core.Drama;
@@ -361,6 +361,7 @@ public sealed partial class MainViewModel : ViewModelBase
                 if (_queueOrchestrator.Snapshot().Any(run => run.Activity == WorkspaceQueueActivity.WaitingForDownloadRateLimit))
                     _ = PumpAutoPublishQueuesAsync();
             });
+        _queueOrchestrator.ProjectOccupancyChanged += _xingeRemoteCommandService.RequestAccountRosterSync;
         _queueStatePersist.SetOnPersisted(OnQueueStatePersisted);
     }
 
@@ -369,7 +370,7 @@ public sealed partial class MainViewModel : ViewModelBase
         SystemServices.SettingsSaved += RestartXingeRemoteCommandService;
         SystemServices.ComputerNameSaved += _xingeRemoteCommandService.RequestAccountRosterSync;
         _xingeRemoteCommandService.QuotaFullAccountsChanged += () =>
-            Avalonia.Threading.Dispatcher.UIThread.Post(RefreshAccountQueueActivities);
+            Avalonia.Threading.Dispatcher.UIThread.Post(ApplyXingeQuotaFullAccounts);
         _xingeRemoteCommandService.AssignmentAlreadyLocal = AssignmentAlreadyLocal;
         _xingeRemoteCommandService.AssignmentVerifiedMissing = assignmentId =>
         {
@@ -889,8 +890,11 @@ public sealed partial class MainViewModel : ViewModelBase
         var captured = await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(CaptureXingeRegistration);
         ct.ThrowIfCancellationRequested();
         var settings = ClientSettingsStore.Load();
+        // Capture running work before the uploaded snapshot, so a task finishing
+        // between the two reads is covered by at least one of them.
+        var localQueues = await Task.Run(() => CollectLocalQuotaSnapshots(captured.Accounts), ct).ConfigureAwait(false);
         var uploaded = await Task.Run(() => ScanUploadedToday(captured.Accounts), ct).ConfigureAwait(false);
-        var snapshot = ComposeXingeRegistrationSnapshot(captured, settings, uploaded);
+        var snapshot = ComposeXingeRegistrationSnapshot(captured, settings, uploaded, localQueues);
         if (!forceHistoryScan && DateTimeOffset.UtcNow - _lastXingeProcessedScanAt < TimeSpan.FromMinutes(2))
             return snapshot;
         try
@@ -906,13 +910,76 @@ public sealed partial class MainViewModel : ViewModelBase
         }
     }
 
+    private IReadOnlyDictionary<string, XingeLocalQueueSnapshot> CollectLocalQuotaSnapshots(
+        IReadOnlyList<XingeRemoteAccountSeed> accounts)
+    {
+        var recentStopCutoff = DateTimeOffset.UtcNow.AddDays(-2);
+        var active = _queueOrchestrator.ActiveDispatchProjects()
+            .ToLookup(item => item.AccountId, StringComparer.OrdinalIgnoreCase);
+        var snapshots = new Dictionary<string, XingeLocalQueueSnapshot>(StringComparer.OrdinalIgnoreCase);
+        foreach (var account in accounts)
+        {
+            var root = account.ResolveWorkspacePath();
+            if (root.Length == 0)
+                continue;
+            var inflight = new Dictionary<string, XingeLocalRunningDrama>(StringComparer.OrdinalIgnoreCase);
+            var stopped = new HashSet<long>();
+            foreach (var item in active[account.Id])
+                inflight[item.ProjectDir] = ToLocalQuotaDrama(item.ProjectDir, item.Title, item.UploadUnconfirmed);
+
+            try
+            {
+                foreach (var item in WorkspaceQueueService.LoadPersistedSnapshot(root).Items)
+                {
+                    var marker = XingeAutoPublishMarkerStore.TryRead(item.ProjectDir);
+                    var bound = FirstNonEmptyText(marker?.AccountProfileId, item.AccountProfileId, account.Id);
+                    if (!string.Equals(bound, account.Id, StringComparison.OrdinalIgnoreCase) ||
+                        QueueWorkerRunner.HasFinishedUpload(item))
+                        continue;
+                    var uncertain = item.UploadConfirmationPending ||
+                        (item.StatusText == QueueStepStatus.Stopped &&
+                            item.StepStates.GetValueOrDefault(QueueStepKeys.UploadSeries) == QueueStepStatus.Stopped &&
+                            marker?.FinalStatus == XingeAutoPublishStatuses.UserStopped);
+                    if (uncertain)
+                    {
+                        inflight[item.ProjectDir] = ToLocalQuotaDrama(item.ProjectDir,
+                            FirstNonEmptyText(item.OriginalTitle, item.Title), true);
+                        continue;
+                    }
+                    if (marker is { FinalStatus: XingeAutoPublishStatuses.StoppedWithoutResume, AssignmentId: > 0 } &&
+                        marker.CreatedAt >= recentStopCutoff && !inflight.ContainsKey(item.ProjectDir))
+                        stopped.Add(marker.AssignmentId);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                // Omit the account on a read failure rather than publish an empty snapshot.
+                continue;
+            }
+            snapshots[account.Id] = new XingeLocalQueueSnapshot(inflight.Values.ToArray(), stopped.OrderDescending().Take(1000).ToArray());
+        }
+        return snapshots;
+    }
+
+    private static XingeLocalRunningDrama ToLocalQuotaDrama(string projectDir, string? title, bool uncertain)
+    {
+        var marker = XingeAutoPublishMarkerStore.TryRead(projectDir);
+        return new XingeLocalRunningDrama(marker?.AssignmentId ?? 0,
+            FirstNonEmptyText(marker?.SeriesId, TikTokTodayUploadCountService.ReadProjectBookId(projectDir)),
+            FirstNonEmptyText(marker?.Title, title, Path.GetFileName(projectDir)), uncertain);
+    }
+
     private readonly record struct XingeRegistrationCapture(
         string WorkspacePath,
         string ActiveAccountId,
         IReadOnlyList<XingeRemoteAccountSeed> Accounts);
 
-    private XingeRegistrationCapture CaptureXingeRegistration() =>
-        new(WorkspacePath ?? "", SelectedAccount?.Id ?? "", CaptureXingeAccountSeeds());
+    private XingeRegistrationCapture CaptureXingeRegistration()
+    {
+        foreach (var workspace in _stoppedQuotaCandidates.Keys.ToArray())
+            ReconcileStoppedQuota(workspace);
+        return new XingeRegistrationCapture(WorkspacePath ?? "", SelectedAccount?.Id ?? "", CaptureXingeAccountSeeds());
+    }
 
     private bool AssignmentAlreadyLocal(long assignmentId)
     {
@@ -1049,7 +1116,8 @@ public sealed partial class MainViewModel : ViewModelBase
     private static XingeRemoteRegistrationSnapshot ComposeXingeRegistrationSnapshot(
         XingeRegistrationCapture captured,
         ClientSettings settings,
-        IReadOnlyDictionary<string, IReadOnlyList<TikTokUploadedDrama>?>? uploadedToday)
+        IReadOnlyDictionary<string, IReadOnlyList<TikTokUploadedDrama>?>? uploadedToday,
+        IReadOnlyDictionary<string, XingeLocalQueueSnapshot>? localQueues = null)
     {
         var accounts = captured.Accounts
             .Select(account =>
@@ -1070,7 +1138,8 @@ public sealed partial class MainViewModel : ViewModelBase
                     account.IsCurrent,
                     uploaded,
                     DramaMarket: market,
-                    DramaSource: VisibleDramaSource.ChainFor(settings, market));
+                    DramaSource: VisibleDramaSource.ChainFor(settings, market),
+                    LocalQueue: localQueues?.GetValueOrDefault(account.Id));
             })
             .ToArray();
 
@@ -1133,6 +1202,25 @@ public sealed partial class MainViewModel : ViewModelBase
             }
         }
         return handled;
+    }
+
+    private void ApplyXingeQuotaFullAccounts()
+    {
+        if (_exiting)
+            return;
+        foreach (var account in Accounts.Where(account => _xingeRemoteCommandService.IsAccountQuotaFull(account.Id)))
+        {
+            if (!TryNormalizeWorkspace(account.Model.ResolveWorkspacePath(), out var workspace))
+                continue;
+            _dispatchScheduler.ClearPending(workspace);
+            lock (_checkedQueueFollowUpLock)
+            {
+                _checkedQueueFollowUps.Remove(workspace);
+                _checkedQueueFollowUpArmed.Remove(workspace);
+            }
+            _queueOrchestrator.DisableAccountProjectsBeforeUpload(workspace, account.Id, autoPublishOnly: true);
+        }
+        RefreshAccountQueueActivities();
     }
 
     private void RefreshAccountQueueActivities()
@@ -2393,6 +2481,7 @@ public sealed partial class MainViewModel : ViewModelBase
             item.CurrentStep = displayed.CurrentStep;
             item.StatusText = displayed.StatusText;
             item.LastError = displayed.LastError;
+            item.UploadConfirmationPending |= displayed.UploadConfirmationPending;
             item.Remark = displayed.Remark;
             item.ManualUploadStatus = displayed.ManualUploadStatus;
             item.StepStates = new Dictionary<string, string>(displayed.StepStates);
@@ -2619,6 +2708,7 @@ public sealed partial class MainViewModel : ViewModelBase
             if (!targetDirs.Contains(NormalizeProjectDir(item.ProjectDir)))
                 continue;
 
+            item.UploadConfirmationPending = false;
             item.ManualUploadStatus = completed ? QueueStepStatus.Completed : QueueStepStatus.Failed;
             if (!completed)
                 item.LastError = "手动标记上传失败";
@@ -2639,6 +2729,7 @@ public sealed partial class MainViewModel : ViewModelBase
             throw new InvalidOperationException("未找到要修改的队列项目。");
 
         PersistQueueItems();
+        _xingeRemoteCommandService.RequestAccountRosterSync();
         UpdateQueueSummaryText();
         AutoExportQueueExcel();
 
@@ -3375,15 +3466,46 @@ public sealed partial class MainViewModel : ViewModelBase
         if (released == 0)
             return;
 
-        var text = $"已手动停止，{released} 部服务器派单仍保留。勾选保留，重启后会提示继续执行，60 秒后自动开始。";
+        var text = _xingeRemoteCommandService.SupportsLocalQueueSnapshots
+            ? $"已请求停止 {released} 部派单，队列结束后核对可释放名额。"
+            : $"已手动停止，{released} 部服务器派单仍保留。勾选保留，重启后会提示继续执行，60 秒后自动开始。";
         StatusMessage = text;
         AppendLog(text);
+    }
+
+    private readonly Dictionary<string, HashSet<string>> _stoppedQuotaCandidates = new(StringComparer.OrdinalIgnoreCase);
+
+    private void ReconcileStoppedQuota(string workspace)
+    {
+        if (!_stoppedQuotaCandidates.TryGetValue(workspace, out var candidates) || IsWorkspaceQueueBusy(workspace))
+            return;
+
+        try
+        {
+            var items = WorkspaceQueueService.LoadPersistedSnapshot(workspace).Items;
+            foreach (var item in items)
+            {
+                if (!candidates.Contains(item.ProjectDir) || QueueWorkerRunner.HasFinishedUpload(item) ||
+                    item.UploadConfirmationPending || item.StepStates.GetValueOrDefault(QueueStepKeys.UploadSeries) == QueueStepStatus.Running)
+                    continue;
+                var marker = XingeAutoPublishMarkerStore.TryRead(item.ProjectDir);
+                if (marker is { FinalStatus: XingeAutoPublishStatuses.UserStopped })
+                    XingeAutoPublishMarkerStore.MarkFinal(item.ProjectDir, marker.AssignmentId, XingeAutoPublishStatuses.StoppedWithoutResume);
+            }
+            _stoppedQuotaCandidates.Remove(workspace);
+            _xingeRemoteCommandService.RequestAccountRosterSync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            AppendLog($"核对已停止派单的名额失败：{ex.Message}");
+        }
     }
 
     private int ReleaseUserStoppedAutoPublishWorkspace(string root, IReadOnlyList<string>? additionalDirs = null)
     {
         List<string> extraDirs;
         _dispatchScheduler.ClearPending(root);
+        _xingeRemoteCommandService.RequestAccountRosterSync();
         RefreshAccountQueueActivities();
         lock (_checkedQueueFollowUpLock)
         {
@@ -3461,6 +3583,13 @@ public sealed partial class MainViewModel : ViewModelBase
             return 0;
 
         MarkUserStoppedProjects(root, releasedDirs);
+        if (_xingeRemoteCommandService.SupportsLocalQueueSnapshots)
+        {
+            if (!_stoppedQuotaCandidates.TryGetValue(root, out var candidates))
+                _stoppedQuotaCandidates[root] = candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            candidates.UnionWith(releasedDirs);
+            ReconcileStoppedQuota(root);
+        }
         return releasedDirs.Count;
     }
 
@@ -3619,8 +3748,11 @@ public sealed partial class MainViewModel : ViewModelBase
     public void NotifyCheckedQueueRunFinished(string workspace)
     {
         _dispatchScheduler.Complete(workspace);
+        if (TryNormalizeWorkspace(workspace, out var stoppedRoot))
+            ReconcileStoppedQuota(stoppedRoot);
         RefreshAccountQueueActivities();
         ScheduleLocalAutoPublishRetries(workspace);
+        _xingeRemoteCommandService.RequestAccountRosterSync();
         _ = PumpAutoPublishQueuesAsync();
         if (!TryNormalizeWorkspace(workspace, out var root))
             return;
@@ -3910,6 +4042,14 @@ public sealed partial class MainViewModel : ViewModelBase
         ClientSettings settings,
         bool roundRobin)
     {
+        if (_xingeRemoteCommandService.IsAccountQuotaFull(start.AccountId))
+        {
+            _dispatchScheduler.ClearPending(start.Workspace);
+            _dispatchScheduler.Complete(start.Workspace);
+            RefreshAccountQueueActivities();
+            return true;
+        }
+
         var run = RemoteQueueRunRequested;
         if (run is null)
         {
@@ -3922,6 +4062,7 @@ public sealed partial class MainViewModel : ViewModelBase
         var options = _dispatchOptions.TryGetValue(start.Workspace, out var saved)
             ? saved.Clone()
             : CreateCurrentQueueRunOptionsSnapshot();
+        options.IsXingeAutoPublish = true;
         var accountParallel = FindAccountById(start.AccountId)?.Model.TiktokProjectConcurrency ?? options.ProjectConcurrency;
         if (accountParallel < 1)
             accountParallel = 4;
@@ -7622,6 +7763,7 @@ public sealed partial class MainViewModel : ViewModelBase
             target.CurrentStep = merged.CurrentStep;
             target.StatusText = merged.StatusText;
             target.LastError = merged.LastError;
+            target.UploadConfirmationPending |= merged.UploadConfirmationPending;
             target.Remark = merged.Remark;
             target.ManualUploadStatus = merged.ManualUploadStatus;
             target.StepStates = new Dictionary<string, string>(merged.StepStates);
@@ -7645,6 +7787,7 @@ public sealed partial class MainViewModel : ViewModelBase
         if (string.IsNullOrWhiteSpace(target.UploadCompletedAt)) target.UploadCompletedAt = source.UploadCompletedAt;
         if (string.IsNullOrWhiteSpace(target.StatusText)) target.StatusText = source.StatusText;
         if (string.IsNullOrWhiteSpace(target.LastError)) target.LastError = source.LastError;
+        target.UploadConfirmationPending |= source.UploadConfirmationPending;
         foreach (var (key, value) in source.StepStates)
         {
             if (!target.StepStates.TryGetValue(key, out var existing) ||
