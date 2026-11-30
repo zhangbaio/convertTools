@@ -289,41 +289,35 @@
                         <Button x:Name="KuaishouResetJobButton" Content="重置" Command="{Binding ResetSelectedJobCommand}" Classes="secondaryAction compactAction" />
                     </StackPanel>
                 </Grid>
-                <WrapPanel Grid.Row="3" Orientation="Horizontal" Margin="0,0,0,8">
-                    <Border Classes="kuaishouButtonGroup sourceGroup">
-                        <WrapPanel Orientation="Horizontal">
-                            <Button Content="扫描目录" Command="{Binding ScanWorkspaceCommand}" Classes="neutralAction compactAction standaloneKuaishouAction" Margin="0,0,6,0"
-                                    ToolTip.Tip="扫描所选目录下的短剧项目并加入剧集任务队列" />
-                            <Button x:Name="KuaishouUploadDramasButton" Content="上传短剧" Click="OnUploadDramasClick" Classes="contentAction compactAction" Margin="0,0,6,0" />
-                            <Button Content="导入本地短剧" Click="OnImportLocalProjectsClick" Classes="contentAction compactAction" Margin="0,0,6,0"
-                                    ToolTip.Tip="扫描工作目录里已有视频的短剧，生成项目信息后加入列表。本地导入会跳过下载。" />
-                            <Button Content="加入任务" Command="{Binding AddJobCommand}" Classes="contentAction compactAction standaloneKuaishouAction" />
-                        </WrapPanel>
-                    </Border>
-                    <Border Classes="kuaishouButtonGroup executionGroup">
-                        <WrapPanel Orientation="Horizontal">
-                            <Button Content="执行勾选队列" Command="{Binding RunCheckedCommand}" Classes="primaryAction compactAction" Margin="0,0,6,0" />
-                            <Button Content="停止" Command="{Binding StopCommand}" Classes="stopAction compactAction" />
-                        </WrapPanel>
-                    </Border>
-                    <Border Classes="kuaishouButtonGroup selectionGroup">
-                        <WrapPanel Orientation="Horizontal">
-                            <Button Content="勾选待执行" Command="{Binding CheckPendingCommand}" Classes="selectionAction compactAction" Margin="0,0,6,0" />
-                            <Button Content="勾选到当前项目" Command="{Binding CheckToCurrentCommand}" Classes="selectionAction compactAction" Margin="0,0,6,0" />
-                            <Button Content="全选" Command="{Binding CheckAllVisibleCommand}" Classes="selectionAction compactAction" Margin="0,0,6,0" />
-                            <Button Content="全选已完成" Command="{Binding CheckCompletedCommand}" Classes="selectionAction compactAction" Margin="0,0,6,0" />
-                            <Button Content="取消" Command="{Binding UncheckAllVisibleCommand}" Classes="selectionAction compactAction" Margin="0,0,6,0" />
-                            <Button Content="删除勾选" Command="{Binding RemoveCheckedJobsCommand}" Classes="dangerSoftAction compactAction"
-                                    ToolTip.Tip="从队列移出，并删除工作目录中对应的项目文件夹" />
-                        </WrapPanel>
-                    </Border>
-                    <Border Classes="kuaishouButtonGroup archiveGroup">
-                        <WrapPanel Orientation="Horizontal">
-                            <Button Content="归档勾选" Click="OnArchiveCheckedClick" Classes="dangerSoftAction compactAction"
-                                    ToolTip.Tip="按快手分账规则归档勾选项目：移动 source/workflow，并删除原视频、转码视频和素材视频。" />
-                        </WrapPanel>
-                    </Border>
-                    <Border Classes="kuaishouButtonGroup recordGroup">
+                <Grid Grid.Row="3" RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+                    <WrapPanel Grid.ColumnSpan="2" Orientation="Horizontal">
+                        <Border Classes="kuaishouButtonGroup sourceGroup">
+                            <WrapPanel Orientation="Horizontal">
+                                <Button Content="扫描目录" Command="{Binding ScanWorkspaceCommand}" Classes="neutralAction compactAction standaloneKuaishouAction" Margin="0,0,6,0"
+                                        ToolTip.Tip="扫描所选目录下的短剧项目并加入剧集任务队列" />
+                                <Button x:Name="KuaishouUploadDramasButton" Content="上传短剧" Click="OnUploadDramasClick" Classes="contentAction compactAction" Margin="0,0,6,0" />
+                                <Button Content="导入本地短剧" Click="OnImportLocalProjectsClick" Classes="contentAction compactAction" Margin="0,0,6,0"
+                                        ToolTip.Tip="扫描工作目录里已有视频的短剧，生成项目信息后加入列表。本地导入会跳过下载。" />
+                                <Button Content="加入任务" Command="{Binding AddJobCommand}" Classes="contentAction compactAction standaloneKuaishouAction" />
+                            </WrapPanel>
+                        </Border>
+                        <Border Classes="kuaishouButtonGroup selectionGroup">
+                            <WrapPanel Orientation="Horizontal">
+                                <Button Content="勾选到当前项目" Command="{Binding CheckToCurrentCommand}" Classes="selectionAction compactAction" Margin="0,0,6,0" />
+                                <Button Content="全选" Command="{Binding CheckAllVisibleCommand}" Classes="selectionAction compactAction" Margin="0,0,6,0" />
+                                <Button Content="取消" Command="{Binding UncheckAllVisibleCommand}" Classes="selectionAction compactAction" Margin="0,0,6,0" />
+                                <Button Content="删除勾选" Command="{Binding RemoveCheckedJobsCommand}" Classes="dangerSoftAction compactAction"
+                                        ToolTip.Tip="从队列移出，并删除工作目录中对应的项目文件夹" />
+                            </WrapPanel>
+                        </Border>
+                        <Border Classes="kuaishouButtonGroup archiveGroup">
+                            <WrapPanel Orientation="Horizontal">
+                                <Button Content="归档勾选" Click="OnArchiveCheckedClick" Classes="dangerSoftAction compactAction"
+                                        ToolTip.Tip="按快手分账规则归档勾选项目：移动 source/workflow，并删除原视频、转码视频和素材视频。" />
+                            </WrapPanel>
+                        </Border>
+                    </WrapPanel>
+                    <Border Grid.Row="1" Classes="kuaishouButtonGroup recordGroup">
                         <WrapPanel Orientation="Horizontal">
                             <Button Content="导出上传记录" Click="OnExportUploadReportClick" Classes="fileAction compactAction" Margin="0,0,6,0"
                                     ToolTip.Tip="把快手分账上传记录导出到本软件数据目录中的 Excel。个人版和企业版分开保存。" />
@@ -349,12 +343,18 @@
                                     ToolTip.Tip="勾选一部本地新剧，填入已有短剧 ID。用这部新剧的标题、封面和视频替换该草稿，不新建，不占用今日 10 部。" />
                         </WrapPanel>
                     </Border>
-                    <StackPanel Orientation="Horizontal" IsVisible="False">
+                    <Border Grid.Row="1" Grid.Column="1" VerticalAlignment="Top" Classes="kuaishouButtonGroup executionGroup">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button Content="执行勾选队列" Command="{Binding RunCheckedCommand}" Classes="primaryAction compactAction" />
+                            <Button Content="停止" Command="{Binding StopCommand}" Classes="stopAction compactAction" />
+                        </StackPanel>
+                    </Border>
+                    <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" IsVisible="False">
                         <NumericUpDown x:Name="KuaishouAdxCount" Width="58" Minimum="1" Maximum="20" Value="8" />
                         <Button Content="下载ADX素材" Click="OnKuaishouAdxDownloadClick" />
                         <Button Content="发布ADX素材" Click="OnKuaishouAdxPublishClick" />
                     </StackPanel>
-                </WrapPanel>
+                </Grid>
                 <Grid Grid.Row="4" ColumnDefinitions="48,*,Auto" ColumnSpacing="8" Margin="0,0,0,8">
                     <TextBlock Text="搜索" VerticalAlignment="Center" FontWeight="SemiBold" />
                     <TextBox Grid.Column="1" Text="{Binding WorkflowFilterText}" Watermark="搜索原剧名 / 新剧名 / 账号 / 状态 / 问题" />
