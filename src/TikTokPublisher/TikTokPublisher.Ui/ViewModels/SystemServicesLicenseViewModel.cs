@@ -14,14 +14,8 @@ public sealed partial class SystemServicesViewModel
         {
             var state = LicenseStore.Load();
             var licenseStatus = state.IsActivated() ? "已登录" : "未登录";
-            var xingeStatus = XingeRemoteEnabled ? "已启用" : "未启用";
-            return $"授权：{licenseStatus} | XINGE：{xingeStatus} | 联网校验：启动时 + 每 {LicenseAuthService.VerifyIntervalHours} 小时";
+            return $"授权：{licenseStatus} | {XingeRemoteStatus} | 联网校验：启动时 + 每 {LicenseAuthService.VerifyIntervalHours} 小时";
         }
-    }
-
-    partial void OnXingeRemoteEnabledChanged(bool value)
-    {
-        OnPropertyChanged(nameof(ServiceSummaryText));
     }
 
     public void RefreshLicenseSummaryDisplay()
@@ -58,8 +52,6 @@ public sealed partial class SystemServicesViewModel
 
         LoginStatus = "登录成功";
         RefreshLicenseSummaryDisplay();
-        CopyXingeToConnection();
-        SettingsSaved?.Invoke();
         StatusRequested?.Invoke("授权登录成功");
     }
 
@@ -70,12 +62,7 @@ public sealed partial class SystemServicesViewModel
         LoginStatus = "正在退出登录...";
         try
         {
-            var logout = LicenseAuthService.LogoutAsync();
-            XingeRuntimeConnection.ClearAutomatic();
-            XingeRuntimeConnection.SetManualAvailable(false);
-            CopyXingeToConnection();
-            SettingsSaved?.Invoke();
-            await logout;
+            await LicenseAuthService.LogoutAsync();
             LoginStatus = "已退出登录";
             RefreshLicenseSummaryDisplay();
             StatusRequested?.Invoke("已退出授权登录");

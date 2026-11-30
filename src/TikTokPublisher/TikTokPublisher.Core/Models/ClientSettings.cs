@@ -183,7 +183,6 @@ public sealed class ClientSettings
     [JsonPropertyName("tiktok_excel_auto_export_opt_in")]
     public bool TiktokExcelAutoExportEnabled { get; set; }
     public bool XingeRemoteEnabled { get; set; }
-    public string XingeConnectionMode { get; set; } = "";
     public string XingeServerUrl { get; set; } = "";
     public string XingeAccount { get; set; } = "";
     public string XingePassword { get; set; } = "";
@@ -343,7 +342,6 @@ public sealed class ClientSettings
         AuthLastLoginAt = AuthLastLoginAt,
         TiktokExcelAutoExportEnabled = TiktokExcelAutoExportEnabled,
         XingeRemoteEnabled = XingeRemoteEnabled,
-        XingeConnectionMode = XingeConnectionMode,
         XingeServerUrl = XingeServerUrl,
         XingeAccount = XingeAccount,
         XingePassword = XingePassword,

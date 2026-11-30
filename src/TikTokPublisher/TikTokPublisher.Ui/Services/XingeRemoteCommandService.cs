@@ -81,31 +81,13 @@ public sealed class XingeRemoteCommandService
     {
         Stop();
 
-        var settings = ClientSettingsStore.Load();
-        var mode = XingeRuntimeConnection.Mode(settings);
-        var signedIn = LicenseStore.Load().IsActivated();
-        XingeRuntimeConnection.SetManualAvailable(signedIn && mode == XingeRuntimeConnection.Manual);
-        if (mode != XingeRuntimeConnection.FollowLogin)
-            XingeRuntimeConnection.ClearAutomatic();
-        if (mode == XingeRuntimeConnection.Off)
+        var config = XingeRemoteConfig.FromCurrentLogin();
+        if (config is null)
         {
-            Notify("XINGE 未启用");
-            return;
-        }
-
-        if (!signedIn)
-        {
-            XingeRuntimeConnection.ClearAutomatic();
-            Notify("请先完成软件登录，XINGE 监听尚未启动");
-            return;
-        }
-
-        var config = XingeRemoteConfig.FromSettings(settings);
-        if (!config.IsReady)
-        {
-            Notify(mode == XingeRuntimeConnection.FollowLogin
-                ? "请先完成软件登录，XINGE 将自动连接"
-                : "请填写 XINGE 手动连接的地址和账户凭据");
+            var state = LicenseStore.Load();
+            Notify(state.IsActivated() && !state.IsExpired()
+                ? "当前登录后台未启用 XINGE 监听"
+                : "请先登录软件，登录 XINGE 后会自动连接");
             return;
         }
 
@@ -130,13 +112,10 @@ public sealed class XingeRemoteCommandService
     {
         try
         {
-            var settings = ClientSettingsStore.Load();
-            var config = XingeRemoteConfig.FromSettings(settings);
-            if (!config.IsReady || (config.SoftwareSession is not null && !config.HasClientCredentials))
+            var config = XingeRemoteConfig.FromCurrentLogin();
+            if (config is null || !config.HasClientCredentials)
                 return;
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-            if (config.NeedsProvisioning)
-                await ProvisionAndSaveAsync(config, CancellationToken.None).ConfigureAwait(false);
+            using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(20) };
             await SendAsync<XingeApiEnvelope<JsonElement>>(
                 http,
                 config,
@@ -171,6 +150,7 @@ public sealed class XingeRemoteCommandService
 
         try { cts?.Cancel(); }
         catch { }
+        XingeRuntimeConnection.ClearAutomatic();
         lock (_quotaFullLock)
             _quotaFullUntil.Clear();
         _supportsLocalQueueSnapshots = false;
@@ -212,13 +192,10 @@ public sealed class XingeRemoteCommandService
         {
             try
             {
-                if (config.SoftwareSession is { } softwareSession && XingeRuntimeConnection.ReadSoftwareSession()?.SessionKey != softwareSession.SessionKey)
-                {
-                    Notify("软件登录已变化，XINGE 监听已停止");
+                if (!config.IsCurrentLogin)
                     return;
-                }
                 if (config.NeedsProvisioning)
-                    await ProvisionAndSaveAsync(config, ct).ConfigureAwait(false);
+                    await ProvisionForLoginAsync(config, ct).ConfigureAwait(false);
 
                 var registrationRevision = Interlocked.Read(ref _registrationRevision);
                 if ((replay is null || config.DispatchPauseDate.Length > 0) &&
@@ -321,18 +298,22 @@ public sealed class XingeRemoteCommandService
                 else if (decision is null)
                     await Task.Delay(config.PollInterval, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested || !config.IsCurrentLogin)
             {
                 break;
             }
-            catch (XingeRemoteAuthenticationException) when (config.CanProvision)
+            catch (XingeRemoteAuthenticationException)
             {
                 try
                 {
-                    await ProvisionAndSaveAsync(config, ct).ConfigureAwait(false);
+                    await ProvisionForLoginAsync(config, ct).ConfigureAwait(false);
                     lastRegisteredAt = DateTimeOffset.MinValue;
                     startupReady = false;
                     sentProcessedSeries.Clear();
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested || !config.IsCurrentLogin)
+                {
+                    break;
                 }
                 catch (Exception ex)
                 {
@@ -872,7 +853,7 @@ public sealed class XingeRemoteCommandService
         }
         else
         {
-            ct.ThrowIfCancellationRequested();
+            config.RequireCurrentLogin(ct);
             result = await executeAsync(command with { XingeConnectionScope = XingeRuntimeConnection.ScopeForClient(config.BaseUrl, config.ClientId) }).ConfigureAwait(false);
         }
 
@@ -888,9 +869,9 @@ public sealed class XingeRemoteCommandService
         {
             await CompleteAsync(http, config, message.ID, result, ct).ConfigureAwait(false);
         }
-        catch (XingeRemoteAuthenticationException) when (config.CanProvision)
+        catch (XingeRemoteAuthenticationException)
         {
-            await ProvisionAndSaveAsync(config, ct).ConfigureAwait(false);
+            await ProvisionForLoginAsync(config, ct).ConfigureAwait(false);
             await CompleteAsync(http, config, message.ID, result, ct).ConfigureAwait(false);
         }
         log?.Invoke($"XINGE 远程命令完成：{result.SummaryText}");
@@ -904,8 +885,8 @@ public sealed class XingeRemoteCommandService
 
     public async Task<bool> TryStartRecoveredAssignmentAsync(long assignmentId, string connectionScope)
     {
-        var config = XingeRemoteConfig.FromSettings(ClientSettingsStore.Load());
-        if (!config.HasClientCredentials || XingeRuntimeConnection.ScopeForClient(config.BaseUrl, config.ClientId) != connectionScope)
+        var config = XingeRemoteConfig.FromCurrentLogin();
+        if (config is null || !config.HasClientCredentials || XingeRuntimeConnection.ScopeForClient(config.BaseUrl, config.ClientId) != connectionScope)
             return false;
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         var response = await SendAsync<XingeApiEnvelope<JsonElement>>(http, config, HttpMethod.Post,
@@ -970,8 +951,9 @@ public sealed class XingeRemoteCommandService
 
     public void PauseRestartAssignments(string businessDate, IEnumerable<long> assignmentIds)
     {
-        var config = XingeRemoteConfig.FromSettings(ClientSettingsStore.Load());
-        UpdateRestartPauses(config, businessDate, ids => ids.UnionWith(assignmentIds));
+        var config = XingeRemoteConfig.FromCurrentLogin();
+        if (config is not null)
+            UpdateRestartPauses(config, businessDate, ids => ids.UnionWith(assignmentIds));
     }
 
     private static bool IsForcedResume(XingeRemoteMessage message) => ForcedResumeDate(message).Length > 0;
@@ -1058,35 +1040,16 @@ public sealed class XingeRemoteCommandService
         }
     }
 
-    private async Task ProvisionAndSaveAsync(XingeRemoteConfig config, CancellationToken ct)
+    private static async Task ProvisionForLoginAsync(XingeRemoteConfig config, CancellationToken ct)
     {
-        if (config.SoftwareSession is { } session)
-        {
-            using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(20) };
-            var automatic = await new XingeRemoteAccountService(http)
-                .ProvisionFromSoftwareSessionAsync(session, config.ClientName, ct, config.Settings).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
-            if (XingeRuntimeConnection.Accept(session, automatic) is null)
-                throw new InvalidOperationException("软件登录已变化，请重新连接 XINGE");
-            config.ApplyCredentials(automatic);
-            return;
-        }
-
-        var credentials = await XingeRemoteAccountService
-            .ProvisionAsync(config.Settings, ct)
-            .ConfigureAwait(false);
-
-        var persisted = ClientSettingsStore.Load();
+        var session = config.RequireCurrentLogin(ct);
+        using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(20) };
+        var credentials = await new XingeRemoteAccountService(http)
+            .ProvisionFromSoftwareSessionAsync(session, config.ClientName, ct).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        if (XingeRuntimeConnection.Mode(persisted) != XingeRuntimeConnection.Manual ||
-            XingeRemoteAccountService.ComputeCredentialFingerprint(persisted) != credentials.CredentialFingerprint)
-            throw new InvalidOperationException("手动连接配置已变化，请重新连接 XINGE");
-        persisted.XingeClientId = credentials.ClientId;
-        persisted.XingeClientToken = credentials.ClientToken;
-        persisted.XingeCredentialFingerprint = credentials.CredentialFingerprint;
-        ClientSettingsStore.Save(persisted);
+        if (XingeRuntimeConnection.Accept(session, credentials) is null)
+            throw new OperationCanceledException("软件登录已变化");
         config.ApplyCredentials(credentials);
-        Notify($"XINGE 账号已登录：{credentials.Username}");
     }
 
     private static async Task<bool> SyncProcessedSeriesAsync(
@@ -1170,6 +1133,7 @@ public sealed class XingeRemoteCommandService
         object? body,
         CancellationToken ct)
     {
+        config.RequireCurrentLogin(ct);
         using var request = new HttpRequestMessage(method, config.BaseUrl + path);
         request.Headers.TryAddWithoutValidation("X-Remote-Client-ID", config.ClientId);
         request.Headers.TryAddWithoutValidation("X-Remote-Client-Token", config.ClientToken);
@@ -1201,62 +1165,51 @@ public sealed class XingeRemoteCommandService
 
     private sealed class XingeRemoteConfig
     {
-        private XingeRemoteConfig(ClientSettings settings, string mode, XingeSoftwareSession? session, string baseUrl, TimeSpan pollInterval)
+        private XingeRemoteConfig(XingeSoftwareSession session)
         {
-            Settings = settings;
-            Mode = mode;
             SoftwareSession = session;
-            BaseUrl = baseUrl;
-            var credentials = session is null ? XingeRuntimeConnection.Resolve(settings) : XingeRuntimeConnection.ForSession(session);
+            var credentials = XingeRuntimeConnection.ForSession(session);
             ClientId = credentials?.ClientId ?? "";
             ClientToken = credentials?.ClientToken ?? "";
-            ClientName = FirstNonEmpty(settings.XingeClientName, "TikTokPublisher");
-            PollInterval = pollInterval;
         }
 
-        public ClientSettings Settings { get; }
-        public string Mode { get; }
-        public XingeSoftwareSession? SoftwareSession { get; }
+        public XingeSoftwareSession SoftwareSession { get; }
+        public bool IsCurrentLogin => MatchesLogin(XingeRuntimeConnection.ReadDispatchSession());
+
+        private bool MatchesLogin(XingeSoftwareSession? login) =>
+            login?.DispatchIdentity == SoftwareSession.DispatchIdentity;
+
+        public XingeSoftwareSession RequireCurrentLogin(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            var login = XingeRuntimeConnection.ReadDispatchSession();
+            return login is not null && MatchesLogin(login)
+                ? login : throw new OperationCanceledException("软件登录已变化");
+        }
         public DispatchConfirmCoordinator Confirm { get; } = new();
         public string BusinessDate { get; set; } = "";
         public Dictionary<long, XingeRemoteMessage> HeldConfirmMessages { get; } = new();
         public bool StoppedReclaimDone { get; set; }
         public string DispatchPauseDate { get; set; } = "";
-        public string BaseUrl { get; }
+        public string BaseUrl => SoftwareSession.BaseUrl;
         public string ClientId { get; private set; }
         public string ClientToken { get; private set; }
-        public string ClientName { get; }
-        public TimeSpan PollInterval { get; }
-        public bool CanProvision => SoftwareSession is not null || (Mode == XingeRuntimeConnection.Manual && XingeRemoteAccountService.HasPasswordCredentials(Settings));
-        public bool NeedsProvisioning => SoftwareSession is not null ? !HasClientCredentials
-            : Mode == XingeRuntimeConnection.Manual && XingeRemoteAccountService.NeedsProvisioning(Settings);
-        public bool HasClientCredentials =>
-            !string.IsNullOrWhiteSpace(ClientId) && !string.IsNullOrWhiteSpace(ClientToken);
+        public string ClientName => "TikTokPublisher";
+        public TimeSpan PollInterval => TimeSpan.FromSeconds(ClientSettingsDefaults.XingePollIntervalSeconds);
+        public bool NeedsProvisioning => !HasClientCredentials;
+        public bool HasClientCredentials => ClientId.Length > 0 && ClientToken.Length > 0;
 
-        public bool IsReady =>
-            Mode != XingeRuntimeConnection.Off && !string.IsNullOrWhiteSpace(BaseUrl) &&
-            (HasClientCredentials || CanProvision);
-
-        public static XingeRemoteConfig FromSettings(ClientSettings settings)
+        public static XingeRemoteConfig? FromCurrentLogin()
         {
-            var mode = XingeRuntimeConnection.Mode(settings);
-            var session = mode == XingeRuntimeConnection.FollowLogin ? XingeRuntimeConnection.ReadSoftwareSession() : null;
-            var baseUrl = mode == XingeRuntimeConnection.Manual
-                ? XingeRuntimeConnection.NormalizeBaseUrl(FirstNonEmpty(settings.XingeServerUrl, settings.AuthServerUrl))
-                : session?.BaseUrl ?? "";
-            var intervalSeconds = ClientSettingsDefaults.NormalizeXingePollIntervalSeconds(settings.XingePollIntervalSeconds);
-            return new XingeRemoteConfig(settings, mode, session, baseUrl, TimeSpan.FromSeconds(intervalSeconds));
+            var session = XingeRuntimeConnection.ReadDispatchSession();
+            return session is null ? null : new XingeRemoteConfig(session);
         }
 
         public void ApplyCredentials(XingeRemoteClientCredentials credentials)
         {
             ClientId = credentials.ClientId;
             ClientToken = credentials.ClientToken;
-            Settings.XingeClientId = credentials.ClientId;
-            Settings.XingeClientToken = credentials.ClientToken;
-            Settings.XingeCredentialFingerprint = credentials.CredentialFingerprint;
         }
-
     }
 
     private sealed class XingeRemoteAuthenticationException(string message) : Exception(message);

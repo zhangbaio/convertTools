@@ -676,11 +676,6 @@
                 <TabItem x:Name="SoftwareLicenseTab" Header="软件授权" IsVisible="False">
                     <views:SystemServicesView x:Name="SoftwareLicenseHost" />
                 </TabItem>
-                <TabItem x:Name="XingeSettingsTab" Header="XINGE" IsVisible="False">
-                    <ScrollViewer>
-                        <views:XingeConnectionView x:Name="XingeConnectionHost" />
-                    </ScrollViewer>
-                </TabItem>
             </TabControl>
         </Border>
     </DockPanel>

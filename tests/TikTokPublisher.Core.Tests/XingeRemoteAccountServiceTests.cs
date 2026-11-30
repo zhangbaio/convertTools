@@ -13,9 +13,11 @@ public sealed class XingeRemoteAccountServiceTests
     [Fact]
     public async Task SoftwareLoginProvisionsFromExistingSessionWithoutLoggingInAgain()
     {
-        var session = XingeRuntimeConnection.FromLicense(new LicenseState
+        var session = XingeRuntimeConnection.FromDispatchLicense(new LicenseState
         {
             ServerUrl = "https://xinge.example/",
+            ServerKind = "xinge",
+            XingeRemoteDispatch = true,
             AccountUsername = "software-user",
             MachineId = "bound-machine",
             Token = "software-session",
@@ -32,20 +34,58 @@ public sealed class XingeRemoteAccountServiceTests
             return Json(HttpStatusCode.OK, """{"ok":true,"data":{"item":{"client_id":"rc_1"},"client_token":"remote-session"}}""");
         }));
 
-        var result = await new XingeRemoteAccountService(http).ProvisionFromSoftwareSessionAsync(session, "TikTokPublisher", CancellationToken.None,
-            new ClientSettings { XingeServerUrl = "https://other.example", XingeAccount = "manual", XingePassword = "manual-only", XingeClientId = "rc_old", XingeClientToken = "legacy-only" });
+        var result = await new XingeRemoteAccountService(http).ProvisionFromSoftwareSessionAsync(session, "TikTokPublisher", CancellationToken.None);
         result.ClientId.Should().Be("rc_1");
         result.CredentialFingerprint.Should().Be(session.SessionKey);
     }
 
-    [Fact]
-    public void MissingModeFollowsLoginAndExplicitOffIgnoresManualCredentials()
+    [Theory]
+    [InlineData("xinge", true, true)]
+    [InlineData("xinge", false, false)]
+    [InlineData("other", true, false)]
+    [InlineData("", true, false)]
+    public void OnlyAuthenticatedXingeCanStartDispatch(string serverKind, bool dispatchEnabled, bool allowed)
     {
-        var settings = new ClientSettings { XingeServerUrl = "https://other.example", XingeClientId = "rc_old", XingeClientToken = "legacy-only" };
-        XingeRuntimeConnection.Mode(settings).Should().Be(XingeRuntimeConnection.FollowLogin);
-        settings.XingeConnectionMode = XingeRuntimeConnection.Off;
-        XingeRuntimeConnection.Resolve(settings).Should().BeNull();
-        XingeRuntimeConnection.FromLicense(new LicenseState { ServerUrl = "https://xinge.example" }).Should().BeNull();
+        var state = new LicenseState
+        {
+            ServerUrl = "https://custom.example",
+            ServerKind = serverKind,
+            XingeRemoteDispatch = dispatchEnabled,
+            AccountUsername = "software-user",
+            MachineId = "bound-machine",
+            Token = "software-session",
+        };
+        (XingeRuntimeConnection.FromDispatchLicense(state) is not null).Should().Be(allowed);
+    }
+
+    [Fact]
+    public void DispatchIdentityTracksAccountAndServerAcrossTokenRenewal()
+    {
+        var current = new XingeSoftwareSession("https://xinge.example", "user", "machine", "first");
+        var renewed = new XingeSoftwareSession("https://xinge.example", "user", "machine", "renewed");
+        var switchedAccount = new XingeSoftwareSession("https://xinge.example", "other", "machine", "first");
+        var switchedServer = new XingeSoftwareSession("https://other.example", "user", "machine", "first");
+
+        renewed.DispatchIdentity.Should().Be(current.DispatchIdentity);
+        renewed.SessionKey.Should().NotBe(current.SessionKey);
+        switchedAccount.DispatchIdentity.Should().NotBe(current.DispatchIdentity);
+        switchedServer.DispatchIdentity.Should().NotBe(current.DispatchIdentity);
+    }
+
+    [Fact]
+    public void LogoutOrExpiryCannotStartDispatch()
+    {
+        XingeRuntimeConnection.FromDispatchLicense(new LicenseState()).Should().BeNull();
+        XingeRuntimeConnection.FromDispatchLicense(new LicenseState
+        {
+            ServerUrl = "https://xinge.example",
+            ServerKind = "xinge",
+            XingeRemoteDispatch = true,
+            AccountUsername = "software-user",
+            MachineId = "bound-machine",
+            Token = "software-session",
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1).ToString("O"),
+        }).Should().BeNull();
     }
 
     [Fact]

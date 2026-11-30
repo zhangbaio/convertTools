@@ -3,7 +3,6 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Remote;
 
 namespace TikTokPublisher.Core.Services;
@@ -33,7 +32,7 @@ public sealed class XingeAutoPublishProgressReporter
 
     private readonly HttpClient _http;
     private readonly string _outboxPath;
-    private readonly Func<ClientSettings> _settingsProvider;
+    private readonly Func<XingeConnectionCredentials?> _connectionProvider;
     private readonly Func<DateTimeOffset> _now;
     private readonly object _sync = new();
     private readonly SemaphoreSlim _flushGate = new(1, 1);
@@ -42,19 +41,19 @@ public sealed class XingeAutoPublishProgressReporter
     public XingeAutoPublishProgressReporter(
         HttpClient http,
         string outboxPath,
-        Func<ClientSettings> settingsProvider,
+        Func<XingeConnectionCredentials?> connectionProvider,
         Func<DateTimeOffset>? now = null)
     {
         _http = http;
         _outboxPath = outboxPath;
-        _settingsProvider = settingsProvider;
+        _connectionProvider = connectionProvider;
         _now = now ?? (() => DateTimeOffset.Now);
     }
 
     public static XingeAutoPublishProgressReporter Shared { get; } = new(
         new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) },
         Path.Combine(AppPaths.DataRoot, "xinge-auto-publish-outbox.json"),
-        () => ClientSettingsStore.Load());
+        XingeRuntimeConnection.Resolve);
 
     public event Action<string>? Log;
 
@@ -71,6 +70,8 @@ public sealed class XingeAutoPublishProgressReporter
     public void Enqueue(XingeAutoPublishProgress progress)
     {
         progress = StampConnection(progress);
+        if (string.IsNullOrEmpty(progress.ConnectionScope))
+            return;
         Add(progress);
         _ = Task.Run(async () =>
         {
@@ -83,6 +84,8 @@ public sealed class XingeAutoPublishProgressReporter
     public async Task<bool> ReportAsync(XingeAutoPublishProgress progress, CancellationToken ct)
     {
         progress = StampConnection(progress);
+        if (string.IsNullOrEmpty(progress.ConnectionScope))
+            return false;
         Add(progress);
         try
         {
@@ -104,11 +107,9 @@ public sealed class XingeAutoPublishProgressReporter
         {
             while (true)
             {
-                var settings = _settingsProvider();
-                var connection = XingeRuntimeConnection.Resolve(settings);
+                var connection = _connectionProvider();
                 if (connection is null)
                     return;
-                var manual = XingeRuntimeConnection.Mode(settings) == XingeRuntimeConnection.Manual;
                 XingeAutoPublishProgress? next;
                 lock (_sync)
                 {
@@ -116,7 +117,7 @@ public sealed class XingeAutoPublishProgressReporter
                     var expired = pending.RemoveAll(item => _now() - item.CreatedAt > MaxPendingAge);
                     if (expired > 0)
                         SavePending();
-                    next = pending.FirstOrDefault(item => item.ConnectionScope == connection.Scope || (manual && string.IsNullOrEmpty(item.ConnectionScope)));
+                    next = pending.FirstOrDefault(item => item.ConnectionScope == connection.Scope);
                 }
 
                 if (next is null)
@@ -141,7 +142,7 @@ public sealed class XingeAutoPublishProgressReporter
 
     private XingeAutoPublishProgress StampConnection(XingeAutoPublishProgress progress) =>
         string.IsNullOrEmpty(progress.ConnectionScope)
-            ? progress with { ConnectionScope = XingeRuntimeConnection.Resolve(_settingsProvider())?.Scope ?? "" }
+            ? progress with { ConnectionScope = _connectionProvider()?.Scope ?? "" }
             : progress;
 
     private void Add(XingeAutoPublishProgress progress)
@@ -149,9 +150,8 @@ public sealed class XingeAutoPublishProgressReporter
         lock (_sync)
         {
             var pending = LoadPending();
-            var manual = XingeRuntimeConnection.Mode(_settingsProvider()) == XingeRuntimeConnection.Manual;
             bool SameAssignment(XingeAutoPublishProgress item) => item.AssignmentId == progress.AssignmentId &&
-                (item.ConnectionScope == progress.ConnectionScope || (manual && string.IsNullOrEmpty(item.ConnectionScope)));
+                item.ConnectionScope == progress.ConnectionScope;
             var sameAssignment = pending.Where(SameAssignment).ToList();
             if (!XingeAutoPublishStatuses.IsTerminal(progress.Status) &&
                 sameAssignment.Any(item => XingeAutoPublishStatuses.IsTerminal(item.Status) &&

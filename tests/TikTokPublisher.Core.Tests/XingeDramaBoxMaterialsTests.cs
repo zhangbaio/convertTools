@@ -40,7 +40,7 @@ public sealed class XingeDramaBoxMaterialsTests
             });
             using var http = new HttpClient(handler);
             await XingeDramaBoxMaterials.DownloadAsync(dir.FullName, new XingeAutoPublishMarker { AssignmentId = 42 },
-                Settings(), [1], false, _ => { }, CancellationToken.None, http);
+                new ClientSettings(), [1], false, _ => { }, CancellationToken.None, http, Connection());
             Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(Path.Combine(dir.FullName, "第1集.mp4")));
             Assert.Equal("Sample", await File.ReadAllTextAsync(Path.Combine(dir.FullName, "简介.txt")));
             Assert.False(File.Exists(Path.Combine(dir.FullName, "第2集.mp4")));
@@ -67,7 +67,7 @@ public sealed class XingeDramaBoxMaterialsTests
             });
             using var http = new HttpClient(handler);
             await Assert.ThrowsAsync<InvalidOperationException>(() => XingeDramaBoxMaterials.DownloadAsync(
-                dir.FullName, new XingeAutoPublishMarker { AssignmentId = 42 }, Settings(), [1], true, _ => { }, CancellationToken.None, http));
+                dir.FullName, new XingeAutoPublishMarker { AssignmentId = 42 }, new ClientSettings(), [1], true, _ => { }, CancellationToken.None, http, Connection()));
             Assert.Equal(new byte[] { 4, 5, 6 }, await File.ReadAllBytesAsync(path));
             Assert.Empty(Directory.GetFiles(dir.FullName, "*.download"));
         }
@@ -77,13 +77,9 @@ public sealed class XingeDramaBoxMaterialsTests
         }
     }
 
-    private static ClientSettings Settings() => new()
-    {
-        XingeConnectionMode = XingeRuntimeConnection.Manual,
-        XingeServerUrl = "https://xinge.example",
-        XingeClientId = "test-id",
-        XingeClientToken = "test-token",
-    };
+    private static XingeConnectionCredentials Connection() =>
+        new("https://xinge.example", "test-id", "test-token",
+            XingeRuntimeConnection.ScopeForClient("https://xinge.example", "test-id"));
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> handle) : HttpMessageHandler
     {

@@ -15,11 +15,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     public event Action<string>? StatusRequested;
     public event Action? ConfigImported;
     public Func<Task<IKuaishouCloudConfigSection>>? GetKuaishouCloudConfigAsync { get; set; }
-    public event Action? SettingsSaved;
     public event Action? ComputerNameSaved;
-
-    private XingeConnectionViewModel? _xinge;
-    private string _xingeMode = XingeRuntimeConnection.FollowLogin;
 
     [ObservableProperty] private string _authServerUrl = "";
     [ObservableProperty] private string _computerAlias = "";
@@ -29,15 +25,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     [ObservableProperty] private string _loginStatus = "";
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private bool _cloudConfigSyncEnabled;
-    [ObservableProperty] private bool _xingeRemoteEnabled;
-    [ObservableProperty] private string _xingeServerUrl = "";
-    [ObservableProperty] private string _xingeAccount = "";
-    [ObservableProperty] private string _xingePassword = "";
-    [ObservableProperty] private string _xingeClientId = "";
-    [ObservableProperty] private string _xingeClientToken = "";
-    [ObservableProperty] private string _xingeClientName = "TikTokPublisher";
-    [ObservableProperty] private int _xingePollIntervalSeconds = ClientSettingsDefaults.XingePollIntervalSeconds;
-    [ObservableProperty] private string _xingeRemoteStatus = "未启用";
+    [ObservableProperty] private string _xingeRemoteStatus = "XINGE 等待软件登录";
     [ObservableProperty] private string _videoTranslateEngine = "volc";
     [ObservableProperty] private string _videoTranslateSourceLanguage = "en";
     [ObservableProperty] private string _videoTranslateTargetLanguage = "zh";
@@ -61,17 +49,6 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
         ComputerAlias = XingeRuntimeConnection.ReadComputerAlias();
         LoginAccount = settings.AuthAccount ?? "";
         LoginPassword = settings.AuthPassword ?? "";
-        _xingeMode = XingeRuntimeConnection.Mode(settings);
-        XingeRemoteEnabled = _xingeMode != XingeRuntimeConnection.Off;
-        XingeServerUrl = FirstNonEmpty(settings.XingeServerUrl, settings.AuthServerUrl, state.ServerUrl);
-        XingeAccount = FirstNonEmpty(settings.XingeAccount, settings.AuthAccount);
-        XingePassword = !string.IsNullOrEmpty(settings.XingePassword)
-            ? settings.XingePassword
-            : settings.AuthPassword ?? "";
-        XingeClientId = settings.XingeClientId ?? "";
-        XingeClientToken = settings.XingeClientToken ?? "";
-        XingeClientName = string.IsNullOrWhiteSpace(settings.XingeClientName) ? "TikTokPublisher" : settings.XingeClientName;
-        XingePollIntervalSeconds = ClientSettingsDefaults.NormalizeXingePollIntervalSeconds(settings.XingePollIntervalSeconds);
         VideoTranslateEngine = settings.VideoTranslateEngine;
         VideoTranslateSourceLanguage = settings.VideoTranslateSourceLanguage;
         VideoTranslateTargetLanguage = settings.VideoTranslateTargetLanguage;
@@ -84,66 +61,11 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
         VideoTranslateFontSize = settings.VideoTranslateFontSize;
         VideoTranslateMarginV = settings.VideoTranslateMarginV;
         VideoTranslateBilingual = settings.VideoTranslateBilingual;
-        XingeRemoteStatus = XingeRemoteEnabled ? "等待连接" : "未启用";
-        CopyXingeToConnection();
         RefreshLicenseSummary();
     }
 
-    public void AttachXinge(XingeConnectionViewModel xinge)
-    {
-        if (ReferenceEquals(_xinge, xinge))
-        {
-            CopyXingeToConnection();
-            return;
-        }
-
-        if (_xinge is not null)
-        {
-            _xinge.PropertyChanged -= OnXingePropertyChanged;
-            _xinge.SettingsSaved -= OnXingeSettingsSaved;
-            _xinge.StatusRequested -= OnXingeStatusRequested;
-        }
-        _xinge = xinge;
-        _xinge.PropertyChanged += OnXingePropertyChanged;
-        _xinge.SettingsSaved += OnXingeSettingsSaved;
-        _xinge.StatusRequested += OnXingeStatusRequested;
-        CopyXingeToConnection();
-    }
-
-    private void OnXingeSettingsSaved()
-    {
-        _xingeMode = _xinge?.SelectedMode ?? _xingeMode;
-        SettingsSaved?.Invoke();
-    }
-
-    private void OnXingeStatusRequested(string message) => StatusRequested?.Invoke(message);
-
-    private void OnXingePropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-    {
-        if (_xinge is not null && e.PropertyName == nameof(XingeConnectionViewModel.Enabled))
-            XingeRemoteEnabled = _xinge.Enabled;
-    }
-
-    private void CopyXingeToConnection()
-    {
-        _xinge?.CopyFrom(
-            XingeRemoteEnabled,
-            XingeServerUrl,
-            XingeAccount,
-            XingePassword,
-            XingeClientId,
-            XingeClientToken,
-            XingeClientName,
-            XingePollIntervalSeconds,
-            XingeRemoteStatus,
-            _xingeMode);
-    }
-
-    partial void OnXingeRemoteStatusChanged(string value)
-    {
-        if (_xinge is not null && !string.Equals(_xinge.Status, value, StringComparison.Ordinal))
-            _xinge.Status = value;
-    }
+    partial void OnXingeRemoteStatusChanged(string value) =>
+        OnPropertyChanged(nameof(ServiceSummaryText));
 
     [RelayCommand]
     private void RefreshLicenseSummary()
@@ -178,8 +100,6 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
             await LicenseAuthService.LoginAsync(settings.AuthServerUrl, LoginAccount, LoginPassword);
             LoginStatus = "登录成功";
             RefreshLicenseSummary();
-            CopyXingeToConnection();
-            SettingsSaved?.Invoke();
             StatusRequested?.Invoke("授权登录成功");
         }
         catch (Exception ex)
@@ -208,7 +128,6 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
         var settings = ClientSettingsStore.Load();
         ApplyAuthorizationSettings(settings);
         ClientSettingsStore.Save(settings);
-        _xinge?.RefreshDeviceName();
         ComputerNameSaved?.Invoke();
         StatusRequested?.Invoke("授权配置已保存");
     }

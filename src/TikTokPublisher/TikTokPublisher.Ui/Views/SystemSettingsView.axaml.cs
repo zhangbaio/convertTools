@@ -30,16 +30,7 @@ public partial class SystemSettingsView : UserControl
     public void BindServices(SystemServicesViewModel vm)
     {
         SoftwareLicenseHost.Bind(vm);
-        var xinge = new XingeConnectionViewModel(null, "TikTokPublisher",
-            "跟随软件登录时，助手自动注册本机。TikTok 账号是否接单由 XINGE 监控屏配置。", supportsLoginFollow: true)
-        {
-            ShowSaveButton = true,
-            ShowHeading = false,
-        };
-        XingeConnectionHost.Bind(xinge);
-        vm.AttachXinge(xinge);
         SoftwareLicenseTab.IsVisible = true;
-        XingeSettingsTab.IsVisible = true;
     }
 
     private async void OnSettingsTabChanged(object? sender, SelectionChangedEventArgs e)
@@ -47,7 +38,7 @@ public partial class SystemSettingsView : UserControl
         if (sender is TabControl { SelectedItem: TabItem selected } tabs &&
             ReferenceEquals(e.Source, tabs) && SettingsSaveFooter is { } footer)
         {
-            footer.IsVisible = selected != SoftwareLicenseTab && selected != XingeSettingsTab;
+            footer.IsVisible = selected != SoftwareLicenseTab;
             if (selected == PlatformSettingsTab && _vm is { } vm)
             {
                 vm.ProjectConcurrencySettings.RefreshVideoProcessingUsage();

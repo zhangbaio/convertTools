@@ -1,3 +1,4 @@
+using PublisherShared.Licensing;
 using PublisherShared.Scheduling;
 using System.Collections.ObjectModel;
 using TikTokPublisher.Core.Archive;
@@ -367,7 +368,6 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private void WireXingeRemoteCommandService()
     {
-        SystemServices.SettingsSaved += RestartXingeRemoteCommandService;
         SystemServices.ComputerNameSaved += _xingeRemoteCommandService.RequestAccountRosterSync;
         _xingeRemoteCommandService.QuotaFullAccountsChanged += () =>
             Avalonia.Threading.Dispatcher.UIThread.Post(ApplyXingeQuotaFullAccounts);
@@ -388,9 +388,45 @@ public sealed partial class MainViewModel : ViewModelBase
         XingeUploadTaskReporter.Shared.Log += AppendLog;
     }
 
+    private bool _observingXingeLogin;
+    private string? _listeningXingeIdentity;
+    private bool _xingeSoftwareSignedIn;
+
     public void StartXingeRemoteCommandService()
     {
         TikTokManagementUploadRecordSyncService.StartPendingRetries(AppendLog);
+        if (!_observingXingeLogin)
+        {
+            _observingXingeLogin = true;
+            LicenseStore.StateChanged += OnXingeLoginChanged;
+            RefreshXingeConnection(force: true);
+            return;
+        }
+
+        RefreshXingeConnection();
+    }
+
+    private void OnXingeLoginChanged()
+    {
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+            RefreshXingeConnection();
+        else
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => RefreshXingeConnection());
+    }
+
+    private void RefreshXingeConnection(bool force = false)
+    {
+        if (!_observingXingeLogin || _exiting)
+            return;
+
+        var state = LicenseStore.Load();
+        var signedIn = state.IsActivated() && !state.IsExpired();
+        var identity = XingeRuntimeConnection.FromDispatchLicense(state)?.DispatchIdentity;
+        if (!force && identity == _listeningXingeIdentity && signedIn == _xingeSoftwareSignedIn)
+            return;
+
+        _listeningXingeIdentity = identity;
+        _xingeSoftwareSignedIn = signedIn;
         RestartXingeRemoteCommandService();
     }
 
@@ -404,9 +440,10 @@ public sealed partial class MainViewModel : ViewModelBase
 
     public void StopXingeRemoteCommandService()
     {
+        LicenseStore.StateChanged -= OnXingeLoginChanged;
+        _observingXingeLogin = false;
+        _listeningXingeIdentity = null;
         _xingeRemoteCommandService.Stop();
-        XingeRuntimeConnection.ClearAutomatic();
-        XingeRuntimeConnection.SetManualAvailable(false);
     }
 
     private void RestartXingeRemoteCommandService()
@@ -444,7 +481,7 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private async Task RecoverOpenAutoPublishAsync(IReadOnlyList<XingeRemoteCommandService.XingeOpenAutoPublishAssignment> open)
     {
-        var connectionScope = XingeRuntimeConnection.Resolve(ClientSettingsStore.Load())?.Scope;
+        var connectionScope = XingeRuntimeConnection.Resolve()?.Scope;
         if (connectionScope is null)
             return;
         if (_restartResumeScope != connectionScope)
@@ -473,14 +510,14 @@ public sealed partial class MainViewModel : ViewModelBase
 
         await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
         {
-            if (XingeRuntimeConnection.Resolve(ClientSettingsStore.Load())?.Scope != connectionScope)
+            if (XingeRuntimeConnection.Resolve()?.Scope != connectionScope)
                 return;
             if (!_restartResumeChecked)
             {
                 _restartResumeChecked = true;
                 await ConfirmRestartResumeAsync(open, located);
             }
-            if (!_restartResumeConfirmed || XingeRuntimeConnection.Resolve(ClientSettingsStore.Load())?.Scope != connectionScope)
+            if (!_restartResumeConfirmed || XingeRuntimeConnection.Resolve()?.Scope != connectionScope)
                 return;
 
             using (_dispatchScheduler.BeginImportBatch())
@@ -577,7 +614,7 @@ public sealed partial class MainViewModel : ViewModelBase
             var command = assignment.ReadCommand();
             if (command is null)
                 return;
-            var scope = XingeRuntimeConnection.Resolve(ClientSettingsStore.Load())?.Scope;
+            var scope = XingeRuntimeConnection.Resolve()?.Scope;
             if (scope is null || !await _xingeRemoteCommandService.TryStartRecoveredAssignmentAsync(assignment.Id, scope))
                 return;
             _restartStoredStarted.Add(assignment.Id);
@@ -593,7 +630,7 @@ public sealed partial class MainViewModel : ViewModelBase
             FirstNonEmptyText(located.Marker?.SeriesId, assignment.SeriesId),
             FirstNonEmptyText(located.Marker?.AccountProfileId, assignment.AccountProfileId),
             FirstNonEmptyText(located.Marker?.Title, assignment.Title),
-            FirstNonEmptyText(located.Marker?.ConnectionScope, XingeRuntimeConnection.Resolve(ClientSettingsStore.Load())?.Scope));
+            FirstNonEmptyText(located.Marker?.ConnectionScope, XingeRuntimeConnection.Resolve()?.Scope));
         switch (action)
         {
             case XingeAutoPublishRecoveryAction.ReportSuccess:
@@ -719,7 +756,7 @@ public sealed partial class MainViewModel : ViewModelBase
         IReadOnlyList<XingeRemoteAccountSeed> accounts)
     {
         var seenWorkspaces = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var scope = XingeRuntimeConnection.Resolve(ClientSettingsStore.Load())?.Scope;
+        var scope = XingeRuntimeConnection.Resolve()?.Scope;
         var lookupFailed = false;
         foreach (var account in accounts)
         {
@@ -997,7 +1034,7 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private IReadOnlyList<long> LocalStoppedAssignmentIds()
     {
-        var scope = XingeRuntimeConnection.Resolve(ClientSettingsStore.Load())?.Scope;
+        var scope = XingeRuntimeConnection.Resolve()?.Scope;
         IReadOnlyList<XingeRemoteAccountSeed> seeds;
         if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
             seeds = CaptureXingeAccountSeeds();

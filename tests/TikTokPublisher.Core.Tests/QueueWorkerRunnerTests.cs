@@ -387,7 +387,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     };
 
     private static WorkspaceQueueOrchestrator CreateCommandRunner(HttpClient http, string directory) =>
-        new(new XingeUploadTaskReporter(http, Path.Combine(directory, "outbox.json"), () => new ClientSettings()));
+        new(new XingeUploadTaskReporter(http, Path.Combine(directory, "outbox.json"), () => null));
 
     private static QueueProjectItem CreateCommandProject(string workspace, TikTokAccountProfile account)
     {

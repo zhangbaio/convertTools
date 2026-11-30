@@ -437,15 +437,22 @@ public partial class MainWindow : Window
         _licenseVerifyRunning = true;
         try
         {
+            var previousToken = LicenseStore.Load().Token;
             var state = await LicenseGate.VerifyAsync(forceVerify: true);
+            var current = LicenseStore.Load();
             if (state is not null)
             {
+                if (current.Token != state.Token)
+                    return;
                 SaveVerifiedLicenseState(state);
                 _viewModel.StatusMessage = "软件授权联网校验通过";
                 return;
             }
 
+            if (current.IsActivated() && current.Token != previousToken)
+                return;
             _licenseVerifyTimer?.Stop();
+            _viewModel.StopXingeRemoteCommandService();
             _viewModel.StatusMessage = "软件授权联网校验失败，软件即将退出。";
             _viewModel.RequestStopQueue();
             _licenseRequiresClose = true;

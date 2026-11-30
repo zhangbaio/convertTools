@@ -15,6 +15,7 @@ public static class LicenseStore
         WriteIndented = false,
     };
 
+    private static readonly object StateLock = new();
     private static string? _stateDirectory;
     private static readonly string LegacyTikTokStateDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".tiktok_publisher");
@@ -29,6 +30,12 @@ public static class LicenseStore
     public static event Action? StateChanged;
 
     public static LicenseState Load()
+    {
+        lock (StateLock)
+            return ReadState();
+    }
+
+    private static LicenseState ReadState()
     {
         if (File.Exists(StatePath))
         {
@@ -47,6 +54,31 @@ public static class LicenseStore
 
     public static void Save(LicenseState state)
     {
+        lock (StateLock)
+            WriteState(state);
+        NotifyStateChanged();
+    }
+
+    internal static bool TryApplyVerification(LicenseState previous, LicenseState? updated)
+    {
+        lock (StateLock)
+        {
+            var current = ReadState();
+            if (current.Token != previous.Token || !LicenseAuthService.IsSameLoginScope(current, previous))
+                return false;
+
+            if (updated is null)
+                File.Delete(StatePath);
+            else
+                WriteState(updated);
+        }
+
+        NotifyStateChanged();
+        return true;
+    }
+
+    private static void WriteState(LicenseState state)
+    {
         Directory.CreateDirectory(StateDirectory);
         var json = JsonSerializer.Serialize(state, JsonOptions);
         var payload = Encoding.UTF8.GetBytes(json);
@@ -55,13 +87,15 @@ public static class LicenseStore
         stream.Write(StateMagic);
         stream.Write(protectedBytes);
         File.WriteAllBytes(StatePath, stream.ToArray());
-        NotifyStateChanged();
     }
 
     public static void Clear()
     {
-        if (File.Exists(StatePath))
-            File.Delete(StatePath);
+        lock (StateLock)
+        {
+            if (File.Exists(StatePath))
+                File.Delete(StatePath);
+        }
         NotifyStateChanged();
     }
 
