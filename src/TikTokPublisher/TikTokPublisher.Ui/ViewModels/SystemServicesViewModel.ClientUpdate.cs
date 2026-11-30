@@ -23,7 +23,6 @@ public sealed partial class SystemServicesViewModel
     {
         if (ClientUpdateRuntime.IsQueueRunning?.Invoke() == true)
         {
-            ClientUpdateCanRestart = false;
             ClientUpdateStatus = "队列还在运行，结束后再重启升级。";
             return;
         }
@@ -104,7 +103,7 @@ public sealed partial class SystemServicesViewModel
             }
 
             var queueRunning = ClientUpdateRuntime.IsQueueRunning?.Invoke() == true;
-            ClientUpdateCanRestart = downloaded.Downloaded && !queueRunning;
+            ClientUpdateCanRestart = downloaded.Downloaded;
             if (queueRunning)
             {
                 ClientUpdateStatus = $"已下载 {downloaded.Version}。队列结束后再重启升级。";

@@ -75,9 +75,14 @@ public static class ClientUpdateFeed
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         using var response = await http.GetAsync($"{baseUrl}/api/client-update/current", cancellationToken);
-        if (!response.IsSuccessStatusCode)
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        using var document = JsonDocument.Parse(body);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("更新服务返回了无效的版本信息。");
+        if (document.RootElement.TryGetProperty("available", out var available) && available.ValueKind == JsonValueKind.False)
             return null;
-        return Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        return Parse(body) ?? throw new InvalidDataException("更新服务返回的版本信息不完整。");
     }
 
     private static bool TryParseVersion(string? text, out Version version)

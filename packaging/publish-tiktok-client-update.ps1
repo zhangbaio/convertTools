@@ -4,8 +4,7 @@
 #   vpk pack --packId TikTok.ShortDramaAssistant --packVersion 3.24.0 --packDir <publish目录> --mainExe TikTokPublisher.Desktop.exe --outputDir <本脚本的 ReleaseDir>
 param(
     [Parameter(Mandatory = $true)][string]$ServerUrl,
-    [Parameter(Mandatory = $true)][string]$Username,
-    [Parameter(Mandatory = $true)][string]$Password,
+    [PSCredential]$Credential,
     [Parameter(Mandatory = $true)][string]$ReleaseDir,
     [string]$Notes = "",
     [string]$Version = ""
@@ -15,6 +14,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $ServerUrl = $ServerUrl.TrimEnd("/")
+$serverUri = [uri]$ServerUrl
+if (-not $serverUri.IsAbsoluteUri -or $serverUri.Scheme -ne "https" -or $serverUri.UserInfo -or $serverUri.Query -or $serverUri.Fragment) {
+    throw "ServerUrl 必须是 XINGE 的 HTTPS 地址。"
+}
 $releaseRoot = [System.IO.Path]::GetFullPath($ReleaseDir)
 if (-not (Test-Path -LiteralPath $releaseRoot)) {
     throw "发布目录不存在：$releaseRoot"
@@ -25,49 +28,78 @@ if (-not (Test-Path -LiteralPath $feedFile)) {
     throw "发布目录里没有 releases.win.json。先用 vpk pack 生成升级包。"
 }
 
+if ($null -eq $Credential) { $Credential = Get-Credential -Message "登录 XINGE 发布客户端" }
+if ($null -eq $Credential) { throw "已取消发布" }
 $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
 Invoke-WebRequest -Uri "$ServerUrl/login" -Method POST -WebSession $session -Body @{
-    username = $Username
-    password = $Password
+    username = $Credential.UserName
+    password = $Credential.GetNetworkCredential().Password
 } | Out-Null
 try {
-    Invoke-RestMethod -Uri "$ServerUrl/api/client-update/settings" -WebSession $session | Out-Null
+    $settings = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/settings" -WebSession $session
 }
 catch {
-    throw "登录管理系统失败，请确认管理员账号。"
+    throw "读取 XINGE 发布配置失败，请确认已部署发布接口并使用管理员账号。"
 }
-
-function Send-ReleaseFile {
-    param([Parameter(Mandatory = $true)][string]$Path)
-    $name = [System.IO.Path]::GetFileName($Path)
-    $ticketResponse = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/upload-ticket" -Method POST -WebSession $session -ContentType "application/json" -Body (@{ fileName = $name } | ConvertTo-Json)
-    Write-Host "上传 $name"
-    Invoke-WebRequest -Uri $ticketResponse.url -Method PUT -Headers @{ "Content-Type" = $ticketResponse.contentType } -InFile $Path | Out-Null
-}
-
-$files = @(Get-ChildItem -LiteralPath $releaseRoot -File | Where-Object {
-    $_.Extension -in ".nupkg", ".exe"
-})
-foreach ($file in $files) {
-    Send-ReleaseFile -Path $file.FullName
-}
-Send-ReleaseFile -Path $feedFile
-
+if (-not $settings.configured) { throw "XINGE 尚未配置发布存储凭据。" }
+$current = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/current"
+$feed = Get-Content -LiteralPath $feedFile -Raw | ConvertFrom-Json
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    $feed = Get-Content -LiteralPath $feedFile -Raw | ConvertFrom-Json
-    $full = @($feed.Assets) | Where-Object { $_.Type -eq "Full" } | Select-Object -First 1
-    if ($null -eq $full) {
-        throw "releases.win.json 里没有完整包版本。"
-    }
+    $full = @($feed.Assets) | Where-Object Type -eq "Full" |
+        Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1
+    if ($null -eq $full) { throw "升级清单缺少完整包。" }
     $Version = [string]$full.Version
 }
-
-$setup = $files | Where-Object { $_.Name -like "*Setup.exe" } | Select-Object -First 1
-if ($null -eq $setup) {
-    $setup = $files | Where-Object { $_.Extension -eq ".exe" } | Select-Object -First 1
+if ($current.available -and [version]$Version -le [version]$current.version) {
+    throw "新版本必须高于当前发布版本 $($current.version)。"
 }
-$setupName = if ($null -eq $setup) { "" } else { $setup.Name }
+$releaseId = [guid]::NewGuid().ToString("N")
+
+function Send-ReleaseFile {
+    param([Parameter(Mandatory = $true)][string]$Path, [string]$Name = [System.IO.Path]::GetFileName($Path))
+    $ticketResponse = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/upload-ticket" -Method POST -WebSession $session -ContentType "application/json" -Body (@{ fileName = $Name; releaseId = $releaseId } | ConvertTo-Json)
+    $headers = @{}
+    foreach ($item in $ticketResponse.headers.PSObject.Properties) {
+        if ($item.Name -notin @("host", "content-type")) { $headers[$item.Name] = [string]$item.Value }
+    }
+    Write-Host "上传 $Name"
+    try {
+        Invoke-WebRequest -Uri $ticketResponse.url -Method PUT -ContentType $ticketResponse.contentType -Headers $headers -InFile $Path | Out-Null
+    } catch { throw "上传 $Name 失败，请检查 OSS 写入权限。" }
+    try {
+        $head = Invoke-WebRequest -Uri $ticketResponse.publicUrl -Method Head
+        if ([long]($head.Headers["Content-Length"] | Select-Object -First 1) -ne (Get-Item -LiteralPath $Path).Length) {
+            throw "对象大小不符"
+        }
+    } catch { throw "无法从公网下载 $Name，请检查发布前缀的访问配置。" }
+}
+
+$setup = Get-ChildItem -LiteralPath $releaseRoot -Filter "*Setup.exe" -File | Select-Object -First 1
+if ($null -eq $setup) { throw "缺少 Velopack Setup.exe。" }
+foreach ($asset in $feed.Assets) {
+    $name = [string]$asset.FileName
+    if ($name -cnotmatch '^TikTok\.ShortDramaAssistant-[0-9]+\.[0-9]+\.[0-9]+-(full|delta)\.nupkg$') {
+        throw "升级清单包含无效文件名。"
+    }
+    $file = Join-Path $releaseRoot $name
+    if (!(Test-Path -LiteralPath $file)) {
+        if (-not $current.available) { throw "缺少升级文件 $name" }
+        Invoke-WebRequest -Uri ($current.feedUrl.TrimEnd("/") + "/" + $name) -OutFile $file
+    }
+    if ((Get-Item -LiteralPath $file).Length -ne [long]$asset.Size) { throw "$name 大小与升级清单不一致。" }
+    $hashProperty = $asset.PSObject.Properties["SHA256"]
+    if ($null -eq $hashProperty -or !$hashProperty.Value) { $hashProperty = $asset.PSObject.Properties["SHA1"] }
+    if ($null -eq $hashProperty -or !$hashProperty.Value -or
+        (Get-FileHash -LiteralPath $file -Algorithm $hashProperty.Name.ToUpperInvariant()).Hash -ne $hashProperty.Value) {
+        throw "$name 哈希与升级清单不一致。"
+    }
+    Send-ReleaseFile -Path $file
+}
+$setupName = "TikTok.ShortDramaAssistant-Setup.exe"
+Send-ReleaseFile -Path $setup.FullName -Name $setupName
+Send-ReleaseFile -Path $feedFile
 $published = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/releases" -Method POST -WebSession $session -ContentType "application/json" -Body (@{
+    releaseId = $releaseId
     version = $Version
     notes = $Notes
     setupFile = $setupName
