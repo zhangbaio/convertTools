@@ -5,6 +5,39 @@ namespace TikTokPublisher.Core.Tests;
 
 public class TikTokDispatchQueueSchedulerTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DispatchBatchMakesAllAccountsVisibleBeforeTakingAnyStart(bool roundRobin)
+    {
+        var scheduler = new TikTokDispatchQueueScheduler();
+        var root = Path.Combine(Path.GetTempPath(), "tiktok-batch-test");
+        var accounts = new[] { "a", "b", "c", "d" };
+
+        using (scheduler.BeginImportBatch())
+        {
+            foreach (var (account, order) in accounts.Select((account, index) => (account, index)))
+            {
+                var workspace = Path.Combine(root, account);
+                var dirs = Enumerable.Range(1, 5).Select(index => Path.Combine(workspace, $"drama-{index}")).ToArray();
+                scheduler.Note(workspace, account, order, dirs);
+                Assert.Equal(5, scheduler.PendingProjectDirs(workspace).Count);
+                Assert.Empty(scheduler.Take(1, roundRobin));
+            }
+            Assert.Equal(accounts, scheduler.WaitingAccounts().Select(item => item.AccountId));
+        }
+
+        var first = Assert.Single(scheduler.Take(1, roundRobin));
+        Assert.Equal("a", first.AccountId);
+        Assert.Equal(roundRobin ? 1 : 5, first.ProjectDirs.Count);
+        Assert.Empty(scheduler.Take(1, roundRobin));
+        Assert.All(accounts.Skip(1), account => Assert.Equal(5, scheduler.PendingProjectDirs(Path.Combine(root, account)).Count));
+        scheduler.ClearPending(first.Workspace);
+        scheduler.Complete(first.Workspace);
+        Assert.Equal(new[] { "b", "c", "d" }, scheduler.WaitingAccounts().Select(item => item.AccountId));
+        Assert.Equal("b", Assert.Single(scheduler.Take(1, roundRobin)).AccountId);
+    }
+
     [Fact]
     public void AccountOrderStartsOneAccountAtATime()
     {

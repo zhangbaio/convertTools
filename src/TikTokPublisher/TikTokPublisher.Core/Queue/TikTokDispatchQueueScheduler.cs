@@ -11,6 +11,56 @@ public sealed class TikTokDispatchQueueScheduler
     private readonly object _lock = new();
     private readonly List<Account> _accounts = [];
 
+    private int _importsInProgress;
+
+    public IDisposable BeginImportBatch()
+    {
+        lock (_lock)
+            _importsInProgress++;
+        return new ImportBatch(this);
+    }
+
+    public bool IsImportingBatch
+    {
+        get
+        {
+            lock (_lock)
+                return _importsInProgress != 0;
+        }
+    }
+
+    public IReadOnlyList<(string Workspace, string AccountId)> WaitingAccounts()
+    {
+        lock (_lock)
+            return _accounts.Where(account => account.Pending.Count > 0 || account.Running.Count > 0)
+                .Select(account => (account.Workspace, account.AccountId))
+                .ToArray();
+    }
+
+    public IReadOnlySet<string> PendingProjectDirs(string workspace)
+    {
+        var root = Normalize(workspace);
+        lock (_lock)
+        {
+            var account = _accounts.FirstOrDefault(item => string.Equals(item.Workspace, root, StringComparison.OrdinalIgnoreCase));
+            return new HashSet<string>(account?.Pending ?? [], StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private sealed class ImportBatch(TikTokDispatchQueueScheduler scheduler) : IDisposable
+    {
+        private TikTokDispatchQueueScheduler? _scheduler = scheduler;
+
+        public void Dispose()
+        {
+            var owner = Interlocked.Exchange(ref _scheduler, null);
+            if (owner is null)
+                return;
+            lock (owner._lock)
+                owner._importsInProgress--;
+        }
+    }
+
     public void Note(string workspace, string? accountId, int accountOrder, IEnumerable<string> projectDirs)
     {
         var root = Normalize(workspace);
@@ -34,6 +84,9 @@ public sealed class TikTokDispatchQueueScheduler
     {
         lock (_lock)
         {
+            if (_importsInProgress != 0)
+                return [];
+
             var limit = roundRobin
                 ? Math.Clamp(globalConcurrency <= 0 ? QueueProjectSlotCoordinator.DefaultCapacity : globalConcurrency, 1, QueueProjectSlotCoordinator.MaxCapacity)
                 : 1;

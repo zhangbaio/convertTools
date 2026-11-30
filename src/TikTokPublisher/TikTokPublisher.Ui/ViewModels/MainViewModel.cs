@@ -395,6 +395,7 @@ public sealed partial class MainViewModel : ViewModelBase
     private void RestartXingeRemoteCommandService()
     {
         _xingeRemoteCommandService.PrepareConfirmedUploadAsync = PrepareConfirmedUploadAsync;
+        _xingeRemoteCommandService.BeginDispatchImportBatch = _dispatchScheduler.BeginImportBatch;
         _xingeRemoteCommandService.Restart(
             ExecuteXingeRemoteCommandAsync,
             BuildXingeRemotePresenceSnapshotAsync,
@@ -463,10 +464,13 @@ public sealed partial class MainViewModel : ViewModelBase
             if (!_restartResumeConfirmed || XingeRuntimeConnection.Resolve(ClientSettingsStore.Load())?.Scope != connectionScope)
                 return;
 
-            foreach (var assignment in open)
+            using (_dispatchScheduler.BeginImportBatch())
             {
-                located.TryGetValue(assignment.Id, out var place);
-                await ApplyRecoveredAutoPublishAsync(assignment, place);
+                foreach (var assignment in open)
+                {
+                    located.TryGetValue(assignment.Id, out var place);
+                    await ApplyRecoveredAutoPublishAsync(assignment, place);
+                }
             }
 
             _ = PumpAutoPublishQueuesAsync();
@@ -1127,6 +1131,11 @@ public sealed partial class MainViewModel : ViewModelBase
                 byAccount[accountId] = run.Activity;
         }
 
+        var waiting = _dispatchScheduler.WaitingAccounts();
+        var waitingIds = waiting.Where(item => item.AccountId.Length > 0)
+            .Select(item => item.AccountId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var waitingRoots = waiting.Where(item => item.AccountId.Length == 0)
+            .Select(item => NormalizeWorkspaceRootKey(item.Workspace)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var account in Accounts)
         {
             var activity = byAccount.GetValueOrDefault(account.Id);
@@ -1136,6 +1145,10 @@ public sealed partial class MainViewModel : ViewModelBase
                 var fallback = NormalizeWorkspaceRootKey(NormalizeWorkspacePath(account.Model.LastWorkspace));
                 activity = new[] { activity, byWorkspace.GetValueOrDefault(configured), byWorkspace.GetValueOrDefault(fallback) }.Max();
             }
+            if (activity == WorkspaceQueueActivity.Idle &&
+                (waitingIds.Contains(account.Id) ||
+                 (waitingRoots.Count > 0 && waitingRoots.Contains(NormalizeWorkspaceRootKey(account.Model.ResolveWorkspacePath())))))
+                activity = WorkspaceQueueActivity.WaitingForProjectSlot;
             account.QueueActivity = activity;
         }
     }
@@ -3321,6 +3334,12 @@ public sealed partial class MainViewModel : ViewModelBase
             if (TryNormalizeWorkspace(WorkspacePath, out var current) &&
                 !roots.Contains(current, StringComparer.OrdinalIgnoreCase))
                 roots.Add(current);
+            foreach (var (workspace, _) in _dispatchScheduler.WaitingAccounts())
+            {
+                if (TryNormalizeWorkspace(workspace, out var pending) &&
+                    !roots.Contains(pending, StringComparer.OrdinalIgnoreCase))
+                    roots.Add(pending);
+            }
             lock (_checkedQueueFollowUpLock)
             {
                 foreach (var key in _checkedQueueFollowUps.Keys)
@@ -3342,10 +3361,11 @@ public sealed partial class MainViewModel : ViewModelBase
         AppendLog(text);
     }
 
-    private int ReleaseUserStoppedAutoPublishWorkspace(string root)
+    private int ReleaseUserStoppedAutoPublishWorkspace(string root, IReadOnlyList<string>? additionalDirs = null)
     {
         List<string> extraDirs;
         _dispatchScheduler.ClearPending(root);
+        RefreshAccountQueueActivities();
         lock (_checkedQueueFollowUpLock)
         {
             _manualStopEpoch[root] = _manualStopEpoch.GetValueOrDefault(root) + 1;
@@ -3356,6 +3376,8 @@ public sealed partial class MainViewModel : ViewModelBase
             _checkedQueueFollowUpArmed.Remove(root);
         }
 
+        if (additionalDirs is not null)
+            extraDirs.AddRange(additionalDirs);
         var itemsByDir = new Dictionary<string, QueueProjectItem>(StringComparer.OrdinalIgnoreCase);
         void Remember(QueueProjectItem? item)
         {
@@ -3477,25 +3499,35 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private void RememberDispatchedProjectsOnScreen(string root, IReadOnlyList<QueueProjectItem> candidates)
     {
-        if (!IsActiveWorkspace(root) || candidates.Count == 0)
+        if (candidates.Count == 0)
             return;
 
-        var existing = _queueItems
+        var active = IsActiveWorkspace(root) &&
+            string.Equals(_displayedWorkspaceRoot, SafeFullPath(root), StringComparison.OrdinalIgnoreCase);
+        FlushPendingPersistedQueueItems();
+        List<QueueProjectItem> items;
+        if (active)
+            items = _queueItems;
+        else if (!TryGetWorkspaceQueueSnapshot(root, out items, out _))
+            items = WorkspaceQueueService.LoadPersistedSnapshot(root).Items.ToList();
+        var existing = items
             .Where(item => !string.IsNullOrWhiteSpace(item.ProjectDir))
             .Select(item => Path.GetFullPath(item.ProjectDir))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var added = false;
         foreach (var item in candidates)
         {
-            if (string.IsNullOrWhiteSpace(item.ProjectDir))
+            if (string.IsNullOrWhiteSpace(item.ProjectDir) || !existing.Add(Path.GetFullPath(item.ProjectDir)))
                 continue;
-            if (!existing.Add(Path.GetFullPath(item.ProjectDir)))
-                continue;
-            _queueItems.Add(item);
+            items.Add(item);
             added = true;
         }
 
         if (!added)
+            return;
+
+        CacheWorkspaceQueueSnapshot(root, items, selectionChanged: true);
+        if (!active)
             return;
 
         ReconcileQueueProjectRows(_queueItems, replaceCollections: true);
@@ -3568,6 +3600,7 @@ public sealed partial class MainViewModel : ViewModelBase
     public void NotifyCheckedQueueRunFinished(string workspace)
     {
         _dispatchScheduler.Complete(workspace);
+        RefreshAccountQueueActivities();
         ScheduleLocalAutoPublishRetries(workspace);
         _ = PumpAutoPublishQueuesAsync();
         if (!TryNormalizeWorkspace(workspace, out var root))
@@ -3643,6 +3676,9 @@ public sealed partial class MainViewModel : ViewModelBase
         ClientSettingsStore.RememberServerDispatchMode(command.DispatchMode);
         var root = Path.GetFullPath(workspace);
         var accountId = FirstNonEmptyText(command.AccountProfileId, account?.Id);
+        int stopEpoch;
+        lock (_checkedQueueFollowUpLock)
+            stopEpoch = _manualStopEpoch.GetValueOrDefault(root);
         var ensured = new List<string>();
         var located = FindAutoPublishProject(autoPublish.Assignment.AssignmentId, CaptureXingeAccountSeeds());
         if (located.ProjectExists && Directory.Exists(located.ProjectDir))
@@ -3698,11 +3734,15 @@ public sealed partial class MainViewModel : ViewModelBase
             }
 
             ensured.AddRange(BuildOrderedDistinctProjectDirs(result.ProjectDirs));
-            XingeAutoPublishProgressReporter.Shared.Enqueue(XingeAutoPublishProgress.For(
-                autoPublish.Assignment,
-                XingeAutoPublishStatuses.Accepted,
-                "import",
-                $"已导入 {result.QueuedCount} 个项目"));
+        }
+
+        bool stoppedDuringImport;
+        lock (_checkedQueueFollowUpLock)
+            stoppedDuringImport = _manualStopEpoch.GetValueOrDefault(root) != stopEpoch;
+        if (stoppedDuringImport)
+        {
+            ReleaseUserStoppedAutoPublishWorkspace(root, ensured);
+            return TikTokRemoteCommandResult.Accepted(command.Command, "已停止，派单保留供稍后续跑。");
         }
 
         var serverOptions = command.EnabledSteps is { Count: > 0 }
@@ -3717,29 +3757,34 @@ public sealed partial class MainViewModel : ViewModelBase
         var roundRobin = QueueProjectSlotCoordinator.ServerUsesRoundRobin(dispatchMode);
         var manualQueue = IsLocalCheckedQueueRunning(root);
         var queueBusy = IsWorkspaceQueueBusy(root) || manualQueue;
-        var joinedRunningQueue = 0;
+        var canJoinRunning = !roundRobin && !manualQueue && !_dispatchScheduler.IsImportingBatch;
+        var joinedRunningQueue = false;
         if (!queueBusy)
             ApplyTodayAutoPublishChecks(root, accountId, ensured);
         else
         {
             var candidates = BuildRemoteAppendCandidates(ensured, account);
-            var executeNow = !roundRobin && !manualQueue;
-            joinedRunningQueue = executeNow
-                ? _queueOrchestrator.TryAppendItemsToRunningWorkspace(root, candidates)
-                : _queueOrchestrator.ShowItemsInRunningWorkspace(root, candidates);
-            if (joinedRunningQueue == 0)
-                RememberDispatchedProjectsOnScreen(root, candidates);
+            if (canJoinRunning)
+                joinedRunningQueue = _queueOrchestrator.TryAppendItemsToRunningWorkspace(root, candidates) > 0;
+            else
+                _queueOrchestrator.ShowItemsInRunningWorkspace(root, candidates);
+            RememberDispatchedProjectsOnScreen(root, candidates);
         }
 
         NoteAutoPublishDispatch(root, accountId, ensured, serverOptions);
-        if (joinedRunningQueue > 0 && !roundRobin && !manualQueue)
+        if (joinedRunningQueue)
+        {
             _dispatchScheduler.DropPending(root, ensured);
+            RefreshAccountQueueActivities();
+        }
+        XingeAutoPublishProgressReporter.Shared.Enqueue(XingeAutoPublishProgress.For(
+            autoPublish.Assignment, XingeAutoPublishStatuses.Accepted, "import", $"已导入 {ensured.Count} 个项目"));
         var orderText = roundRobin ? "按轮流顺序" : "按账号顺序";
         var text = !queueBusy
             ? $"已收下今日派发的 {ensured.Count} 部，将{orderText}执行勾选队列。"
-            : roundRobin || manualQueue
-                ? $"已收下今日派发的 {ensured.Count} 部，已显示在列表里，当前这部结束后{orderText}继续。"
-                : $"已收下今日派发的 {ensured.Count} 部，已加入正在执行的队列。";
+            : joinedRunningQueue
+                ? $"已收下今日派发的 {ensured.Count} 部，已加入正在执行的队列。"
+                : $"已收下今日派发的 {ensured.Count} 部，已显示在列表里，等待{orderText}继续。";
         StatusMessage = text;
         AppendLog(text);
         return TikTokRemoteCommandResult.Accepted(command.Command, text);
@@ -3781,6 +3826,7 @@ public sealed partial class MainViewModel : ViewModelBase
         }
 
         _dispatchScheduler.Note(root, accountId, AccountListOrder(accountId), dirs);
+        RefreshAccountQueueActivities();
     }
 
     private int AccountListOrder(string? accountId)
@@ -3954,12 +4000,14 @@ public sealed partial class MainViewModel : ViewModelBase
 
         if (!busy)
         {
-            WorkspaceQueueService.SaveRunOptions(root, items, WorkspaceQueueService.LoadRunOptions(root));
-            if (IsActiveWorkspace(root))
+            var options = WorkspaceQueueService.LoadRunOptions(root);
+            WorkspaceQueueService.SaveRunOptions(root, items, options);
+            CacheWorkspaceQueueSnapshot(root, items, options, selectionChanged: true);
+            if (IsActiveWorkspace(root) &&
+                string.Equals(accountId, SelectedAccount?.Id, StringComparison.OrdinalIgnoreCase))
             {
-                _queueItems = items;
-                RefreshQueueRowViewModels();
-                UpdateQueueSummaryText();
+                Interlocked.Increment(ref _workspaceRefreshGeneration);
+                ApplyWorkspaceScanResult(root, items, options);
             }
         }
         else
@@ -4174,8 +4222,19 @@ public sealed partial class MainViewModel : ViewModelBase
             return await ExecuteRemoteUploadSeriesMultiAccountAsync(command, titles);
         }
 
-        if (autoPublish is null &&
-            TryPeekRemoteCommandWorkspace(command, out var blockedWorkspace) &&
+        if (autoPublish is not null)
+        {
+            var account = FindAccountById(autoPublish.Assignment.AccountProfileId)?.Model;
+            if (account is null)
+                return TikTokRemoteCommandResult.Failed(command.Command, "派单指定的 TikTok 账号不可用。");
+            if (!TryNormalizeWorkspace(account.ResolveWorkspacePath(), out var accountWorkspace) ||
+                !Directory.Exists(accountWorkspace))
+                return TikTokRemoteCommandResult.Failed(command.Command, "派单目标账号的上传工作目录不可用。");
+            return await ExecuteAutoPublishCheckedQueueAsync(
+                command, autoPublish, accountWorkspace, account, TikTokPublishConstants.DefaultQueueFinalAction, titles);
+        }
+
+        if (TryPeekRemoteCommandWorkspace(command, out var blockedWorkspace) &&
             IsLocalCheckedQueueRunning(blockedWorkspace))
         {
             return DeferRemoteCommandWhileLocalCheckedQueueRuns(command, blockedWorkspace);
@@ -4191,12 +4250,10 @@ public sealed partial class MainViewModel : ViewModelBase
 
         // 后续导入会跨越网络与磁盘 await。必须在 await 前固定目标，不能在完成后再读取可能已被用户切换的 UI 状态。
         var targetWorkspace = Path.GetFullPath(workspace);
-        if (autoPublish is null && IsLocalCheckedQueueRunning(targetWorkspace))
+        if (IsLocalCheckedQueueRunning(targetWorkspace))
             return DeferRemoteCommandWhileLocalCheckedQueueRuns(command, targetWorkspace);
         var targetAccount = SelectedAccount?.Model;
         var finalAction = TikTokPublishConstants.DefaultQueueFinalAction;
-        if (autoPublish is not null)
-            return await ExecuteAutoPublishCheckedQueueAsync(command, autoPublish, targetWorkspace, targetAccount, finalAction, titles);
         var runQueueRequested = RemoteQueueRunRequested;
         ActivateRemoteWorkspace(targetWorkspace);
 
@@ -5092,6 +5149,19 @@ public sealed partial class MainViewModel : ViewModelBase
         }
         if (visible.Count == 0 && items.Count > 0 && !droppedArchived && !deletedDropped)
             return;
+
+        var waiting = _dispatchScheduler.PendingProjectDirs(root);
+        if (waiting.Count > 0 && TryGetWorkspaceQueueSnapshot(root, out var cached, out _))
+        {
+            var existing = visible.Select(item => SafeFullPath(item.ProjectDir)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in cached)
+            {
+                var dir = SafeFullPath(item.ProjectDir);
+                if (waiting.Contains(dir) && !item.Archived && !WorkspaceQueueService.IsDeletedProjectDir(root, dir) &&
+                    existing.Add(dir))
+                    visible.Add(item);
+            }
+        }
 
         CacheWorkspaceQueueSnapshot(root, visible);
         _queueStatePersist.Enqueue(root, visible, ResolveQueueOptionsForPersistedWorkspace(root));
