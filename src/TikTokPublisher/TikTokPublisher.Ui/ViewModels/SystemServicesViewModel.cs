@@ -14,7 +14,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
 {
     public event Action<string>? StatusRequested;
     public event Action? ConfigImported;
-    public Func<Task<IKuaishouCloudConfigSection>>? GetKuaishouCloudConfigAsync { get; set; }
+    public event Action<bool>? PlatformCloudConfigImported;
     public event Action? ComputerNameSaved;
 
     [ObservableProperty] private string _authServerUrl = "";
@@ -40,6 +40,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     [ObservableProperty] private bool _videoTranslateBilingual;
 
     public void NotifyConfigImported() => ConfigImported?.Invoke();
+    public void NotifyPlatformCloudConfigImported(bool kuaishou) => PlatformCloudConfigImported?.Invoke(kuaishou);
 
     public void Load()
     {

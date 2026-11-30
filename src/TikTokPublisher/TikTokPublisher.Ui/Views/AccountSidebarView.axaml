@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:TikTokPublisher.Ui.ViewModels"
+             xmlns:views="using:TikTokPublisher.Ui.Views"
              x:Class="TikTokPublisher.Ui.Views.AccountSidebarView"
              x:DataType="vm:MainViewModel">
     <UserControl.Styles>
@@ -24,6 +25,7 @@
 
                 <WrapPanel Orientation="Horizontal">
                     <Button Content="添加账号" Click="OnAddClick" Margin="0,0,4,4" />
+                    <views:CloudConfigButtons x:Name="CloudSync" Margin="0,0,4,4" />
                     <Button Content="批量添加" Click="OnBatchAddClick" Classes="secondaryAction" Margin="0,0,4,4" />
                     <Button Content="删除" Classes="dangerAction" Click="OnDeleteClick" />
                 </WrapPanel>

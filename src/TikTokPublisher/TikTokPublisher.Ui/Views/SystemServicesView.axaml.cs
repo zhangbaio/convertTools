@@ -160,26 +160,27 @@ public partial class SystemServicesView : UserControl
         }
     }
 
-    private async void OnUploadCloudConfigClick(object? sender, RoutedEventArgs e)
+    internal static async Task UploadCloudConfigAsync(Window? owner, SystemServicesViewModel vm, TikTokManagementConfigSyncService service, bool kuaishou)
     {
-        if (DataContext is not SystemServicesViewModel vm || vm.IsBusy)
+        if (vm.IsBusy)
             return;
 
-        var owner = TopLevel.GetTopLevel(this) as Window;
         vm.IsBusy = true;
         TikTokConfigUploadPackage? package = null;
         try
         {
-            var section = vm.GetKuaishouCloudConfigAsync is { } getSection ? await getSection() : null;
-            var service = new TikTokManagementConfigSyncService(section);
-            package = await Task.Run(service.PrepareUpload);
+            package = await Task.Run(() => service.PrepareUpload(kuaishou));
             if (!package.Ok)
             {
                 await InfoDialog.ShowAsync(owner, package.Message, "上传配置失败", 520, 180);
                 return;
             }
 
-            var confirmed = await ConfirmDialog.ShowAsync(owner, "上传配置到云端", package.Summary, 560, 340);
+            var meta = await service.FetchPlatformMetaAsync(kuaishou);
+            var current = meta.Meta is { } backup ? $"云端版本 {backup.Revision} · {backup.UpdatedAt}" :
+                meta.Ok ? "暂无云端备份" : "未能读取当前云端备份";
+            var confirmed = await ConfirmDialog.ShowAsync(owner, kuaishou ? "上传快手配置到云端" : "上传 TikTok 配置到云端",
+                $"{package.Summary}\n\n{current}", 560, 340);
             if (!confirmed)
                 return;
 
@@ -202,18 +203,15 @@ public partial class SystemServicesView : UserControl
         }
     }
 
-    private async void OnDownloadCloudConfigClick(object? sender, RoutedEventArgs e)
+    internal static async Task DownloadCloudConfigAsync(Window? owner, SystemServicesViewModel vm, TikTokManagementConfigSyncService service, bool kuaishou)
     {
-        if (DataContext is not SystemServicesViewModel vm || vm.IsBusy)
+        if (vm.IsBusy)
             return;
 
-        var owner = TopLevel.GetTopLevel(this) as Window;
         vm.IsBusy = true;
         try
         {
-            var section = vm.GetKuaishouCloudConfigAsync is { } getSection ? await getSection() : null;
-            var service = new TikTokManagementConfigSyncService(section);
-            var preparation = await service.PrepareRestoreAsync();
+            var preparation = await service.PrepareRestoreAsync(kuaishou);
             if (!preparation.Ok || preparation.Apply is not { } apply)
             {
                 await InfoDialog.ShowAsync(
@@ -240,7 +238,7 @@ public partial class SystemServicesView : UserControl
 
             var confirmed = await ConfirmDialog.ShowAsync(
                 owner,
-                "从云端下载配置",
+                kuaishou ? "从云端下载快手配置" : "从云端下载 TikTok 配置",
                 Summary(),
                 640,
                 460,
@@ -259,7 +257,7 @@ public partial class SystemServicesView : UserControl
 
             var result = await apply();
             if (result.Ok || result.ConfigChanged)
-                vm.NotifyConfigImported();
+                vm.NotifyPlatformCloudConfigImported(kuaishou);
             await InfoDialog.ShowAsync(
                 owner,
                 result.Message,

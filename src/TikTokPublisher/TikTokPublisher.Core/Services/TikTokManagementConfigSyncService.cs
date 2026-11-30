@@ -120,7 +120,9 @@ public sealed partial class TikTokManagementConfigSyncService
         _kuaishou = kuaishou;
     }
 
-    public TikTokConfigUploadPackage PrepareUpload()
+    public TikTokConfigUploadPackage PrepareUpload() => PrepareUpload(kuaishouOnly: false);
+
+    public TikTokConfigUploadPackage PrepareUpload(bool kuaishouOnly)
     {
         var authError = DescribeAuthError();
         if (authError is not null)
@@ -131,6 +133,15 @@ public sealed partial class TikTokManagementConfigSyncService
             "tiktok-config-upload-" + Guid.NewGuid().ToString("N") + ".zip");
         try
         {
+            if (kuaishouOnly)
+            {
+                var ks = _kuaishou?.Export();
+                if (ks is null) return new(false, "", "本机没有可上传的快手账号配置。", null);
+                return new(true, $"快手账号 {ks.AccountCount} 个，承诺函 PDF {ks.PDFs.Count} 份。", "", null, ks.Data)
+                {
+                    KuaishouPDFs = ks.PDFs
+                };
+            }
             PublisherConfigTransfer.ExportTo(packagePath, includeRunData: false, deduplicateSeals: true);
             var info = PublisherConfigTransfer.Inspect(packagePath);
             var kuaishou = _kuaishou?.Export();
@@ -158,7 +169,7 @@ public sealed partial class TikTokManagementConfigSyncService
         TikTokConfigUploadPackage package,
         CancellationToken ct = default)
     {
-        if (!package.Ok || string.IsNullOrWhiteSpace(package.PackagePath))
+        if (!package.Ok || (string.IsNullOrWhiteSpace(package.PackagePath) && package.Kuaishou is null))
             return new(false, string.IsNullOrWhiteSpace(package.Message) ? "没有可上传的配置包" : package.Message);
 
         var authError = DescribeAuthError();
@@ -167,7 +178,7 @@ public sealed partial class TikTokManagementConfigSyncService
 
         try
         {
-            var bytes = await File.ReadAllBytesAsync(package.PackagePath, ct).ConfigureAwait(false);
+            var bytes = package.PackagePath is { } path ? await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false) : [];
             var route = package.Kuaishou is null ? "/client-api/tt/config" : CombinedConfigRoute;
             var uploaded = 0;
             if (package.Kuaishou is not null)

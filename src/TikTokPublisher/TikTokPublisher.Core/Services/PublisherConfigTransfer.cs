@@ -230,7 +230,7 @@ public static class PublisherConfigTransfer
             }
             else
             {
-                RestoreSettingsOnly(tempRoot);
+                RestoreSettingsOnly(tempRoot, preserveKuaishou: cloudDirectories is not null);
             }
 
             foreach (var account in importedAccounts)
@@ -287,19 +287,19 @@ public static class PublisherConfigTransfer
         }
     }
 
-    private static void RestoreSettingsOnly(string tempRoot)
+    private static void RestoreSettingsOnly(string tempRoot, bool preserveKuaishou)
     {
         var settingsFile = Path.Combine(tempRoot, "app-settings.json");
         if (File.Exists(settingsFile))
         {
             var rows = JsonSerializer.Deserialize<List<AppSettingRow>>(File.ReadAllText(settingsFile), JsonOptions) ?? [];
-            UpsertAppSettings(rows);
+            UpsertAppSettings(rows, preserveKuaishou);
             return;
         }
 
         var database = Path.Combine(tempRoot, "app.db");
         if (File.Exists(database))
-            UpsertAppSettings(ReadAppSettings(database));
+            UpsertAppSettings(ReadAppSettings(database), preserveKuaishou);
     }
 
     private static void RestoreAppDatabase(string extractedDb)
@@ -613,22 +613,37 @@ public static class PublisherConfigTransfer
         return rows;
     }
 
-    private static void UpsertAppSettings(IReadOnlyList<AppSettingRow> rows)
+    private static void UpsertAppSettings(IReadOnlyList<AppSettingRow> rows, bool preserveKuaishou)
     {
         if (rows.Count == 0)
             return;
         AppDatabaseInitializer.EnsureInitialized(AppPaths.AppDatabaseFile);
         using var connection = AppDatabaseInitializer.OpenConnection(AppPaths.AppDatabaseFile);
         var localProjectImageRoot = ClientSettingsStore.Load().TiktokProjectImageTemplateRoot;
+        var localSettingsRow = preserveKuaishou
+            ? ReadAppSettings(AppPaths.AppDatabaseFile).FirstOrDefault(row => row.Key == ClientSettingsStore.SettingsKey)
+            : null;
+        var localSettings = localSettingsRow is null ? null : JsonNode.Parse(localSettingsRow.ValueJson) as JsonObject;
+        static bool KuaishouField(string key) => key.StartsWith("kuaishou_", StringComparison.OrdinalIgnoreCase) ||
+            key.StartsWith("kuaishou.", StringComparison.OrdinalIgnoreCase);
         using var tx = connection.BeginTransaction();
         foreach (var row in rows)
         {
-            if (row.Key.StartsWith(WorkspaceDatabaseLocation.SettingsPrefix, StringComparison.Ordinal))
+            if (row.Key.StartsWith(WorkspaceDatabaseLocation.SettingsPrefix, StringComparison.Ordinal) ||
+                (preserveKuaishou && KuaishouField(row.Key)))
                 continue;
             var json = SanitizeSettingsRow(row.Key, row.ValueJson);
             if (row.Key == ClientSettingsStore.SettingsKey && JsonNode.Parse(json) is JsonObject clientSettings)
             {
                 clientSettings["tiktok_project_image_template_root"] = localProjectImageRoot;
+                if (preserveKuaishou)
+                {
+                    foreach (var key in clientSettings.Select(item => item.Key).Where(KuaishouField).ToArray())
+                        clientSettings.Remove(key);
+                    if (localSettings is not null)
+                        foreach (var item in localSettings.Where(item => KuaishouField(item.Key)))
+                            clientSettings[item.Key] = item.Value?.DeepClone();
+                }
                 json = clientSettings.ToJsonString();
             }
 

@@ -117,7 +117,8 @@ public partial class MainWindow : Window
         LogView.Bind(_viewModel, _viewModel.Logs);
         SettingsView.Bind(_viewModel.SystemSettings);
         SettingsView.BindServices(_viewModel.SystemServices);
-        _viewModel.SystemServices.GetKuaishouCloudConfigAsync = KuaishouWorkspace.GetCloudConfigSectionAsync;
+        AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices);
+        KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync);
         ClientUpdateCoordinator.Bind(() => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
             WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning || _viewModel.DramaDownload.IsDownloading);
         _viewModel.SystemServices.ConfirmClientUpdate = message =>
@@ -128,6 +129,19 @@ public partial class MainWindow : Window
             _viewModel.SystemSettings.Load();
             _viewModel.SystemServices.Load();
             KuaishouWorkspace.RefreshCloudConfig();
+        };
+        _viewModel.SystemServices.PlatformCloudConfigImported += kuaishou =>
+        {
+            if (kuaishou)
+            {
+                KuaishouWorkspace.RefreshCloudConfig();
+            }
+            else
+            {
+                _viewModel.ReloadAccountsFromDisk();
+                _viewModel.SystemSettings.Load();
+                _viewModel.SystemServices.Load();
+            }
         };
         ArchivedView.Bind(_viewModel.ArchivedProjects);
         _viewModel.BindKuaishouDownloadQueue(() => KuaishouWorkspace.SelectedDownloadTarget,

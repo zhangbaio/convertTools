@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:views="using:PlatformPublisher.Desktop.Views"
+             xmlns:tt="using:TikTokPublisher.Ui.Views"
              Background="{StaticResource PythonPageBgBrush}"
              x:Class="PlatformPublisher.Desktop.Views.KuaishouUploadWorkspace">
     <Grid x:Name="WorkspaceLayout" ColumnDefinitions="198,*">
@@ -22,10 +23,11 @@
             <DockPanel>
                 <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10" Spacing="7">
                     <TextBlock Text="账号" Classes="pageSummary accountSidebarHeading" />
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <Button Content="添加账号" Click="AddAccount_Click" />
+                    <WrapPanel Orientation="Horizontal">
+                        <Button Content="添加账号" Click="AddAccount_Click" Margin="0,0,4,4" />
+                        <tt:CloudConfigButtons x:Name="CloudSync" Margin="0,0,4,4" />
                         <Button Content="删除" Classes="dangerAction" Click="RemoveAccount_Click" />
-                    </StackPanel>
+                    </WrapPanel>
                     <TextBox x:Name="AccountSearch" Watermark="昵称 / ID" TextChanged="AccountSearch_TextChanged" />
                     <TextBlock Text="今日已上传" FontSize="12" Classes="pageSummary"
                                HorizontalAlignment="Right" Margin="0,0,10,0" />

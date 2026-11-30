@@ -16,6 +16,24 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class TikTokManagementConfigSyncServiceTests
 {
     [Fact]
+    public async Task KuaishouUploadContainsOnlyItsOwnSection()
+    {
+        var config = new KuaishouCloudConfigExport("{}"u8.ToArray(), 1);
+        using var http = new HttpClient(new StubHandler(async request =>
+        {
+            request.RequestUri!.AbsolutePath.Should().Be("/client-api/config-backup");
+            using var archive = new ZipArchive(new MemoryStream(await request.Content!.ReadAsByteArrayAsync()), ZipArchiveMode.Read);
+            archive.Entries.Select(entry => entry.FullName).Should().Equal("kuaishou.json");
+            return Json(HttpStatusCode.OK, """{"ok":true}""");
+        }));
+        var service = CreateService(http, kuaishou: new TestKuaishouSection { Exported = config });
+        using var package = service.PrepareUpload(kuaishouOnly: true);
+        package.Ok.Should().BeTrue(package.Message);
+        var result = await service.UploadAsync(package);
+        result.Ok.Should().BeTrue(result.Message);
+    }
+
+    [Fact]
     public void CloudDirectoryChoicesAndComputerNameStayLocalUntilExplicitlyApplied()
     {
         var cloudRoot = CreateRoot();
@@ -166,7 +184,8 @@ public sealed class TikTokManagementConfigSyncServiceTests
     {
         public byte[]? Read { get; private set; }
         public bool Applied { get; private set; }
-        public KuaishouCloudConfigExport? Export() => null;
+        public KuaishouCloudConfigExport? Exported { get; init; }
+        public KuaishouCloudConfigExport? Export() => Exported;
         public KuaishouCloudConfigRestore PrepareRestore(byte[] data)
         {
             Read = data;
@@ -284,6 +303,9 @@ public sealed class TikTokManagementConfigSyncServiceTests
                 "cli-from-a",
                 "license-a",
                 "queue-a");
+            var sourceSettings = ClientSettingsStore.Load();
+            sourceSettings.KuaishouGlobalProjectConcurrency = 2;
+            ClientSettingsStore.Save(sourceSettings);
             packagePath = Path.Combine(sourceRoot, "upload.zip");
             PublisherConfigTransfer.ExportTo(packagePath, includeRunData: false);
         }
@@ -300,6 +322,9 @@ public sealed class TikTokManagementConfigSyncServiceTests
             "cli-from-b",
             "license-b",
             "queue-b");
+        var targetSettings = ClientSettingsStore.Load();
+        targetSettings.KuaishouGlobalProjectConcurrency = 7;
+        ClientSettingsStore.Save(targetSettings);
         WriteAccount(Path.Combine(targetRoot, "accounts.json"), "acct-local", "只在本机", "local-secret", append: true);
         var queuePath = QueuePath(targetRoot);
         var licensePath = Path.Combine(targetRoot, "license_state.bin");
@@ -346,6 +371,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
         accounts.Single(account => account.Id == "acct-a").TiktokLoginPassword.Should().Be("secret-a");
         accounts.Single(account => account.Id == "acct-local").Name.Should().Be("只在本机");
         ClientSettingsStore.Load().AiTextModel.Should().Be("cli-from-a");
+        ClientSettingsStore.Load().KuaishouGlobalProjectConcurrency.Should().Be(7);
         ReadSetting(Path.Combine(targetRoot, "app.db"), "custom_marker").Should().Be("\"keep\"");
         CountEvents(Path.Combine(targetRoot, "app.db")).Should().Be(1);
         File.ReadAllBytes(queuePath).Should().Equal(queueBefore);
