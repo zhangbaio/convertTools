@@ -28,6 +28,7 @@ public static class QueueStepStatus
     public const string Failed = "失败";
     public const string Stopped = "已停止";
     public const string WaitingUploadSlot = "待上传槽位";
+    public const string WaitingDownloadRateLimit = "限流待重试";
     public const string ManualIntervention = "等待人工介入";
     public const string Skipped = "已跳过";
 }

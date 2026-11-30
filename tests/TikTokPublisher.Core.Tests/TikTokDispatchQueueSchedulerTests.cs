@@ -80,6 +80,21 @@ public class TikTokDispatchQueueSchedulerTests
     }
 
     [Fact]
+    public void AnotherAccountStartsWhenTheRunningWorkspaceIsCoolingDown()
+    {
+        var scheduler = new TikTokDispatchQueueScheduler();
+        scheduler.Note(@"D:\a", "a", 0, [@"D:\a\1", @"D:\a\2"]);
+        scheduler.Note(@"D:\b", "b", 1, [@"D:\b\1"]);
+
+        var first = Assert.Single(scheduler.Take(1, roundRobin: true));
+        Assert.Empty(scheduler.Take(1, roundRobin: true));
+
+        var cooling = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { first.Workspace };
+        Assert.Equal("b", Assert.Single(scheduler.Take(1, roundRobin: true, coolingWorkspaces: cooling)).AccountId);
+        Assert.Single(scheduler.PendingProjectDirs(first.Workspace));
+    }
+
+    [Fact]
     public void RoundRobinKeepsOneDramaOnEachStartedAccount()
     {
         var scheduler = new TikTokDispatchQueueScheduler();

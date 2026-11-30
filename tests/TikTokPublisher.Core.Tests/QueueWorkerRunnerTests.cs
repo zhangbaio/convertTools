@@ -2,6 +2,8 @@ using PublisherShared.Scheduling;
 using System.Diagnostics;
 using System.Reflection;
 using FluentAssertions;
+using ShortDrama.Core.Interfaces;
+using ShortDrama.Core.Models;
 using TikTokPublisher.Core.Archive;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
@@ -19,6 +21,81 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         () => new ClientSettings());
 
     public void Dispose() => _settingsScope.Dispose();
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DramaBox_rate_limit_yields_the_slot_and_keeps_only_the_download_step_failed_when_exhausted(bool exhaust)
+    {
+        using var settings = ClientSettingsStore.UseSettingsForTests(() => new ClientSettings
+        {
+            DramaSourceChain = "dramabox",
+            TiktokGlobalProjectConcurrency = 1,
+        });
+        var workspace = Directory.CreateTempSubdirectory("queue-source-cooldown-");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            var account = CreateCommandAccount(workspace.FullName);
+            var limited = CreateReadyToUploadItem(1, account, workspace.FullName);
+            var other = CreateReadyToUploadItem(2, account, workspace.FullName);
+            limited.QueuedAt = "2026-11-30T09:00:00";
+            other.QueuedAt = "2026-11-30T09:01:00";
+            foreach (var item in new[] { limited, other })
+            {
+                item.EpisodeCount = 2;
+                item.StepStates[QueueStepKeys.Download] = QueueStepStatus.Pending;
+                item.StepStates[QueueStepKeys.VideoDedup] = QueueStepStatus.Pending;
+                WriteDownloadSourceMaterials(item.ProjectDir);
+                File.WriteAllText(Path.Combine(item.ProjectDir, "shortdrama-project.json"),
+                    """{"bookId":"dramabox:book","episodeCount":2}""");
+            }
+            var downloadCalls = new List<DramaDownloadRequest>();
+            var resume = new DramaDownloadResume("dramabox:book", new HashSet<int> { 1 });
+            var attempts = 0;
+            var downloader = new CallbackDownloader(request =>
+            {
+                downloadCalls.Add(request);
+                if (request.ProjectDir == limited.ProjectDir && (++attempts == 1 || exhaust))
+                    return new DramaDownloadResult(false, request.OutputDir, 1, "签名限流")
+                    {
+                        RateLimit = new DramaDownloadRateLimit(
+                            DateTimeOffset.UtcNow.AddMilliseconds(attempts == 1 ? 1500 : 450), "签名限流", 429),
+                        Resume = resume,
+                    };
+
+                File.WriteAllBytes(Path.Combine(request.OutputDir, "episode-2.mp4"), TinyMp4Bytes.Value);
+                return new DramaDownloadResult(true, request.OutputDir, 2);
+            });
+            var runner = new QueueWorkerRunner((_, _, _, _) => Task.FromResult(""),
+                sharedProjectSlots: new QueueProjectSlotCoordinator(), dramaDownloader: downloader);
+            var summary = await runner.RunAsync(workspace.FullName, [limited, other],
+                new QueueRunOptions { EnabledSteps = [QueueStepKeys.Download], ProjectConcurrency = 1 },
+                new ImmediatePublishHost(), CreateAccountStore(account), FinalAction.None, null, null, cts.Token);
+
+            Assert.Equal(limited.ProjectDir, downloadCalls[0].ProjectDir);
+            Assert.Equal(other.ProjectDir, downloadCalls[1].ProjectDir);
+            Assert.Equal(resume, downloadCalls[2].Resume);
+            Assert.Equal(exhaust ? 4 : 2, attempts);
+            Assert.Equal(exhaust ? 1 : 0, summary.FailedCount);
+            Assert.Equal(QueueStepStatus.Completed, other.StepStates[QueueStepKeys.Download]);
+            Assert.Equal(exhaust ? QueueStepStatus.Failed : QueueStepStatus.Completed,
+                limited.StepStates[QueueStepKeys.Download]);
+            Assert.Equal(QueueStepStatus.Pending, limited.StepStates[QueueStepKeys.VideoDedup]);
+            Assert.Equal(QueueStepStatus.Pending, limited.StepStates[QueueStepKeys.UploadSeries]);
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    private sealed class CallbackDownloader(Func<DramaDownloadRequest, DramaDownloadResult> download) : IDramaDownloader
+    {
+        public Task<DramaDownloadResult> DownloadAsync(DramaDownloadRequest request,
+            IProgress<string>? progress, CancellationToken cancellationToken) =>
+            Task.FromResult(download(request));
+    }
 
     [Fact]
     public async Task Queue_command_stops_one_workspace_and_runs_the_remaining_steps_on_resume()

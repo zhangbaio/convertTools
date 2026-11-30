@@ -19,6 +19,7 @@ public sealed class DramaBoxApiService(HttpClient httpClient)
     private const string GatewayOrigin = "https://api.iusc.cc/api/dr";
     private const string AppId = "dr_downloader_cpp";
     private static readonly SemaphoreSlim TokenGate = new(1, 1);
+    private static readonly DramaBoxSigningCooldown SigningCooldown = new(TimeProvider.System);
     private static string? _token;
     private static DateTimeOffset _tokenExpiresAt = DateTimeOffset.MinValue;
     private static string _tokenDeviceId = "";
@@ -239,14 +240,17 @@ public sealed class DramaBoxApiService(HttpClient httpClient)
     {
         var bookId = StripPrefix(bookReference, BookPrefix);
         var (chapters, coverUrl) = await LoadChaptersAsync(settings, bookId, cancellationToken);
-        return chapters
+        return ToGatewayEpisodes(bookId, chapters, coverUrl);
+    }
+
+    private static GatewayEpisode[] ToGatewayEpisodes(string bookId, IReadOnlyList<DramaChapter> chapters, string coverUrl) =>
+        chapters
             .Select(chapter => new GatewayEpisode(
                 chapter.EpisodeNumber,
                 string.IsNullOrWhiteSpace(chapter.Title) ? $"第{chapter.EpisodeNumber}集" : chapter.Title,
                 $"{EpisodePrefix}{bookId}|{chapter.ChapterId}",
                 coverUrl))
             .ToArray();
-    }
 
     public async Task<GatewayPlayback> GetPlaybackAsync(
         DramaSourceSettings settings, string episodeReference, string quality, CancellationToken cancellationToken)
@@ -256,11 +260,78 @@ public sealed class DramaBoxApiService(HttpClient httpClient)
         if (split.Length != 2 || string.IsNullOrWhiteSpace(split[0]) || string.IsNullOrWhiteSpace(split[1]))
             throw new InvalidOperationException("DramaBox 分集号无效。");
         var (chapters, _) = await LoadChaptersAsync(settings, split[0], cancellationToken);
-        var chapter = chapters.FirstOrDefault(item => string.Equals(item.ChapterId, split[1], StringComparison.Ordinal))
+        return SelectPlayback(chapters, split[1], quality);
+    }
+
+    private static GatewayPlayback SelectPlayback(IReadOnlyList<DramaChapter> chapters, string chapterId, string quality)
+    {
+        var chapter = chapters.FirstOrDefault(item => string.Equals(item.ChapterId, chapterId, StringComparison.Ordinal))
                       ?? throw new InvalidOperationException("DramaBox 分集列表里没有这一集。");
         var url = PickUrl(chapter.Urls, quality)
                   ?? throw new InvalidOperationException("DramaBox 没有返回该集的播放地址。");
         return new GatewayPlayback(url, string.Empty, false);
+    }
+
+    internal DownloadChapterList OpenDownloadChapterList(DramaSourceSettings settings, string bookReference) =>
+        new(this, settings, StripPrefix(bookReference, BookPrefix));
+
+    internal sealed class DownloadChapterList(DramaBoxApiService api, DramaSourceSettings settings, string bookId)
+        : IDisposable
+    {
+        private static readonly TimeSpan SnapshotLifetime = TimeSpan.FromMinutes(2);
+        private readonly SemaphoreSlim _refresh = new(1, 1);
+        private ChapterSnapshot? _snapshot;
+        private int _earlyRefreshUsed;
+
+        public async Task<IReadOnlyList<GatewayEpisode>> GetEpisodesAsync(CancellationToken ct)
+        {
+            var snapshot = await GetSnapshotAsync(ct).ConfigureAwait(false);
+            return ToGatewayEpisodes(bookId, snapshot.Chapters, snapshot.CoverUrl);
+        }
+
+        public async Task<(string Url, Action Invalidate)> GetPlaybackAsync(string episodeReference, string quality, CancellationToken ct)
+        {
+            var prefix = EpisodePrefix + bookId + "|";
+            if (!episodeReference.StartsWith(prefix, StringComparison.Ordinal))
+                throw new InvalidOperationException("DramaBox 分集与当前剧集不一致。");
+
+            var snapshot = await GetSnapshotAsync(ct).ConfigureAwait(false);
+            var playback = SelectPlayback(snapshot.Chapters, episodeReference[prefix.Length..], quality);
+            return (playback.Url, () =>
+            {
+                if (ReferenceEquals(Volatile.Read(ref _snapshot), snapshot) &&
+                    Interlocked.Exchange(ref _earlyRefreshUsed, 1) == 0)
+                    Interlocked.CompareExchange(ref _snapshot, null, snapshot);
+            });
+        }
+
+        private async Task<ChapterSnapshot> GetSnapshotAsync(CancellationToken ct)
+        {
+            var snapshot = Volatile.Read(ref _snapshot);
+            if (snapshot is not null && snapshot.ExpiresAt > DateTimeOffset.UtcNow)
+                return snapshot;
+
+            await _refresh.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                snapshot = Volatile.Read(ref _snapshot);
+                if (snapshot is not null && snapshot.ExpiresAt > DateTimeOffset.UtcNow)
+                    return snapshot;
+                var (chapters, cover) = await api.LoadChaptersAsync(settings, bookId, ct).ConfigureAwait(false);
+                snapshot = new ChapterSnapshot(chapters, cover, DateTimeOffset.UtcNow + SnapshotLifetime);
+                Volatile.Write(ref _snapshot, snapshot);
+                return snapshot;
+            }
+            finally
+            {
+                _refresh.Release();
+            }
+        }
+
+        public void Dispose() => _refresh.Dispose();
+
+        private sealed record ChapterSnapshot(
+            IReadOnlyList<DramaChapter> Chapters, string CoverUrl, DateTimeOffset ExpiresAt);
     }
 
     public async Task DownloadFileAsync(string url, string targetPath, CancellationToken cancellationToken)
@@ -545,7 +616,6 @@ public sealed class DramaBoxApiService(HttpClient httpClient)
         DramaSourceSettings settings, string path, object payload, CancellationToken cancellationToken)
     {
         var deviceId = NormalizeDeviceId(settings.DramaBoxDeviceId);
-        var token = await GetAccessTokenAsync(deviceId, cancellationToken);
         var signUrl = $"{GatewayOrigin}/sign?app_id={AppId}&device={Uri.EscapeDataString(deviceId)}";
         var signPayload = JsonSerializer.Serialize(new
         {
@@ -556,21 +626,42 @@ public sealed class DramaBoxApiService(HttpClient httpClient)
             currentLanguage = DefaultLanguage,
             content_language = DefaultLanguage,
         });
-        var signResponse = await SendTextAsync(
-            HttpMethod.Post,
-            signUrl,
-            Encoding.UTF8.GetBytes(signPayload),
-            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        using var signed = await SigningCooldown.SendAsync(async () =>
+        {
+            var token = await GetAccessTokenAsync(deviceId, cancellationToken).ConfigureAwait(false);
+            var response = await SendTextAsync(
+                HttpMethod.Post,
+                signUrl,
+                Encoding.UTF8.GetBytes(signPayload),
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Authorization"] = "Bearer " + token,
+                    ["Content-Type"] = "application/json; charset=utf-8",
+                    ["User-Agent"] = "Mozilla/5.0",
+                },
+                cancellationToken).ConfigureAwait(false);
+            var document = response.Status == 429 ? null : ParseApiJson(response.Body, response.Status);
+            if (document is null || IsSigningRateLimited(document.RootElement))
             {
-                ["Authorization"] = "Bearer " + token,
-                ["Content-Type"] = "application/json; charset=utf-8",
-                ["User-Agent"] = "Mozilla/5.0",
-            },
-            cancellationToken);
-        var signText = signResponse.Body;
-        using var signed = ParseApiJson(signText, signResponse.Status);
-        if (signResponse.Status is < 200 or >= 300 || !IsSuccess(signed.RootElement))
-            throw new InvalidOperationException("DramaBox 签名失败：" + ReadMessage(signed.RootElement));
+                var code = document is null ? null : ReadInt(document.RootElement, "code");
+                var message = document is null ? "" : ReadMessage(document.RootElement);
+                document?.Dispose();
+                var status = code is { } businessCode
+                    ? $"HTTP {response.Status}，业务码 {businessCode}"
+                    : $"HTTP {response.Status}";
+                throw new DramaDownloadRateLimitException(new DramaDownloadRateLimit(
+                    response.RetryAt ?? DateTimeOffset.UtcNow,
+                    $"DramaBox 签名限流（{status}）：{(string.IsNullOrWhiteSpace(message) ? "请求过于频繁，请稍后再试" : message)}",
+                    response.Status));
+            }
+            if (response.Status is < 200 or >= 300 || !IsSuccess(document.RootElement))
+            {
+                var message = ReadMessage(document.RootElement);
+                document.Dispose();
+                throw new InvalidOperationException($"DramaBox 签名失败（HTTP {response.Status}）：{message}");
+            }
+            return document;
+        }, cancellationToken).ConfigureAwait(false);
         if (!signed.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException("DramaBox 签名没有返回请求。");
         var url = ReadString(data, "url") ?? throw new InvalidOperationException("DramaBox 签名没有返回地址。");
@@ -603,7 +694,17 @@ public sealed class DramaBoxApiService(HttpClient httpClient)
         return document;
     }
 
-    internal readonly record struct HttpText(int Status, string Body);
+    internal static bool IsSigningRateLimited(JsonElement response)
+    {
+        var message = ReadMessage(response);
+        return ReadInt(response, "code") == 429 ||
+               message.Contains("请求过于频繁", StringComparison.Ordinal) ||
+               message.Contains("请求太频繁", StringComparison.Ordinal) ||
+               message.Contains("too many requests", StringComparison.OrdinalIgnoreCase) ||
+               message.Contains("rate limit", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal readonly record struct HttpText(int Status, string Body, DateTimeOffset? RetryAt = null);
 
     private static JsonDocument ParseApiJson(string? text, int status)
     {
@@ -674,7 +775,7 @@ public sealed class DramaBoxApiService(HttpClient httpClient)
             try
             {
                 var result = await SendTextOnceAsync(method, candidate, body, HeadersForCandidate(headers, candidate), cancellationToken);
-                if (!IsCdnDenied(result.Body))
+                if (result.Status == 429 || !IsCdnDenied(result.Body))
                     return result;
                 last = new InvalidOperationException("DramaBox 接口被 CDN 拒绝。");
             }
@@ -703,7 +804,7 @@ public sealed class DramaBoxApiService(HttpClient httpClient)
         try
         {
             var direct = await SendTextWithHttpClientAsync(method, url, body, headers, cancellationToken);
-            if (!IsCdnDenied(direct.Body))
+            if (direct.Status == 429 || !IsCdnDenied(direct.Body))
                 return direct;
         }
         catch (Exception ex) when (IsTransportFailure(ex))
@@ -734,7 +835,9 @@ public sealed class DramaBoxApiService(HttpClient httpClient)
 
         using var response = await httpClient.SendAsync(upstream, cancellationToken);
         var text = await response.Content.ReadAsStringAsync(cancellationToken);
-        return new HttpText((int)response.StatusCode, text);
+        var retryAfter = response.Headers.RetryAfter;
+        var retryAt = retryAfter?.Delta is { } delta ? DateTimeOffset.UtcNow + delta : retryAfter?.Date;
+        return new HttpText((int)response.StatusCode, text, retryAt);
     }
 
     private static async Task<HttpText> SendTextWithImpersonationAsync(

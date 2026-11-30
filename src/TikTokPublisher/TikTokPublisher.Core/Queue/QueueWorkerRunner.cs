@@ -1,5 +1,7 @@
 using PublisherShared.Scheduling;
 using System.Diagnostics;
+using ShortDrama.Core.Interfaces;
+using ShortDrama.Core.Models;
 using TikTokPublisher.Core.Archive;
 using TikTokPublisher.Core.Drama;
 using TikTokPublisher.Core.Models;
@@ -109,6 +111,7 @@ public sealed class QueueWorkerRunner
     private readonly QueueProjectSlotCoordinator? _projectSlots;
     private readonly Dictionary<QueueProjectItem, string> _heldProjectSlots = new(ReferenceEqualityComparer.Instance);
     private readonly QueueProofMaterialPrerequisiteWithFallback _ensureProofMaterial;
+    private readonly IDramaDownloader? _dramaDownloader;
     private readonly List<QueueProjectItem> _incomingItems = new();
     private readonly List<QueueProjectItem> _incomingVisibleOnly = new();
     private readonly object _incomingLock = new();
@@ -120,6 +123,12 @@ public sealed class QueueWorkerRunner
     public ManualInterventionCoordinator ManualIntervention { get; } = new();
     private volatile bool _isWaitingForProjectSlot;
     internal bool IsWaitingForProjectSlot => _isWaitingForProjectSlot;
+    private volatile bool _isWaitingForDownloadRateLimit;
+    internal bool IsWaitingForDownloadRateLimit => _isWaitingForDownloadRateLimit;
+    internal const string DownloadRateLimitExhausted = "DramaBox 签名限流，自动重试已耗尽";
+    private const int DownloadRateLimitRetryCount = XingeAutoPublishRecovery.LocalRetryLimit;
+
+    private sealed record DownloadRetry(DateTimeOffset RetryAt, int Attempts, DramaDownloadResume? Resume);
     internal event Action? ProjectSlotWaitChanged;
 
     private void SetWaitingForProjectSlot(bool waiting)
@@ -171,12 +180,14 @@ public sealed class QueueWorkerRunner
     internal QueueWorkerRunner(
         QueueProofMaterialPrerequisite ensureProofMaterial,
         UploadSlotCoordinator? sharedUploadSlots = null,
-        QueueProjectSlotCoordinator? sharedProjectSlots = null)
+        QueueProjectSlotCoordinator? sharedProjectSlots = null,
+        IDramaDownloader? dramaDownloader = null)
         : this(
             (item, account, log, ct, _, _) => ensureProofMaterial(item, account, log, ct),
             sharedUploadSlots,
             sharedProjectSlots)
     {
+        _dramaDownloader = dramaDownloader;
     }
 
     private QueueWorkerRunner(
@@ -704,6 +715,7 @@ public sealed class QueueWorkerRunner
 
         var pendingPreUpload = new Queue<(int Index, QueueProjectItem Item)>(
             candidates.Select((item, index) => (index + 1, item)));
+        var downloadRetries = new Dictionary<QueueProjectItem, DownloadRetry>();
         var readyForUpload = new Queue<QueueProjectItem>();
         var preUploadTasks = new Dictionary<Task, QueueProjectItem>();
         var preUploadStepsByTask = new Dictionary<Task, IReadOnlyList<string>>();
@@ -760,6 +772,9 @@ public sealed class QueueWorkerRunner
                 $"等待全局剧集名额（运行中 {_projectSlots.ActiveCount}/{_projectSlots.Capacity}）");
         }
 
+        bool IsCoolingDown(QueueProjectItem item) =>
+            downloadRetries.TryGetValue(item, out var retry) && retry.RetryAt > DateTimeOffset.UtcNow;
+
         // 只登记本队列此刻能马上开始的剧，避免本队列自己的项目并发已满时还挡住其他账号。
         void PublishProjectSlotDemand()
         {
@@ -781,7 +796,7 @@ public sealed class QueueWorkerRunner
                 {
                     if (free <= 0)
                         break;
-                    if (!item.Enabled)
+                    if (!item.Enabled || IsCoolingDown(item))
                         continue;
                     Add(item);
                     free--;
@@ -854,7 +869,15 @@ public sealed class QueueWorkerRunner
 
                     var item = entry.Item;
                     if (!item.Enabled)
+                    {
+                        downloadRetries.Remove(item);
                         continue;
+                    }
+                    if (IsCoolingDown(item))
+                    {
+                        waiting.Add(entry);
+                        continue;
+                    }
                     if (!ClientFeaturePermissions.Allows("tiktok"))
                     {
                         MarkStopped(item, item.CurrentStep);
@@ -887,6 +910,7 @@ public sealed class QueueWorkerRunner
                     if (itemPreUploadSteps.Count > 0)
                     {
                         var captured = item;
+                        var downloadResume = downloadRetries.GetValueOrDefault(item)?.Resume;
                         var task = MakeUniqueTask(StartPreUploadPipeline(
                             () => RunPreUploadPipelineAsync(
                                 workspace,
@@ -898,7 +922,8 @@ public sealed class QueueWorkerRunner
                                 dedupPresets,
                                 onProgress,
                                 ct,
-                                Mutate),
+                                 Mutate,
+                                 downloadResume),
                             ct));
                         preUploadTasks[task] = captured;
                         preUploadStepsByTask[task] = itemPreUploadSteps;
@@ -1099,11 +1124,20 @@ public sealed class QueueWorkerRunner
             StartReadyUploads();
 
             bool waiting;
+            bool coolingDown;
             lock (stateLock)
             {
+                coolingDown = !ct.IsCancellationRequested && preUploadTasks.Count == 0 && uploadTasks.Count == 0 &&
+                    readyForUpload.Count == 0 && pendingPreUpload.Count > 0 &&
+                    pendingPreUpload.All(entry => entry.Item.Enabled && IsCoolingDown(entry.Item));
                 waiting = !ct.IsCancellationRequested && IsQueueWaitingForProjectSlot(
                     preUploadTasks.Count > 0 || uploadTasks.Count > 0,
                     pendingPreUpload.Select(entry => entry.Item).Concat(readyForUpload), blockedProjectSlots);
+            }
+            if (_isWaitingForDownloadRateLimit != coolingDown)
+            {
+                _isWaitingForDownloadRateLimit = coolingDown;
+                ProjectSlotWaitChanged?.Invoke();
             }
             SetWaitingForProjectSlot(waiting);
         }
@@ -1195,6 +1229,7 @@ public sealed class QueueWorkerRunner
 
             if (preUploadTasks.Remove(completed, out var preItem))
             {
+                var downloadRateLimited = false;
                 preUploadStepsByTask.Remove(completed, out var startedPreUploadSteps);
                 var failureSteps = startedPreUploadSteps ?? preUploadSteps;
                 var uploadEnabledNow = options.IsStepEnabled(QueueStepRegistry.UploadSeries);
@@ -1255,6 +1290,47 @@ public sealed class QueueWorkerRunner
                             failedStep);
                     }
                 }
+                catch (QueueStepExecutionException ex) when (ex is
+                    { StepKey: QueueStepKeys.Download, InnerException: DramaDownloadRateLimitException })
+                {
+                    downloadRateLimited = true;
+                    var rateLimit = (DramaDownloadRateLimitException)ex.InnerException!;
+                    var previous = downloadRetries.GetValueOrDefault(preItem);
+                    var retryCount = previous?.Attempts ?? 0;
+                    const string step = QueueStepKeys.Download;
+                    string message;
+                    if (ct.IsCancellationRequested || stopped)
+                    {
+                        Mutate(() => MarkStopped(preItem, step));
+                        message = "已停止等待片源限流恢复";
+                        downloadRetries.Remove(preItem);
+                    }
+                    else if (retryCount >= DownloadRateLimitRetryCount)
+                    {
+                        message = $"{DownloadRateLimitExhausted}（{DownloadRateLimitRetryCount} 次）。{rateLimit.Message}";
+                        Mutate(() =>
+                        {
+                            MarkFailed(preItem, step, message);
+                            failed++;
+                        });
+                        downloadRetries.Remove(preItem);
+                    }
+                    else
+                    {
+                        var retryAt = rateLimit.Limit.RetryAt;
+                        var progress = rateLimit.VideoCount is { } count ? $"，本地已有 {count} 集" : "";
+                        message = $"片源限流，等待重试{progress}。{retryAt.ToLocalTime():HH:mm:ss} 后补缺集（{retryCount + 1}/{DownloadRateLimitRetryCount}）";
+                        Mutate(() =>
+                        {
+                            preItem.CurrentStep = step;
+                            preItem.StatusText = QueueStepStatus.WaitingDownloadRateLimit;
+                            preItem.StepStates[step] = QueueStepStatus.WaitingDownloadRateLimit;
+                            downloadRetries[preItem] = new DownloadRetry(retryAt, retryCount + 1, rateLimit.Resume ?? previous?.Resume);
+                            pendingPreUpload.Enqueue((candidates.IndexOf(preItem) + 1, preItem));
+                        });
+                    }
+                    Report(onProgress, workspace, preItem, message, step);
+                }
                 catch (Exception ex)
                 {
                     var failedStep = ResolveFailedStep(ex, preItem, failureSteps);
@@ -1293,6 +1369,8 @@ public sealed class QueueWorkerRunner
 
                 lock (stateLock)
                 {
+                    if (!downloadRateLimited)
+                        downloadRetries.Remove(preItem);
                     if (!readyForUpload.Contains(preItem))
                         ReleaseProjectSlot(preItem);
                 }
@@ -1414,7 +1492,7 @@ public sealed class QueueWorkerRunner
         return summary;
     }
 
-    private static async Task RunPreUploadPipelineAsync(
+    private async Task RunPreUploadPipelineAsync(
         string workspace,
         QueueProjectItem item,
         IReadOnlyList<string> preUploadSteps,
@@ -1424,7 +1502,8 @@ public sealed class QueueWorkerRunner
         IReadOnlyDictionary<string, VideoDedupPreset?> dedupPresets,
         Action<QueueWorkerProgress>? onProgress,
         CancellationToken ct,
-        Action<Action> mutate)
+        Action<Action> mutate,
+        DramaDownloadResume? downloadResume)
     {
         var parallelDependencies = QueueStepExecutionGraph.BuildDependencies(preUploadSteps);
         var parallelSteps = parallelDependencies.Keys.ToHashSet(StringComparer.Ordinal);
@@ -1564,7 +1643,8 @@ public sealed class QueueWorkerRunner
                                     : null,
                             host,
                             stepLog,
-                            ct),
+                             ct,
+                             downloadResume),
                         stepLog,
                         ct).ConfigureAwait(false);
                 }
@@ -2035,7 +2115,7 @@ public sealed class QueueWorkerRunner
         return false;
     }
 
-    private static async Task RunPreUploadStepAsync(
+    private async Task RunPreUploadStepAsync(
         string workspace,
         QueueProjectItem item,
         string stepKey,
@@ -2044,7 +2124,8 @@ public sealed class QueueWorkerRunner
         VideoDedupPreset? dedupPreset,
         IQueuePublishHost host,
         Action<string> log,
-        CancellationToken ct)
+        CancellationToken ct,
+        DramaDownloadResume? downloadResume)
     {
         var globalSettings = TikTokAccountAiSettings.Apply(ClientSettingsStore.Load(), account);
         var settings = VisibleDramaSource.SettingsFor(globalSettings, account?.TiktokDramaMarket);
@@ -2069,7 +2150,9 @@ public sealed class QueueWorkerRunner
                     account,
                     options.ForceRerunCompletedSteps,
                     log,
-                    ct).ConfigureAwait(false);
+                    ct,
+                    _dramaDownloader ?? ShortDramaDramaServices.Downloader,
+                    downloadResume).ConfigureAwait(false);
                 break;
             case QueueStepRegistry.VideoDedup:
                 if (account is null || string.IsNullOrWhiteSpace(account.Id))

@@ -206,7 +206,6 @@
                     <Button Content="删除勾选" Click="OnDeleteSelectedClick" Classes="dangerSoftAction compactAction" />
                     <Button Content="生成注册PDF" Click="OnGenerateArticlesPdfClick" Classes="fileAction compactAction" IsVisible="False" />
                     <Button Content="运行日志" Click="OnOpenLogsClick" Classes="logAction compactAction" />
-                    <Button x:Name="RetryCheckedFailedButton" Content="重试勾选失败项" Click="OnRetryCheckedFailedClick" Classes="selectionAction compactAction" />
                     <Button x:Name="StartQueueButton" Content="执行勾选队列" Click="OnStartQueueClick" Classes="primaryAction compactAction" />
                     <Button x:Name="StopQueueButton" Content="停止" Click="OnStopQueueClick" Classes="stopAction compactAction" IsEnabled="False" />
                     <Button x:Name="StartAllQueuesButton" Content="执行全部账号工作目录" Click="OnStartAllQueuesClick" Classes="primaryAction compactAction" IsVisible="False" />

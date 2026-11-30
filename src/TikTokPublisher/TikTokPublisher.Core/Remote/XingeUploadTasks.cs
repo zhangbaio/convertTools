@@ -240,9 +240,13 @@ public sealed class XingeUploadTaskObserver
             marker is { IsActive: true } &&
             XingeAutoPublishRecovery.KeepsLocalRetry(report.FailureKind))
         {
-            if (tracked.LastStatus == "local_retry")
+            var downloadRetriesExhausted = report.FailureKind == XingeAutoPublishFailureKinds.Download &&
+                report.FailureReason.Contains(QueueWorkerRunner.DownloadRateLimitExhausted, StringComparison.Ordinal);
+            if (!downloadRetriesExhausted && tracked.LastStatus == "local_retry")
                 return null;
-            var failures = XingeAutoPublishMarkerStore.RecordLocalFailure(dir, marker.AssignmentId);
+            var failures = downloadRetriesExhausted
+                ? XingeAutoPublishRecovery.LocalRetryLimit
+                : XingeAutoPublishMarkerStore.RecordLocalFailure(dir, marker.AssignmentId);
             if (failures < XingeAutoPublishRecovery.LocalRetryLimit)
             {
                 tracked.LastStatus = "local_retry";

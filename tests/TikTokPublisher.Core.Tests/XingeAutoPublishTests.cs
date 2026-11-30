@@ -290,6 +290,25 @@ public sealed class XingeAutoPublishTests : IDisposable
     }
 
     [Fact]
+    public void Observer_finishes_a_dispatch_when_DramaBox_already_exhausted_download_retries()
+    {
+        var (dir, item) = CreateProject(31, DateTimeOffset.Now.AddMinutes(-5));
+        var observer = new XingeUploadTaskObserver();
+        item.StatusText = QueueStepStatus.Running;
+        observer.Observe(Progress(item, "下载中"), true);
+
+        item.StatusText = QueueStepStatus.Failed;
+        item.StepStates[QueueStepKeys.Download] = QueueStepStatus.Failed;
+        item.LastError = QueueWorkerRunner.DownloadRateLimitExhausted;
+        var report = observer.Observe(Progress(item, item.LastError), true);
+
+        Assert.NotNull(report);
+        Assert.Equal(XingeAutoPublishFailureKinds.Download, report.FailureKind);
+        Assert.Equal(XingeAutoPublishRecovery.LocalRetryLimit, report.LocalFailures);
+        Assert.False(XingeAutoPublishMarkerStore.IsActive(dir));
+    }
+
+    [Fact]
     public void Observer_ReportsStoppedForUnfinishedItemsWhenRunEnds()
     {
         var item = CreatePlainProject("stopped");

@@ -9,6 +9,7 @@ namespace TikTokPublisher.Core.Queue;
 public enum WorkspaceQueueActivity
 {
     Idle,
+    WaitingForDownloadRateLimit,
     WaitingForProjectSlot,
     Running,
     ManualIntervention,
@@ -85,6 +86,8 @@ public sealed class WorkspaceQueueOrchestrator
     {
         if (runner.ManualIntervention.HasPending)
             return WorkspaceQueueActivity.ManualIntervention;
+        if (runner.IsWaitingForDownloadRateLimit)
+            return WorkspaceQueueActivity.WaitingForDownloadRateLimit;
         return runner.IsWaitingForProjectSlot ? WorkspaceQueueActivity.WaitingForProjectSlot : WorkspaceQueueActivity.Running;
     }
 

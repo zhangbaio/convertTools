@@ -247,7 +247,7 @@ public sealed partial class QueueProjectRowViewModel : ViewModelBase
     private static IBrush BrushOf(string status) => status switch
     {
         QueueStepStatus.Completed => CompletedBrush,
-        QueueStepStatus.Pending => PendingBrush,
+        QueueStepStatus.Pending or QueueStepStatus.WaitingDownloadRateLimit => PendingBrush,
         QueueStepStatus.Running => RunningBrush,
         QueueStepStatus.Failed => FailedBrush,
         QueueStepStatus.Stopped => StoppedBrush,
@@ -259,7 +259,7 @@ public sealed partial class QueueProjectRowViewModel : ViewModelBase
     private static IBrush BackgroundOf(string status) => status switch
     {
         QueueStepStatus.Completed => CompletedBackgroundBrush,
-        QueueStepStatus.Pending => PendingBackgroundBrush,
+        QueueStepStatus.Pending or QueueStepStatus.WaitingDownloadRateLimit => PendingBackgroundBrush,
         QueueStepStatus.Running => RunningBackgroundBrush,
         QueueStepStatus.Failed => FailedBackgroundBrush,
         QueueStepStatus.Stopped => StoppedBackgroundBrush,
@@ -271,7 +271,7 @@ public sealed partial class QueueProjectRowViewModel : ViewModelBase
     private static IBrush BorderOf(string status) => status switch
     {
         QueueStepStatus.Completed => CompletedBorderBrush,
-        QueueStepStatus.Pending => PendingBorderBrush,
+        QueueStepStatus.Pending or QueueStepStatus.WaitingDownloadRateLimit => PendingBorderBrush,
         QueueStepStatus.Running => RunningBorderBrush,
         QueueStepStatus.Failed => FailedBorderBrush,
         QueueStepStatus.Stopped => StoppedBorderBrush,

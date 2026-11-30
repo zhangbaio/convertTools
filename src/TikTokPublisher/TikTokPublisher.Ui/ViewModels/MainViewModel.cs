@@ -355,7 +355,12 @@ public sealed partial class MainViewModel : ViewModelBase
     {
         _queueOrchestrator.ManualInterventionPending += OnOrchestratorManualInterventionPending;
         _queueOrchestrator.QueueActivityChanged += () =>
-            Avalonia.Threading.Dispatcher.UIThread.Post(RefreshAccountQueueActivities);
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                RefreshAccountQueueActivities();
+                if (_queueOrchestrator.Snapshot().Any(run => run.Activity == WorkspaceQueueActivity.WaitingForDownloadRateLimit))
+                    _ = PumpAutoPublishQueuesAsync();
+            });
         _queueStatePersist.SetOnPersisted(OnQueueStatePersisted);
     }
 
@@ -3864,7 +3869,11 @@ public sealed partial class MainViewModel : ViewModelBase
             var global = settings.TiktokGlobalProjectConcurrency;
             while (!_exiting)
             {
-                var starts = _dispatchScheduler.Take(global, roundRobin, IsWorkspaceQueueBusy);
+                var coolingWorkspaces = _queueOrchestrator.Snapshot()
+                    .Where(run => run.Activity == WorkspaceQueueActivity.WaitingForDownloadRateLimit)
+                    .Select(run => run.WorkspaceRoot)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var starts = _dispatchScheduler.Take(global, roundRobin, IsWorkspaceQueueBusy, coolingWorkspaces);
                 if (starts.Count == 0)
                     return;
                 var anyStartFailed = false;

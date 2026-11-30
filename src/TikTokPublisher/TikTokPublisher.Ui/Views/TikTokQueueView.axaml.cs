@@ -531,24 +531,6 @@ public partial class TikTokQueueView : UserControl
 
     private void OnOpenLogsClick(object? sender, RoutedEventArgs e) => OpenLogsRequested?.Invoke(this, EventArgs.Empty);
 
-    private async void OnRetryCheckedFailedClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not { } vm || !RetryCheckedFailedButton.IsEnabled)
-            return;
-
-        RetryCheckedFailedButton.IsEnabled = false;
-        try
-        {
-            var projects = vm.QueueProjectRows.Where(row => row.IsEnabled && row.HasFailure && !row.IsUploadActive)
-                .Select(row => (row.Item.ProjectDir, (string?)row.Item.AccountProfileId)).ToArray();
-            await vm.RetryFailedQueueProjectsAsync(projects);
-        }
-        finally
-        {
-            RetryCheckedFailedButton.IsEnabled = true;
-        }
-    }
-
     private async void OnCreatePublishAccountsClick(object? sender, RoutedEventArgs e)
     {
         var vm = _vm;

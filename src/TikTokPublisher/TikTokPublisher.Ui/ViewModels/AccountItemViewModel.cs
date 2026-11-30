@@ -33,6 +33,7 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     {
         WorkspaceQueueActivity.Running => "执行中",
         WorkspaceQueueActivity.WaitingForProjectSlot => "等名额",
+        WorkspaceQueueActivity.WaitingForDownloadRateLimit => "等片源",
         WorkspaceQueueActivity.ManualIntervention => "待处理",
         _ => "",
     };
@@ -40,7 +41,7 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     public IBrush QueueActivityBrush => QueueActivity switch
     {
         WorkspaceQueueActivity.Running => QueueRunningBrush,
-        WorkspaceQueueActivity.WaitingForProjectSlot => QueueWaitingBrush,
+        WorkspaceQueueActivity.WaitingForProjectSlot or WorkspaceQueueActivity.WaitingForDownloadRateLimit => QueueWaitingBrush,
         WorkspaceQueueActivity.ManualIntervention => QueueAttentionBrush,
         _ => Brushes.Transparent,
     };

@@ -80,7 +80,8 @@ public sealed class TikTokDispatchQueueScheduler
         }
     }
 
-    public IReadOnlyList<TikTokDispatchStart> Take(int globalConcurrency, bool roundRobin, Func<string, bool>? isBusy = null)
+    public IReadOnlyList<TikTokDispatchStart> Take(int globalConcurrency, bool roundRobin,
+        Func<string, bool>? isBusy = null, IReadOnlySet<string>? coolingWorkspaces = null)
     {
         lock (_lock)
         {
@@ -88,7 +89,7 @@ public sealed class TikTokDispatchQueueScheduler
                 return [];
 
             var limit = QueueProjectSlotCoordinator.NormalizeCapacity(globalConcurrency);
-            var running = _accounts.Count(account => account.IsRunning);
+            var running = _accounts.Count(account => account.IsRunning && coolingWorkspaces?.Contains(account.Workspace) != true);
             var room = limit - running;
             if (room <= 0)
                 return [];

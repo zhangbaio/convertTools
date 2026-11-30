@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ShortDrama.Core.Interfaces;
+using ShortDrama.Core.Models;
 using ShortDrama.Infrastructure.Automation;
 using SixLabors.ImageSharp;
 using TikTokPublisher.Core.Drama;
@@ -141,7 +142,7 @@ public static partial class QueueMaterialStepService
                         validatePoster: hasPoster ? null : IsUsableDownloadPoster,
                         downloadPoster: !hasPoster).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not (OperationCanceledException or DramaDownloadRateLimitException))
                 {
                     log($"使用已保存的下载资料补齐简介或海报失败：{ex.Message}");
                 }
@@ -160,7 +161,7 @@ public static partial class QueueMaterialStepService
                 {
                     materials = await FetchDownloadBookMaterialsAsync(metadata, item, ct).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not (OperationCanceledException or DramaDownloadRateLimitException))
                 {
                     log($"按原片源补齐简介或海报失败：{ex.Message}");
                 }
