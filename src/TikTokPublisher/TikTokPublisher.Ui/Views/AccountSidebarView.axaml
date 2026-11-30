@@ -28,8 +28,6 @@
                     <Button Content="删除" Classes="dangerAction" Click="OnDeleteClick" />
                 </WrapPanel>
                 <TextBox Watermark="昵称/ID/邮箱" Text="{Binding AccountSearchText, Mode=TwoWay}" />
-                <TextBlock Text="今日已上传" FontSize="12" Classes="pageSummary"
-                           HorizontalAlignment="Right" Margin="0,0,23,0" />
             </StackPanel>
 
             <TextBlock DockPanel.Dock="Bottom"

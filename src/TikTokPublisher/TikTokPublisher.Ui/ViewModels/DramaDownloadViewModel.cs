@@ -715,27 +715,6 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             sourceMode: "history");
     }
 
-    [RelayCommand]
-    private async Task PreviousPageAsync()
-    {
-        if (SearchPage <= 1) return;
-        SearchPage -= 1;
-        await SearchAsync();
-    }
-
-    [RelayCommand]
-    private async Task NextPageAsync()
-    {
-        if (_newReleaseActive)
-        {
-            await LoadHongguoNewReleaseAsync(_newReleaseIsAi, append: true);
-            return;
-        }
-
-        SearchPage += 1;
-        await SearchAsync();
-    }
-
     partial void OnRankCategoryChanged(string value)
     {
         OnPropertyChanged(nameof(RankBoardOptions));
