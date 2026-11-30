@@ -355,16 +355,9 @@
                         <Button Content="发布ADX素材" Click="OnKuaishouAdxPublishClick" />
                     </StackPanel>
                 </Grid>
-                <Grid Grid.Row="4" ColumnDefinitions="48,*,Auto" ColumnSpacing="8" Margin="0,0,0,8">
+                <Grid Grid.Row="4" ColumnDefinitions="48,*" ColumnSpacing="8" Margin="0,0,0,8">
                     <TextBlock Text="搜索" VerticalAlignment="Center" FontWeight="SemiBold" />
                     <TextBox Grid.Column="1" Text="{Binding WorkflowFilterText}" Watermark="搜索原剧名 / 新剧名 / 账号 / 状态 / 问题" />
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6">
-                        <TextBlock Text="每页" VerticalAlignment="Center" Foreground="#64748B" />
-                        <NumericUpDown Width="64" Value="{Binding WorkflowPageSize}" Minimum="5" Maximum="200" Increment="5" />
-                        <Button Content="‹" Command="{Binding PreviousWorkflowPageCommand}" Classes="secondaryAction compactAction" />
-                        <TextBlock Text="{Binding WorkflowPageSummary}" VerticalAlignment="Center" Foreground="#64748B" />
-                        <Button Content="›" Command="{Binding NextWorkflowPageCommand}" Classes="secondaryAction compactAction" />
-                    </StackPanel>
                 </Grid>
                 <Border Grid.Row="5" Classes="kuaishouStepFrame">
                     <WrapPanel Orientation="Horizontal">
@@ -533,8 +526,14 @@
                                 <Border Grid.Column="12" Classes="kuaishouColumnResizer" Tag="12" PointerPressed="OnKuaishouColumnResizerPressed" PointerMoved="OnKuaishouColumnResizerMoved" PointerReleased="OnKuaishouColumnResizerReleased" />
                             </views:QueueTableGrid>
                         </Border>
-                        <ListBox x:Name="KuaishouQueueList" Grid.Row="1" ItemsSource="{Binding PagedJobs}" SelectedItem="{Binding SelectedJob}"
-                                 Background="#FFFFFF" BorderThickness="0" IsVisible="False">
+                        <ListBox x:Name="KuaishouQueueList" Grid.Row="1" ItemsSource="{Binding VisibleJobs}" SelectedItem="{Binding SelectedJob}"
+                                 AutoScrollToSelectedItem="True" Background="#FFFFFF" BorderThickness="0" IsVisible="False"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                            <ListBox.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <VirtualizingStackPanel />
+                                </ItemsPanelTemplate>
+                            </ListBox.ItemsPanel>
                             <ListBox.ItemTemplate>
                                 <DataTemplate x:DataType="vm:PublishJobRowViewModel">
                                     <Border Classes="queueTableRow">

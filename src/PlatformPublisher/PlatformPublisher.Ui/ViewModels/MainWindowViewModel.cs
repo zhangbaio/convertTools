@@ -32,6 +32,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 {
     public event Action? ActiveAccountWorkRootDirectoryChanged;
     public event Action<string, string>? KuaishouDailyUploadLimitReached;
+    internal event Action? KuaishouQueueRowsRefreshed;
     internal KuaishouAccountAiStore AccountAiStore { get; }
 
     private readonly object _ksDailyLimitGate = new();
@@ -234,8 +235,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         CheckCompletedCommand = new AsyncRelayCommand(() => SetVisibleCheckedAsync(row => row.Model.Status == PublishJobStatus.Succeeded), () => !IsBusy);
         ApplyCheckedStatusCommand = new AsyncRelayCommand(ApplyCheckedStatusAsync, () => !IsBusy);
         AssignCheckedToCurrentAccountCommand = new AsyncRelayCommand(AssignCheckedToCurrentAccountAsync, () => !IsBusy);
-        PreviousWorkflowPageCommand = new RelayCommand(PreviousWorkflowPage, () => WorkflowCurrentPage > 1);
-        NextWorkflowPageCommand = new RelayCommand(NextWorkflowPage, () => WorkflowCurrentPage < WorkflowPageCount);
         AutoShelfCommand = new AsyncRelayCommand(AutoShelfAsync, () => SelectedJob is not null && !IsBusy);
         SyncCheckedManagementCommand = new AsyncRelayCommand(SyncCheckedManagementAsync, () => !IsBusy);
         _interactionService.RequestChanged += OnInteractionRequestChanged;
@@ -252,7 +251,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public IReadOnlyList<PublishJobKindOptionViewModel> MaterialJobKinds { get; }
     public IReadOnlyList<PublishJobStatusOptionViewModel> JobStatusChoices { get; }
     public ObservableCollection<PublishJobRowViewModel> VisibleJobs { get; } = [];
-    public ObservableCollection<PublishJobRowViewModel> PagedJobs { get; } = [];
     public ObservableCollection<PublishAccountItemViewModel> VisibleAccounts { get; } = [];
     public ObservableCollection<string> ActivityLogs { get; } = [];
     public ObservableCollection<ActivityLogRecord> ActivityLogRecords { get; } = [];
@@ -301,8 +299,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public IAsyncRelayCommand CheckCompletedCommand { get; }
     public IAsyncRelayCommand ApplyCheckedStatusCommand { get; }
     public IAsyncRelayCommand AssignCheckedToCurrentAccountCommand { get; }
-    public IRelayCommand PreviousWorkflowPageCommand { get; }
-    public IRelayCommand NextWorkflowPageCommand { get; }
     public IAsyncRelayCommand AutoShelfCommand { get; }
     public IAsyncRelayCommand SyncCheckedManagementCommand { get; }
 
@@ -427,8 +423,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public bool UseKuaishouArchiveAccountScope { get; set; }
     [ObservableProperty] private string _workflowFilterText = string.Empty;
     [ObservableProperty] private string _draftNewProjectName = string.Empty;
-    [ObservableProperty] private int _workflowPageSize = 20;
-    [ObservableProperty] private int _workflowCurrentPage = 1;
     [ObservableProperty] private int _autoShelfMaxPages = 10;
     [ObservableProperty] private int _autoShelfMaxRounds = 20;
     [ObservableProperty] private bool _pipelineSmartRecutEnabled;
@@ -438,9 +432,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [ObservableProperty] private bool _pipelineSyncManagementAfterUpload;
     [ObservableProperty] private bool _pipelineGenerateAiProofEnabled;
     [ObservableProperty] private bool _pipelineGenerateTimestampCertificateEnabled;
-
-    public int WorkflowPageCount => Math.Max(1, (int)Math.Ceiling(VisibleJobs.Count / (double)Math.Max(1, WorkflowPageSize)));
-    public string WorkflowPageSummary => $"第 {WorkflowCurrentPage}/{WorkflowPageCount} 页，共 {VisibleJobs.Count} 条";
 
     public string ArchivedProjectsSummary => $"已归档 {ArchivedProjects.Count} 个项目";
 
@@ -1014,18 +1005,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     partial void OnRuntimeLogProblemsOnlyChanged(bool value) => RefreshFilteredActivityLogs();
     partial void OnRuntimeLogScopeChanged(string value) => RefreshFilteredActivityLogs();
     partial void OnWorkflowFilterTextChanged(string value) => RefreshVisibleJobs(SelectedJob?.Id);
-    partial void OnWorkflowPageSizeChanged(int value)
-    {
-        var normalized = Math.Clamp(value, 5, 200);
-        if (normalized != value)
-        {
-            WorkflowPageSize = normalized;
-            return;
-        }
-        WorkflowCurrentPage = 1;
-        if (!IsWeixinPlatform)
-            RefreshPagedJobs();
-    }
     partial void OnSelectedAccountChanged(PublishAccountItemViewModel? value)
     {
         if (value is not null)
@@ -1761,7 +1740,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         StoryboardEpisodes = settings.StoryboardEpisodes ?? "";
         StoryboardArkEnabled = settings.StoryboardArkEnabled;
         PipelineGenerateTimestampCertificateEnabled = settings.GenerateTimestampCertificateEnabled;
-        WorkflowPageSize = Math.Clamp(settings.PageSize, 5, 200);
         AutoShelfMaxPages = Math.Clamp(settings.AutoShelfMaxPages, 1, 100);
         AutoShelfMaxRounds = Math.Clamp(settings.AutoShelfMaxRounds, 1, 100);
         RefreshArchivedProjects();
@@ -1800,7 +1778,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         StoryboardEpisodes = StoryboardEpisodes.Trim(),
         StoryboardArkEnabled = StoryboardArkEnabled,
         GenerateTimestampCertificateEnabled = PipelineGenerateTimestampCertificateEnabled,
-        PageSize = WorkflowPageSize,
         AutoShelfMaxPages = AutoShelfMaxPages,
         AutoShelfMaxRounds = AutoShelfMaxRounds,
     };
@@ -3245,7 +3222,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     {
                         if (!IsViewingKuaishouRun(request))
                             return;
-                        if (PagedJobs.Contains(trackedRow))
+                        if (VisibleJobs.Contains(trackedRow))
                             trackedRow.Refresh(reloadArtifacts: false);
                         StatusMessage = line;
                     });
@@ -5658,26 +5635,23 @@ public sealed partial class MainWindowViewModel : ObservableObject
             foreach (var stale in _jobRowCache.Keys.Where(id => !liveIds.Contains(id)).ToArray())
                 _jobRowCache.Remove(stale);
 
-            var selectedId = IsWeixinPlatform ? selectId ?? SelectedJob?.Id : selectId;
-            if (!IsWeixinPlatform || !VisibleJobs.SequenceEqual(rows))
+            var selectedId = selectId ?? SelectedJob?.Id;
+            for (var index = 0; index < rows.Count; index++)
+                rows[index].QueueIndex = index + 1;
+
+            _visibleJobGeneration++;
+            if (!VisibleJobs.SequenceEqual(rows))
             {
                 VisibleJobs.Clear();
                 foreach (var row in rows)
                     VisibleJobs.Add(row);
             }
 
-            if (IsWeixinPlatform)
-            {
-                for (var index = 0; index < rows.Count; index++)
-                    rows[index].QueueIndex = index + 1;
-                SelectedJob = rows.Find(row => row.Id == selectedId) ?? rows.FirstOrDefault();
-                AutoShelfCommand.NotifyCanExecuteChanged();
-                SyncCheckedManagementCommand.NotifyCanExecuteChanged();
-            }
-            else
-            {
-                RefreshPagedJobs(selectedId);
-            }
+            SelectedJob = rows.Find(row => row.Id == selectedId) ?? rows.FirstOrDefault();
+            AutoShelfCommand.NotifyCanExecuteChanged();
+            SyncCheckedManagementCommand.NotifyCanExecuteChanged();
+            if (IsKuaishouPlatform)
+                KuaishouQueueRowsRefreshed?.Invoke();
             OnPropertyChanged(nameof(QueueSummary));
             RefreshWeixinQueueIndicators();
             ScheduleKuaishouListedVerification();
@@ -5786,85 +5760,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
         return row;
     }
 
-    private void LoadVisibleKuaishouArtifacts(IReadOnlyList<PublishJobRowViewModel> rows, int generation)
+    internal async Task LoadVisibleKuaishouArtifactsAsync(IReadOnlyList<PublishJobRowViewModel> rows)
     {
         if (!IsKuaishouPlatform || rows.Count == 0)
             return;
-        var snapshot = rows.ToArray();
-        _ = Task.Run(() =>
-        {
-            var loaded = new List<(PublishJobRowViewModel Row, KuaishouArtifactColumnStatus? Artifacts)>(snapshot.Length);
-            foreach (var row in snapshot)
-            {
-                KuaishouArtifactColumnStatus? artifacts = null;
-                try
-                {
-                    row.LoadTableInfo();
-                    if (Directory.Exists(row.ProjectDirectory))
-                        artifacts = KuaishouArtifactColumnStatusReader.Read(
-                            row.ProjectDirectory,
-                            row.Platform == PublishPlatform.KuaishouEnterpriseRevenue);
-                }
-                catch
-                {
-                    artifacts = null;
-                }
-                loaded.Add((row, artifacts));
-            }
+        var generation = _visibleJobGeneration;
+        var loaded = await Task.Run(() =>
+            rows.Select(row => (Row: row, Data: row.ReadKuaishouQueueData())).ToArray()).ConfigureAwait(false);
 
-            PostUi(() =>
-            {
-                if (generation != _visibleJobGeneration)
-                    return;
-                foreach (var item in loaded)
-                    item.Row.ApplyKuaishouArtifacts(item.Artifacts);
-            });
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (generation != _visibleJobGeneration)
+                return;
+            foreach (var item in loaded)
+                item.Row.ApplyKuaishouQueueData(item.Data);
         });
-    }
-
-    private void RefreshPagedJobs(string? selectId = null)
-    {
-        if (selectId is not null)
-        {
-            var selectedIndex = VisibleJobs.ToList().FindIndex(row => row.Id == selectId);
-            if (selectedIndex >= 0)
-                WorkflowCurrentPage = selectedIndex / Math.Max(1, WorkflowPageSize) + 1;
-        }
-        WorkflowCurrentPage = Math.Clamp(WorkflowCurrentPage, 1, WorkflowPageCount);
-        PagedJobs.Clear();
-        var pageRows = VisibleJobs
-            .Skip((WorkflowCurrentPage - 1) * WorkflowPageSize)
-            .Take(WorkflowPageSize)
-            .ToList();
-        for (var index = 0; index < pageRows.Count; index++)
-        {
-            pageRows[index].QueueIndex = (WorkflowCurrentPage - 1) * WorkflowPageSize + index + 1;
-            PagedJobs.Add(pageRows[index]);
-        }
-        SelectedJob = selectId is null
-            ? PagedJobs.FirstOrDefault()
-            : PagedJobs.FirstOrDefault(row => row.Id == selectId) ?? PagedJobs.FirstOrDefault();
-        OnPropertyChanged(nameof(WorkflowPageCount));
-        OnPropertyChanged(nameof(WorkflowPageSummary));
-        PreviousWorkflowPageCommand.NotifyCanExecuteChanged();
-        NextWorkflowPageCommand.NotifyCanExecuteChanged();
-        AutoShelfCommand.NotifyCanExecuteChanged();
-        SyncCheckedManagementCommand.NotifyCanExecuteChanged();
-        LoadVisibleKuaishouArtifacts(PagedJobs.ToArray(), ++_visibleJobGeneration);
-    }
-
-    private void PreviousWorkflowPage()
-    {
-        if (WorkflowCurrentPage <= 1) return;
-        WorkflowCurrentPage--;
-        RefreshPagedJobs();
-    }
-
-    private void NextWorkflowPage()
-    {
-        if (WorkflowCurrentPage >= WorkflowPageCount) return;
-        WorkflowCurrentPage++;
-        RefreshPagedJobs();
     }
 
     private void RefreshVisibleAccounts(string? selectId = null)
@@ -6020,7 +5930,5 @@ public sealed partial class MainWindowViewModel : ObservableObject
         CheckCompletedCommand.NotifyCanExecuteChanged();
         ApplyCheckedStatusCommand.NotifyCanExecuteChanged();
         AssignCheckedToCurrentAccountCommand.NotifyCanExecuteChanged();
-        PreviousWorkflowPageCommand.NotifyCanExecuteChanged();
-        NextWorkflowPageCommand.NotifyCanExecuteChanged();
     }
 }
