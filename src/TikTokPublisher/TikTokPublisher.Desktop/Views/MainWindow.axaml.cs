@@ -279,7 +279,7 @@ public partial class MainWindow : Window
     {
         if (!_collapsedAccountPanels.Remove(AccountPanelLayoutKey))
             _collapsedAccountPanels.Add(AccountPanelLayoutKey);
-        ApplyAccountPanelLayout();
+        ApplyAccountPanelLayout(animate: true);
     }
 
     private void OnModuleRailToggleClick(object? sender, RoutedEventArgs e)
@@ -300,15 +300,16 @@ public partial class MainWindow : Window
 
     private string AccountPanelLayoutKey => _activeNavTag == "kuaishou" ? "queue" : _activeNavTag;
 
-    private void ApplyAccountPanelLayout()
+    private void ApplyAccountPanelLayout(bool animate = false)
     {
         var hasAccounts = _activeNavTag is "queue" or "kuaishou" or "weixin";
         var collapsed = _collapsedAccountPanels.Contains(AccountPanelLayoutKey);
         var showAccounts = hasAccounts && !collapsed;
+        AccountRail.Classes.Set("animateAccountRail", animate);
         AccountRail.IsVisible = hasAccounts;
         AccountPanelHost.Width = ExpandedSidebarWidth;
         AccountPanelHost.IsHitTestVisible = showAccounts;
-        if (!hasAccounts || showAccounts)
+        if (!animate || !hasAccounts || showAccounts)
             AccountPanelHost.IsVisible = showAccounts;
         AccountSidebar.SetAccountPanelVisible(_activeNavTag == "queue");
         KuaishouWorkspace.SetAccountPanelVisible(_activeNavTag == "kuaishou");

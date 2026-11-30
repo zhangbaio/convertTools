@@ -61,6 +61,8 @@
         </Style>
         <Style Selector="Grid.sidebarRail">
             <Setter Property="ClipToBounds" Value="True" />
+        </Style>
+        <Style Selector="Grid#ModuleRail, Grid#AccountRail.animateAccountRail">
             <Setter Property="Transitions">
                 <Transitions>
                     <DoubleTransition Property="Width" Duration="0:0:0.24" Easing="CubicEaseInOut" />
@@ -75,7 +77,7 @@
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
-        <Style Selector="TextBlock.moduleRailLabel, Panel#AccountPanelHost">
+        <Style Selector="TextBlock.moduleRailLabel, Grid#AccountRail.animateAccountRail Panel#AccountPanelHost">
             <Setter Property="Transitions">
                 <Transitions>
                     <DoubleTransition Property="Opacity" Duration="0:0:0.16" Easing="CubicEaseOut" />
