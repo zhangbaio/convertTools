@@ -12,7 +12,8 @@ internal sealed record ExternalDramaInfo(
     string? IntroPath,
     string IntroSource,
     string BookId = "",
-    string PosterUrl = "");
+    string PosterUrl = "",
+    string OriginalTitle = "");
 
 internal static partial class ExternalDramaInfoReader
 {
@@ -39,7 +40,7 @@ internal static partial class ExternalDramaInfoReader
             ["剧名"] = "title",
             ["剧集名称"] = "title",
             ["标题"] = "title",
-            ["原剧名"] = "title",
+            ["原剧名"] = "original_title",
             ["作者"] = "author",
             ["类型"] = "category",
             ["分类"] = "category",
@@ -125,7 +126,9 @@ internal static partial class ExternalDramaInfoReader
             Title: FirstNonEmpty(
                 metadataTitle,
                 plainFields.GetValueOrDefault("title"),
+                plainFields.GetValueOrDefault("original_title"),
                 detailFields.GetValueOrDefault("title"),
+                detailFields.GetValueOrDefault("original_title"),
                 ReadString(downloader, "title")),
             Intro: Limit(intro, 4000),
             Category: FirstNonEmpty(
@@ -153,7 +156,12 @@ internal static partial class ExternalDramaInfoReader
                 detailFields.GetValueOrDefault("poster_url"),
                 ReadString(downloader, "cover_url"),
                 ReadString(downloader, "poster_url"),
-                ReadString(downloader, "cover")));
+                ReadString(downloader, "cover")),
+            OriginalTitle: FirstNonEmpty(
+                plainFields.GetValueOrDefault("original_title"),
+                detailFields.GetValueOrDefault("original_title"),
+                ReadString(downloader, "originalTitle"),
+                ReadString(downloader, "original_title")));
     }
 
     internal static string ExtractIntro(string? value)

@@ -1,4 +1,4 @@
-﻿using Avalonia.Media;
+using Avalonia.Media;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -11,7 +11,7 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     private static readonly IBrush QueueWaitingBrush = Brush.Parse("#955800");
     private static readonly IBrush QueueAttentionBrush = Brush.Parse("#B52934");
 
-    public TikTokAccountProfile Model { get; }
+    public TikTokAccountProfile Model { get; private set; }
 
     public AccountItemViewModel(TikTokAccountProfile model)
     {
@@ -26,21 +26,34 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasQueueActivity), nameof(QueueActivityText), nameof(QueueActivityBrush))]
     private WorkspaceQueueActivity _queueActivity;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsQuotaReached), nameof(HasQueueActivity), nameof(QueueActivityText), nameof(QueueActivityBrush))]
+    private string _quotaReachedText = "";
 
-    public bool HasQueueActivity => QueueActivity != WorkspaceQueueActivity.Idle;
+    public bool IsQuotaReached => QuotaReachedText.Length > 0;
 
-    public string QueueActivityText => QueueActivity switch
+    public bool HasQueueActivity => IsQuotaReached || QueueActivity != WorkspaceQueueActivity.Idle;
+
+    public string QueueActivityText => IsQuotaReached
+        ? QueueActivity == WorkspaceQueueActivity.Running ? $"{QuotaReachedText} · 执行中" : QuotaReachedText
+        : ActivityText;
+
+    private string ActivityText => QueueActivity switch
     {
         WorkspaceQueueActivity.Running => "执行中",
         WorkspaceQueueActivity.WaitingForProjectSlot => "等名额",
+        WorkspaceQueueActivity.WaitingForReadyUploadProjectSlot => "等项目名额",
+        WorkspaceQueueActivity.WaitingForUploadSlot => "等上传槽位",
+        WorkspaceQueueActivity.WaitingForDownloadRateLimit => "等片源",
         WorkspaceQueueActivity.ManualIntervention => "待处理",
         _ => "",
     };
 
-    public IBrush QueueActivityBrush => QueueActivity switch
+    public IBrush QueueActivityBrush => IsQuotaReached ? QueueRunningBrush : QueueActivity switch
     {
         WorkspaceQueueActivity.Running => QueueRunningBrush,
-        WorkspaceQueueActivity.WaitingForProjectSlot => QueueWaitingBrush,
+        WorkspaceQueueActivity.WaitingForProjectSlot or WorkspaceQueueActivity.WaitingForDownloadRateLimit or
+            WorkspaceQueueActivity.WaitingForReadyUploadProjectSlot or WorkspaceQueueActivity.WaitingForUploadSlot => QueueWaitingBrush,
         WorkspaceQueueActivity.ManualIntervention => QueueAttentionBrush,
         _ => Brushes.Transparent,
     };
@@ -76,6 +89,13 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     {
         Model.Status = value;
         OnPropertyChanged(nameof(StatusText));
+    }
+
+    internal void ReplaceProfile(TikTokAccountProfile profile)
+    {
+        profile.Status = Status;
+        Model = profile;
+        RefreshFromModel();
     }
 
     public void RefreshFromModel()

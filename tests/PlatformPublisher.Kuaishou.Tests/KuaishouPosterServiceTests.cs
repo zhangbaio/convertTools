@@ -13,9 +13,8 @@ public sealed class KuaishouPosterServiceTests
     [Fact]
     public void Horizontal_request_size_is_landscape()
     {
-        Assert.Equal("2560x1600", KuaishouPosterService.HorizontalRequestSize("doubao"));
-        Assert.Equal("1536x1024", KuaishouPosterService.HorizontalRequestSize("ofox_image2"));
-        Assert.Equal("1776x2368", KuaishouPosterService.VerticalRequestSize("doubao"));
+        Assert.Equal("2560x1600", KuaishouPosterService.HorizontalRequestSize);
+        Assert.Equal("1776x2368", KuaishouPosterService.VerticalRequestSize);
     }
 
     [Fact]
@@ -135,8 +134,8 @@ public sealed class KuaishouPosterServiceTests
 
     private static KuaishouPosterSettings Settings(bool erase) => new(
         erase, "重绘 {title}", "重绘重试", "扩图 {title}", "扩图重试",
-        "doubao", "test-model", "test-key", "https://model.example/v1", "/images/generations",
-        "2K", KuaishouPosterService.HorizontalRequestSize("doubao"), "", "", "", false, "", 0, "");
+        "test-model", "test-key", "https://model.example/v1", "/images/generations",
+        "", "", "", false, "", 0, "");
 
     private static async Task WriteProjectAsync(string root)
     {

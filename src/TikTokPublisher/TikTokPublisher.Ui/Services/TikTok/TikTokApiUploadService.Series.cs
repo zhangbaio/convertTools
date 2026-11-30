@@ -110,6 +110,14 @@ public static partial class TikTokApiUploadService
         CancellationToken ct,
         string? accountId = null)
     {
+        var review = item.VerifyPreviousUpload
+            ? await ReviewPreviousUploadAsync(page, payload.Title, workflowDir, log, ct).ConfigureAwait(false)
+            : null;
+        if (review?.Submitted == true)
+            return PublishResult.Success("平台确认上次已提交，跳过重复上传。");
+        if (item.VerifyPreviousUpload && !string.IsNullOrWhiteSpace(workflowDir))
+            TikTokUploadStateStore.MarkUploadStepStarted(workflowDir, payload.Title);
+
         if (string.IsNullOrWhiteSpace(coverPath) || !File.Exists(coverPath))
             throw new InvalidOperationException("接口上传：缺少封面文件，已停止。");
 
@@ -121,7 +129,7 @@ public static partial class TikTokApiUploadService
         var contractBinding = replacingDraft
             ? new TikTokApiSeriesDocument.TikTokSeriesContractBinding(null, null)
             : await ResolveSeriesContractAsync(page, options, log, ct);
-        var seriesId = await ResolveSeriesIdAsync(page, item, payload.Title, contractBinding, log, ct,
+        var seriesId = review?.DraftId ?? await ResolveSeriesIdAsync(page, item, payload.Title, contractBinding, log, ct,
             workflowDir, accountId).ConfigureAwait(false);
         if (replacingDraft)
         {
@@ -210,6 +218,15 @@ public static partial class TikTokApiUploadService
         {
             log?.Invoke($"接口上传：平台返回单日创建剧集上限。{ex.Message}");
             throw new TikTokDailyLimitException("今日创建额度已用完");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not PageFetchException response ||
+                                   IsTransientHttpStatus(response.Status) || response.Code < 0)
+        {
+            return PublishResult.AwaitingUploadConfirmation($"接口提交结果不明确：{ex.Message}");
         }
 
         log?.Invoke($"接口上传完成：剧集 ID {seriesId} 已提交。");

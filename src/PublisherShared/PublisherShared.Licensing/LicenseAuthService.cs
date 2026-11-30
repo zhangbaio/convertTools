@@ -176,16 +176,12 @@ public static class LicenseAuthService
 
         if (!string.IsNullOrWhiteSpace(loginAccount) && !string.IsNullOrEmpty(password))
         {
+            LicenseState? loginState = null;
             try
             {
-                var loginState = LoginCoreAsync(baseUrl, loginAccount, password!, machineId, ct)
+                loginState = LoginCoreAsync(baseUrl, loginAccount, password!, machineId, ct)
                     .GetAwaiter()
                     .GetResult();
-                loginState.BoundLicenseKey = state.BoundLicenseKey;
-                loginState.BoundLicenseToken = state.BoundLicenseToken;
-                loginState.BoundLicenseExpiresAt = state.BoundLicenseExpiresAt;
-                LicenseStore.Save(loginState);
-                return loginState;
             }
             catch (LicenseNetworkException)
             {
@@ -195,19 +191,32 @@ public static class LicenseAuthService
             {
                 // Python 逻辑：保存态已激活时，账号密码登录失败后降级为 token 校验。
             }
+            if (loginState is not null)
+            {
+                loginState.BoundLicenseKey = state.BoundLicenseKey;
+                loginState.BoundLicenseToken = state.BoundLicenseToken;
+                loginState.BoundLicenseExpiresAt = state.BoundLicenseExpiresAt;
+                return ApplyVerification(state, loginState);
+            }
         }
 
         try
         {
             var verified = VerifyByToken(state, baseUrl, machineId, ct);
-            LicenseStore.Save(verified);
-            return verified;
+            return ApplyVerification(state, verified);
         }
         catch (LicenseRejectedException)
         {
-            LicenseStore.Clear();
+            LicenseStore.TryApplyVerification(state, updated: null);
             throw;
         }
+    }
+
+    private static LicenseState ApplyVerification(LicenseState previous, LicenseState verified)
+    {
+        if (!LicenseStore.TryApplyVerification(previous, verified))
+            throw new LicenseServiceException("软件登录已变化，请重新校验");
+        return verified;
     }
 
     public static async Task LogoutAsync(CancellationToken ct = default)
@@ -395,6 +404,8 @@ public static class LicenseAuthService
             Edition = claims.Edition,
             Licensee = claims.Licensee,
             ServerUrl = serverUrl,
+            ServerKind = ReadString(payload, "server_kind") ?? "",
+            XingeRemoteDispatch = payload.TryGetValue("xinge_remote_dispatch", out var dispatch) && dispatch.ValueKind == JsonValueKind.True,
             BoundLicenseKey = baseState.BoundLicenseKey,
             BoundLicenseToken = baseState.BoundLicenseToken,
             BoundLicenseExpiresAt = baseState.BoundLicenseExpiresAt,

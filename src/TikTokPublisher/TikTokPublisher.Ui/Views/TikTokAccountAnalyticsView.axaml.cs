@@ -371,16 +371,16 @@ public partial class TikTokAccountAnalyticsView : UserControl
             daily.Add(new AnalyticsChartSeries(
                 account.DisplayName,
                 color,
-                dates.Select(date => byDate.TryGetValue(date, out var row)
-                    ? new AnalyticsChartPoint(date.ToString("MM-dd"), row.ValidViews, $"{date:yyyy-MM-dd}  {FormatCount(row.ValidViews)}")
-                    : new AnalyticsChartPoint(date.ToString("MM-dd"), double.NaN, "")).ToList()));
+                dates.Select(date => AnalyticsChartPoint.ForPlayback(
+                    date.ToString("MM-dd"),
+                    byDate.TryGetValue(date, out var row) ? row.ValidViews : double.NaN,
+                    date.ToString("yyyy-MM-dd"))).ToList()));
             var byMonth = TikTokAccountAnalyticsLogic.SumByMonth(rows).ToDictionary(item => item.Month, item => item.ValidViews);
             monthly.Add(new AnalyticsChartSeries(
                 account.DisplayName,
                 color,
-                months.Select(month => byMonth.TryGetValue(month, out var views)
-                    ? new AnalyticsChartPoint(month, views, $"{month}  {FormatCount(views)}")
-                    : new AnalyticsChartPoint(month, double.NaN, "")).ToList()));
+                months.Select(month => AnalyticsChartPoint.ForPlayback(
+                    month, byMonth.TryGetValue(month, out var views) ? views : double.NaN, month)).ToList()));
         }
 
         var accounts = loaded.Select((item, index) => new AnalyticsAccountSeries(item.account.Id, daily[index])).ToArray();

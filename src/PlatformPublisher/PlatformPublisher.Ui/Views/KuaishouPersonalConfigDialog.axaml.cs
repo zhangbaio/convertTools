@@ -701,17 +701,10 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
     private string ResolveConfigPath(bool createDefault)
     {
-        var personal = _account?.KuaishouPersonalConfigPath?.Trim();
-        var enterprise = _account?.KuaishouEnterpriseConfigPath?.Trim();
-        if (KuaishouPersonalConfig.IsForeignWindowsPath(personal)) personal = null;
-        if (KuaishouPersonalConfig.IsForeignWindowsPath(enterprise)) enterprise = null;
-        if (!string.IsNullOrWhiteSpace(personal) && File.Exists(personal)) return Path.GetFullPath(personal);
-        if (!string.IsNullOrWhiteSpace(enterprise) && File.Exists(enterprise)) return Path.GetFullPath(enterprise);
-        if (!string.IsNullOrWhiteSpace(personal)) return Path.GetFullPath(personal);
-        if (!string.IsNullOrWhiteSpace(enterprise)) return Path.GetFullPath(enterprise);
-        return createDefault && _account is not null
-            ? KuaishouPersonalConfig.DefaultConfigPath(_account.Id, PublishPlatform.KuaishouPersonalRevenue)
-            : string.Empty;
+        if (_account is null)
+            return string.Empty;
+        var path = KuaishouAccountConfig.ResolvePath(_account);
+        return createDefault && path.Length == 0 ? KuaishouPersonalConfig.DefaultConfigPath(_account.Id) : path;
     }
 
     public string? AccountId => _account?.Id;
@@ -743,7 +736,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
     private void UpdateLoginStatus()
     {
-        LoginStatusText.Text = _account is null ? "请选择发布账号" : File.Exists(_config.AuthStatePath)
+        LoginStatusText.Text = _account is null ? "请选择发布账号" : File.Exists(_config.SessionAuthStatePath)
             ? "检测到本地快手登录态文件（有效性待验证）"
             : "没有本地快手登录态文件";
     }

@@ -325,6 +325,8 @@ public sealed class DramaChainChoice(string id, string label)
 
 public sealed partial class DramaDownloadViewModel : ViewModelBase
 {
+    private const int DefaultNewReleaseDays = 1;
+
     private readonly IClientSettingsRepository _settingsRepository;
     private readonly IDramaDownloadQueueRepository _queueRepository;
     private readonly DramaDownloadRunner _runner = new();
@@ -391,12 +393,11 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     [ObservableProperty] private string _searchCategory = "漫剧";
     [ObservableProperty] private int _searchPage = 1;
     [ObservableProperty] private bool _exactSearch;
-    [ObservableProperty] private int _queryDays = 1;
     [ObservableProperty] private int _minEpisodeFilter;
     [ObservableProperty] private int _maxEpisodeFilter;
     [ObservableProperty] private string _episodeRangeMode = "全部";
     [ObservableProperty] private string _episodeCustomRange = "";
-    [ObservableProperty] private string _searchViewMode = "列表视图";
+    [ObservableProperty] private string _searchViewMode = "封面视图";
     [ObservableProperty] private int _downloadConcurrent = 5;
     [ObservableProperty] private bool _autoGenerateMaterials = true;
     [ObservableProperty] private string _defaultQuality = "1080P";
@@ -661,15 +662,15 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         if (ShortDramaDramaServices.IsHighSourceSelected())
         {
             await LoadProgressiveHighNewReleaseAsync(
-                $"漫剧上新 · {Math.Clamp(QueryDays, 1, 30)} 天",
+                $"漫剧上新 · {DefaultNewReleaseDays} 天",
                 isAi: false,
                 sourceMode: "mj_today");
             return;
         }
 
         await LoadSearchResultsAsync(
-            $"漫剧上新 · {Math.Clamp(QueryDays, 1, 30)} 天",
-            ct => ShortDramaDramaServices.GetMangaTodayAsync(Math.Clamp(QueryDays, 1, 30), ct),
+            $"漫剧上新 · {DefaultNewReleaseDays} 天",
+            ct => ShortDramaDramaServices.GetMangaTodayAsync(DefaultNewReleaseDays, ct),
             sourceMode: "mj_today");
     }
 
@@ -693,47 +694,16 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         if (ShortDramaDramaServices.IsHighSourceSelected())
         {
             await LoadProgressiveHighNewReleaseAsync(
-                $"AI短剧上新 · {Math.Clamp(QueryDays, 1, 30)} 天",
+                $"AI短剧上新 · {DefaultNewReleaseDays} 天",
                 isAi: true,
                 sourceMode: "aiju_today");
             return;
         }
 
         await LoadSearchResultsAsync(
-            $"AI短剧上新 · {Math.Clamp(QueryDays, 1, 30)} 天",
-            ct => ShortDramaDramaServices.GetAiTodayAsync(Math.Clamp(QueryDays, 1, 30), ct),
+            $"AI短剧上新 · {DefaultNewReleaseDays} 天",
+            ct => ShortDramaDramaServices.GetAiTodayAsync(DefaultNewReleaseDays, ct),
             sourceMode: "aiju_today");
-    }
-
-    [RelayCommand]
-    private async Task LoadHistoryAsync()
-    {
-        SearchPage = 1;
-        await LoadSearchResultsAsync(
-            $"历史上新 · {Math.Clamp(QueryDays, 1, 30)} 天",
-            ct => ShortDramaDramaServices.GetHistoryAsync(Math.Clamp(QueryDays, 1, 30), ct),
-            sourceMode: "history");
-    }
-
-    [RelayCommand]
-    private async Task PreviousPageAsync()
-    {
-        if (SearchPage <= 1) return;
-        SearchPage -= 1;
-        await SearchAsync();
-    }
-
-    [RelayCommand]
-    private async Task NextPageAsync()
-    {
-        if (_newReleaseActive)
-        {
-            await LoadHongguoNewReleaseAsync(_newReleaseIsAi, append: true);
-            return;
-        }
-
-        SearchPage += 1;
-        await SearchAsync();
     }
 
     partial void OnRankCategoryChanged(string value)
@@ -1110,8 +1080,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             return;
         }
 
-        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds(
-            AccountProfileRequested?.Invoke(target.AccountProfileId));
+        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds();
         var accepted = new List<DramaSearchItem>();
         var dirs = new List<string>();
         foreach (var item in selected)
@@ -1335,10 +1304,9 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         Func<TikTokQueueImportRequest, Task> import,
         List<string> errors)
     {
-        TikTokAccountProfile? profile = null;
         if ((account.Target.PlatformKey is "" or DramaQueuePlatforms.TikTok) && AccountProfileRequested is { } findAccount)
         {
-            profile = findAccount(account.Target.AccountProfileId);
+            var profile = findAccount(account.Target.AccountProfileId);
             var workspace = await Task.Run(() => profile?.ResolveWorkspacePath() ?? "");
             if (workspace.Length == 0 ||
                 !string.Equals(Path.TrimEndingDirectorySeparator(workspace),
@@ -1359,7 +1327,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
         var failed = new List<QueueImportItem>();
         var prepared = new List<QueueImportItem>();
-        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds(profile);
+        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds();
         foreach (var item in account.Items)
         {
             try
@@ -1762,8 +1730,8 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     {
         var merged = new List<DramaSearchItem>();
         merged.AddRange(await ShortDramaDramaServices.GetTodayAsync(ct));
-        merged.AddRange(await ShortDramaDramaServices.GetMangaTodayAsync(Math.Clamp(QueryDays, 1, 30), ct));
-        merged.AddRange(await ShortDramaDramaServices.GetAiTodayAsync(Math.Clamp(QueryDays, 1, 30), ct));
+        merged.AddRange(await ShortDramaDramaServices.GetMangaTodayAsync(DefaultNewReleaseDays, ct));
+        merged.AddRange(await ShortDramaDramaServices.GetAiTodayAsync(DefaultNewReleaseDays, ct));
         return merged
             .Where(item => !string.IsNullOrWhiteSpace(item.BookId))
             .GroupBy(item => item.BookId, StringComparer.OrdinalIgnoreCase)
@@ -2064,8 +2032,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         var request = new CancellationTokenSource();
         _newReleaseCts = request;
         IsSearching = true;
-        var days = Math.Clamp(QueryDays, 1, 30);
-        var dateWindowText = ShortDramaDramaServices.GetHighNewReleaseDateWindowDisplay(days);
+        var dateWindowText = ShortDramaDramaServices.GetHighNewReleaseDateWindowDisplay(DefaultNewReleaseDays);
         var datedLabel = $"{label} · {dateWindowText}";
         ReplaceLoadedSearchItems([], sourceMode, preserveSelection: false);
         ApplyFilteredSearchResults(datedLabel);
@@ -2117,7 +2084,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                     detailResults: null);
                 var filtered = ShortDramaDramaServices.FilterEnrichedHighNewReleaseItems(
                     enriched,
-                    days);
+                    DefaultNewReleaseDays);
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     if (generation != _searchGeneration || request.IsCancellationRequested)
@@ -2152,9 +2119,9 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             var listTask = Task.Run(
                 async () => isAi
                     ? await ShortDramaDramaServices.GetAiTodayAsync(
-                        days, enrich: false, progress, request.Token, pageProgress)
+                        DefaultNewReleaseDays, enrich: false, progress, request.Token, pageProgress)
                     : await ShortDramaDramaServices.GetMangaTodayAsync(
-                        days, enrich: false, progress, request.Token, pageProgress),
+                        DefaultNewReleaseDays, enrich: false, progress, request.Token, pageProgress),
                 request.Token);
             var firstCompletion = await Task.WhenAny(listTask, firstPageShown.Task);
             if (firstCompletion == listTask && !listTask.IsCompletedSuccessfully)
@@ -2365,7 +2332,9 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     private static string ResolveQueueEpisodeLimitError(
         DramaSearchItem item, TikTokQueueImportTarget target, (int Minimum, int Maximum) episodeBounds)
     {
-        if (target.PlatformKey is not ("" or DramaQueuePlatforms.TikTok) || item.EpisodeTotal <= 0)
+        if (target.PlatformKey is not ("" or DramaQueuePlatforms.TikTok or DramaQueuePlatforms.Kuaishou
+                or DramaQueuePlatforms.KuaishouPersonal or DramaQueuePlatforms.KuaishouEnterprise) ||
+            item.EpisodeTotal <= 0)
             return "";
         return UploadTitleImportService.ResolveEpisodeLimitError(item, episodeBounds.Minimum, episodeBounds.Maximum);
     }

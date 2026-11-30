@@ -17,6 +17,8 @@ public sealed partial class MainWindowViewModel
     private readonly KsSettleRecoverySession _ksRecoverySession = KsSettleRecoverySession.ForCurrentProcess();
     private bool _ksRestartResumeChecked;
     private bool _ksRestartResumeConfirmed;
+    private readonly SemaphoreSlim _ksSettleImportDeletionGate = new(1, 1);
+    private string? _ksSettleDeletionKey;
 
     private static readonly string[] DefaultKsSettleDispatchSteps =
     [
@@ -44,13 +46,23 @@ public sealed partial class MainWindowViewModel
         string Title,
         IReadOnlyList<string> EnabledSteps,
         bool? ForceRerun = null,
-        int ExpectedEpisodes = 0);
+        int ExpectedEpisodes = 0,
+        string ConnectionScope = "",
+        string SourceSeriesId = "");
 
     public sealed record YunfanRemoteCommandResult(string Status, string Summary, string FailureKind = "");
 
     public sealed record KsSettleOpenAssignment(long Id, string Status, string SeriesId, string Title, string AccountProfileId, string Edition, int RecoveryCount = 0);
 
     public void LogKsSettleDispatch(string message) => AppendActivityLog(message);
+
+    internal async Task<bool> WasKsSettleDeletionCommittedAsync(XingeDeletedAssignment entry, CancellationToken ct)
+    {
+        if (Directory.Exists(entry.Workspace))
+            return false;
+        var stored = await _store.LoadAsync(_persistJobScope, ct).ConfigureAwait(false);
+        return !stored.Any(job => job.Id == entry.LocalKey);
+    }
 
     public IReadOnlyList<KsSettleRegistrationAccount> KsSettleRegistrationAccounts()
     {
@@ -92,7 +104,18 @@ public sealed partial class MainWindowViewModel
         {
             try
             {
-                done.TrySetResult(await ExecuteKsSettlementOnUiAsync(command, reportAsync, cancellationToken).ConfigureAwait(true));
+                await _ksSettleImportDeletionGate.WaitAsync(cancellationToken);
+                try
+                {
+                    if (command.AssignmentId > 0 && YunfanXingeDispatchService.DeletedAssignments.Contains(command.ConnectionScope, command.AssignmentId))
+                        done.TrySetResult(new YunfanRemoteCommandResult("accepted", "本地已删除，等待释放派单"));
+                    else
+                        done.TrySetResult(await ExecuteKsSettlementOnUiAsync(command, reportAsync, cancellationToken).ConfigureAwait(true));
+                }
+                finally
+                {
+                    _ksSettleImportDeletionGate.Release();
+                }
             }
             catch (Exception ex)
             {
@@ -124,7 +147,7 @@ public sealed partial class MainWindowViewModel
                 await reportAsync(item.Id, "success", "upload_series", "已核对到本地完成记录").ConfigureAwait(false);
                 continue;
             }
-            if (_ksRecoverySession.HasSeen(item.Id) || isQuotaFull?.Invoke(item.AccountProfileId) == true)
+            if (_ksRecoverySession.HasSeen(item.Id) || IsKsRecoveryQuotaFull(item, located.Account?.Id, isQuotaFull))
                 continue;
             var action = KsSettleAutoPublishRecovery.Decide(
                 item.Status,
@@ -153,6 +176,7 @@ public sealed partial class MainWindowViewModel
         }
 
         resume.RemoveAll(entry => _ksRecoverySession.HasSeen(entry.Item.Id) ||
+            IsKsRecoveryQuotaFull(entry.Item, entry.Account.Id, isQuotaFull) ||
             IsKsRecoveryProjectBusy(entry.Account, entry.Directory));
         if (resume.Count == 0 || !await ConfirmKsRestartResumeAsync(resume, cancellationToken).ConfigureAwait(false))
             return;
@@ -160,8 +184,23 @@ public sealed partial class MainWindowViewModel
         foreach (var entry in resume)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await ResumeMarkedProjectAsync(entry.Item, entry.Account, entry.Directory, reportAsync, cancellationToken).ConfigureAwait(false);
+            await _ksSettleImportDeletionGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (Directory.Exists(entry.Directory))
+                    await ResumeMarkedProjectAsync(entry.Item, entry.Account, entry.Directory, reportAsync, cancellationToken, isQuotaFull).ConfigureAwait(false);
+            }
+            finally
+            {
+                _ksSettleImportDeletionGate.Release();
+            }
         }
+    }
+
+    private bool IsKsRecoveryQuotaFull(KsSettleOpenAssignment item, string? localAccountId, Func<string, bool>? isQuotaFull)
+    {
+        var accountId = string.IsNullOrWhiteSpace(localAccountId) ? item.AccountProfileId : localAccountId;
+        return IsKuaishouDailyUploadLimited(accountId) || isQuotaFull?.Invoke(accountId) == true;
     }
 
     private bool IsKsRecoveryProjectBusy(GlobalAccount account, string directory)
@@ -292,7 +331,8 @@ public sealed partial class MainWindowViewModel
             ? DefaultKsSettleDispatchSteps
             : command.EnabledSteps;
         foreach (var dir in dirs)
-            KsSettleMarker.WriteActive(dir, command.AssignmentId, command.Title, steps);
+            KsSettleMarker.WriteActive(dir, command.AssignmentId,
+                string.IsNullOrWhiteSpace(command.SourceSeriesId) ? command.Title : command.SourceSeriesId, steps, command.ConnectionScope);
         KuaishouPipelineRequest request;
         try
         {
@@ -324,6 +364,7 @@ public sealed partial class MainWindowViewModel
                 return new YunfanRemoteCommandResult("failed", "当前已有快手分账队列在执行，请等待完成后再发起新任务。", "queue_busy");
             }
             NotifyCommands();
+            NotifyKuaishouAccountRunChanged(account.Id);
             _ = RunDispatchPipelineAsync(account, key, cts, dirs.ToArray(), request, command, reportAsync);
             return new YunfanRemoteCommandResult("accepted", $"已开始执行「{command.Title}」");
         }
@@ -384,6 +425,7 @@ public sealed partial class MainWindowViewModel
             }
             cts.Dispose();
             PostUi(NotifyCommands);
+            NotifyKuaishouAccountRunChanged(account.Id);
             NotifyKuaishouLogProjectsChanged();
         }
     }
@@ -402,14 +444,18 @@ public sealed partial class MainWindowViewModel
         GlobalAccount account,
         string project,
         Func<long, string, string, string, Task> reportAsync,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, bool>? isQuotaFull)
     {
         var done = new TaskCompletionSource<YunfanRemoteCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         Dispatcher.UIThread.Post(async () =>
         {
             try
             {
-                done.TrySetResult(await ResumeMarkedProjectOnUiAsync(item, account, project, reportAsync, cancellationToken).ConfigureAwait(true));
+                if (IsKsRecoveryQuotaFull(item, account.Id, isQuotaFull))
+                    done.TrySetResult(new YunfanRemoteCommandResult("skipped", ""));
+                else
+                    done.TrySetResult(await ResumeMarkedProjectOnUiAsync(item, account, project, reportAsync, cancellationToken).ConfigureAwait(true));
             }
             catch (Exception ex)
             {
@@ -482,7 +528,7 @@ public sealed partial class MainWindowViewModel
             account.Id,
             edition,
             string.IsNullOrWhiteSpace(item.Title) ? Path.GetFileName(directory) : item.Title,
-            steps);
+            steps, SourceSeriesId: item.SeriesId);
         AppendActivityLog($"快手分账派单从本地项目继续，不重新导入：{directory}");
         EnqueueKsSettleLane(
             account,
@@ -547,7 +593,8 @@ public sealed partial class MainWindowViewModel
         if (string.Equals(marker?.FinalStatus, "success", StringComparison.OrdinalIgnoreCase))
             return new YunfanRemoteCommandResult("success", "本地上传已经完成");
         var steps = command.EnabledSteps.Count == 0 ? DefaultKsSettleDispatchSteps : command.EnabledSteps;
-        KsSettleMarker.WriteActive(directory, command.AssignmentId, string.IsNullOrWhiteSpace(command.Title) ? directory : command.Title, steps);
+        KsSettleMarker.WriteActive(directory, command.AssignmentId,
+            string.IsNullOrWhiteSpace(command.SourceSeriesId) ? command.Title : command.SourceSeriesId, steps, command.ConnectionScope);
         KuaishouPipelineRequest request;
         try
         {
@@ -581,6 +628,7 @@ public sealed partial class MainWindowViewModel
             ReportAsync = reportAsync,
         };
         IReadOnlyList<KsSettleLaneWork> started;
+        var laneStarted = false;
         lock (_ksSettleLaneGate)
         {
             lock (_kuaishouRunGate)
@@ -592,6 +640,7 @@ public sealed partial class MainWindowViewModel
                     lane = new KsSettleAccountLane { Parallelism = request.Parallelism };
                     _ksSettleLanes[key] = lane;
                     _kuaishouAccountRuns[key] = lane.Cts;
+                    laneStarted = true;
                     NotifyCommands();
                 }
                 else
@@ -603,6 +652,8 @@ public sealed partial class MainWindowViewModel
                 started = lane.Scheduler.Enqueue(work, lane.Parallelism);
             }
         }
+        if (laneStarted)
+            NotifyKuaishouAccountRunChanged(account.Id);
         foreach (var item in started)
             _ = RunKsSettleLaneItemAsync(item);
     }
@@ -747,11 +798,11 @@ public sealed partial class MainWindowViewModel
         }
         finally
         {
-            ReleaseKsSettleLaneItem(work.Key, lane, token.IsCancellationRequested);
+            ReleaseKsSettleLaneItem(work.Key, work.Account.Id, lane, token.IsCancellationRequested);
         }
     }
 
-    private void ReleaseKsSettleLaneItem(string key, KsSettleAccountLane lane, bool stopStarting)
+    private void ReleaseKsSettleLaneItem(string key, string accountId, KsSettleAccountLane lane, bool stopStarting)
     {
         IReadOnlyList<KsSettleLaneWork> next;
         var idle = false;
@@ -773,6 +824,7 @@ public sealed partial class MainWindowViewModel
             }
             lane.Cts.Dispose();
             PostUi(NotifyCommands);
+            NotifyKuaishouAccountRunChanged(accountId);
         }
         foreach (var item in next)
             _ = RunKsSettleLaneItemAsync(item);
@@ -952,6 +1004,7 @@ internal sealed class KsSettleMarker
     public long AssignmentId { get; set; }
     public string SeriesId { get; set; } = "";
     public string FinalStatus { get; set; } = "";
+    public string ConnectionScope { get; set; } = "";
     public string[] Steps { get; set; } = [];
     public bool IsActive => AssignmentId > 0 && string.IsNullOrWhiteSpace(FinalStatus);
 
@@ -970,13 +1023,18 @@ internal sealed class KsSettleMarker
         }
     }
 
-    public static void WriteActive(string projectDirectory, long assignmentId, string seriesId, IReadOnlyList<string>? steps = null)
+    public static void WriteActive(string projectDirectory, long assignmentId, string seriesId, IReadOnlyList<string>? steps = null,
+        string connectionScope = "")
     {
         if (assignmentId <= 0)
             return;
         var current = Read(projectDirectory) ?? new KsSettleMarker();
+        if (current.AssignmentId != assignmentId)
+            current.ConnectionScope = "";
         current.AssignmentId = assignmentId;
         current.SeriesId = seriesId;
+        if (!string.IsNullOrWhiteSpace(connectionScope))
+            current.ConnectionScope = connectionScope;
         current.FinalStatus = "";
         if (steps is { Count: > 0 })
             current.Steps = steps.Where(step => !string.IsNullOrWhiteSpace(step)).Select(step => step.Trim()).ToArray();

@@ -1,4 +1,5 @@
 using PublisherShared.Scheduling;
+using System.Net;
 using ShortDrama.Core.Interfaces;
 using ShortDrama.Core.Models;
 using ShortDrama.Infrastructure;
@@ -752,7 +753,7 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
             {
                 throw;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not DramaDownloadRateLimitException)
             {
                 var detail = ex.Message.Contains("http", StringComparison.OrdinalIgnoreCase)
                     ? "搜索没有返回结果。"
@@ -871,7 +872,19 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
         }
         if (bookId.Length > 0 && request.ExpectedEpisodeTotal == 0)
         {
-            var aligned = await AlignBookIdToCurrentChainAsync(request, bookId, settings, progress, cancellationToken);
+            (string BookId, string? Error) aligned;
+            try
+            {
+                aligned = await AlignBookIdToCurrentChainAsync(request, bookId, settings, progress, cancellationToken);
+            }
+            catch (DramaDownloadRateLimitException ex)
+            {
+                return new DramaDownloadResult(false, request.OutputDir, CountVideoFiles(request.OutputDir), ex.Message)
+                {
+                    RateLimit = ex.Limit,
+                    Resume = request.Resume,
+                };
+            }
             if (aligned.Error is not null)
                 return new DramaDownloadResult(false, request.OutputDir, 0, aligned.Error);
             bookId = aligned.BookId;
@@ -942,18 +955,23 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
             var dramaBoxBookId = bookId.StartsWith(DramaBoxApiService.BookPrefix, StringComparison.OrdinalIgnoreCase)
                 ? bookId
                 : DramaBoxApiService.BookPrefix + bookId;
+            using var chapters = _dramaBoxApiService.OpenDownloadChapterList(settings, dramaBoxBookId);
             return await DownloadWithProviderAsync(
                 request,
                 progress,
                 cancellationToken,
-                resolveEpisodes: ct => GetDramaBoxEpisodesAsync(dramaBoxBookId, settings, ct),
-                resolveVideo: (videoId, quality, ct) => GetDramaBoxVideoUrlAsync(videoId, quality, settings, ct),
+                resolveEpisodes: async ct => ToDramaBoxSourceEpisodes(await chapters.GetEpisodesAsync(ct)),
+                resolveVideo: async (videoId, quality, ct) =>
+                {
+                    var (url, invalidate) = await chapters.GetPlaybackAsync(videoId, quality, ct);
+                    return new SourceVideoDetail(url, InvalidatePlayback: invalidate);
+                },
                 posterPrefix: DramaBoxApiService.BookPrefix,
                 downloadFileSegments: downloadFileSegments,
                 downloadTimeoutSeconds: downloadTimeoutSeconds,
                 downloadAttempts: downloadAttempts,
                 prepareDownloadedFile: (path, episode, ct) => _dramaBoxApiService.DecryptPrivateMp4Async(path, settings, episode, ct),
-                dramaBoxMedia: true);
+                dramaBoxBookId: dramaBoxBookId);
         }
 
         if (bookId.StartsWith(ForeignPlayletClient.BookPrefix, StringComparison.OrdinalIgnoreCase) ||
@@ -1125,7 +1143,7 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
         int pieceWorkers = 0,
         Func<string, int, CancellationToken, Task>? prepareDownloadedFile = null,
         Func<IReadOnlyList<EpisodeTask>, string, IProgress<string>?, CancellationToken, Task<string>>? adjustQuality = null,
-        bool dramaBoxMedia = false)
+        string? dramaBoxBookId = null)
     {
         Directory.CreateDirectory(request.OutputDir);
         progress?.Report($"开始下载《{request.DisplayName}》...");
@@ -1134,6 +1152,18 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
         try
         {
             episodes = await resolveEpisodes(cancellationToken);
+        }
+        catch (DramaDownloadRateLimitException ex)
+        {
+            return new DramaDownloadResult(false, request.OutputDir, CountVideoFiles(request.OutputDir), ex.Message)
+            {
+                RateLimit = ex.Limit,
+                Resume = request.Resume,
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -1201,6 +1231,7 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
         using var downloadSemaphore = new SemaphoreSlim(concurrency);
         using var resolveSemaphore = resolveConcurrency > 0 ? new SemaphoreSlim(resolveConcurrency) : null;
         using var accountFailureStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var dramaBoxTransfer = dramaBoxBookId is null ? null : new DramaBoxTransferState(dramaBoxBookId, request.Resume);
 
         var downloads = tasks.Select(task => DownloadEpisodeAsync(
             request.OutputDir,
@@ -1221,13 +1252,24 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
             pieceWorkers,
             prepareDownloadedFile,
             accountFailureStop,
-            dramaBoxMedia));
+            dramaBoxTransfer));
         try
         {
             await Task.WhenAll(downloads);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+        }
+
+        if (dramaBoxTransfer?.Limit is { } limit)
+        {
+            var paused = new DramaDownloadResult(false, request.OutputDir, CountVideoFiles(request.OutputDir), limit.Message)
+            {
+                RateLimit = limit,
+                Resume = dramaBoxTransfer.CreateResume(),
+            };
+            WriteDownloadState(request, paused, tasks, [limit.Message], episodeNumberMode);
+            return paused;
         }
 
         var posterUrl = ReadPosterUrlFromProject(request.OutputDir);
@@ -1296,7 +1338,7 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
         int pieceWorkers = 0,
         Func<string, int, CancellationToken, Task>? prepareDownloadedFile = null,
         CancellationTokenSource? accountFailureStop = null,
-        bool dramaBoxMedia = false)
+        DramaBoxTransferState? dramaBoxTransfer = null)
     {
         var lifecycleSlotHeld = false;
         if (resolveSemaphore is null)
@@ -1306,6 +1348,8 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
         }
         try
         {
+            if (dramaBoxTransfer?.Limit is not null)
+                return;
             var finalPath = Path.Combine(outputDir, BuildEpisodeFileName(task));
             var tempPath = $"{finalPath}.part";
             var replacementCandidates = new List<string>();
@@ -1313,7 +1357,9 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
                 outputDir,
                 task.EpisodeNumber,
                 message => progress?.Report($"[{task.Order:00}/{totalCount:00}] {message}"),
-                existingVideoPolicy,
+                dramaBoxTransfer?.WasReplaced(task.EpisodeNumber) == true
+                    ? ExistingVideoPolicy.ReuseValid
+                    : existingVideoPolicy,
                 replacementCandidates);
             if (!string.IsNullOrWhiteSpace(existingVideo))
             {
@@ -1384,7 +1430,12 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
                         prepareDownloadedFile is null
                             ? null
                             : (path, ct) => prepareDownloadedFile(path, task.SourceEpisodeNumber, ct),
-                        dramaBoxMedia);
+                        dramaBoxTransfer is not null);
+                }
+                catch (Exception ex) when (detail.InvalidatePlayback is not null && IsDramaBoxPlaybackRejected(ex))
+                {
+                    detail.InvalidatePlayback();
+                    throw new HttpRequestException(ex.Message, ex);
                 }
                 finally
                 {
@@ -1396,11 +1447,15 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
             var maxAttempts = Math.Clamp(downloadAttempts, 1, 20);
             for (var attempt = 1; attempt < maxAttempts; attempt++)
             {
+                if (dramaBoxTransfer?.Limit is not null)
+                    return;
                 try
                 {
                     var detail = await ResolveAsync();
                     ReportLowerHevc(detail, quality, task, totalCount, progress);
                     var stats = await DownloadAsync(detail);
+                    if (existingVideoPolicy == ExistingVideoPolicy.ReplaceAll)
+                        dramaBoxTransfer?.MarkReplaced(task.EpisodeNumber);
                     DeleteReplacedAlternateFiles(finalPath, replacementCandidates);
                     progress?.Report($"[{task.Order:00}/{totalCount:00}] 第{task.EpisodeNumber:00}集下载完成（{FormatBytes(stats.Bytes)}, {stats.Elapsed.TotalSeconds:0.#}s, {FormatBytes(stats.BytesPerSecond)}/s；{stats.MediaSummary}）");
                     return;
@@ -1415,7 +1470,7 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
                 {
                     throw;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not DramaDownloadRateLimitException)
                 {
                     CleanupDownloadArtifacts(finalPath, keepVideo: true);
                     RememberEpisodeFailure(failures, task, ex, accountFailureStop);
@@ -1424,11 +1479,15 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
                 }
             }
 
+            if (dramaBoxTransfer?.Limit is not null)
+                return;
             try
             {
                 var detail = await ResolveAsync();
                 ReportLowerHevc(detail, quality, task, totalCount, progress);
                 var stats = await DownloadAsync(detail);
+                if (existingVideoPolicy == ExistingVideoPolicy.ReplaceAll)
+                    dramaBoxTransfer?.MarkReplaced(task.EpisodeNumber);
                 DeleteReplacedAlternateFiles(finalPath, replacementCandidates);
                 progress?.Report($"[{task.Order:00}/{totalCount:00}] 第{task.EpisodeNumber:00}集下载完成（{FormatBytes(stats.Bytes)}, {stats.Elapsed.TotalSeconds:0.#}s, {FormatBytes(stats.BytesPerSecond)}/s；{stats.MediaSummary}）");
             }
@@ -1436,12 +1495,16 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
             {
                 throw;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not DramaDownloadRateLimitException)
             {
                 CleanupDownloadArtifacts(finalPath, keepVideo: true);
                 RememberEpisodeFailure(failures, task, ex, accountFailureStop);
                 progress?.Report(DescribeEpisodeDownloadFailure(task, totalCount, ex));
             }
+        }
+        catch (DramaDownloadRateLimitException ex) when (dramaBoxTransfer is not null)
+        {
+            dramaBoxTransfer.Pause(ex.Limit);
         }
         finally
         {
@@ -2725,21 +2788,16 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
         return false;
     }
 
-    private async Task<IReadOnlyList<SourceEpisode>> GetDramaBoxEpisodesAsync(
-        string bookId, DramaSourceSettings settings, CancellationToken cancellationToken)
+    private static IReadOnlyList<SourceEpisode> ToDramaBoxSourceEpisodes(IReadOnlyList<DramaBoxApiService.GatewayEpisode> items)
     {
-        var items = await _dramaBoxApiService.GetEpisodesAsync(settings, bookId, cancellationToken);
         var coverUrl = items.Select(item => item.CoverUrl).FirstOrDefault(url => !string.IsNullOrWhiteSpace(url)) ?? string.Empty;
         return items.Select(item => new SourceEpisode(
             item.EpisodeNumber, item.Title, item.VideoId, coverUrl)).ToArray();
     }
 
-    private async Task<SourceVideoDetail> GetDramaBoxVideoUrlAsync(
-        string videoId, string quality, DramaSourceSettings settings, CancellationToken cancellationToken)
-    {
-        var detail = await _dramaBoxApiService.GetPlaybackAsync(settings, videoId, quality, cancellationToken);
-        return new SourceVideoDetail(detail.Url);
-    }
+    private static bool IsDramaBoxPlaybackRejected(Exception ex) =>
+        ex is HttpRequestException { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized } ||
+        ex.Message.Contains("DramaBox 视频下载被 CDN 拒绝", StringComparison.Ordinal);
 
     private async Task<IReadOnlyList<SourceEpisode>> GetDownloaderEpisodesAsync(
         string bookId, DramaSourceSettings settings, CancellationToken cancellationToken)
@@ -4159,7 +4217,23 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
         string? PikachuDecryptKey = null,
         HongguoCdnDownload? HongguoCdn = null,
         long ExpectedSize = 0,
-        int SelectedDefinition = 0);
+        int SelectedDefinition = 0,
+        Action? InvalidatePlayback = null);
+
+    private sealed class DramaBoxTransferState(string bookId, DramaDownloadResume? resume)
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> _replaced =
+            new(resume?.BookId == bookId
+                ? resume.CompletedReplacements.Select(episode => KeyValuePair.Create(episode, (byte)0))
+                : []);
+        private DramaDownloadRateLimit? _limit;
+
+        public DramaDownloadRateLimit? Limit => Volatile.Read(ref _limit);
+        public void Pause(DramaDownloadRateLimit limit) => Interlocked.CompareExchange(ref _limit, limit, null);
+        public bool WasReplaced(int episode) => _replaced.ContainsKey(episode);
+        public void MarkReplaced(int episode) => _replaced.TryAdd(episode, 0);
+        public DramaDownloadResume CreateResume() => new(bookId, _replaced.Keys.ToHashSet());
+    }
 
     private sealed record HongguoCdnDownload(
         IReadOnlyList<string> EncryptedUrls,

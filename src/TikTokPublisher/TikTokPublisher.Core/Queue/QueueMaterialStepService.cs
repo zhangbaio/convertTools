@@ -51,7 +51,8 @@ public static partial class QueueMaterialStepService
         bool forceRerun,
         Action<string> log,
         CancellationToken ct,
-        IDramaDownloader downloader)
+        IDramaDownloader downloader,
+        DramaDownloadResume? resume = null)
     {
         ct.ThrowIfCancellationRequested();
         var context = ProjectWorkspaceService.LoadContext(item.ProjectDir);
@@ -150,10 +151,14 @@ public static partial class QueueMaterialStepService
             displayName,
             episodes,
             concurrent,
-            forceRerun || replacingOtherSource ? ExistingVideoPolicy.ReplaceAll : ExistingVideoPolicy.ReuseValid);
+            forceRerun || replacingOtherSource ? ExistingVideoPolicy.ReplaceAll : ExistingVideoPolicy.ReuseValid)
+            with { Resume = resume };
 
         var progress = CreateDownloadProgress(log);
         var result = await downloader.DownloadAsync(request, progress, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (result.RateLimit is { } rateLimit)
+            throw new DramaDownloadRateLimitException(rateLimit, result.Resume, result.VideoCount);
         var expectedEpisodeNumbers = ResolveRequiredDownloadEpisodeNumbers(context, item, episodes);
         if (!result.Ok)
         {
@@ -1555,6 +1560,8 @@ public static partial class QueueMaterialStepService
                 repairRequest,
                 CreateDownloadProgress(log),
                 ct).ConfigureAwait(false);
+            if (repairResult.RateLimit is { } rateLimit)
+                throw new DramaDownloadRateLimitException(rateLimit, repairResult.Resume, repairResult.VideoCount);
 
             if (!repairResult.Ok)
                 log($"缺集补下载未完成：{repairResult.Message ?? "下载失败"}");

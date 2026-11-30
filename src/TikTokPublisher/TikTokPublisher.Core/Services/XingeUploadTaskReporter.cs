@@ -2,7 +2,6 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
-using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Remote;
 
 namespace TikTokPublisher.Core.Services;
@@ -27,7 +26,7 @@ public sealed class XingeUploadTaskReporter
 
     private readonly HttpClient _http;
     private readonly string _outboxPath;
-    private readonly Func<ClientSettings> _settingsProvider;
+    private readonly Func<XingeConnectionCredentials?> _connectionProvider;
     private readonly Func<DateTimeOffset> _now;
     private readonly object _sync = new();
     private readonly SemaphoreSlim _flushGate = new(1, 1);
@@ -36,19 +35,19 @@ public sealed class XingeUploadTaskReporter
     public XingeUploadTaskReporter(
         HttpClient http,
         string outboxPath,
-        Func<ClientSettings> settingsProvider,
+        Func<XingeConnectionCredentials?> connectionProvider,
         Func<DateTimeOffset>? now = null)
     {
         _http = http;
         _outboxPath = outboxPath;
-        _settingsProvider = settingsProvider;
+        _connectionProvider = connectionProvider;
         _now = now ?? (() => DateTimeOffset.Now);
     }
 
     public static XingeUploadTaskReporter Shared { get; } = new(
         new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) },
         Path.Combine(AppPaths.DataRoot, "xinge-upload-task-outbox.json"),
-        () => ClientSettingsStore.Load());
+        XingeRuntimeConnection.Resolve);
 
     public event Action<string>? Log;
 
@@ -65,7 +64,9 @@ public sealed class XingeUploadTaskReporter
     public void Enqueue(XingeUploadTaskReport report)
     {
         if (string.IsNullOrEmpty(report.ConnectionScope))
-            report = report with { ConnectionScope = XingeRuntimeConnection.Resolve(_settingsProvider())?.Scope ?? "" };
+            report = report with { ConnectionScope = _connectionProvider()?.Scope ?? "" };
+        if (string.IsNullOrEmpty(report.ConnectionScope))
+            return;
         Add(report);
         _ = Task.Run(async () =>
         {
@@ -81,18 +82,16 @@ public sealed class XingeUploadTaskReporter
         {
             while (true)
             {
-                var settings = _settingsProvider();
-                var connection = XingeRuntimeConnection.Resolve(settings);
+                var connection = _connectionProvider();
                 if (connection is null)
                     return;
-                var manual = XingeRuntimeConnection.Mode(settings) == XingeRuntimeConnection.Manual;
                 List<XingeUploadTaskReport> batch;
                 lock (_sync)
                 {
                     var pending = LoadPending();
                     if (pending.RemoveAll(item => _now() - item.OccurredAt > MaxPendingAge) > 0)
                         SavePending();
-                    batch = pending.Where(item => item.ConnectionScope == connection.Scope || (manual && string.IsNullOrEmpty(item.ConnectionScope)))
+                    batch = pending.Where(item => item.ConnectionScope == connection.Scope)
                         .Take(BatchSize).ToList();
                 }
 

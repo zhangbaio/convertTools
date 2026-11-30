@@ -214,25 +214,24 @@ public sealed partial class PublishJobRowViewModel : ObservableObject
         _ => Model.Status.ToString(),
     };
 
-    private void ReloadKuaishouArtifacts()
+    private void ReloadKuaishouArtifacts() => _kuaishou = ReadKuaishouArtifacts();
+
+    private KuaishouArtifactColumnStatus? ReadKuaishouArtifacts()
     {
         if (Model.Platform is not (PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue)
             || string.IsNullOrWhiteSpace(Model.ProjectDirectory)
             || !Directory.Exists(Model.ProjectDirectory))
-        {
-            _kuaishou = null;
-            return;
-        }
+            return null;
 
         try
         {
-            _kuaishou = KuaishouArtifactColumnStatusReader.Read(
+            return KuaishouArtifactColumnStatusReader.Read(
                 Model.ProjectDirectory,
                 Model.Platform == PublishPlatform.KuaishouEnterpriseRevenue);
         }
         catch
         {
-            _kuaishou = null;
+            return null;
         }
     }
 
@@ -465,9 +464,13 @@ public sealed partial class PublishJobRowViewModel : ObservableObject
 
     public void LoadTableInfo() => _tableInfo = ResolveTableInfo(Model);
 
-    public void ApplyKuaishouArtifacts(KuaishouArtifactColumnStatus? artifacts)
+    internal (ProjectTableInfo TableInfo, KuaishouArtifactColumnStatus? Artifacts) ReadKuaishouQueueData() =>
+        (ResolveTableInfo(Model), ReadKuaishouArtifacts());
+
+    internal void ApplyKuaishouQueueData((ProjectTableInfo TableInfo, KuaishouArtifactColumnStatus? Artifacts) data)
     {
-        _kuaishou = artifacts;
+        _tableInfo = data.TableInfo;
+        _kuaishou = data.Artifacts;
         Refresh(reloadArtifacts: false);
     }
 
@@ -535,7 +538,7 @@ public sealed partial class PublishJobRowViewModel : ObservableObject
         OnPropertyChanged(nameof(StepProgressSummary));
     }
 
-    private sealed record ProjectTableInfo(
+    internal sealed record ProjectTableInfo(
         string OriginalTitle,
         string NewTitle,
         string Source,

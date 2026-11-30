@@ -15,7 +15,6 @@ public sealed partial class QueueProjectRowViewModel : ViewModelBase
 
     /// <summary>用户点击「启用」勾选框改变状态后触发（用于持久化与汇总刷新）。</summary>
     public event Action<QueueProjectRowViewModel>? EnabledChangedByUser;
-    public event Action<QueueProjectRowViewModel>? RemarkChangedByUser;
 
     private string _lastRefreshFingerprint = "";
     // NewProjectDir 解析 workflow 目录（含文件系统/元数据访问），NewTitle 依赖它。
@@ -67,7 +66,6 @@ public sealed partial class QueueProjectRowViewModel : ViewModelBase
           .Append(item.StatusText).Append('|')
           .Append(item.CurrentStep).Append('|')
           .Append(item.LastError).Append('|')
-          .Append(item.Remark).Append('|')
           .Append(item.ManualUploadStatus).Append('|')
           .Append(item.UploadCompletedAt).Append('|')
           .Append(item.Title).Append('|')
@@ -98,19 +96,6 @@ public sealed partial class QueueProjectRowViewModel : ViewModelBase
         }
     }
     public string Title => Item.Title;
-    public string Remark
-    {
-        get => Item.Remark;
-        set
-        {
-            value ??= "";
-            if (string.Equals(Item.Remark, value, StringComparison.Ordinal))
-                return;
-            Item.Remark = value;
-            OnPropertyChanged();
-            RemarkChangedByUser?.Invoke(this);
-        }
-    }
     public string OriginalTitle => string.IsNullOrWhiteSpace(Item.OriginalTitle) ? Item.DisplayName : Item.OriginalTitle;
     public string NewTitle => _newTitle;
     public string OriginalProjectDir => Item.ProjectDir;
@@ -138,6 +123,7 @@ public sealed partial class QueueProjectRowViewModel : ViewModelBase
     public string VideoTranslateStatus => StepOf(QueueStepKeys.VideoTranslate);
     public string ValidateStatus => StepOf(QueueStepKeys.MaterialValidate);
     public string UploadStatus => StepOf(QueueStepKeys.UploadSeries);
+    public string UploadStatusTooltip => string.IsNullOrWhiteSpace(LastError) ? UploadStatus : $"{UploadStatus} · {LastError}";
 
     public string StatusText => Item.StatusText;
     public IBrush DownloadStatusBrush => BrushOf(DownloadStatus);
@@ -247,36 +233,36 @@ public sealed partial class QueueProjectRowViewModel : ViewModelBase
     private static IBrush BrushOf(string status) => status switch
     {
         QueueStepStatus.Completed => CompletedBrush,
-        QueueStepStatus.Pending => PendingBrush,
+        QueueStepStatus.Pending or QueueStepStatus.PreparingUpload or QueueStepStatus.WaitingDownloadRateLimit => PendingBrush,
         QueueStepStatus.Running => RunningBrush,
         QueueStepStatus.Failed => FailedBrush,
         QueueStepStatus.Stopped => StoppedBrush,
-        QueueStepStatus.WaitingUploadSlot => UploadSlotBrush,
-        QueueStepStatus.ManualIntervention => ManualInterventionBrush,
+        QueueStepStatus.ReadyToUpload or QueueStepStatus.WaitingUploadProjectSlot or QueueStepStatus.WaitingUploadSlot => UploadSlotBrush,
+        QueueStepStatus.ManualIntervention or QueueStepStatus.UploadConfirmationRequired or QueueStepStatus.UploadDailyLimit => ManualInterventionBrush,
         _ => DefaultBrush,
     };
 
     private static IBrush BackgroundOf(string status) => status switch
     {
         QueueStepStatus.Completed => CompletedBackgroundBrush,
-        QueueStepStatus.Pending => PendingBackgroundBrush,
+        QueueStepStatus.Pending or QueueStepStatus.PreparingUpload or QueueStepStatus.WaitingDownloadRateLimit => PendingBackgroundBrush,
         QueueStepStatus.Running => RunningBackgroundBrush,
         QueueStepStatus.Failed => FailedBackgroundBrush,
         QueueStepStatus.Stopped => StoppedBackgroundBrush,
-        QueueStepStatus.WaitingUploadSlot => UploadSlotBackgroundBrush,
-        QueueStepStatus.ManualIntervention => ManualInterventionBackgroundBrush,
+        QueueStepStatus.ReadyToUpload or QueueStepStatus.WaitingUploadProjectSlot or QueueStepStatus.WaitingUploadSlot => UploadSlotBackgroundBrush,
+        QueueStepStatus.ManualIntervention or QueueStepStatus.UploadConfirmationRequired or QueueStepStatus.UploadDailyLimit => ManualInterventionBackgroundBrush,
         _ => DefaultBackgroundBrush,
     };
 
     private static IBrush BorderOf(string status) => status switch
     {
         QueueStepStatus.Completed => CompletedBorderBrush,
-        QueueStepStatus.Pending => PendingBorderBrush,
+        QueueStepStatus.Pending or QueueStepStatus.PreparingUpload or QueueStepStatus.WaitingDownloadRateLimit => PendingBorderBrush,
         QueueStepStatus.Running => RunningBorderBrush,
         QueueStepStatus.Failed => FailedBorderBrush,
         QueueStepStatus.Stopped => StoppedBorderBrush,
-        QueueStepStatus.WaitingUploadSlot => UploadSlotBorderBrush,
-        QueueStepStatus.ManualIntervention => ManualInterventionBorderBrush,
+        QueueStepStatus.ReadyToUpload or QueueStepStatus.WaitingUploadProjectSlot or QueueStepStatus.WaitingUploadSlot => UploadSlotBorderBrush,
+        QueueStepStatus.ManualIntervention or QueueStepStatus.UploadConfirmationRequired or QueueStepStatus.UploadDailyLimit => ManualInterventionBorderBrush,
         _ => DefaultBorderBrush,
     };
 

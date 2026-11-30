@@ -117,6 +117,43 @@ public sealed class QueueProjectSlotCoordinatorTests
     }
 
     [Fact]
+    public void Ready_upload_has_first_claim_on_the_next_project_slot_across_accounts()
+    {
+        var projects = new QueueProjectSlotCoordinator();
+        projects.Configure(1, QueueProjectSlotCoordinator.AccountOrderMode);
+        var uploads = new UploadSlotCoordinator();
+        uploads.Configure(1);
+        projects.SetDemand(_runnerA, [new("prepare", 0, 2)]);
+        projects.TryAcquire("prepare", 0, uploads).Should().BeTrue();
+        projects.SetDemand(_runnerB, [new("upload", 1, 1, ReadyToUpload: true)]);
+
+        projects.TryAcquireForUpload("upload", 1, uploads).Should().Be(UploadAdmission.WaitingForProjectSlot);
+        projects.ActiveFor("prepare").Should().Be(1);
+        uploads.ActiveCount.Should().Be(0);
+
+        projects.Release("prepare");
+        projects.TryAcquire("prepare", 0, uploads).Should().BeFalse();
+        projects.TryAcquireForUpload("upload", 1, uploads).Should().Be(UploadAdmission.Acquired);
+        uploads.ActiveFor("upload").Should().Be(1);
+        projects.ActiveFor("upload").Should().Be(1);
+    }
+
+    [Fact]
+    public void Full_upload_slots_do_not_block_preparation()
+    {
+        var projects = new QueueProjectSlotCoordinator();
+        projects.Configure(2, QueueProjectSlotCoordinator.AccountOrderMode);
+        var uploads = new UploadSlotCoordinator();
+        uploads.Configure(1);
+        projects.TryAcquireForUpload("already-uploading", 0, uploads).Should().Be(UploadAdmission.Acquired);
+        projects.SetDemand(_runnerB, [new("ready", 1, 1, ReadyToUpload: true)]);
+        projects.SetDemand(_runnerA, [new("prepare", 2, 1)]);
+
+        projects.TryAcquireForUpload("ready", 1, uploads).Should().Be(UploadAdmission.WaitingForUploadSlot);
+        projects.TryAcquire("prepare", 2, uploads).Should().BeTrue();
+    }
+
+    [Fact]
     public void UploadSlots_SameAccountFillsRemainingCapacityBeforeAnotherBrowser()
     {
         var uploads = new UploadSlotCoordinator();

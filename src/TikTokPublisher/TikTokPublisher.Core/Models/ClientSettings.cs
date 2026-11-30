@@ -1,5 +1,3 @@
-using System.Text.Json.Serialization;
-
 namespace TikTokPublisher.Core.Models;
 
 /// <summary>与 Python <c>ClientSettings</c> / <c>app_settings.client_settings</c> 对齐的全局配置。</summary>
@@ -65,6 +63,8 @@ public sealed class ClientSettings
     public int TiktokMaterialValidateConcurrency { get; set; } = 4;
     public int TiktokAsrConcurrency { get; set; } = 2;
     public int TiktokDocumentConcurrency { get; set; } = 2;
+    public int PublishMinimumEpisodeCount { get; set; } = TikTokAccountProfile.DefaultMinimumEpisodeCount;
+    public int PublishMaximumEpisodeCount { get; set; } = TikTokAccountProfile.DefaultMaximumEpisodeCount;
     public int TiktokGlobalProjectConcurrency { get; set; } = 4;
     public int? KuaishouGlobalProjectConcurrency { get; set; }
     public string TiktokAccountScheduleMode { get; set; } = "account_order";
@@ -179,13 +179,7 @@ public sealed class ClientSettings
     public string AuthPassword { get; set; } = "";
     public string AuthLastUsername { get; set; } = "";
     public string AuthLastLoginAt { get; set; } = "";
-    // A new key keeps the old default-on setting from becoming an explicit opt-in.
-    [JsonPropertyName("tiktok_excel_auto_export_opt_in")]
-    public bool TiktokExcelAutoExportEnabled { get; set; }
-    public bool ManagementDedupEnabled { get; set; } = true;
-    public string ManagementDedupScope { get; set; } = "tiktok_username";
     public bool XingeRemoteEnabled { get; set; }
-    public string XingeConnectionMode { get; set; } = "";
     public string XingeServerUrl { get; set; } = "";
     public string XingeAccount { get; set; } = "";
     public string XingePassword { get; set; } = "";
@@ -246,6 +240,8 @@ public sealed class ClientSettings
         TiktokMaterialValidateConcurrency = TiktokMaterialValidateConcurrency,
         TiktokAsrConcurrency = TiktokAsrConcurrency,
         TiktokDocumentConcurrency = TiktokDocumentConcurrency,
+        PublishMinimumEpisodeCount = PublishMinimumEpisodeCount,
+        PublishMaximumEpisodeCount = PublishMaximumEpisodeCount,
         TiktokGlobalProjectConcurrency = TiktokGlobalProjectConcurrency,
         KuaishouGlobalProjectConcurrency = KuaishouGlobalProjectConcurrency,
         TiktokAccountScheduleMode = TiktokAccountScheduleMode,
@@ -343,11 +339,7 @@ public sealed class ClientSettings
         AuthPassword = AuthPassword,
         AuthLastUsername = AuthLastUsername,
         AuthLastLoginAt = AuthLastLoginAt,
-        TiktokExcelAutoExportEnabled = TiktokExcelAutoExportEnabled,
-        ManagementDedupEnabled = ManagementDedupEnabled,
-        ManagementDedupScope = ManagementDedupScope,
         XingeRemoteEnabled = XingeRemoteEnabled,
-        XingeConnectionMode = XingeConnectionMode,
         XingeServerUrl = XingeServerUrl,
         XingeAccount = XingeAccount,
         XingePassword = XingePassword,

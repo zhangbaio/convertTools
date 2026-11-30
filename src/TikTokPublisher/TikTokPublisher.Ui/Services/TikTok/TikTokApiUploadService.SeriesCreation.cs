@@ -212,7 +212,75 @@ public static partial class TikTokApiUploadService
         return null;
     }
 
-    private static async Task<DraftSeriesLookup> ReadCompleteDraftLookupAsync(IPage? page, string title, CancellationToken ct)
+    private static async Task<DraftSeriesLookup> ReadCompleteDraftLookupAsync(IPage? page, string title, CancellationToken ct) =>
+        FindDraftSeries(await ReadCompleteMatchingSeriesAsync(page, title, ct).ConfigureAwait(false));
+
+    internal sealed class PreviousUploadReviewException(string message)
+        : InvalidOperationException(message);
+
+    internal sealed record PreviousUploadReview(string? DraftId, bool Submitted);
+
+    internal static async Task<PreviousUploadReview> ReviewPreviousUploadAsync(
+        IPage? page, string title, string? workflowDir, Action<string>? log, CancellationToken ct)
+    {
+        title = title.Trim();
+        try
+        {
+            string? knownId = null;
+            if (!string.IsNullOrWhiteSpace(workflowDir))
+            {
+                var state = TikTokUploadStateStore.LoadState(workflowDir);
+                if (state.TryGetValue("last_upload_title", out var previousTitle) &&
+                    previousTitle.ValueKind == JsonValueKind.String && previousTitle.GetString()?.Trim() is { Length: > 0 } savedTitle)
+                    title = savedTitle;
+                knownId = TryReadSeriesIdFromUrl(TikTokUploadStateStore.LoadCachedEditDetailUrl(workflowDir));
+            }
+            if (title.Length == 0)
+                throw new PreviousUploadReviewException("缺少剧名，无法核对上次上传。");
+            log?.Invoke($"核对上次上传：正在查询平台上的剧集「{title}」。");
+            var rows = await ReadCompleteMatchingSeriesAsync(page, title, ct).ConfigureAwait(false);
+            if (rows.Count == 0 && knownId is null)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+                rows = await ReadCompleteMatchingSeriesAsync(page, title, ct).ConfigureAwait(false);
+            }
+
+            var review = ClassifyPreviousUpload(rows, knownId);
+            log?.Invoke(review.Submitted ? "平台确认上次已提交。" :
+                review.DraftId is { } draftId ? $"平台确认已有草稿 {draftId}，从草稿继续。" :
+                "连续两次完整查询均无同名剧集，可继续上传。");
+            return review;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not PreviousUploadReviewException)
+        {
+            throw new PreviousUploadReviewException($"平台查询未完成：{ex.Message}");
+        }
+    }
+
+    internal static PreviousUploadReview ClassifyPreviousUpload(
+        IReadOnlyList<TikTokSeriesListRow> rows, string? knownId)
+    {
+        if (rows.Count == 0 && string.IsNullOrWhiteSpace(knownId))
+            return new(null, false);
+        var matches = string.IsNullOrWhiteSpace(knownId)
+            ? rows
+            : rows.Where(row => string.Equals(row.SeriesId, knownId, StringComparison.Ordinal)).ToArray();
+        if (matches.Count != 1)
+            throw new PreviousUploadReviewException("无法唯一确认上次上传的剧集，请在平台核对。");
+        var match = matches[0];
+        if (IsDraftLabel(match.PlatformStatus))
+            return new(match.SeriesId, false);
+        if (TikTokEditFlowService.IsNonDraftUploadedStatus(match.PlatformStatus))
+            return new(null, true);
+        throw new PreviousUploadReviewException("平台剧集状态不明确，请核对是否已提交。");
+    }
+
+    private static async Task<IReadOnlyList<TikTokSeriesListRow>> ReadCompleteMatchingSeriesAsync(
+        IPage? page, string title, CancellationToken ct)
     {
         var matched = new List<TikTokSeriesListRow>();
         var seenIds = new HashSet<string>(StringComparer.Ordinal);
@@ -245,11 +313,11 @@ public static partial class TikTokApiUploadService
                     (result.HasMore is { } hasMore && hasMore != (seenIds.Count < known)))
                     throw new InvalidOperationException("分页结果与剧集总数不一致。");
                 if (seenIds.Count == known)
-                    return FindDraftSeries(matched);
+                    return matched;
             }
             else if (result.HasMore == false || (result.Rows.Count == 0 && result.HasMore is null))
             {
-                return FindDraftSeries(matched);
+                return matched;
             }
             else if (result.Rows.Count == 0)
             {

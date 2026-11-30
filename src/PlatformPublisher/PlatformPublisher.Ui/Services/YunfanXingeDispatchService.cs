@@ -24,17 +24,31 @@ public sealed class YunfanXingeDispatchService
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    internal static XingeDeletedAssignmentOutbox DeletedAssignments { get; } = new(
+        Path.Combine(PlatformPublisherPaths.DataRoot, "xinge-kuaishou-deleted-assignments"),
+        "/client-api/kuaishou/settlement/auto-publish/assignments");
+    private static readonly HttpClient ReleaseHttp = new(new HttpClientHandler { AllowAutoRedirect = false })
+    {
+        Timeout = TimeSpan.FromSeconds(10),
+    };
+
+    internal static string CurrentDeletionScope()
+    {
+        var config = RemoteConfig.From(YunfanClientSettingsRepository.Shared.Load());
+        return config.ClientId.Length > 0 && config.BaseUrl.Length > 0 ? config.ConnectionScope : "";
+    }
+
     private readonly MainWindowViewModel _viewModel;
     private readonly YunfanDramaSettingsProvider? _dramaSettings;
     private readonly CancellationTokenSource _cts = new();
-    private readonly object _quotaFullLock = new();
+    private readonly KuaishouDispatchQuota _dispatchQuota = new();
     private readonly DispatchConfirmCoordinator _confirm = new();
     private readonly Dictionary<long, RemoteMessage> _heldConfirmMessages = new();
-    private Dictionary<string, DateTimeOffset> _quotaFullUntil = new(StringComparer.OrdinalIgnoreCase);
     private string _dispatchPauseDate = "";
     private string _status = "";
 
     public event Action<string>? StatusChanged;
+    internal event Action? QuotaFullAccountsChanged;
 
     public YunfanXingeDispatchService(MainWindowViewModel viewModel, YunfanDramaSettingsProvider? dramaSettings = null)
     {
@@ -122,6 +136,8 @@ public sealed class YunfanXingeDispatchService
                         await ProvisionAsync(config, ct).ConfigureAwait(false);
                         Notify("XINGE 账号已登录");
                     }
+                    if (!handling)
+                        await FlushDeletedAssignmentsAsync(config, ct).ConfigureAwait(false);
                     if (DateTimeOffset.UtcNow >= nextUploadSync)
                     {
                         nextUploadSync = DateTimeOffset.UtcNow.AddSeconds(10);
@@ -260,6 +276,8 @@ public sealed class YunfanXingeDispatchService
             return;
         }
         var assignmentId = ReadLong(payload, "auto_publish_assignment_id");
+        if (assignmentId > 0 && DeletedAssignments.Contains(config.ConnectionScope, assignmentId))
+            return;
         if (assignmentId > 0 && IsAccountQuotaFull(accountId))
         {
             var title = ReadTitles(payload).FirstOrDefault() ?? "";
@@ -288,7 +306,7 @@ public sealed class YunfanXingeDispatchService
             assignedTitle,
             ReadSteps(payload),
             ReadQueueBool(payload, "force_rerun_completed_steps"),
-            episodes);
+            episodes, config.ConnectionScope, ReadString(payload, "series_id"));
         var result = await _viewModel.ExecuteKsSettlementCommandAsync(
             command,
             (status, step, detail, failure) => ReportAsync(http, config, command, status, step, detail, failure, ct),
@@ -305,6 +323,7 @@ public sealed class YunfanXingeDispatchService
         if (!envelope.Ok)
             return;
         var items = (envelope.Data?.Items ?? [])
+            .Where(item => !DeletedAssignments.Contains(config.ConnectionScope, item.Id))
             .Select(item => new MainWindowViewModel.KsSettleOpenAssignment(
                 item.Id, item.Status, item.SeriesId, item.Title, item.AccountProfileId, item.Edition, item.RecoveryCount))
             .ToArray();
@@ -417,7 +436,8 @@ public sealed class YunfanXingeDispatchService
             .ConfigureAwait(false);
         if (!envelope.Ok)
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(envelope.Message) ? "register failed" : envelope.Message);
-        RememberQuotaFullAccounts(envelope.QuotaFullAccounts);
+        if (_dispatchQuota.Replace(envelope.QuotaFullAccounts))
+            QuotaFullAccountsChanged?.Invoke();
         RememberDispatchPause(envelope);
         RememberDispatchMode(envelope.DispatchMode);
     }
@@ -441,35 +461,11 @@ public sealed class YunfanXingeDispatchService
         }
     }
 
-    private bool IsAccountQuotaFull(string? accountId)
-    {
-        if (string.IsNullOrWhiteSpace(accountId))
-            return false;
-        var now = DateTimeOffset.UtcNow;
-        lock (_quotaFullLock)
-        {
-            return _quotaFullUntil.TryGetValue(accountId.Trim(), out var until) && now < until;
-        }
-    }
+    private bool IsAccountQuotaFull(string? accountId) =>
+        _dispatchQuota.IsFull(accountId, DateTimeOffset.UtcNow);
 
-    private void RememberQuotaFullAccounts(List<QuotaFullAccount>? accounts)
-    {
-        if (accounts is null)
-            return;
-        var next = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
-        foreach (var account in accounts)
-        {
-            var id = account.Id?.Trim() ?? "";
-            if (id.Length == 0)
-                continue;
-            if (!DateTimeOffset.TryParse(account.Until, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var until))
-                continue;
-            next[id] = until;
-        }
-
-        lock (_quotaFullLock)
-            _quotaFullUntil = next;
-    }
+    internal bool IsAccountQuotaFull(string accountId, PublishPlatform platform, DateTimeOffset now) =>
+        _dispatchQuota.IsFull(accountId, now, platform);
 
     private static async Task<RemoteMessage?> PollAsync(HttpClient http, RemoteConfig config, CancellationToken ct)
     {
@@ -478,6 +474,20 @@ public sealed class YunfanXingeDispatchService
         if (!envelope.Ok)
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(envelope.Message) ? "poll failed" : envelope.Message);
         return envelope.Data is { Id: > 0 } message ? message : null;
+    }
+
+    private async Task FlushDeletedAssignmentsAsync(RemoteConfig config, CancellationToken ct)
+    {
+        try
+        {
+            var connection = new XingeConnectionCredentials(config.BaseUrl, config.ClientId, config.ClientToken, config.ConnectionScope);
+            await DeletedAssignments.FlushAsync(ReleaseHttp, connection, _viewModel.WasKsSettleDeletionCommittedAsync,
+                _viewModel.LogKsSettleDispatch, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _viewModel.LogKsSettleDispatch($"XINGE 快手删除派单回报暂未完成：{ex.Message}");
+        }
     }
 
     private async Task ReportAsync(
@@ -817,6 +827,7 @@ public sealed class YunfanXingeDispatchService
         public string BaseUrl { get; private set; } = "";
         public string ClientId { get; set; } = "";
         public string ClientToken { get; set; } = "";
+        public string ConnectionScope => XingeRuntimeConnection.ScopeForClient(BaseUrl, ClientId);
         public TimeSpan PollInterval { get; private set; } = TimeSpan.FromSeconds(3);
         public bool NeedsProvisioning => XingeRemoteAccountService.NeedsProvisioning(Settings);
         public bool IsReady => BaseUrl.Length > 0 && (ClientId.Length > 0 && ClientToken.Length > 0 || XingeRemoteAccountService.HasPasswordCredentials(Settings));
@@ -849,7 +860,7 @@ public sealed class YunfanXingeDispatchService
         public T? Data { get; set; }
 
         [JsonPropertyName("quota_full_accounts")]
-        public List<QuotaFullAccount>? QuotaFullAccounts { get; set; }
+        public List<KuaishouDispatchQuota.Account>? QuotaFullAccounts { get; set; }
 
         [JsonPropertyName("can_start")]
         public bool CanStart { get; set; }
@@ -865,18 +876,6 @@ public sealed class YunfanXingeDispatchService
 
         [JsonPropertyName("dispatch_mode")]
         public string DispatchMode { get; set; } = "";
-    }
-
-    private sealed class QuotaFullAccount
-    {
-        [JsonPropertyName("id")]
-        public string Id { get; set; } = "";
-
-        [JsonPropertyName("edition")]
-        public string Edition { get; set; } = "";
-
-        [JsonPropertyName("until")]
-        public string Until { get; set; } = "";
     }
 
     private sealed class RemoteMessage

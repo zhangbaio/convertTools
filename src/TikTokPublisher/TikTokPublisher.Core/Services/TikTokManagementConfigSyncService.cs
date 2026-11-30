@@ -63,15 +63,26 @@ public sealed class TikTokConfigUploadPackage : IDisposable
     public string Summary { get; }
     public string Message { get; }
     internal string? PackagePath { get; }
-    internal byte[]? Kuaishou { get; }
+    internal byte[]? Kuaishou { get; private set; }
     internal IReadOnlyList<KuaishouCloudConfigPdf> KuaishouPDFs { get; init; } = [];
+    internal Func<string, byte[]>? ProtectKuaishouLogins { private get; set; }
+    public bool NeedsKuaishouBackupPassphrase => ProtectKuaishouLogins is not null;
     private bool _disposed;
+
+    public void SetKuaishouBackupPassphrase(string passphrase)
+    {
+        if (ProtectKuaishouLogins is not { } protect)
+            return;
+        Kuaishou = protect(passphrase);
+        ProtectKuaishouLogins = null;
+    }
 
     public void Dispose()
     {
         if (_disposed)
             return;
         _disposed = true;
+        ProtectKuaishouLogins = null;
         if (string.IsNullOrWhiteSpace(PackagePath))
             return;
         try
@@ -120,7 +131,9 @@ public sealed partial class TikTokManagementConfigSyncService
         _kuaishou = kuaishou;
     }
 
-    public TikTokConfigUploadPackage PrepareUpload()
+    public TikTokConfigUploadPackage PrepareUpload() => PrepareUpload(kuaishouOnly: false);
+
+    public TikTokConfigUploadPackage PrepareUpload(bool kuaishouOnly)
     {
         var authError = DescribeAuthError();
         if (authError is not null)
@@ -131,12 +144,22 @@ public sealed partial class TikTokManagementConfigSyncService
             "tiktok-config-upload-" + Guid.NewGuid().ToString("N") + ".zip");
         try
         {
+            if (kuaishouOnly)
+            {
+                var ks = _kuaishou?.Export();
+                if (ks is null) return new(false, "", "本机没有可上传的快手账号配置。", null);
+                return new(true, $"快手账号 {ks.AccountCount} 个，承诺函 PDF {ks.PDFs.Count} 份，登录状态 {ks.LoginStateCount} 份。", "", null, ks.Data)
+                {
+                    KuaishouPDFs = ks.PDFs,
+                    ProtectKuaishouLogins = ks.ProtectLoginStates
+                };
+            }
             PublisherConfigTransfer.ExportTo(packagePath, includeRunData: false, deduplicateSeals: true);
             var info = PublisherConfigTransfer.Inspect(packagePath);
             var kuaishou = _kuaishou?.Export();
             var summary = info.Summary;
             if (kuaishou is not null)
-                summary += Environment.NewLine + $"快手账号 {kuaishou.AccountCount} 个。恢复时可确认目录差异，授权沿用本机。";
+                summary += Environment.NewLine + $"快手账号 {kuaishou.AccountCount} 个，登录状态 {kuaishou.LoginStateCount} 份。恢复时可确认目录差异。";
             else if (_kuaishou is not null)
                 summary += Environment.NewLine + "本机没有已配置快手分账版本的账号，云端快手备份继续保留。";
             summary += Environment.NewLine + "本次上传会更新包含在配置包内的平台备份。";
@@ -144,7 +167,8 @@ public sealed partial class TikTokManagementConfigSyncService
                 summary += Environment.NewLine + $"快手承诺函 PDF {kuaishou.PDFs.Count} 份，云端已有的文件会跳过。";
             return new TikTokConfigUploadPackage(true, summary, "", packagePath, kuaishou?.Data)
             {
-                KuaishouPDFs = kuaishou?.PDFs ?? []
+                KuaishouPDFs = kuaishou?.PDFs ?? [],
+                ProtectKuaishouLogins = kuaishou?.ProtectLoginStates
             };
         }
         catch (Exception ex)
@@ -158,8 +182,10 @@ public sealed partial class TikTokManagementConfigSyncService
         TikTokConfigUploadPackage package,
         CancellationToken ct = default)
     {
-        if (!package.Ok || string.IsNullOrWhiteSpace(package.PackagePath))
+        if (!package.Ok || (string.IsNullOrWhiteSpace(package.PackagePath) && package.Kuaishou is null))
             return new(false, string.IsNullOrWhiteSpace(package.Message) ? "没有可上传的配置包" : package.Message);
+        if (package.NeedsKuaishouBackupPassphrase)
+            return new(false, "请先设置快手登录状态备份口令。");
 
         var authError = DescribeAuthError();
         if (authError is not null)
@@ -167,7 +193,7 @@ public sealed partial class TikTokManagementConfigSyncService
 
         try
         {
-            var bytes = await File.ReadAllBytesAsync(package.PackagePath, ct).ConfigureAwait(false);
+            var bytes = package.PackagePath is { } path ? await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false) : [];
             var route = package.Kuaishou is null ? "/client-api/tt/config" : CombinedConfigRoute;
             var uploaded = 0;
             if (package.Kuaishou is not null)

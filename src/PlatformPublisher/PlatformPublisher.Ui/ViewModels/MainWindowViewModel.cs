@@ -21,6 +21,7 @@ using TikTokPublisher.Core.Drama;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
 using TikTokPublisher.Core.Queue;
+using TikTokPublisher.Core.Remote;
 using TikTokPublisher.Ui.ViewModels;
 using TikTokPublisher.Ui.Views;
 using GlobalAccount = ChannelsPublisher.Core.Models.PublishAccount;
@@ -32,6 +33,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
 {
     public event Action? ActiveAccountWorkRootDirectoryChanged;
     public event Action<string, string>? KuaishouDailyUploadLimitReached;
+    internal event Action<string>? KuaishouAccountRunChanged;
+    internal event Action? KuaishouQueueRowsRefreshed;
+    internal event Action? WorkflowSettingsSaved;
     internal KuaishouAccountAiStore AccountAiStore { get; }
 
     private readonly object _ksDailyLimitGate = new();
@@ -234,8 +238,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         CheckCompletedCommand = new AsyncRelayCommand(() => SetVisibleCheckedAsync(row => row.Model.Status == PublishJobStatus.Succeeded), () => !IsBusy);
         ApplyCheckedStatusCommand = new AsyncRelayCommand(ApplyCheckedStatusAsync, () => !IsBusy);
         AssignCheckedToCurrentAccountCommand = new AsyncRelayCommand(AssignCheckedToCurrentAccountAsync, () => !IsBusy);
-        PreviousWorkflowPageCommand = new RelayCommand(PreviousWorkflowPage, () => WorkflowCurrentPage > 1);
-        NextWorkflowPageCommand = new RelayCommand(NextWorkflowPage, () => WorkflowCurrentPage < WorkflowPageCount);
         AutoShelfCommand = new AsyncRelayCommand(AutoShelfAsync, () => SelectedJob is not null && !IsBusy);
         SyncCheckedManagementCommand = new AsyncRelayCommand(SyncCheckedManagementAsync, () => !IsBusy);
         _interactionService.RequestChanged += OnInteractionRequestChanged;
@@ -252,7 +254,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public IReadOnlyList<PublishJobKindOptionViewModel> MaterialJobKinds { get; }
     public IReadOnlyList<PublishJobStatusOptionViewModel> JobStatusChoices { get; }
     public ObservableCollection<PublishJobRowViewModel> VisibleJobs { get; } = [];
-    public ObservableCollection<PublishJobRowViewModel> PagedJobs { get; } = [];
     public ObservableCollection<PublishAccountItemViewModel> VisibleAccounts { get; } = [];
     public ObservableCollection<string> ActivityLogs { get; } = [];
     public ObservableCollection<ActivityLogRecord> ActivityLogRecords { get; } = [];
@@ -301,8 +302,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public IAsyncRelayCommand CheckCompletedCommand { get; }
     public IAsyncRelayCommand ApplyCheckedStatusCommand { get; }
     public IAsyncRelayCommand AssignCheckedToCurrentAccountCommand { get; }
-    public IRelayCommand PreviousWorkflowPageCommand { get; }
-    public IRelayCommand NextWorkflowPageCommand { get; }
     public IAsyncRelayCommand AutoShelfCommand { get; }
     public IAsyncRelayCommand SyncCheckedManagementCommand { get; }
 
@@ -427,8 +426,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public bool UseKuaishouArchiveAccountScope { get; set; }
     [ObservableProperty] private string _workflowFilterText = string.Empty;
     [ObservableProperty] private string _draftNewProjectName = string.Empty;
-    [ObservableProperty] private int _workflowPageSize = 20;
-    [ObservableProperty] private int _workflowCurrentPage = 1;
     [ObservableProperty] private int _autoShelfMaxPages = 10;
     [ObservableProperty] private int _autoShelfMaxRounds = 20;
     [ObservableProperty] private bool _pipelineSmartRecutEnabled;
@@ -438,9 +435,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     [ObservableProperty] private bool _pipelineSyncManagementAfterUpload;
     [ObservableProperty] private bool _pipelineGenerateAiProofEnabled;
     [ObservableProperty] private bool _pipelineGenerateTimestampCertificateEnabled;
-
-    public int WorkflowPageCount => Math.Max(1, (int)Math.Ceiling(VisibleJobs.Count / (double)Math.Max(1, WorkflowPageSize)));
-    public string WorkflowPageSummary => $"第 {WorkflowCurrentPage}/{WorkflowPageCount} 页，共 {VisibleJobs.Count} 条";
 
     public string ArchivedProjectsSummary => $"已归档 {ArchivedProjects.Count} 个项目";
 
@@ -1014,18 +1008,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
     partial void OnRuntimeLogProblemsOnlyChanged(bool value) => RefreshFilteredActivityLogs();
     partial void OnRuntimeLogScopeChanged(string value) => RefreshFilteredActivityLogs();
     partial void OnWorkflowFilterTextChanged(string value) => RefreshVisibleJobs(SelectedJob?.Id);
-    partial void OnWorkflowPageSizeChanged(int value)
-    {
-        var normalized = Math.Clamp(value, 5, 200);
-        if (normalized != value)
-        {
-            WorkflowPageSize = normalized;
-            return;
-        }
-        WorkflowCurrentPage = 1;
-        if (!IsWeixinPlatform)
-            RefreshPagedJobs();
-    }
     partial void OnSelectedAccountChanged(PublishAccountItemViewModel? value)
     {
         if (value is not null)
@@ -1290,13 +1272,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         var imported = new List<string>();
         var failed = new List<string>();
+        var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds();
         await Task.Run(() =>
         {
             foreach (var directory in directories)
             {
                 try
                 {
-                    var projectDirectory = KuaishouLocalDramaImportService.Bootstrap(directory).ProjectDirectory;
+                    var projectDirectory = KuaishouLocalDramaImportService.Bootstrap(directory,
+                        count => UploadTitleImportService.ResolveEpisodeLimitError(count, minimum, maximum)).ProjectDirectory;
                     KuaishouWorkspaceProjects.Invalidate(projectDirectory);
                     imported.Add(projectDirectory);
                 }
@@ -1406,7 +1390,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
             try
             {
                 StatusMessage="正在按剧名精确搜索并创建短剧项目…";AppendActivityLog(StatusMessage);
-                var outcome=await _dramaTitleImportService.ImportAsync(DraftProjectDirectory,titlesText,AppendActivityLog,cancellationToken);
+                var outcome = await _dramaTitleImportService.ImportAsync(DraftProjectDirectory, titlesText,
+                    AppendActivityLog, cancellationToken, usePlatformEpisodeLimits: IsKuaishouPlatform);
                 var added=await AddImportedProjectJobsAsync(outcome.ProjectDirectories, platform: SelectedPlatform.Value);
                 var existing=outcome.ProjectDirectories.Count-added;
                 StatusMessage=$"上传短剧完成：请求 {outcome.RequestedCount} 个，新增 {added} 个，已存在 {existing} 个，失败 {outcome.Failures.Count} 个。";
@@ -1761,7 +1746,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         StoryboardEpisodes = settings.StoryboardEpisodes ?? "";
         StoryboardArkEnabled = settings.StoryboardArkEnabled;
         PipelineGenerateTimestampCertificateEnabled = settings.GenerateTimestampCertificateEnabled;
-        WorkflowPageSize = Math.Clamp(settings.PageSize, 5, 200);
         AutoShelfMaxPages = Math.Clamp(settings.AutoShelfMaxPages, 1, 100);
         AutoShelfMaxRounds = Math.Clamp(settings.AutoShelfMaxRounds, 1, 100);
         RefreshArchivedProjects();
@@ -1800,16 +1784,25 @@ public sealed partial class MainWindowViewModel : ObservableObject
         StoryboardEpisodes = StoryboardEpisodes.Trim(),
         StoryboardArkEnabled = StoryboardArkEnabled,
         GenerateTimestampCertificateEnabled = PipelineGenerateTimestampCertificateEnabled,
-        PageSize = WorkflowPageSize,
         AutoShelfMaxPages = AutoShelfMaxPages,
         AutoShelfMaxRounds = AutoShelfMaxRounds,
     };
 
     private async Task SaveWorkflowSettingsAsync()
     {
-        await _workflowSettingsStore.SaveAsync(CreateWorkflowSettings());
+        try
+        {
+            await _workflowSettingsStore.SaveAsync(CreateWorkflowSettings());
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"步骤设置保存失败：{ex.Message}";
+            AppendActivityLog(StatusMessage);
+            return;
+        }
         StatusMessage = "步骤勾选已保存。";
         AppendActivityLog(StatusMessage);
+        WorkflowSettingsSaved?.Invoke();
     }
 
     private static string ResolveScannedWeixinConfig(string? workflowProjectDirectory)
@@ -2299,9 +2292,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             if (_shuttingDown)
                 return;
-            if (_kuaishouAccountRuns.ContainsKey(key))
+            if (_kuaishouAccountRuns.ContainsKey(key) || string.Equals(key, _ksSettleDeletionKey, StringComparison.OrdinalIgnoreCase))
             {
-                StatusMessage = $"账号「{account.Name}」的勾选队列已在执行。";
+                StatusMessage = $"账号「{account.Name}」的勾选队列正在执行或删除项目。";
                 return;
             }
 
@@ -2310,6 +2303,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         NotifyCommands();
+        NotifyKuaishouAccountRunChanged(account.Id);
         var otherPlatform = SelectedPlatform.Value == PublishPlatform.KuaishouEnterpriseRevenue
             ? PublishPlatform.KuaishouPersonalRevenue
             : PublishPlatform.KuaishouEnterpriseRevenue;
@@ -2348,9 +2342,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
             cts.Dispose();
             NotifyCommands();
+            NotifyKuaishouAccountRunChanged(account.Id);
             NotifyKuaishouLogProjectsChanged();
         }
     }
+
+    private void NotifyKuaishouAccountRunChanged(string accountId) =>
+        PostUi(() => KuaishouAccountRunChanged?.Invoke(accountId));
 
     private static string KuaishouRunKey(string accountId, PublishPlatform platform) =>
         accountId + "|" + (int)platform;
@@ -2754,24 +2752,17 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var horizontal = ClientSettingsPolicy.ResolveKuaishouPosterPrompt(settings, horizontal: true, settings.PosterMode);
 
         const string safePrefix = "这是合规的短剧海报设计。人物着装和动作保持得体，画面避免暴力、血腥、裸露或低俗暗示。\n\n";
-        var provider = PosterImageConfigHelper.NormalizeImageProvider(settings.ImageProvider);
-        var payload = new Dictionary<string, object?>(StringComparer.Ordinal);
-        PosterImageConfigHelper.ApplyPosterRuntimeConfig(payload, settings);
-        string Value(string key) => payload.TryGetValue(key, out var value) ? value?.ToString()?.Trim() ?? "" : "";
-        var endpoint = Value("ImageEditEndpoint");
+        var endpoint = settings.ImageModelEndpoint?.Trim() ?? "";
         return new KuaishouPosterSettings(
             erase,
             vertical,
             safePrefix + vertical,
             horizontal,
             safePrefix + horizontal,
-            provider,
-            Value("ImageEditModelId"),
-            Value("ImageEditApiKey"),
+            settings.ImageModelId?.Trim() ?? "",
+            settings.ImageModelApiKey?.Trim() ?? "",
             endpoint,
-            FirstPosterSetting(Value("ImageEditPath"), PosterImageConfigHelper.DefaultImageEditPath(endpoint)),
-            Value("ImageQuality"),
-            KuaishouPosterService.HorizontalRequestSize(provider),
+            PosterImageConfigHelper.DefaultImageEditPath(endpoint),
             settings.AiTextEndpoint,
             settings.AiTextApiKey,
             settings.AiTextModel,
@@ -2780,9 +2771,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
             settings.PosterTitleVerifyAiRetryCount,
             ClientSettingsDefaults.PosterLayoutDetectPrompt);
     }
-
-    private static string FirstPosterSetting(params string?[] values) =>
-        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim() ?? "";
 
     private static bool KuaishouArtifactDone(KuaishouArtifactColumnStatus? artifacts, string assistantKey)
     {
@@ -2967,7 +2955,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     }
                     else
                     {
-                        var runtimeSettings = _dramaSettings.LoadClientSettings();
+                        var runtimeSettings = KuaishouAccountAiSettings.WithoutAiKeys(_dramaSettings.LoadClientSettings());
                         AppendActivityLog($"下载链路：{VisibleDramaSource.Label(runtimeSettings.DramaSourceChain)}（本土剧）", projectName);
                         var runtimeConfigPath = PrepareWeixinRuntimeConfig(runtimeSettings, directories.SourceDirectory, "");
                         try
@@ -3245,7 +3233,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     {
                         if (!IsViewingKuaishouRun(request))
                             return;
-                        if (PagedJobs.Contains(trackedRow))
+                        if (VisibleJobs.Contains(trackedRow))
                             trackedRow.Refresh(reloadArtifacts: false);
                         StatusMessage = line;
                     });
@@ -3450,7 +3438,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             () => AppendActivityLog($"等待全局工程图名额：{title}", title));
         await UpdateStepStateAsync(job, row, "project-image", "生成工程图", PublishJobStepStatus.Running, "正在生成工程图");
 
-        var settings = YunfanClientSettingsRepository.Shared.Load().Clone();
+        var settings = KuaishouAccountAiSettings.WithoutAiKeys(YunfanClientSettingsRepository.Shared.Load());
         var selectedPlatform = platform ?? SelectedPlatform.Value;
         var config = KuaishouPersonalConfig.Load(new PublishJob
         {
@@ -3950,69 +3938,180 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private async Task DeleteCheckedKuaishouProjectsAsync(PublishJob[] targets)
     {
+        var workspace = DraftProjectDirectory;
+        var key = CurrentKuaishouRunKey();
         var owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
         var confirmed = await ConfirmDialog.ShowAsync(
             owner,
             "确认删除勾选",
-            $"确认删除勾选的 {targets.Length} 部剧？将删除工作目录中对应的文件夹，此操作不可撤销。",
-            480,
-            200);
+            $"确认删除勾选的 {targets.Length} 部剧？将删除对应文件夹，未上传成功的派单会在删除后通知 XINGE 释放。",
+            520,
+            220);
         if (!confirmed)
             return;
+        if (!string.Equals(key, CurrentKuaishouRunKey(), StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(workspace, DraftProjectDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            StatusMessage = "当前账号或工作目录已切换，请重新勾选后删除。";
+            return;
+        }
+        if (!await _ksSettleImportDeletionGate.WaitAsync(0))
+        {
+            StatusMessage = "快手正在导入或恢复派单，请稍后再删除。";
+            return;
+        }
+        try
+        {
+            lock (_kuaishouRunGate)
+            {
+                if (key is null || _kuaishouAccountRuns.ContainsKey(key))
+                {
+                    StatusMessage = "该账号正在执行队列，请先停止后再删除项目。";
+                    return;
+                }
+                _ksSettleDeletionKey = key;
+            }
+            await DeleteIdleKuaishouProjectsAsync(workspace, targets);
+        }
+        finally
+        {
+            lock (_kuaishouRunGate)
+                _ksSettleDeletionKey = null;
+            _ksSettleImportDeletionGate.Release();
+        }
+    }
 
-        var workspace = DraftProjectDirectory;
-        var removed = 0;
+    private async Task DeleteIdleKuaishouProjectsAsync(string workspace, IReadOnlyList<PublishJob> targets)
+    {
+        var removed = new List<(PublishJob Job, XingeDeletedAssignment? Release, KuaishouCheckedProjectDeletion.StagedRemoval Files)>();
         var deletedDirectories = 0;
         var errors = new List<string>();
+        var outbox = YunfanXingeDispatchService.DeletedAssignments;
         foreach (var job in targets)
         {
-            var plan = KuaishouCheckedProjectDeletion.Resolve(workspace, job.ProjectDirectory);
-            if (plan.Refusal is not null)
+            XingeDeletedAssignment? prepared = null;
+            KuaishouCheckedProjectDeletion.Plan? plan = null;
+            try
             {
-                errors.Add($"{job.ProjectName}：{plan.Refusal}");
-                continue;
-            }
+                if (!_jobs.Contains(job) || job.Status == PublishJobStatus.Running)
+                    throw new InvalidOperationException("任务正在执行或已移出队列。");
+                plan = KuaishouCheckedProjectDeletion.Resolve(workspace, job.ProjectDirectory);
+                if (plan.Refusal is not null)
+                    throw new InvalidOperationException(plan.Refusal);
 
-            var failed = false;
-            foreach (var path in plan.Directories)
-            {
-                try
+                var release = BuildKuaishouDeletionRelease(job);
+                if (release is not null)
                 {
-                    var deleted = await Task.Run(() =>
-                    {
-                        if (!Directory.Exists(path))
-                            return false;
-                        Directory.Delete(path, recursive: true);
-                        return true;
-                    });
+                    outbox.Prepare(release);
+                    prepared = release;
+                }
+                var files = await Task.Run(() => KuaishouCheckedProjectDeletion.Stage(workspace, plan));
+                foreach (var path in plan.Directories)
                     KuaishouWorkspaceProjects.Invalidate(path);
-                    if (deleted)
-                        deletedDirectories++;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    failed = true;
-                    errors.Add($"{job.ProjectName}：{ex.Message}");
-                }
+
+                _jobs.Remove(job);
+                removed.Add((job, release, files));
             }
-
-            if (Directory.Exists(job.ProjectDirectory))
-                continue;
-
-            _jobs.Remove(job);
-            _jobRowCache.Remove(job.Id);
-            removed++;
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                if (prepared is not null && plan is not null && plan.Directories.All(Directory.Exists))
+                {
+                    try { outbox.Cancel(prepared); }
+                    catch (Exception cancel) when (cancel is IOException or UnauthorizedAccessException)
+                    {
+                        errors.Add($"{job.ProjectName}：{cancel.Message}");
+                    }
+                }
+                errors.Add($"{job.ProjectName}：{ex.Message}");
+            }
         }
 
-        if (removed > 0)
-            await PersistAsync();
+        var pending = 0;
+        if (removed.Count > 0)
+        {
+            try
+            {
+                await PersistAsync();
+            }
+            catch (Exception ex)
+            {
+                _jobs.AddRange(removed.Select(item => item.Job));
+                foreach (var (job, release, files) in removed)
+                {
+                    try
+                    {
+                        await Task.Run(files.Restore);
+                        if (release is not null)
+                            outbox.Cancel(release);
+                    }
+                    catch (Exception restore) when (restore is IOException or UnauthorizedAccessException)
+                    {
+                        AppendActivityLog($"恢复「{job.ProjectName}」失败：{restore.Message}");
+                    }
+                }
+                RefreshVisibleJobs();
+                StatusMessage = $"快手队列删除尚未保存，未释放派单：{ex.Message}";
+                AppendActivityLog(StatusMessage);
+                return;
+            }
+
+            foreach (var (job, release, files) in removed)
+            {
+                _jobRowCache.Remove(job.Id);
+                try
+                {
+                    await Task.Run(files.Purge);
+                    deletedDirectories += files.Count;
+                }
+                catch (Exception purge) when (purge is IOException or UnauthorizedAccessException)
+                {
+                    errors.Add($"{job.ProjectName}：暂存目录清理失败。{purge.Message}");
+                }
+                if (release is null)
+                    continue;
+                pending++;
+                try { outbox.ConfirmDeleted(release); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    errors.Add($"{job.ProjectName}：派单释放待恢复。{ex.Message}");
+                }
+            }
+        }
+
         RefreshVisibleJobs();
-        StatusMessage = errors.Count == 0
-            ? $"已删除 {removed} 部剧，共 {deletedDirectories} 个文件夹。"
-            : $"已删除 {removed} 部剧，{errors.Count} 部失败。";
+        StatusMessage = $"已删除 {removed.Count} 部剧，共 {deletedDirectories} 个文件夹";
+        if (pending > 0)
+            StatusMessage += $"，{pending} 条派单待 XINGE 确认释放";
+        if (errors.Count > 0)
+            StatusMessage += $"，{errors.Count} 项异常";
         AppendActivityLog(StatusMessage);
         foreach (var error in errors.Take(5))
-            AppendActivityLog($"删除失败：{error}");
+            AppendActivityLog($"删除异常：{error}");
+    }
+
+    private static XingeDeletedAssignment? BuildKuaishouDeletionRelease(PublishJob job)
+    {
+        var marker = KsSettleMarker.Read(job.ProjectDirectory);
+        if (marker is null && File.Exists(Path.Combine(job.ProjectDirectory, KsSettleAutoPublishRecovery.MarkerFileName)))
+            throw new InvalidOperationException("无法读取派单记录，请核对项目后再删除。");
+        if (marker is not { AssignmentId: > 0 })
+            return null;
+        var preparationOnly = marker.Steps is { Length: > 0 } &&
+            !marker.Steps.Contains("upload_series", StringComparer.OrdinalIgnoreCase);
+        if (!preparationOnly && marker.FinalStatus == "success")
+            return null;
+
+        var upload = KuaishouArtifactColumnStatusReader.ReadUploadDeletionState(job.ProjectDirectory,
+            job.Platform == PublishPlatform.KuaishouEnterpriseRevenue);
+        if (upload == KuaishouUploadDeletionState.Submitted)
+            return null;
+        if (upload == KuaishouUploadDeletionState.Unconfirmed)
+            throw new InvalidOperationException("上传结果待确认，请先核对平台记录后再删除。");
+
+        var scope = string.IsNullOrWhiteSpace(marker.ConnectionScope)
+            ? YunfanXingeDispatchService.CurrentDeletionScope() : marker.ConnectionScope;
+        return new(marker.AssignmentId, job.AccountId, scope,
+            string.IsNullOrWhiteSpace(marker.SeriesId) ? job.ProjectName : marker.SeriesId, job.ProjectDirectory, job.Id);
     }
 
     private async Task RunRunnableAsync()
@@ -5658,26 +5757,23 @@ public sealed partial class MainWindowViewModel : ObservableObject
             foreach (var stale in _jobRowCache.Keys.Where(id => !liveIds.Contains(id)).ToArray())
                 _jobRowCache.Remove(stale);
 
-            var selectedId = IsWeixinPlatform ? selectId ?? SelectedJob?.Id : selectId;
-            if (!IsWeixinPlatform || !VisibleJobs.SequenceEqual(rows))
+            var selectedId = selectId ?? SelectedJob?.Id;
+            for (var index = 0; index < rows.Count; index++)
+                rows[index].QueueIndex = index + 1;
+
+            _visibleJobGeneration++;
+            if (!VisibleJobs.SequenceEqual(rows))
             {
                 VisibleJobs.Clear();
                 foreach (var row in rows)
                     VisibleJobs.Add(row);
             }
 
-            if (IsWeixinPlatform)
-            {
-                for (var index = 0; index < rows.Count; index++)
-                    rows[index].QueueIndex = index + 1;
-                SelectedJob = rows.Find(row => row.Id == selectedId) ?? rows.FirstOrDefault();
-                AutoShelfCommand.NotifyCanExecuteChanged();
-                SyncCheckedManagementCommand.NotifyCanExecuteChanged();
-            }
-            else
-            {
-                RefreshPagedJobs(selectedId);
-            }
+            SelectedJob = rows.Find(row => row.Id == selectedId) ?? rows.FirstOrDefault();
+            AutoShelfCommand.NotifyCanExecuteChanged();
+            SyncCheckedManagementCommand.NotifyCanExecuteChanged();
+            if (IsKuaishouPlatform)
+                KuaishouQueueRowsRefreshed?.Invoke();
             OnPropertyChanged(nameof(QueueSummary));
             RefreshWeixinQueueIndicators();
             ScheduleKuaishouListedVerification();
@@ -5786,85 +5882,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
         return row;
     }
 
-    private void LoadVisibleKuaishouArtifacts(IReadOnlyList<PublishJobRowViewModel> rows, int generation)
+    internal async Task LoadVisibleKuaishouArtifactsAsync(IReadOnlyList<PublishJobRowViewModel> rows)
     {
         if (!IsKuaishouPlatform || rows.Count == 0)
             return;
-        var snapshot = rows.ToArray();
-        _ = Task.Run(() =>
-        {
-            var loaded = new List<(PublishJobRowViewModel Row, KuaishouArtifactColumnStatus? Artifacts)>(snapshot.Length);
-            foreach (var row in snapshot)
-            {
-                KuaishouArtifactColumnStatus? artifacts = null;
-                try
-                {
-                    row.LoadTableInfo();
-                    if (Directory.Exists(row.ProjectDirectory))
-                        artifacts = KuaishouArtifactColumnStatusReader.Read(
-                            row.ProjectDirectory,
-                            row.Platform == PublishPlatform.KuaishouEnterpriseRevenue);
-                }
-                catch
-                {
-                    artifacts = null;
-                }
-                loaded.Add((row, artifacts));
-            }
+        var generation = _visibleJobGeneration;
+        var loaded = await Task.Run(() =>
+            rows.Select(row => (Row: row, Data: row.ReadKuaishouQueueData())).ToArray()).ConfigureAwait(false);
 
-            PostUi(() =>
-            {
-                if (generation != _visibleJobGeneration)
-                    return;
-                foreach (var item in loaded)
-                    item.Row.ApplyKuaishouArtifacts(item.Artifacts);
-            });
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (generation != _visibleJobGeneration)
+                return;
+            foreach (var item in loaded)
+                item.Row.ApplyKuaishouQueueData(item.Data);
         });
-    }
-
-    private void RefreshPagedJobs(string? selectId = null)
-    {
-        if (selectId is not null)
-        {
-            var selectedIndex = VisibleJobs.ToList().FindIndex(row => row.Id == selectId);
-            if (selectedIndex >= 0)
-                WorkflowCurrentPage = selectedIndex / Math.Max(1, WorkflowPageSize) + 1;
-        }
-        WorkflowCurrentPage = Math.Clamp(WorkflowCurrentPage, 1, WorkflowPageCount);
-        PagedJobs.Clear();
-        var pageRows = VisibleJobs
-            .Skip((WorkflowCurrentPage - 1) * WorkflowPageSize)
-            .Take(WorkflowPageSize)
-            .ToList();
-        for (var index = 0; index < pageRows.Count; index++)
-        {
-            pageRows[index].QueueIndex = (WorkflowCurrentPage - 1) * WorkflowPageSize + index + 1;
-            PagedJobs.Add(pageRows[index]);
-        }
-        SelectedJob = selectId is null
-            ? PagedJobs.FirstOrDefault()
-            : PagedJobs.FirstOrDefault(row => row.Id == selectId) ?? PagedJobs.FirstOrDefault();
-        OnPropertyChanged(nameof(WorkflowPageCount));
-        OnPropertyChanged(nameof(WorkflowPageSummary));
-        PreviousWorkflowPageCommand.NotifyCanExecuteChanged();
-        NextWorkflowPageCommand.NotifyCanExecuteChanged();
-        AutoShelfCommand.NotifyCanExecuteChanged();
-        SyncCheckedManagementCommand.NotifyCanExecuteChanged();
-        LoadVisibleKuaishouArtifacts(PagedJobs.ToArray(), ++_visibleJobGeneration);
-    }
-
-    private void PreviousWorkflowPage()
-    {
-        if (WorkflowCurrentPage <= 1) return;
-        WorkflowCurrentPage--;
-        RefreshPagedJobs();
-    }
-
-    private void NextWorkflowPage()
-    {
-        if (WorkflowCurrentPage >= WorkflowPageCount) return;
-        WorkflowCurrentPage++;
-        RefreshPagedJobs();
     }
 
     private void RefreshVisibleAccounts(string? selectId = null)
@@ -6020,7 +6052,5 @@ public sealed partial class MainWindowViewModel : ObservableObject
         CheckCompletedCommand.NotifyCanExecuteChanged();
         ApplyCheckedStatusCommand.NotifyCanExecuteChanged();
         AssignCheckedToCurrentAccountCommand.NotifyCanExecuteChanged();
-        PreviousWorkflowPageCommand.NotifyCanExecuteChanged();
-        NextWorkflowPageCommand.NotifyCanExecuteChanged();
     }
 }

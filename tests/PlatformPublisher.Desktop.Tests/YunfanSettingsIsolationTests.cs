@@ -12,7 +12,7 @@ namespace PlatformPublisher.Desktop.Tests;
 public sealed class YunfanSettingsIsolationTests
 {
     [Fact]
-    public void Unified_project_concurrency_settings_preserve_each_platforms_saved_limits()
+    public async Task Unified_platform_settings_save_each_platforms_project_limit()
     {
         using var dir = new TemporaryDirectory();
         var tikTok = new TikTokClientSettingsRepository(Path.Combine(dir.Path, "tiktok.db"));
@@ -28,20 +28,22 @@ public sealed class YunfanSettingsIsolationTests
             settings.TiktokUploadConcurrency = 6;
         });
         var settingsPage = new SystemSettingsViewModel(settingsRepository: tikTok, kuaishouConcurrencyRepository: kuaishou);
+        settingsPage.Load();
         var concurrency = settingsPage.ProjectConcurrencySettings;
-        concurrency.Load();
         Assert.Equal(3m, concurrency.TikTokProjectConcurrency);
         Assert.Equal(7m, concurrency.KuaishouProjectConcurrency);
 
         concurrency.TikTokProjectConcurrency = 2.5m;
         concurrency.KuaishouProjectConcurrency = 8;
-        concurrency.SaveCommand.Execute(null);
+        await settingsPage.SaveSettingsCommand.ExecuteAsync(true);
+        Assert.False(settingsPage.LastSaveSucceeded);
         Assert.Equal(3, tikTok.Load().TiktokGlobalProjectConcurrency);
         Assert.Equal(7, kuaishou.Load().KuaishouGlobalProjectConcurrency);
 
         concurrency.TikTokProjectConcurrency = 4;
-        concurrency.SaveCommand.Execute(null);
-        concurrency.Load();
+        await settingsPage.SaveSettingsCommand.ExecuteAsync(true);
+        Assert.True(settingsPage.LastSaveSucceeded);
+        settingsPage.Load();
         Assert.Equal(4m, concurrency.TikTokProjectConcurrency);
         Assert.Equal(8m, concurrency.KuaishouProjectConcurrency);
         Assert.Equal(5, tikTok.Load().TiktokUploadConcurrency);

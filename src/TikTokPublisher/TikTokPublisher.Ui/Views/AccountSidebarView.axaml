@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:TikTokPublisher.Ui.ViewModels"
+             xmlns:views="using:TikTokPublisher.Ui.Views"
              x:Class="TikTokPublisher.Ui.Views.AccountSidebarView"
              x:DataType="vm:MainViewModel">
     <UserControl.Styles>
@@ -24,12 +25,11 @@
 
                 <WrapPanel Orientation="Horizontal">
                     <Button Content="添加账号" Click="OnAddClick" Margin="0,0,4,4" />
+                    <views:CloudConfigButtons x:Name="CloudSync" Margin="0,0,4,4" />
                     <Button Content="批量添加" Click="OnBatchAddClick" Classes="secondaryAction" Margin="0,0,4,4" />
                     <Button Content="删除" Classes="dangerAction" Click="OnDeleteClick" />
                 </WrapPanel>
                 <TextBox Watermark="昵称/ID/邮箱" Text="{Binding AccountSearchText, Mode=TwoWay}" />
-                <TextBlock Text="今日已上传" FontSize="12" Classes="pageSummary"
-                           HorizontalAlignment="Right" Margin="0,0,23,0" />
             </StackPanel>
 
             <TextBlock DockPanel.Dock="Bottom"
@@ -44,8 +44,20 @@
                      SelectedItem="{Binding SidebarSelectedAccount, Mode=OneWay}"
                      SelectionChanged="OnAccountSelectionChanged">
                 <ListBox.Styles>
-                    <Style Selector="ListBoxItem">
+                    <Style Selector="ListBoxItem" x:DataType="vm:AccountItemViewModel">
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="Classes.quotaReached" Value="{Binding IsQuotaReached}" />
+                    </Style>
+                    <Style Selector="ListBoxItem.quotaReached /template/ ContentPresenter">
+                        <Setter Property="Background" Value="#E8F5EC" />
+                    </Style>
+                    <Style Selector="ListBoxItem.quotaReached:pointerover:not(:selected) /template/ ContentPresenter">
+                        <Setter Property="Background" Value="#DDF0E4" />
+                    </Style>
+                    <Style Selector="ListBoxItem.quotaReached:selected /template/ ContentPresenter, ListBoxItem.quotaReached:selected:pointerover /template/ ContentPresenter">
+                        <Setter Property="Background" Value="#D0EBDA" />
+                        <Setter Property="BorderBrush" Value="#218653" />
+                        <Setter Property="BorderThickness" Value="1" />
                     </Style>
                 </ListBox.Styles>
                 <ListBox.ItemTemplate>

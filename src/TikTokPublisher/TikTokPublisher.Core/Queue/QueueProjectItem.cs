@@ -27,9 +27,18 @@ public static class QueueStepStatus
     public const string Completed = "已完成";
     public const string Failed = "失败";
     public const string Stopped = "已停止";
+    public const string PreparingUpload = "待准备";
+    public const string ReadyToUpload = "已就绪";
+    public const string WaitingUploadProjectSlot = "等项目名额";
     public const string WaitingUploadSlot = "待上传槽位";
+    public const string UploadConfirmationRequired = "待核对";
+    public const string UploadDailyLimit = "已达日上限";
+    public const string WaitingDownloadRateLimit = "限流待重试";
     public const string ManualIntervention = "等待人工介入";
     public const string Skipped = "已跳过";
+
+    public static bool IsWaitingToUpload(string? status) =>
+        status is ReadyToUpload or WaitingUploadProjectSlot or WaitingUploadSlot;
 }
 
 public sealed class QueueProjectItem
@@ -59,6 +68,8 @@ public sealed class QueueProjectItem
     public string CurrentStep { get; set; } = "";
     public string StatusText { get; set; } = QueueStepStatus.Pending;
     public string LastError { get; set; } = "";
+    public int AutomaticRetryAttempts { get; set; }
+    public bool UploadConfirmationPending { get; set; }
     public string Remark { get; set; } = "";
     public string ManualUploadStatus { get; set; } = "";
     public Dictionary<string, string> StepStates { get; set; } = new();
@@ -230,6 +241,8 @@ public sealed class QueueProjectItem
             ["current_step"] = CurrentStep,
             ["status_text"] = StatusText,
             ["last_error"] = LastError,
+            ["automatic_retry_attempts"] = AutomaticRetryAttempts,
+            ["upload_confirmation_pending"] = UploadConfirmationPending,
             ["remark"] = Remark,
             ["manual_upload_status"] = ManualUploadStatus,
             ["step_states"] = new Dictionary<string, string>(StepStates),
@@ -262,6 +275,8 @@ public sealed class QueueProjectItem
             CurrentStep = GetString(payload, "current_step"),
             StatusText = GetString(payload, "status_text", QueueStepStatus.Pending),
             LastError = GetString(payload, "last_error"),
+            AutomaticRetryAttempts = GetInt(payload, "automatic_retry_attempts"),
+            UploadConfirmationPending = GetBool(payload, "upload_confirmation_pending"),
             Remark = GetString(payload, "remark"),
             ManualUploadStatus = GetString(payload, "manual_upload_status"),
             Archived = GetBool(payload, "archived"),

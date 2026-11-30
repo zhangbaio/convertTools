@@ -599,7 +599,7 @@ public sealed class TikTokProofMaterialService
 
             var result = await GenerateProofComponentsAsync(
                 item,
-                ClientSettingsStore.Load(),
+                TikTokAccountAiSettings.Apply(ClientSettingsStore.Load(), account),
                 account,
                 forceRerun: false,
                 log,

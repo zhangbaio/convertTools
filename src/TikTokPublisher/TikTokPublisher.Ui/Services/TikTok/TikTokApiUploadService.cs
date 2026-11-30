@@ -1227,6 +1227,7 @@ public static partial class TikTokApiUploadService
     private sealed class PartListMismatchException(string message) : InvalidOperationException(message);
 
     internal const int TosPartListMismatchCode = 4019;
+    private const int TosInternalServerErrorCode = 5000;
 
     internal static bool IsTransientHttpStatus(int status) =>
         status is 0 or 408 or 429 || status >= 500;
@@ -2236,7 +2237,7 @@ public static partial class TikTokApiUploadService
         return document;
     }
 
-    private static async Task<JsonDocument> SendTosAsync(HttpClient http, HttpRequestMessage request, CancellationToken ct)
+    internal static async Task<JsonDocument> SendTosAsync(HttpClient http, HttpRequestMessage request, CancellationToken ct)
     {
         using var response = await http.SendAsync(request, ct);
         var text = await response.Content.ReadAsStringAsync(ct);
@@ -2272,6 +2273,9 @@ public static partial class TikTokApiUploadService
             var failure = $"TOS 上传失败（HTTP {status}，code {code}）：{Truncate(message)}";
             if (IsPartListMismatch(code, message))
                 throw new PartListMismatchException(failure);
+            // TOS can return a temporary server error in an otherwise successful HTTP response.
+            if (response.IsSuccessStatusCode && code == TosInternalServerErrorCode)
+                throw new TransientUploadException(failure);
             throw new InvalidOperationException(failure);
         }
 

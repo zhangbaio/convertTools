@@ -239,9 +239,6 @@ public partial class AccountProfileEditor : UserControl
             ? profile.TiktokUploadProfilePath
             : profile.LastWorkspace;
         ArchiveRootBox.Text = profile.TiktokArchiveRootDir;
-        var episodeBounds = OverLimitEpisodePolicy.ResolveEpisodeBounds(profile);
-        MinimumEpisodeCountBox.Value = episodeBounds.Minimum;
-        MaximumEpisodeCountBox.Value = episodeBounds.Maximum;
 
         LegacyCdpSettings.IsVisible = string.Equals(profile.TiktokLoginBrowserMode, "cdp", StringComparison.OrdinalIgnoreCase);
         CdpEndpointBox.Text = profile.TiktokExternalBrowserCdpEndpoint;
@@ -358,14 +355,6 @@ public partial class AccountProfileEditor : UserControl
             return false;
         }
 
-        var minimum = (int)(MinimumEpisodeCountBox.Value ?? TikTokAccountProfile.DefaultMinimumEpisodeCount);
-        var maximum = (int)(MaximumEpisodeCountBox.Value ?? TikTokAccountProfile.DefaultMaximumEpisodeCount);
-        if (minimum > maximum)
-        {
-            _vm.StatusMessage = "剧集最小集数不能大于最大集数";
-            return false;
-        }
-
         try
         {
             profile.TiktokAccountNickname = NicknameBox.Text?.Trim() ?? "";
@@ -378,8 +367,6 @@ public partial class AccountProfileEditor : UserControl
             profile.LastWorkspace = workspace;
             profile.TiktokArchiveRootDir = ArchiveRootBox.Text?.Trim() ?? "";
             profile.TiktokArchiveRootConfigMigrated = true;
-            profile.TiktokMinimumEpisodeCount = minimum;
-            profile.TiktokMaximumEpisodeCount = maximum;
 
             if (LegacyCdpSettings.IsVisible)
                 profile.TiktokExternalBrowserCdpEndpoint = CdpEndpointBox.Text?.Trim() ?? "";
@@ -1054,8 +1041,6 @@ public partial class AccountProfileEditor : UserControl
         PasswordBox.Text = "";
         WorkspaceBox.Text = "";
         ArchiveRootBox.Text = "";
-        MinimumEpisodeCountBox.Value = TikTokAccountProfile.DefaultMinimumEpisodeCount;
-        MaximumEpisodeCountBox.Value = TikTokAccountProfile.DefaultMaximumEpisodeCount;
         LegacyCdpSettings.IsVisible = false;
         CdpEndpointBox.Text = "";
         ContractIdBox.Text = "";

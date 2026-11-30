@@ -2,7 +2,6 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:TikTokPublisher.Ui.ViewModels"
              xmlns:views="using:TikTokPublisher.Ui.Views"
-             xmlns:converters="using:Avalonia.Data.Converters"
              x:Class="TikTokPublisher.Ui.Views.SystemSettingsView"
              x:DataType="vm:SystemSettingsViewModel"
              Background="{StaticResource PythonPageBgBrush}">
@@ -38,14 +37,8 @@
         <Grid x:Name="SettingsSaveFooter" DockPanel.Dock="Bottom" ColumnDefinitions="*,Auto" Margin="0,12,0,0">
             <TextBlock Grid.Column="0" VerticalAlignment="Center" Classes="pageSummary" Text="{Binding SaveMessage}" TextWrapping="Wrap" />
             <Button Grid.Column="1" Content="保存设置" Command="{Binding SaveSettingsCommand}"
-                    Classes="primaryAction" MinWidth="140">
-                <Button.CommandParameter>
-                    <MultiBinding Converter="{x:Static converters:BoolConverters.Or}">
-                        <Binding Path="#KuaishouSettingsTab.IsSelected" />
-                        <Binding Path="#TikTokSettingsTab.IsSelected" />
-                    </MultiBinding>
-                </Button.CommandParameter>
-            </Button>
+                    CommandParameter="{Binding #PlatformSettingsTab.IsSelected}"
+                    Classes="primaryAction" MinWidth="140" />
         </Grid>
 
         <TextBlock DockPanel.Dock="Top" Text="系统设置" Classes="pageTitle" FontWeight="Bold" Margin="0,0,0,10" />
@@ -369,41 +362,54 @@
                 </ScrollViewer>
             </TabItem>
 
-            <TabItem x:Name="KuaishouSettingsTab" Header="快手配置"
-                     IsVisible="{Binding ProjectConcurrencySettings.ShowsKuaishou, FallbackValue=False}">
-                <ScrollViewer>
+            <TabItem x:Name="PlatformSettingsTab" Header="平台配置">
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Spacing="24" Margin="4" MaxWidth="1080">
+                        <views:PlatformAiDefaultKeyEditor x:Name="PlatformAiKeys" />
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="剧集集数限制" FontWeight="Bold" />
+                            <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="10">
+                                <StackPanel Spacing="5">
+                                    <TextBlock Text="剧集最小集数" />
+                                    <NumericUpDown Classes="configurationInput"
+                                                   Value="{Binding PublishMinimumEpisodeCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                   Minimum="1" Maximum="9999" ParsingNumberStyle="Integer" FormatString="0" Width="120"
+                                                   HorizontalAlignment="Left" AutomationProperties.Name="剧集最小集数" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Text="剧集最大集数" />
+                                    <NumericUpDown Classes="configurationInput"
+                                                   Value="{Binding PublishMaximumEpisodeCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                   Minimum="1" Maximum="9999" ParsingNumberStyle="Integer" FormatString="0" Width="120"
+                                                   HorizontalAlignment="Left" AutomationProperties.Name="剧集最大集数" />
+                                </StackPanel>
+                            </WrapPanel>
+                        </StackPanel>
                         <StackPanel Spacing="14">
                             <TextBlock Text="并发管理" FontWeight="Bold" />
-                            <Grid ColumnDefinitions="175,Auto" ColumnSpacing="10">
-                                <TextBlock Text="快手项目并发数量" VerticalAlignment="Center" />
-                                <NumericUpDown Grid.Column="1" Classes="configurationInput"
-                                               Value="{Binding ProjectConcurrencySettings.KuaishouProjectConcurrency}"
-                                               Minimum="1" Maximum="{Binding ProjectConcurrencySettings.Maximum}"
-                                               FormatString="0" Width="120" />
-                            </Grid>
+                            <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="10">
+                                <Grid ColumnDefinitions="150,Auto" ColumnSpacing="10"
+                                      IsVisible="{Binding ProjectConcurrencySettings.ShowsKuaishou, FallbackValue=False}">
+                                    <TextBlock Text="快手项目并发数量" VerticalAlignment="Center" />
+                                    <NumericUpDown Grid.Column="1" Classes="configurationInput"
+                                                   Value="{Binding ProjectConcurrencySettings.KuaishouProjectConcurrency, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                   Minimum="1" Maximum="{Binding ProjectConcurrencySettings.Maximum}"
+                                                   ParsingNumberStyle="Integer" FormatString="0" Width="120"
+                                                   AutomationProperties.Name="快手项目并发数量" />
+                                </Grid>
+                                <Grid ColumnDefinitions="150,Auto" ColumnSpacing="10"
+                                      IsVisible="{Binding ProjectConcurrencySettings.ShowsTikTok, FallbackValue=False}">
+                                    <TextBlock Text="TikTok 项目并发数量" VerticalAlignment="Center" />
+                                    <NumericUpDown Grid.Column="1" Classes="configurationInput"
+                                                   Value="{Binding ProjectConcurrencySettings.TikTokProjectConcurrency, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                   Minimum="1" Maximum="{Binding ProjectConcurrencySettings.Maximum}"
+                                                   ParsingNumberStyle="Integer" FormatString="0" Width="120"
+                                                   AutomationProperties.Name="TikTok 项目并发数量" />
+                                </Grid>
+                            </WrapPanel>
+                            <ContentControl Content="{Binding ProjectConcurrencySettings}"
+                                            ContentTemplate="{StaticResource SharedVideoProcessingSettings}" />
                         </StackPanel>
-                        <ContentControl Content="{Binding ProjectConcurrencySettings}"
-                                        ContentTemplate="{StaticResource SharedVideoProcessingSettings}" />
-                    </StackPanel>
-                </ScrollViewer>
-            </TabItem>
-
-            <TabItem x:Name="TikTokSettingsTab" Header="TikTok 配置">
-                <ScrollViewer>
-                    <StackPanel Spacing="24" Margin="4" MaxWidth="1080">
-                        <StackPanel Spacing="14" IsVisible="{Binding ProjectConcurrencySettings.ShowsTikTok}">
-                            <TextBlock Text="并发管理" FontWeight="Bold" />
-                            <Grid ColumnDefinitions="175,Auto" ColumnSpacing="10">
-                                <TextBlock Text="TikTok 项目并发数量" VerticalAlignment="Center" />
-                                <NumericUpDown Grid.Column="1" Classes="configurationInput"
-                                               Value="{Binding ProjectConcurrencySettings.TikTokProjectConcurrency}"
-                                               Minimum="1" Maximum="{Binding ProjectConcurrencySettings.Maximum}"
-                                               FormatString="0" Width="120" />
-                            </Grid>
-                        </StackPanel>
-                        <ContentControl Content="{Binding ProjectConcurrencySettings}"
-                                        ContentTemplate="{StaticResource SharedVideoProcessingSettings}" />
 
                         <StackPanel Spacing="6" IsVisible="{Binding ProjectConcurrencySettings.ShowsMacHybrid, FallbackValue=False}">
                             <CheckBox Content="Mac 混合转码加速（仅本机）"
@@ -418,7 +424,7 @@
                                        Text="共享上限为 4 路时，符合条件的 TikTok 分集优先使用 Metal 4（2 路硬编 + 2 路软编）。其他分集沿用原方式，不随账号同步。" />
                         </StackPanel>
 
-                        <StackPanel Spacing="14">
+                        <StackPanel Spacing="14" IsVisible="{Binding ProjectConcurrencySettings.ShowsTikTok, FallbackValue=False}">
                             <TextBlock Text="TikTok 证明材料" FontWeight="Bold" />
                             <TextBlock Text="所有账号共用这里的 Word 模板生成权利声明 PDF。留空时使用内置中文模板。PDF 默认由 WPS 渲染，公司和印章在各账号配置中填写。" Classes="pageSummary" TextWrapping="Wrap" />
                             <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
@@ -443,20 +449,6 @@
                             </StackPanel>
                             <TextBlock Text="本公司/声明人、印章图片和致贵方名称请在账号管理的“证明材料”页签配置；改写后剧名和当天日期由队列自动填入。"
                                        Classes="pageSummary" TextWrapping="Wrap" />
-                        </StackPanel>
-
-                        <StackPanel Spacing="14">
-                            <TextBlock Text="TikTok 业务设置" FontWeight="Bold" />
-                            <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
-                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Excel 自动导出" VerticalAlignment="Center" />
-                                <ToggleSwitch Grid.Row="0" Grid.Column="1" IsChecked="{Binding TiktokExcelAutoExportEnabled}" OnContent="队列状态变化后自动导出 Excel" OffContent="队列状态变化后自动导出 Excel" />
-
-                                <TextBlock Grid.Row="1" Grid.Column="0" Text="管理系统去重" VerticalAlignment="Center" />
-                                <ToggleSwitch Grid.Row="1" Grid.Column="1" IsChecked="{Binding ManagementDedupEnabled}" OnContent="上传短剧批量导入前检查原剧名重复" OffContent="上传短剧批量导入前检查原剧名重复" />
-
-                                <TextBlock Grid.Row="2" Grid.Column="0" Text="去重范围" VerticalAlignment="Center" />
-                                <ComboBox Classes="configurationInput" Grid.Row="2" Grid.Column="1" x:Name="ManagementDedupScopeCombo" Width="220" HorizontalAlignment="Left" />
-                            </Grid>
                         </StackPanel>
 
                         <StackPanel Spacing="14">
@@ -694,11 +686,6 @@
             </TabItem>
                 <TabItem x:Name="SoftwareLicenseTab" Header="软件授权" IsVisible="False">
                     <views:SystemServicesView x:Name="SoftwareLicenseHost" />
-                </TabItem>
-                <TabItem x:Name="XingeSettingsTab" Header="XINGE" IsVisible="False">
-                    <ScrollViewer>
-                        <views:XingeConnectionView x:Name="XingeConnectionHost" />
-                    </ScrollViewer>
                 </TabItem>
             </TabControl>
         </Border>

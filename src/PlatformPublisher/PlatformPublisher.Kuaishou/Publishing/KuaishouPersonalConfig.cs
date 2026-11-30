@@ -36,6 +36,8 @@ public sealed class KuaishouPersonalConfig
     public bool RemoteTokenEnabled { get; set; }
     public string AdvertiserId { get; set; } = string.Empty;
     public string AuthStatePath { get; set; } = string.Empty;
+    [JsonIgnore] public string SessionAuthStatePath => _restoredAuthStatePath ?? AuthStatePath;
+    private string? _restoredAuthStatePath;
     public string BrowserProfileDirectory { get; set; } = string.Empty;
     public bool Headless { get; set; }
     public bool KeepBrowserOpenOnFailure { get; set; }
@@ -251,20 +253,33 @@ public sealed class KuaishouPersonalConfig
         }
 
         config.AuthStatePath = ResolveAuthStatePath(config, accountRoot, platform);
+        config._restoredAuthStatePath = ReadRestoredAuthStatePath(DatabaseStore, job.AccountId, platform);
         config.BrowserProfileDirectory = Resolve(config.BrowserProfileDirectory, accountRoot, "browser-profile");
         if (!string.IsNullOrWhiteSpace(config.CommitmentPdfPath) && !IsForeignWindowsPath(config.CommitmentPdfPath))
             config.CommitmentPdfPath = Path.GetFullPath(Environment.ExpandEnvironmentVariables(config.CommitmentPdfPath));
-        Directory.CreateDirectory(Path.GetDirectoryName(config.AuthStatePath)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(config.SessionAuthStatePath)!);
         Directory.CreateDirectory(config.BrowserProfileDirectory);
         return config;
     }
 
-    internal static string ReadAuthStatePath(PublishJob job)
+    public static string ReadAuthStatePath(PublishJob job, AccountJsonSettingStore? store = null)
     {
-        var config = LoadSharedConfig(job);
+        if (ReadRestoredAuthStatePath(store ?? DatabaseStore, job.AccountId, job.Platform) is { } path)
+            return path;
+        var config = LoadSharedConfig(job, store);
         ApplyLegacySettings(config, job.Platform);
         return ResolveAuthStatePath(config, AccountRoot(job.AccountId), job.Platform);
     }
+
+    public static void SaveRestoredAuthStatePath(SqliteTransaction transaction, string accountId, PublishPlatform platform, string path) =>
+        AccountJsonSettingStore.SaveInTransaction(transaction, accountId, RestoredAuthStateKey(platform), path);
+
+    private static string? ReadRestoredAuthStatePath(AccountJsonSettingStore? store, string accountId, PublishPlatform platform) =>
+        !string.IsNullOrWhiteSpace(accountId) && store?.TryLoad<string>(accountId, RestoredAuthStateKey(platform), out var path) == true
+            && !string.IsNullOrWhiteSpace(path) ? path : null;
+
+    private static string RestoredAuthStateKey(PublishPlatform platform) =>
+        platform == PublishPlatform.KuaishouEnterpriseRevenue ? "kuaishou.enterprise.restored-auth" : "kuaishou.personal.restored-auth";
 
     private static string AccountRoot(string? accountId) => Path.Combine(
         PlatformPublisherPaths.DataRoot, "kuaishou-personal", "accounts",

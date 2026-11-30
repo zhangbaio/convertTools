@@ -13,8 +13,28 @@ public sealed partial class TikTokManagementConfigSyncService
     private const int KuaishouSectionLimit = 8 << 20;
     private const int CombinedLimit = TikTokSectionLimit + KuaishouSectionLimit + (1 << 20);
 
-    public async Task<CloudConfigRestorePreparation> PrepareRestoreAsync(CancellationToken ct = default)
+    public async Task<TikTokConfigMetaResult> FetchPlatformMetaAsync(bool kuaishou, CancellationToken ct = default)
     {
+        if (!kuaishou) return await FetchMetaAsync(ct).ConfigureAwait(false);
+        var error = DescribeAuthError();
+        if (error is not null) return new(false, false, null, error);
+        using var request = CreateRequest(HttpMethod.Get, CombinedConfigRoute + "/meta?platform=kuaishou");
+        using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        var parsed = SafeJson(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        if (!response.IsSuccessStatusCode || ReadOk(parsed) is not true || parsed?["data"] is not JsonObject data)
+            return new(false, false, null, ReadFailureMessage(response.StatusCode, parsed));
+        return data["kuaishou"] is JsonObject value
+            ? new(true, true, ReadMeta(value), "")
+            : new(true, false, null, "");
+    }
+
+    public Task<CloudConfigRestorePreparation> PrepareRestoreAsync(CancellationToken ct = default) =>
+        PrepareRestoreAsync(kuaishouOnly: false, ct);
+
+    public async Task<CloudConfigRestorePreparation> PrepareRestoreAsync(bool kuaishouOnly, CancellationToken ct = default)
+    {
+        if (_kuaishou is null && kuaishouOnly)
+            return new(false, "快手配置暂不可用。", "");
         if (_kuaishou is null)
             return await PrepareLegacyRestoreAsync(ct).ConfigureAwait(false);
         var authError = DescribeAuthError();
@@ -22,19 +42,22 @@ public sealed partial class TikTokManagementConfigSyncService
             return new(false, authError, "");
         try
         {
-            using var metaRequest = CreateRequest(HttpMethod.Get, CombinedConfigRoute + "/meta");
+            var query = kuaishouOnly ? "?platform=kuaishou" : "";
+            using var metaRequest = CreateRequest(HttpMethod.Get, CombinedConfigRoute + "/meta" + query);
             using var metaResponse = await _http.SendAsync(metaRequest, ct).ConfigureAwait(false);
-            if (metaResponse.StatusCode == HttpStatusCode.NotFound)
+            if (metaResponse.StatusCode == HttpStatusCode.NotFound && !kuaishouOnly)
                 return await PrepareLegacyRestoreAsync(ct).ConfigureAwait(false);
             var parsed = SafeJson(await metaResponse.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
             if (!metaResponse.IsSuccessStatusCode || ReadOk(parsed) is not true || parsed?["data"] is not JsonObject data)
                 return new(false, $"读取云端配置失败：{ReadFailureMessage(metaResponse.StatusCode, parsed)}", "");
             var tiktok = data["tiktok"] is JsonObject tt ? ReadMeta(tt) : null;
             var kuaishou = data["kuaishou"] is JsonObject ks ? ReadMeta(ks) : null;
+            if (kuaishouOnly && kuaishou is null)
+                return new(false, "暂无快手云端备份。", "");
             if (tiktok is null && kuaishou is null)
                 return new(false, "云端还没有配置", "");
 
-            using var downloadRequest = CreateRequest(HttpMethod.Get, CombinedConfigRoute);
+            using var downloadRequest = CreateRequest(HttpMethod.Get, CombinedConfigRoute + query);
             using var download = await _http.SendAsync(downloadRequest, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!download.IsSuccessStatusCode)
                 return new(false, $"下载配置失败：管理系统返回 HTTP {(int)download.StatusCode}", "");
@@ -43,8 +66,15 @@ public sealed partial class TikTokManagementConfigSyncService
             await using var content = await download.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             var body = await ReadBoundedAsync(content, CombinedLimit, ct).ConfigureAwait(false);
             var parts = await ReadCombinedConfigAsync(body, tiktok, kuaishou, ct).ConfigureAwait(false);
+            if (kuaishouOnly)
+            {
+                tiktok = null;
+                parts.TikTok = null;
+            }
             var ksPlan = parts.Kuaishou is null ? null :
                 await _kuaishou.PrepareRestoreAsync(parts.Kuaishou, DownloadKuaishouPDFAsync, ct).ConfigureAwait(false);
+            var unlockLogins = ksPlan?.UnlockLoginStates;
+            var loginsUnlocked = unlockLogins is null;
             var ttDirectories = parts.TikTok is null ? [] : PublisherConfigTransfer.CompareCloudDirectories(parts.TikTok, tiktok?.SourceDeviceName ?? "");
             foreach (var directory in ksPlan?.Directories ?? [])
                 directory.SourceDevice = kuaishou?.SourceDeviceName ?? "";
@@ -56,9 +86,24 @@ public sealed partial class TikTokManagementConfigSyncService
                         + Environment.NewLine + ksPlan.Summary
                 }.Where(text => text.Length > 0));
             return new(true, "", summary,
-                () => Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct))
+                async () =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!loginsUnlocked)
+                        return new(false, "请先输入快手登录状态的备份口令。");
+                    if (ksPlan?.PrepareSelectedPDFs is { } prepare)
+                        await prepare(ct).ConfigureAwait(false);
+                    return await Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct).ConfigureAwait(false);
+                })
             {
-                Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])]
+                Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])],
+                Commitments = ksPlan?.Commitments ?? [],
+                UnlockKuaishouLoginStates = unlockLogins is null ? null : (passphrase, replace) =>
+                {
+                    var error = unlockLogins(passphrase, replace);
+                    loginsUnlocked = error is null;
+                    return error;
+                }
             };
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -149,8 +194,11 @@ public sealed partial class TikTokManagementConfigSyncService
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
         {
-            using (var tt = zip.CreateEntry("tiktok.zip", CompressionLevel.NoCompression).Open())
+            if (tiktok.Length > 0)
+            {
+                using var tt = zip.CreateEntry("tiktok.zip", CompressionLevel.NoCompression).Open();
                 tt.Write(tiktok);
+            }
             using var ks = zip.CreateEntry("kuaishou.json", CompressionLevel.NoCompression).Open();
             ks.Write(kuaishou);
         }

@@ -6,6 +6,49 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class LicenseStoreIsolationTests
 {
     [Fact]
+    public void VerificationFromPreviousLoginCannotReplaceOrClearCurrentLogin()
+    {
+        var previous = LicenseStore.StateDirectory;
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            LicenseStore.UseStateDirectory(directory.FullName);
+            var xinge = new LicenseState
+            {
+                ServerUrl = "https://xinge.example", AccountUsername = "user", MachineId = "device", Token = "first",
+                ServerKind = "xinge", XingeRemoteDispatch = true,
+            };
+            var renewed = new LicenseState
+            {
+                ServerUrl = xinge.ServerUrl, AccountUsername = xinge.AccountUsername, MachineId = xinge.MachineId, Token = "renewed",
+                ServerKind = "xinge", XingeRemoteDispatch = true,
+            };
+            LicenseStore.Save(xinge);
+            LicenseStore.TryApplyVerification(xinge, renewed).Should().BeTrue();
+            LicenseStore.Load().Token.Should().Be("renewed");
+
+            LicenseStore.Save(new LicenseState
+            {
+                ServerUrl = "https://other.example", AccountUsername = "user", MachineId = "device", Token = "other",
+            });
+            LicenseStore.TryApplyVerification(xinge, renewed).Should().BeFalse();
+            LicenseStore.TryApplyVerification(xinge, updated: null).Should().BeFalse();
+            LicenseStore.Load().ServerUrl.Should().Be("https://other.example");
+
+            LicenseStore.Clear();
+            LicenseStore.TryApplyVerification(renewed, xinge).Should().BeFalse();
+            LicenseStore.Load().IsActivated().Should().BeFalse();
+        }
+        finally
+        {
+            LicenseStore.UseStateDirectory(previous.EndsWith(".tiktok_publisher", StringComparison.OrdinalIgnoreCase)
+                ? null
+                : previous);
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void UseStateDirectory_KeepsLoginStateOutOfTheMainAppFile()
     {
         var directory = Path.Combine(Path.GetTempPath(), $"registration-pdf-license-{Guid.NewGuid():N}");

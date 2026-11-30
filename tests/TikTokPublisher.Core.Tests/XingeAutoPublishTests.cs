@@ -22,6 +22,24 @@ public sealed class XingeAutoPublishTests : IDisposable
     }
 
     [Fact]
+    public void Released_stop_is_not_automatically_reclaimed_but_unconfirmed_stop_can_resume()
+    {
+        var marker = new XingeAutoPublishMarker
+        {
+            AssignmentId = 71,
+            FinalStatus = XingeAutoPublishStatuses.StoppedWithoutResume,
+        };
+        Assert.False(XingeAutoPublishRecovery.ShouldReclaimOnRestart(marker));
+        Assert.Equal(XingeAutoPublishRecoveryAction.None,
+            XingeAutoPublishRecovery.Decide("user_stopped", marker, projectExists: true));
+
+        marker.FinalStatus = XingeAutoPublishStatuses.UserStopped;
+        Assert.True(XingeAutoPublishRecovery.ShouldReclaimOnRestart(marker));
+        Assert.Equal(XingeAutoPublishRecoveryAction.Resume,
+            XingeAutoPublishRecovery.Decide("user_stopped", marker, projectExists: true));
+    }
+
+    [Fact]
     public void RemovingReleasedProjectFromQueueKeepsItsLocalFiles()
     {
         var project = Path.Combine(_root, "Failed drama");
@@ -290,6 +308,25 @@ public sealed class XingeAutoPublishTests : IDisposable
     }
 
     [Fact]
+    public void Observer_finishes_a_dispatch_when_DramaBox_already_exhausted_download_retries()
+    {
+        var (dir, item) = CreateProject(31, DateTimeOffset.Now.AddMinutes(-5));
+        var observer = new XingeUploadTaskObserver();
+        item.StatusText = QueueStepStatus.Running;
+        observer.Observe(Progress(item, "下载中"), true);
+
+        item.StatusText = QueueStepStatus.Failed;
+        item.StepStates[QueueStepKeys.Download] = QueueStepStatus.Failed;
+        item.LastError = QueueWorkerRunner.DownloadRateLimitExhausted;
+        var report = observer.Observe(Progress(item, item.LastError), true);
+
+        Assert.NotNull(report);
+        Assert.Equal(XingeAutoPublishFailureKinds.Download, report.FailureKind);
+        Assert.Equal(XingeAutoPublishRecovery.LocalRetryLimit, report.LocalFailures);
+        Assert.False(XingeAutoPublishMarkerStore.IsActive(dir));
+    }
+
+    [Fact]
     public void Observer_ReportsStoppedForUnfinishedItemsWhenRunEnds()
     {
         var item = CreatePlainProject("stopped");
@@ -344,14 +381,7 @@ public sealed class XingeAutoPublishTests : IDisposable
     public async Task UploadTaskReporter_BatchesCoalescesAndKeepsOutboxUntilDelivered()
     {
         var outbox = Path.Combine(_root, "task-outbox.json");
-        var settings = new ClientSettings
-        {
-            XingeRemoteEnabled = true,
-            XingeConnectionMode = XingeRuntimeConnection.Manual,
-            XingeServerUrl = "https://xinge.example/",
-            XingeClientId = "rc_1",
-            XingeClientToken = "token-1",
-        };
+        var connection = TestConnection();
         var responses = new Queue<HttpStatusCode>([HttpStatusCode.ServiceUnavailable]);
         var bodies = new List<JsonElement>();
         var paths = new List<string>();
@@ -363,17 +393,16 @@ public sealed class XingeAutoPublishTests : IDisposable
             return new HttpResponseMessage(status) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
         }));
 
-        var offline = new ClientSettings { XingeRemoteEnabled = false };
-        var reporter = new XingeUploadTaskReporter(http, outbox, () => offline);
-        reporter.Enqueue(new XingeUploadTaskReport(@"D:\ws\a", XingeUploadTaskStatuses.Running));
-        reporter.Enqueue(new XingeUploadTaskReport(@"D:\ws\a", XingeUploadTaskStatuses.Failed, FailureKind: "upload", FailureReason: "上传失败"));
-        reporter.Enqueue(new XingeUploadTaskReport(@"D:\ws\a", XingeUploadTaskStatuses.Running));
-        reporter.Enqueue(new XingeUploadTaskReport(@"D:\ws\b", XingeUploadTaskStatuses.Running, AssignmentId: 9));
+        var reporter = new XingeUploadTaskReporter(http, outbox, () => null);
+        reporter.Enqueue(new XingeUploadTaskReport(@"D:\ws\a", XingeUploadTaskStatuses.Running) { ConnectionScope = connection.Scope });
+        reporter.Enqueue(new XingeUploadTaskReport(@"D:\ws\a", XingeUploadTaskStatuses.Failed, FailureKind: "upload", FailureReason: "上传失败") { ConnectionScope = connection.Scope });
+        reporter.Enqueue(new XingeUploadTaskReport(@"D:\ws\a", XingeUploadTaskStatuses.Running) { ConnectionScope = connection.Scope });
+        reporter.Enqueue(new XingeUploadTaskReport(@"D:\ws\b", XingeUploadTaskStatuses.Running, AssignmentId: 9) { ConnectionScope = connection.Scope });
         await reporter.FlushAsync(CancellationToken.None);
         reporter.PendingCount.Should().Be(3, "未发出的中间状态被取代，终态保留");
         paths.Should().BeEmpty();
 
-        var restarted = new XingeUploadTaskReporter(http, outbox, () => settings);
+        var restarted = new XingeUploadTaskReporter(http, outbox, () => connection);
         await restarted.FlushAsync(CancellationToken.None);
         restarted.PendingCount.Should().Be(3, "5xx 保留发件箱");
         await restarted.FlushAsync(CancellationToken.None);
@@ -392,14 +421,7 @@ public sealed class XingeAutoPublishTests : IDisposable
     public async Task Reporter_RetriesFromPersistedOutboxAndDropsRejectedReports()
     {
         var outbox = Path.Combine(_root, "outbox.json");
-        var settings = new ClientSettings
-        {
-            XingeRemoteEnabled = true,
-            XingeConnectionMode = XingeRuntimeConnection.Manual,
-            XingeServerUrl = "https://xinge.example/",
-            XingeClientId = "rc_1",
-            XingeClientToken = "token-1",
-        };
+        var connection = TestConnection();
         var responses = new Queue<HttpStatusCode>([HttpStatusCode.InternalServerError]);
         var requests = new List<(string Path, JsonElement Body)>();
         using var http = new HttpClient(new StubHandler(async request =>
@@ -410,7 +432,7 @@ public sealed class XingeAutoPublishTests : IDisposable
             return new HttpResponseMessage(status) { Content = new StringContent("""{"ok":true}""", Encoding.UTF8, "application/json") };
         }));
 
-        var reporter = new XingeAutoPublishProgressReporter(http, outbox, () => settings);
+        var reporter = new XingeAutoPublishProgressReporter(http, outbox, () => connection);
         var failed = new XingeAutoPublishProgress(5, "/evil/path", XingeAutoPublishStatuses.Failed, "upload_series", "上传失败", XingeAutoPublishFailureKinds.Upload);
         (await reporter.ReportAsync(failed, CancellationToken.None)).Should().BeFalse();
         File.Exists(outbox).Should().BeTrue();
@@ -418,7 +440,7 @@ public sealed class XingeAutoPublishTests : IDisposable
         // 终态未送达时，迟到的中间进度不能覆盖它。
         await reporter.ReportAsync(new XingeAutoPublishProgress(5, "", XingeAutoPublishStatuses.Running, "upload_series"), CancellationToken.None);
 
-        var restarted = new XingeAutoPublishProgressReporter(http, outbox, () => settings);
+        var restarted = new XingeAutoPublishProgressReporter(http, outbox, () => connection);
         restarted.PendingCount.Should().Be(0, "第二次 ReportAsync 已把发件箱中的终态补发成功");
         requests.Should().HaveCount(2);
         requests.Should().OnlyContain(request => request.Path == "/client-api/tiktok/auto-publish/assignments/5/progress");
@@ -435,23 +457,16 @@ public sealed class XingeAutoPublishTests : IDisposable
     [Fact]
     public async Task Reporter_LeavesPreviousConnectionReportsInItsOutboxAfterSwitch()
     {
-        var settings = new ClientSettings
-        {
-            XingeConnectionMode = XingeRuntimeConnection.Manual,
-            XingeServerUrl = "https://xinge.example",
-            XingeClientId = "rc_owner_a",
-            XingeClientToken = "test-token-a",
-        };
+        var connection = TestConnection("rc_owner_a", "test-token-a");
         var sentClients = new List<string>();
         using var http = new HttpClient(new StubHandler(request =>
         {
             sentClients.Add(request.Headers.GetValues("X-Remote-Client-ID").Single());
             return Task.FromResult(new HttpResponseMessage(sentClients.Count == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK));
         }));
-        var reporter = new XingeAutoPublishProgressReporter(http, Path.Combine(_root, "account-outbox.json"), () => settings);
+        var reporter = new XingeAutoPublishProgressReporter(http, Path.Combine(_root, "account-outbox.json"), () => connection);
         await reporter.ReportAsync(new XingeAutoPublishProgress(1, "", XingeAutoPublishStatuses.Success), CancellationToken.None);
-        settings.XingeClientId = "rc_owner_b";
-        settings.XingeClientToken = "test-token-b";
+        connection = TestConnection("rc_owner_b", "test-token-b");
         await reporter.FlushAsync(CancellationToken.None);
         sentClients.Should().Equal("rc_owner_a");
         reporter.PendingCount.Should().Be(1);
@@ -462,18 +477,17 @@ public sealed class XingeAutoPublishTests : IDisposable
     }
 
     [Fact]
-    public async Task Reporter_KeepsReportsWhileRemoteIsNotConfigured()
+    public async Task Reporter_KeepsScopedReportsWhileLoggedOut()
     {
-        var settings = new ClientSettings { XingeRemoteEnabled = false };
         var calls = 0;
         using var http = new HttpClient(new StubHandler(_ =>
         {
             calls++;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
         }));
-        var reporter = new XingeAutoPublishProgressReporter(http, Path.Combine(_root, "outbox.json"), () => settings);
+        var reporter = new XingeAutoPublishProgressReporter(http, Path.Combine(_root, "outbox.json"), () => null);
 
-        (await reporter.ReportAsync(new XingeAutoPublishProgress(9, "", XingeAutoPublishStatuses.Accepted), CancellationToken.None))
+        (await reporter.ReportAsync(new XingeAutoPublishProgress(9, "", XingeAutoPublishStatuses.Accepted) { ConnectionScope = TestConnection().Scope }, CancellationToken.None))
             .Should().BeFalse();
         calls.Should().Be(0);
         reporter.PendingCount.Should().Be(1);
@@ -482,7 +496,7 @@ public sealed class XingeAutoPublishTests : IDisposable
     [Fact]
     public async Task Reporter_ReplacesPendingManualStopWhenRestartResumes()
     {
-        var settings = new ClientSettings { XingeRemoteEnabled = false };
+        XingeConnectionCredentials? connection = null;
         var requests = new List<string>();
         using var http = new HttpClient(new StubHandler(async request =>
         {
@@ -493,22 +507,22 @@ public sealed class XingeAutoPublishTests : IDisposable
                 Content = new StringContent("""{"ok":true}""", Encoding.UTF8, "application/json"),
             };
         }));
-        var reporter = new XingeAutoPublishProgressReporter(http, Path.Combine(_root, "stop-outbox.json"), () => settings);
+        var reporter = new XingeAutoPublishProgressReporter(http, Path.Combine(_root, "stop-outbox.json"), () => connection);
         await reporter.ReportAsync(
-            new XingeAutoPublishProgress(4, "", XingeAutoPublishStatuses.UserStopped, "upload_series", "用户手动停止", XingeAutoPublishFailureKinds.UserStopped),
+            new XingeAutoPublishProgress(4, "", XingeAutoPublishStatuses.UserStopped, "upload_series", "用户手动停止", XingeAutoPublishFailureKinds.UserStopped)
+            { ConnectionScope = TestConnection().Scope },
             CancellationToken.None);
         reporter.PendingCount.Should().Be(1);
 
-        settings.XingeRemoteEnabled = true;
-        settings.XingeConnectionMode = XingeRuntimeConnection.Manual;
-        settings.XingeServerUrl = "https://xinge.example/";
-        settings.XingeClientId = "rc_1";
-        settings.XingeClientToken = "token-1";
+        connection = TestConnection();
         (await reporter.ReportAsync(new XingeAutoPublishProgress(4, "", XingeAutoPublishStatuses.Running, "upload_series", "客户端重启后继续执行"), CancellationToken.None))
             .Should().BeTrue();
         requests.Should().Equal(XingeAutoPublishStatuses.Running);
         reporter.PendingCount.Should().Be(0);
     }
+
+    private static XingeConnectionCredentials TestConnection(string id = "rc_1", string token = "token-1") =>
+        new("https://xinge.example", id, token, XingeRuntimeConnection.ScopeForClient("https://xinge.example", id));
 
     [Theory]
     [InlineData("accepted", true, true, XingeAutoPublishRecoveryAction.Resume)]

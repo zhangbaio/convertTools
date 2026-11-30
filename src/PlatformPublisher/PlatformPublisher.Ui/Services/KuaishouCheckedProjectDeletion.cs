@@ -1,3 +1,4 @@
+using System.Text.Json;
 using PlatformPublisher.Kuaishou.Publishing;
 
 namespace PlatformPublisher.Desktop.Services;
@@ -44,6 +45,68 @@ public static class KuaishouCheckedProjectDeletion
         }
 
         return new Plan(targets.OrderByDescending(path => path.Length).ToArray(), null);
+    }
+
+    internal static StagedRemoval Stage(string workspace, Plan plan)
+    {
+        if (plan.Directories.Count == 0)
+            return new StagedRemoval(null, []);
+        var stage = Path.Combine(workspace, ".kuaishou-delete-staging", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        var moved = new List<(string Source, string Backup)>();
+        var removal = new StagedRemoval(stage, moved);
+        try
+        {
+            var plannedMoves = plan.Directories.Select((path, index) => (Source: path,
+                Backup: Path.Combine(stage, index.ToString(System.Globalization.CultureInfo.InvariantCulture)))).ToArray();
+            using (var journal = new FileStream(Path.Combine(stage, "restore.json"), FileMode.CreateNew, FileAccess.Write))
+            {
+                JsonSerializer.Serialize(journal, plannedMoves.Select(move => new { move.Source, move.Backup }).ToArray());
+                journal.Flush(flushToDisk: true);
+            }
+            foreach (var move in plannedMoves)
+            {
+                if (!Directory.Exists(move.Source))
+                    continue;
+                Directory.Move(move.Source, move.Backup);
+                moved.Add(move);
+            }
+            return removal;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            try { removal.Restore(); }
+            catch (Exception rollback) when (rollback is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"删除中断，暂存资料位于 {stage}。{rollback.Message}", ex);
+            }
+            throw;
+        }
+    }
+
+    internal sealed class StagedRemoval(string? stage, IReadOnlyList<(string Source, string Backup)> moved)
+    {
+        internal int Count => moved.Count;
+
+        internal void Restore()
+        {
+            for (var index = moved.Count - 1; index >= 0; index--)
+            {
+                var (source, backup) = moved[index];
+                Directory.Move(backup, source);
+            }
+            if (stage is not null)
+            {
+                File.Delete(Path.Combine(stage, "restore.json"));
+                Directory.Delete(stage);
+            }
+        }
+
+        internal void Purge()
+        {
+            if (stage is not null)
+                Directory.Delete(stage, recursive: true);
+        }
     }
 
     private static Plan Refuse(string reason) => new([], reason);

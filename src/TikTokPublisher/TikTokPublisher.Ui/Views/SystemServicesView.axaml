@@ -53,21 +53,12 @@
                 <Button Content="导出配置" Click="OnExportConfigClick" />
                 <Button Content="导入配置" Click="OnImportConfigClick" />
             </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="上传配置到云端"
-                        Click="OnUploadCloudConfigClick"
-                        Classes="primaryAction"
-                        IsEnabled="{Binding CloudConfigSyncEnabled}" />
-                <Button Content="从云端下载配置"
-                        Click="OnDownloadCloudConfigClick"
-                        IsEnabled="{Binding CloudConfigSyncEnabled}" />
-            </StackPanel>
             <TextBlock Text="{Binding LoginStatus}" Classes="pageSummary" TextWrapping="Wrap" />
 
             <Separator />
             <TextBlock Text="客户端更新" Classes="configurationHeading" />
             <TextBlock Text="{Binding ClientUpdateStatus}" Classes="pageSummary" TextWrapping="Wrap" />
-            <TextBlock Text="{Binding ClientUpdateDetail}" Classes="compactHint" TextWrapping="Wrap" />
+            <SelectableTextBlock Text="{Binding ClientUpdateDetail}" FontSize="13" TextWrapping="Wrap" />
             <StackPanel Orientation="Horizontal" Spacing="8">
                 <Button Content="检查更新"
                         Command="{Binding CheckClientUpdateCommand}"

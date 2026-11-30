@@ -97,9 +97,9 @@
         </Style>
     </Window.Styles>
 
-    <Grid RowDefinitions="Auto,*,Auto" ColumnDefinitions="Auto,Auto,*"
+    <Grid RowDefinitions="Auto,*,Auto" ColumnDefinitions="Auto,*" Background="#EEF4FC"
           Margin="{Binding OffScreenMargin, RelativeSource={RelativeSource AncestorType=Window}}">
-        <Grid Grid.ColumnSpan="3" MinHeight="28"
+        <Grid Grid.ColumnSpan="2" MinHeight="28"
               Height="{Binding WindowDecorationMargin.Top, RelativeSource={RelativeSource AncestorType=Window}}">
             <Border Background="#EEF4FC" Win32Properties.NonClientHitTestResult="Caption" />
         </Grid>
@@ -199,95 +199,100 @@
             </StackPanel>
         </Grid>
 
-        <Grid x:Name="AccountRail" Grid.Row="1" Grid.Column="1" Classes="sidebarRail"
-              Width="198" Background="{StaticResource PythonPanelBgBrush}" SizeChanged="OnAccountRailSizeChanged">
-            <Button x:Name="SidebarToggleButton" Classes="sidebarToggle" ZIndex="1"
-                    HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8,6,0,0"
-                    ToolTip.Tip="收起账号栏" AutomationProperties.Name="收起账号栏" Click="OnSidebarToggleClick">
-                <PathIcon Width="16" Height="16" IsHitTestVisible="False" Data="{StaticResource SidebarToggleGeometry}" />
-            </Button>
-            <Panel x:Name="AccountPanelHost" Width="198" HorizontalAlignment="Left" ClipToBounds="True">
-                <views:AccountSidebarView x:Name="AccountSidebar" />
-            </Panel>
-        </Grid>
-
-        <Panel x:Name="ContentHostPanel" Grid.Row="1" Grid.Column="2" Grid.IsSharedSizeScope="True" Background="{StaticResource PythonPageBgBrush}">
-            <Panel x:Name="BrowserHostMount"
-                   IsHitTestVisible="False"
-                   ClipToBounds="True"
-                   Width="1"
-                   Height="1"
-                   HorizontalAlignment="Left"
-                   VerticalAlignment="Top"
-                   ZIndex="5" />
-            <views:DramaDownloadView x:Name="DownloadView" IsVisible="False" />
-            <views:MaterialClipView x:Name="MaterialClipPage" IsVisible="False" />
-            <Grid x:Name="TikTokWorkspace">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" SharedSizeGroup="UploadTabs" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                    <StackPanel x:Name="TikTokSubNavigation" Orientation="Horizontal" Spacing="5" Margin="10,5,10,3">
-                        <Button Content="浏览器" Tag="browser" Classes="topNavItem" Click="OnTikTokSubPageClick" />
-                        <Button Content="任务队列" Tag="queue" Classes="topNavItem" Click="OnTikTokSubPageClick" />
-                        <Button Content="发布配置" Tag="accounts" Classes="topNavItem" Click="OnTikTokSubPageClick" />
-                        <Button Content="视频去重" Tag="dedup" Classes="topNavItem" Click="OnTikTokSubPageClick" />
-                        <Button x:Name="TikTokBasicSettingsButton" Content="基础设置" Tag="basics" Classes="topNavItem"
-                                IsVisible="False" Click="OnTikTokSubPageClick" />
-                        <Button Content="已归档项目" Tag="archived" Classes="topNavItem" Click="OnTikTokSubPageClick" />
-                        <Button Content="运行日志" Tag="logs" Classes="topNavItem" Click="OnTikTokSubPageClick" />
-                    </StackPanel>
-                </ScrollViewer>
-                <Grid Grid.Row="1" RowDefinitions="Auto,*,Auto">
-                    <CheckBox x:Name="TikTokAllLogAccounts" Content="全部账号" Margin="12,4" IsVisible="False"
-                              IsCheckedChanged="OnTikTokLogScopeChanged" />
-                    <CheckBox x:Name="TikTokAllArchiveAccounts" Content="全部账号" Margin="16,4" IsVisible="False"
-                              HorizontalAlignment="Right" IsCheckedChanged="OnTikTokArchiveScopeChanged" />
-                    <Panel Grid.Row="1">
-                        <views:TikTokQueueView x:Name="QueueView" />
-                        <views:AccountProfilesView x:Name="AccountsView" IsVisible="False" />
-                        <views:VideoDedupAccountView x:Name="DedupAccountView" IsVisible="False" />
-                        <views:LogView x:Name="LogView" IsVisible="False" />
-                        <views:ArchivedProjectsView x:Name="ArchivedView" IsVisible="False" />
-                        <views:TikTokBrowserView x:Name="BrowserView" IsVisible="False" />
+        <Border Grid.Row="1" Grid.Column="1" Background="{StaticResource PythonPageBgBrush}"
+                CornerRadius="{StaticResource PythonPanelRadius}" ClipToBounds="True">
+            <Grid ColumnDefinitions="Auto,*">
+                <Grid x:Name="AccountRail" Classes="sidebarRail"
+                      Width="198" Background="{StaticResource PythonPanelBgBrush}" SizeChanged="OnAccountRailSizeChanged">
+                    <Button x:Name="SidebarToggleButton" Classes="sidebarToggle" ZIndex="1"
+                            HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8,6,0,0"
+                            ToolTip.Tip="收起账号栏" AutomationProperties.Name="收起账号栏" Click="OnSidebarToggleClick">
+                        <PathIcon Width="16" Height="16" IsHitTestVisible="False" Data="{StaticResource SidebarToggleGeometry}" />
+                    </Button>
+                    <Panel x:Name="AccountPanelHost" Width="198" HorizontalAlignment="Left" ClipToBounds="True">
+                        <views:AccountSidebarView x:Name="AccountSidebar" />
                     </Panel>
-                    <Grid x:Name="TikTokQueueFooter" Grid.Row="2" Classes="uploadQueueFooter"
-                          ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                        <TextBlock Text="{Binding QueueSummaryText}" Classes="pageSummary" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Grid.Column="1" Text="{Binding TodayUploadCount, StringFormat='今日已上传剧集：{0}'}"
-                                   Classes="pageSummary" />
-                    </Grid>
                 </Grid>
-            </Grid>
-            <kuaishou:KuaishouUploadWorkspace x:Name="KuaishouWorkspace" IsVisible="False" />
-            <kuaishou:WeixinUploadWorkspace x:Name="WeixinWorkspace" IsVisible="False" />
-            <views:SystemSettingsView x:Name="SettingsView" IsVisible="False" />
-            <Grid x:Name="HistoryWorkspace" RowDefinitions="Auto,*" IsVisible="False">
-                <TabStrip x:Name="AnalyticsPlatformTabs" Margin="10,5,10,3"
-                          AutomationProperties.Name="统计平台" SelectionChanged="OnAnalyticsPlatformChanged">
-                    <TabStrip.Styles>
-                        <Style Selector="TabStripItem">
-                            <Setter Property="Padding" Value="18,8" />
-                            <Setter Property="FontSize" Value="16" />
-                        </Style>
-                        <Style Selector="TabStripItem:selected">
-                            <Setter Property="Foreground" Value="{StaticResource PythonPrimaryBrush}" />
-                            <Setter Property="FontWeight" Value="SemiBold" />
-                        </Style>
-                    </TabStrip.Styles>
-                    <TabStripItem x:Name="TikTokAnalyticsTab" Content="TikTok" />
-                    <TabStripItem x:Name="KuaishouAnalyticsTab" Content="快手" />
-                </TabStrip>
-                <Panel Grid.Row="1">
-                    <views:TikTokAccountAnalyticsView x:Name="AnalyticsView" IsVisible="False" />
-                    <kuaishou:AnalyticsView x:Name="KuaishouAnalyticsView" IsVisible="False" />
-                    <TextBlock x:Name="HistoryUnavailable" Text="请先打开快手上传工作区。" Margin="16" Classes="pageSummary" IsVisible="False" />
+
+                <Panel x:Name="ContentHostPanel" Grid.Column="1" Grid.IsSharedSizeScope="True" Background="{StaticResource PythonPageBgBrush}">
+                    <Panel x:Name="BrowserHostMount"
+                           IsHitTestVisible="False"
+                           ClipToBounds="True"
+                           Width="1"
+                           Height="1"
+                           HorizontalAlignment="Left"
+                           VerticalAlignment="Top"
+                           ZIndex="5" />
+                    <views:DramaDownloadView x:Name="DownloadView" IsVisible="False" />
+                    <views:MaterialClipView x:Name="MaterialClipPage" IsVisible="False" />
+                    <Grid x:Name="TikTokWorkspace">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" SharedSizeGroup="UploadTabs" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="TikTokSubNavigation" Orientation="Horizontal" Spacing="5" Margin="10,5,10,3">
+                                <Button Content="浏览器" Tag="browser" Classes="topNavItem" Click="OnTikTokSubPageClick" />
+                                <Button Content="任务队列" Tag="queue" Classes="topNavItem" Click="OnTikTokSubPageClick" />
+                                <Button Content="发布配置" Tag="accounts" Classes="topNavItem" Click="OnTikTokSubPageClick" />
+                                <Button Content="视频去重" Tag="dedup" Classes="topNavItem" Click="OnTikTokSubPageClick" />
+                                <Button x:Name="TikTokBasicSettingsButton" Content="基础设置" Tag="basics" Classes="topNavItem"
+                                        IsVisible="False" Click="OnTikTokSubPageClick" />
+                                <Button Content="已归档项目" Tag="archived" Classes="topNavItem" Click="OnTikTokSubPageClick" />
+                                <Button Content="运行日志" Tag="logs" Classes="topNavItem" Click="OnTikTokSubPageClick" />
+                            </StackPanel>
+                        </ScrollViewer>
+                        <Grid Grid.Row="1" RowDefinitions="Auto,*,Auto">
+                            <CheckBox x:Name="TikTokAllLogAccounts" Content="全部账号" Margin="12,4" IsVisible="False"
+                                      IsCheckedChanged="OnTikTokLogScopeChanged" />
+                            <CheckBox x:Name="TikTokAllArchiveAccounts" Content="全部账号" Margin="16,4" IsVisible="False"
+                                      HorizontalAlignment="Right" IsCheckedChanged="OnTikTokArchiveScopeChanged" />
+                            <Panel Grid.Row="1">
+                                <views:TikTokQueueView x:Name="QueueView" />
+                                <views:AccountProfilesView x:Name="AccountsView" IsVisible="False" />
+                                <views:VideoDedupAccountView x:Name="DedupAccountView" IsVisible="False" />
+                                <views:LogView x:Name="LogView" IsVisible="False" />
+                                <views:ArchivedProjectsView x:Name="ArchivedView" IsVisible="False" />
+                                <views:TikTokBrowserView x:Name="BrowserView" IsVisible="False" Margin="0,0,0,8" />
+                            </Panel>
+                            <Grid x:Name="TikTokQueueFooter" Grid.Row="2" Classes="uploadQueueFooter"
+                                  ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                                <TextBlock Text="{Binding QueueSummaryText}" Classes="pageSummary" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="1" Text="{Binding TodayUploadCount, StringFormat='今日已上传剧集：{0}'}"
+                                           Classes="pageSummary" />
+                            </Grid>
+                        </Grid>
+                    </Grid>
+                    <kuaishou:KuaishouUploadWorkspace x:Name="KuaishouWorkspace" IsVisible="False" />
+                    <kuaishou:WeixinUploadWorkspace x:Name="WeixinWorkspace" IsVisible="False" />
+                    <views:SystemSettingsView x:Name="SettingsView" IsVisible="False" />
+                    <Grid x:Name="HistoryWorkspace" RowDefinitions="Auto,*" IsVisible="False">
+                        <TabStrip x:Name="AnalyticsPlatformTabs" Margin="10,5,10,3"
+                                  AutomationProperties.Name="统计平台" SelectionChanged="OnAnalyticsPlatformChanged">
+                            <TabStrip.Styles>
+                                <Style Selector="TabStripItem">
+                                    <Setter Property="Padding" Value="18,8" />
+                                    <Setter Property="FontSize" Value="16" />
+                                </Style>
+                                <Style Selector="TabStripItem:selected">
+                                    <Setter Property="Foreground" Value="{StaticResource PythonPrimaryBrush}" />
+                                    <Setter Property="FontWeight" Value="SemiBold" />
+                                </Style>
+                            </TabStrip.Styles>
+                            <TabStripItem x:Name="TikTokAnalyticsTab" Content="TikTok" />
+                            <TabStripItem x:Name="KuaishouAnalyticsTab" Content="快手" />
+                        </TabStrip>
+                        <Panel Grid.Row="1">
+                            <views:TikTokAccountAnalyticsView x:Name="AnalyticsView" IsVisible="False" />
+                            <kuaishou:AnalyticsView x:Name="KuaishouAnalyticsView" IsVisible="False" />
+                            <TextBlock x:Name="HistoryUnavailable" Text="请先打开快手上传工作区。" Margin="16" Classes="pageSummary" IsVisible="False" />
+                        </Panel>
+                    </Grid>
                 </Panel>
             </Grid>
-        </Panel>
+        </Border>
 
-        <Border Grid.Row="2" Grid.ColumnSpan="3" Classes="statusBarFrame" Height="28">
+        <Border Grid.Row="2" Grid.ColumnSpan="2" Classes="statusBarFrame" Height="28">
             <Grid ColumnDefinitions="*,*,*,Auto" Margin="12,0">
                 <TextBlock x:Name="PrimaryStatusText" Grid.Column="0"
                            VerticalAlignment="Center"

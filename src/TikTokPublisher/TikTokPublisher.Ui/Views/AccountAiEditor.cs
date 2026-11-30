@@ -24,8 +24,6 @@ public sealed class AccountAiEditor : UserControl
     private readonly ComboBox _imagePresets = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly WrapPanel _posterMode = new() { Orientation = Orientation.Horizontal };
     private readonly string _posterModeGroup = $"poster-mode-{Guid.NewGuid():N}";
-    private readonly TextBox _textKey = KeyBox();
-    private readonly TextBox _imageKey = KeyBox();
     private readonly TextBox _publish = PromptBox();
     private readonly TextBlock _imagePromptLabel = new() { Text = "图片提示词" };
     private readonly TextBox _imagePrompt = PromptBox();
@@ -37,12 +35,8 @@ public sealed class AccountAiEditor : UserControl
     private TikTokAccountAiSettings.Keys _savedKeys = new();
     private TikTokAccountAiSettings.Keys _draftKeys = new();
     private IReadOnlyList<SharedAiPreset> _sharedPresets = [];
+    private PlatformAiKeyConfiguration? _platform;
     private TikTokAccountAiOptions? _draft;
-    private string _shownTextKey = "";
-    private string _shownImageKey = "";
-    private string? _shownTextEndpoint;
-    private string? _shownImageEndpoint;
-    private bool _refreshingPresets;
 
     public AccountAiEditor()
     {
@@ -51,10 +45,8 @@ public sealed class AccountAiEditor : UserControl
         title.Classes.Add("configurationHeading");
         form.Children.Add(title);
         form.Children.Add(PresetRow("AI 文本模型", _textPresets, () => EditTextAsync(false), () => EditTextAsync(true)));
-        form.Children.Add(KeyRow("AI 文本 API Key", _textKey));
         form.Children.Add(PromptRow("文本提示词", _publish, ClientSettingsDefaults.TikTokUnifiedPublishInfoPrompt));
         form.Children.Add(PresetRow("AI 图片模型", _imagePresets, () => EditImageAsync(false), () => EditImageAsync(true)));
-        form.Children.Add(KeyRow("AI 图片 API Key", _imageKey));
         form.Children.Add(Field("海报模式", _posterMode));
         var resetImagePrompt = new Button { Content = "恢复默认" };
         resetImagePrompt.Click += (_, _) => _imagePrompt.Text = PosterGenerationTemplates.ResolvePlainText(DraftPosterMode(), null);
@@ -65,8 +57,6 @@ public sealed class AccountAiEditor : UserControl
         form.Children.Add(new StackPanel { Spacing = 4, Children = { _imagePromptLabel, _imagePrompt, _imagePromptActions } });
         _imagePromptActions.IsVisible = false;
         Content = form;
-        _textPresets.SelectionChanged += (_, _) => UpdateDisplayedKeys();
-        _imagePresets.SelectionChanged += (_, _) => UpdateDisplayedKeys();
         _textPresets.DropDownOpened += (_, _) => RefreshSharedPresets();
         _imagePresets.DropDownOpened += (_, _) => RefreshSharedPresets();
     }
@@ -78,7 +68,7 @@ public sealed class AccountAiEditor : UserControl
         _savedKeys = _library.AccountKeys.GetValueOrDefault(account.Id) ?? new();
         _draftKeys = _savedKeys;
         _sharedPresets = ReadSharedPresets();
-        _shownTextEndpoint = _shownImageEndpoint = null;
+        _platform = ReadPlatformPresets();
         var options = account.AiOptions ?? TikTokAccountAiOptions.FromSettings(settings);
         _draft = options with { PosterMode = TikTokAccountAiSettings.ResolvePosterMode(options.PosterMode) };
         _textEdits.Clear();
@@ -86,9 +76,6 @@ public sealed class AccountAiEditor : UserControl
         var imageId = _draft.ImagePresetId ?? "";
         if (_library.Image.TryGetValue(imageId, out var image) && !TikTokAccountAiSettings.IsVolcanoPreset(image))
             imageId = "";
-        _textKey.RevealPassword = _imageKey.RevealPassword = false;
-        _textKey.Text = _shownTextKey = "";
-        _imageKey.Text = _shownImageKey = "";
         RefreshPresets(_draft.TextPresetId, imageId);
         _publish.Text = TikTokAccountAiSettings.ResolvePublishPrompt(_draft.PublishPrompt);
         LoadPosterModeSelection();
@@ -99,12 +86,10 @@ public sealed class AccountAiEditor : UserControl
     public void Clear()
     {
         _draft = null;
+        _platform = null;
         _savedKeys = new();
         _draftKeys = new();
-        _shownTextEndpoint = _shownImageEndpoint = null;
-        _shownTextKey = _shownImageKey = "";
-        _textKey.RevealPassword = _imageKey.RevealPassword = false;
-        _textKey.Text = _imageKey.Text = _publish.Text = "";
+        _publish.Text = "";
         _imagePromptLabel.Text = "图片提示词";
         _imagePrompt.Text = "";
         _imagePromptActions.IsVisible = false;
@@ -121,7 +106,7 @@ public sealed class AccountAiEditor : UserControl
         if (_draft is null)
             return;
 
-        var keys = ReadKeys();
+        var keys = _draftKeys;
         if (keys != _savedKeys || _textEdits.Count > 0 || _imageEdits.Count > 0)
             TikTokAccountAiSettings.Save(account.Id, keys, _textEdits.Values, _imageEdits.Values);
         account.AiOptions = CapturePosterPrompt(_draft) with
@@ -132,16 +117,10 @@ public sealed class AccountAiEditor : UserControl
         };
     }
 
-    private TikTokAccountAiSettings.Keys ReadKeys() => new(
-        Read(_textKey) == _shownTextKey || _shownTextEndpoint is not { } textEndpoint
-            ? _draftKeys.Text : new(textEndpoint, Read(_textKey)),
-        Read(_imageKey) == _shownImageKey || _shownImageEndpoint is not { } imageEndpoint
-            ? _draftKeys.Image : new(imageEndpoint, Read(_imageKey)));
-
     internal object CaptureDraftState() => new
     {
         Draft = _draft is { } draft ? CapturePosterPrompt(draft) : null,
-        Keys = ReadKeys(),
+        Keys = _draftKeys,
         TextPresets = _textEdits.Values.ToArray(),
         ImagePresets = _imageEdits.Values.ToArray(),
         PublishPrompt = ReadPublishPrompt(),
@@ -269,7 +248,9 @@ public sealed class AccountAiEditor : UserControl
         var id = SelectedId(_textPresets);
         if (FindSharedPreset(id, SharedAiPresetKind.Text) is { } shared)
             return new(shared.Id, shared.Name, shared.Endpoint, shared.Model, shared.Timeout);
-        return id.Length == 0 ? TikTokAccountAiSettings.DefaultText(_defaults)
+        if (PlatformAiModelPreset.IsPlatformPreset(id) && _platform?.FindText(id) is { } platform)
+            return TikTokAccountAiSettings.PlatformText(platform);
+        return id.Length == 0 ? TikTokAccountAiSettings.DefaultText(_defaults, _platform)
             : _textEdits.GetValueOrDefault(id) ?? _library.Text.GetValueOrDefault(id);
     }
 
@@ -278,33 +259,10 @@ public sealed class AccountAiEditor : UserControl
         var id = SelectedId(_imagePresets);
         if (FindSharedPreset(id, SharedAiPresetKind.Image) is { } shared)
             return new(shared.Id, shared.Name, shared.Endpoint, shared.Model, "2K", shared.Ratio);
-        return id.Length == 0 ? TikTokAccountAiSettings.DefaultImage(_defaults)
+        if (PlatformAiModelPreset.IsPlatformPreset(id) && _platform?.FindDoubaoImage(id) is { } platform)
+            return TikTokAccountAiSettings.PlatformImage(platform);
+        return id.Length == 0 ? TikTokAccountAiSettings.DefaultImage(_defaults, _platform)
             : _imageEdits.GetValueOrDefault(id) ?? _library.Image.GetValueOrDefault(id);
-    }
-
-    private void UpdateDisplayedKeys()
-    {
-        if (_refreshingPresets || _draft is null)
-            return;
-
-        _draftKeys = ReadKeys();
-        var sharedText = SharedAiPresetStore.IsShared(SelectedId(_textPresets));
-        var sharedImage = SharedAiPresetStore.IsShared(SelectedId(_imagePresets));
-        _shownTextEndpoint = sharedText ? null : SelectedText()?.Endpoint;
-        _shownImageEndpoint = sharedImage ? null : SelectedImage()?.Endpoint;
-        ShowKey(_textKey, sharedText, _shownTextEndpoint, _draftKeys.Text,
-            _defaults.AiTextEndpoint, _defaults.AiTextApiKey, out _shownTextKey);
-        ShowKey(_imageKey, sharedImage, _shownImageEndpoint, _draftKeys.Image,
-            TikTokAccountAiSettings.DefaultImage(_defaults).Endpoint, _defaults.ImageModelApiKey, out _shownImageKey);
-    }
-
-    private static void ShowKey(TextBox box, bool shared, string? endpoint, TikTokAccountAiSettings.BoundKey? key,
-        string defaultEndpoint, string defaultKey, out string displayed)
-    {
-        box.IsEnabled = !shared;
-        box.Watermark = shared ? "使用共享预设的 API Key" : "";
-        displayed = endpoint is null ? "" : TikTokAccountAiSettings.ResolveKey(key, endpoint, defaultEndpoint, defaultKey);
-        box.Text = displayed;
     }
 
     private SharedAiPreset? FindSharedPreset(string id, SharedAiPresetKind kind) =>
@@ -316,44 +274,56 @@ public sealed class AccountAiEditor : UserControl
         catch (InvalidOperationException) { return []; }
     }
 
+    private static PlatformAiKeyConfiguration? ReadPlatformPresets()
+    {
+        try { return PlatformAiDefaults.Load(PlatformAiTarget.TikTok); }
+        catch (InvalidOperationException) { return null; }
+    }
+
     private void RefreshSharedPresets()
     {
         if (_draft is null)
             return;
         var latest = ReadSharedPresets();
-        if (_sharedPresets.SequenceEqual(latest))
+        var platform = ReadPlatformPresets();
+        if (_sharedPresets.SequenceEqual(latest) && PlatformAiKeyConfiguration.HasSamePresets(_platform, platform))
             return;
         _sharedPresets = latest;
+        _platform = platform;
         RefreshPresets(SelectedId(_textPresets), SelectedId(_imagePresets));
     }
 
     private IEnumerable<(string Id, string Name)> SharedChoices(SharedAiPresetKind kind) =>
-        _sharedPresets.Where(preset => preset.Kind == kind).Select(preset => (preset.Id, $"共享 · {preset.Name}"));
+        _sharedPresets.Where(preset => preset.Kind == kind &&
+            (kind == SharedAiPresetKind.Text ? _platform?.FindText(preset.Id) : _platform?.FindDoubaoImage(preset.Id)) is null)
+            .Select(preset => (preset.Id, $"共享 · {preset.Name}"));
 
     private void RefreshPresets(string textId, string imageId)
     {
-        _refreshingPresets = true;
-        try
-        {
-            Fill(_textPresets, textId, _library.Text.Values.Concat(_textEdits.Values)
-                .GroupBy(preset => preset.Id).Select(group => (group.Key, group.Last().Name))
-                .Concat(SharedChoices(SharedAiPresetKind.Text)));
-            Fill(_imagePresets, imageId, _library.Image.Values.Concat(_imageEdits.Values)
-                .Where(TikTokAccountAiSettings.IsVolcanoPreset)
-                .GroupBy(preset => preset.Id).Select(group => (group.Key, group.Last().Name))
-                .Concat(SharedChoices(SharedAiPresetKind.Image)));
-        }
-        finally
-        {
-            _refreshingPresets = false;
-        }
-        UpdateDisplayedKeys();
+        if (textId.Length > 0)
+            textId = _platform?.FindText(textId)?.Id ?? textId;
+        if (_platform?.IsRetiredImagePreset(imageId) == true)
+            imageId = "";
+        else if (imageId.Length > 0)
+            imageId = _platform?.FindDoubaoImage(imageId)?.Id ?? imageId;
+        Fill(_textPresets, textId, _library.Text.Values.Concat(_textEdits.Values)
+            .GroupBy(preset => preset.Id).Select(group => (group.Key, group.Last().Name))
+            .Concat(SharedChoices(SharedAiPresetKind.Text))
+            .Concat((_platform?.TextPresets ?? []).Select(preset => (preset.Id, $"平台 · {preset.Name}"))),
+            TikTokAccountAiSettings.DefaultText(_defaults, _platform).Name);
+        Fill(_imagePresets, imageId, _library.Image.Values.Concat(_imageEdits.Values)
+            .Where(TikTokAccountAiSettings.IsVolcanoPreset)
+            .GroupBy(preset => preset.Id).Select(group => (group.Key, group.Last().Name))
+            .Concat(SharedChoices(SharedAiPresetKind.Image))
+            .Concat((_platform?.ImagePresets ?? []).Where(preset => preset.SupportsSharedImage)
+                .Select(preset => (preset.Id, $"平台 · {preset.Name}"))),
+            TikTokAccountAiSettings.DefaultImage(_defaults, _platform).Name);
     }
 
-    private static void Fill(ComboBox box, string? id, IEnumerable<(string Id, string Name)> items)
+    private static void Fill(ComboBox box, string? id, IEnumerable<(string Id, string Name)> items, string defaultName)
     {
         box.Items.Clear();
-        box.Items.Add(new ComboBoxItem { Content = "本机默认", Tag = "" });
+        box.Items.Add(new ComboBoxItem { Content = defaultName, Tag = "" });
         foreach (var item in items.OrderBy(item => item.Name))
             box.Items.Add(new ComboBoxItem { Content = item.Name, Tag = item.Id });
         var selected = box.Items.OfType<ComboBoxItem>().FirstOrDefault(item => Equals(item.Tag, id ?? ""));
@@ -373,36 +343,40 @@ public sealed class AccountAiEditor : UserControl
         var draft = _draft;
         var id = SelectedId(_textPresets);
         var current = SelectedText();
-        var preset = current ?? TikTokAccountAiSettings.DefaultText(_defaults);
-        var readOnly = !create && SharedAiPresetStore.IsShared(id);
-        var name = Input(create ? "" : preset.Name);
-        var endpoint = Input(preset.Endpoint);
-        var model = Input(preset.Model);
-        var timeout = Number(preset.Timeout, 5, 600);
-        name.IsReadOnly = endpoint.IsReadOnly = model.IsReadOnly = readOnly;
-        timeout.IsEnabled = !readOnly;
+        var preset = current ?? TikTokAccountAiSettings.DefaultText(_defaults, _platform);
+        var readOnly = !create && (SharedAiPresetStore.IsShared(id) || PlatformAiModelPreset.IsPlatformPreset(id) ||
+            id.Length == 0);
+        var seed = new PlatformAiModelPreset(preset.Id, preset.Name, preset.Endpoint, preset.Model, preset.Timeout);
+        var form = new AiModelPresetForm(seed, image: false, readOnly, create);
+        var endpoint = form.Endpoint;
+        var model = form.Model;
+        var name = form.Name;
+        var timeout = form.Timeout;
+        var key = AccountKeyBox(_draftKeys.Text, preset.Endpoint);
+        var originalKey = Read(key);
         var dialog = new DetailWindow(owner, "AI 文本详细配置", create);
-        dialog.Add("预设名称", name);
-        dialog.Add("接口地址", endpoint);
-        dialog.Add("模型名称", model);
-        dialog.Add("请求超时（秒）", timeout);
+        form.AddTo(dialog);
+        dialog.Fields.Children.Add(KeyRow("账号专用 API Key", key));
         var probe = new Button { Content = "测试 AI 文本", IsVisible = !readOnly };
         dialog.Fields.Children.Add(probe);
         if (readOnly)
-            dialog.Fields.Children.Add(new TextBlock { Text = "共享预设可在云帆独立版中维护。也可新建账号预设。" });
+            dialog.Fields.Children.Add(new TextBlock { Text = "可维护账号专用 Key。模型参数可在预设的管理入口修改。" });
         probe.Click += async (_, _) =>
         {
             probe.IsEnabled = false;
             try
             {
-                var key = Read(_textKey);
-                if ((current is null || !TikTokAccountAiSettings.SameEndpoint(Read(endpoint), preset.Endpoint)) && key == _shownTextKey)
+                if (ValidateKeyEndpoint(key, originalKey, endpoint, preset.Endpoint) is { } issue)
                 {
-                    dialog.Message.Text = "接口地址已变更。请先在发布配置输入该接口的 Key。";
+                    dialog.Message.Text = issue;
                     return;
                 }
+                var probeKey = Read(key);
+                if (probeKey.Length == 0)
+                    probeKey = _platform?.Resolve(Read(endpoint), _platform.FindText(id)) ??
+                        TikTokAccountAiSettings.ResolveKey(null, Read(endpoint), _defaults.AiTextEndpoint, _defaults.AiTextApiKey);
                 using var ct = new CancellationTokenSource(TimeSpan.FromSeconds((int)(timeout.Value ?? preset.Timeout)));
-                dialog.Message.Text = await ProbeTextAsync(Read(endpoint), Read(model), key, ct.Token);
+                dialog.Message.Text = await ProbeTextAsync(Read(endpoint), Read(model), probeKey, ct.Token);
             }
             catch (Exception)
             {
@@ -413,13 +387,15 @@ public sealed class AccountAiEditor : UserControl
                 probe.IsEnabled = true;
             }
         };
-        dialog.Validate = () => readOnly ? null : ValidateConnection(name, endpoint, model);
-        if (!await dialog.ShowDialog<bool>(owner) || !ReferenceEquals(_draft, draft) || readOnly)
+        dialog.Validate = () => (readOnly ? null : form.Validate()) ??
+            ValidateKeyEndpoint(key, originalKey, endpoint, preset.Endpoint);
+        if (!await dialog.ShowDialog<bool>(owner) || !ReferenceEquals(_draft, draft))
             return;
+        _draftKeys = _draftKeys with { Text = ReadAccountKey(_draftKeys.Text, endpoint, key) };
 
         var connectionChanged = !TikTokAccountAiSettings.SameEndpoint(Read(endpoint), preset.Endpoint)
             || Read(model) != preset.Model || (int)(timeout.Value ?? preset.Timeout) != preset.Timeout;
-        if (create || current is null || connectionChanged || Read(name) != preset.Name)
+        if (!readOnly && (create || current is null || connectionChanged || Read(name) != preset.Name))
         {
             id = create || preset.Id.Length == 0 ? Guid.NewGuid().ToString("N") : preset.Id;
             var savedName = !create && preset.Id.Length == 0 && Read(name) == preset.Name ? Read(model) : Read(name);
@@ -436,14 +412,15 @@ public sealed class AccountAiEditor : UserControl
         var draft = _draft;
         var id = SelectedId(_imagePresets);
         var current = SelectedImage();
-        var preset = current ?? TikTokAccountAiSettings.DefaultImage(_defaults);
-        var readOnly = !create && SharedAiPresetStore.IsShared(id);
-        var name = Input(create ? "" : preset.Name);
-        var endpoint = Input(preset.Endpoint);
-        var model = Input(preset.Model);
-        var resolution = Input(preset.Resolution);
-        var ratio = Input(preset.Ratio);
-        name.IsReadOnly = endpoint.IsReadOnly = model.IsReadOnly = resolution.IsReadOnly = ratio.IsReadOnly = readOnly;
+        var preset = current ?? TikTokAccountAiSettings.DefaultImage(_defaults, _platform);
+        var readOnly = !create && (SharedAiPresetStore.IsShared(id) || PlatformAiModelPreset.IsPlatformPreset(id) ||
+            id.Length == 0);
+        var seed = new PlatformAiModelPreset(preset.Id, preset.Name, preset.Endpoint, preset.Model,
+            Size: preset.Ratio, Quality: preset.Resolution);
+        var form = new AiModelPresetForm(seed, image: true, readOnly, create);
+        var endpoint = form.Endpoint;
+        var key = AccountKeyBox(_draftKeys.Image, preset.Endpoint);
+        var originalKey = Read(key);
         var usesVisiblePrompt = PosterGenerationTemplates.IsSupportedMode(DraftPosterMode());
         var verify = new CheckBox
         {
@@ -453,27 +430,27 @@ public sealed class AccountAiEditor : UserControl
         var verifyMode = usesVisiblePrompt ? null
             : Choice(draft.VerifyMode, ("fallback_repaint", "AI 重试后重绘"), ("warn", "AI 重试后仅警告"), ("blocking", "AI 重试后阻断"));
         var dialog = new DetailWindow(owner, "AI 图片详细配置", create);
-        dialog.Add("预设名称", name);
-        dialog.Add("模型 Endpoint", endpoint);
-        dialog.Add("模型 ID", model);
-        dialog.Add("分辨率", resolution);
-        dialog.Add("比例", ratio);
+        form.AddTo(dialog);
+        dialog.Fields.Children.Add(KeyRow("账号专用 API Key", key));
         if (readOnly)
-            dialog.Fields.Children.Add(new TextBlock { Text = "共享预设可在云帆独立版中维护。也可新建账号预设。" });
+            dialog.Fields.Children.Add(new TextBlock { Text = "可维护账号专用 Key。模型参数可在预设的管理入口修改。" });
         dialog.Fields.Children.Add(verify);
         if (verifyMode is not null)
             dialog.Add("校验失败处理", verifyMode);
-        dialog.Validate = () => readOnly ? null : ValidateConnection(name, endpoint, model);
+        dialog.Validate = () => (readOnly ? null : form.Validate()) ??
+            ValidateKeyEndpoint(key, originalKey, endpoint, preset.Endpoint);
         if (!await dialog.ShowDialog<bool>(owner) || !ReferenceEquals(_draft, draft))
             return;
+        _draftKeys = _draftKeys with { Image = ReadAccountKey(_draftKeys.Image, endpoint, key) };
 
-        var connectionChanged = !TikTokAccountAiSettings.SameEndpoint(Read(endpoint), preset.Endpoint)
-            || Read(model) != preset.Model || Read(resolution) != preset.Resolution || Read(ratio) != preset.Ratio;
-        if (!readOnly && (create || current is null || connectionChanged || Read(name) != preset.Name))
+        var edited = form.Build(seed, id);
+        var connectionChanged = !TikTokAccountAiSettings.SameEndpoint(edited.Endpoint, preset.Endpoint)
+            || edited.Model != preset.Model || edited.Quality != preset.Resolution || edited.Size != preset.Ratio;
+        if (!readOnly && (create || current is null || connectionChanged || edited.Name != preset.Name))
         {
             id = create || preset.Id.Length == 0 ? Guid.NewGuid().ToString("N") : preset.Id;
-            var savedName = !create && preset.Id.Length == 0 && Read(name) == preset.Name ? Read(model) : Read(name);
-            _imageEdits[id] = new(id, savedName, Read(endpoint), Read(model), Read(resolution), Read(ratio));
+            var savedName = !create && preset.Id.Length == 0 && edited.Name == preset.Name ? edited.Model : edited.Name;
+            _imageEdits[id] = new(id, savedName, edited.Endpoint, edited.Model, edited.Quality, edited.Size);
         }
         _draft = draft with
         {
@@ -505,23 +482,41 @@ public sealed class AccountAiEditor : UserControl
         Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http"
             && string.IsNullOrEmpty(uri.UserInfo);
 
-    private static string? ValidateConnection(TextBox name, TextBox endpoint, TextBox model) =>
-        Read(name).Length == 0 || !ValidEndpoint(Read(endpoint)) || Read(model).Length == 0
-            ? "请填写预设名称、有效的 HTTP(S) 接口地址和模型。"
-            : null;
-
     private static string Read(TextBox box) => box.Text?.Trim() ?? "";
     private static string SelectedId(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
     private static TextBox Input(string text = "") => new() { Text = text, Classes = { "configurationInput" } };
-    private static TextBox KeyBox() => new() { PasswordChar = '●', Classes = { "configurationInput" } };
+    private static TextBox AccountKeyBox(TikTokAccountAiSettings.BoundKey? current, string endpoint) => new()
+    {
+        Text = TikTokAccountAiSettings.ResolveKey(current, endpoint, "", ""),
+        PasswordChar = '●',
+        Watermark = "留空使用匹配服务地址的 TikTok 平台 Key",
+        Classes = { "configurationInput" },
+    };
+
+    private static string? ValidateKeyEndpoint(TextBox key, string originalKey, TextBox endpoint, string originalEndpoint)
+    {
+        if (Read(key).Length == 0)
+            return null;
+        if (!ValidEndpoint(Read(endpoint)))
+            return "请先填写有效的 HTTP(S) 接口地址。";
+        return Read(key) == originalKey && !TikTokAccountAiSettings.SameEndpoint(Read(endpoint), originalEndpoint)
+            ? "接口地址已变更，请清除旧 Key 或填写新地址的 Key。"
+            : null;
+    }
+
+    private static TikTokAccountAiSettings.BoundKey? ReadAccountKey(
+        TikTokAccountAiSettings.BoundKey? current, TextBox endpoint, TextBox key)
+    {
+        var address = Read(endpoint);
+        if (Read(key) is { Length: > 0 } value)
+            return new(address, value);
+        return current is not null && TikTokAccountAiSettings.SameEndpoint(current.Endpoint, address) ? null : current;
+    }
     private static TextBox PromptBox(bool readOnly = false, string? text = null) => new()
     {
         AcceptsReturn = true, IsReadOnly = readOnly, TextWrapping = TextWrapping.Wrap, MinHeight = 64, MaxHeight = 150,
         Text = text, Watermark = readOnly ? null : "留空使用默认提示词", Classes = { "configurationInput" },
     };
-    private static NumericUpDown Number(int value, int min, int max) =>
-        new() { Minimum = min, Maximum = max, Value = Math.Clamp(value, min, max), FormatString = "0", Classes = { "configurationInput" } };
-
     private static ComboBox Choice(string selected, params (string Id, string Name)[] choices)
     {
         var box = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, Classes = { "configurationInput" } };
@@ -540,7 +535,7 @@ public sealed class AccountAiEditor : UserControl
         return Field(label, Row(box, details, add));
     }
 
-    private static Control KeyRow(string label, TextBox box)
+    public static Control KeyRow(string label, TextBox box)
     {
         var toggle = new Button();
         var copy = new Button();
@@ -602,13 +597,13 @@ public sealed class AccountAiEditor : UserControl
         Children = { new TextBlock { Text = label, Classes = { "configurationLabel" } }, input },
     };
 
-    private sealed class DetailWindow : Window
+    public sealed class DetailWindow : Window
     {
         public StackPanel Fields { get; } = new() { Spacing = 9, Margin = new Thickness(18) };
         public TextBlock Message { get; } = new() { TextWrapping = TextWrapping.Wrap };
         public Func<string?>? Validate { get; set; }
 
-        public DetailWindow(Window owner, string title, bool create)
+        public DetailWindow(Window owner, string title, bool create, string? hint = null)
         {
             Styles.Add(new StyleInclude((Uri?)null)
             {
@@ -621,8 +616,8 @@ public sealed class AccountAiEditor : UserControl
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             Fields.Children.Add(new TextBlock
             {
-                Text = create ? "连接参数保存在本机。生成选项应用于当前账号。"
-                    : "修改已共享的预设会影响使用它的账号。生成选项应用于当前账号。",
+                Text = hint ?? (create ? "连接参数保存在本机。生成选项应用于当前账号。"
+                    : "修改已共享的预设会影响使用它的账号。生成选项应用于当前账号。"),
                 TextWrapping = TextWrapping.Wrap,
             });
             var cancel = new Button { Content = "取消", IsCancel = true };
@@ -647,6 +642,11 @@ public sealed class AccountAiEditor : UserControl
             Content = new DockPanel { Children = { footer, new ScrollViewer { Content = Fields, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled } } };
         }
 
-        public void Add(string label, Control input) => Fields.Children.Add(Field(label, input));
+        public Control Add(string label, Control input)
+        {
+            var field = Field(label, input);
+            Fields.Children.Add(field);
+            return field;
+        }
     }
 }

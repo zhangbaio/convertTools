@@ -80,14 +80,9 @@
                         <Button Content="今日上新" Command="{Binding LoadTodayCommand}" Margin="0,0,8,8" />
                         <Button Content="漫剧上新" Command="{Binding LoadMangaTodayCommand}" Margin="0,0,8,8" />
                         <Button Content="AI短剧上新" Command="{Binding LoadAiTodayCommand}" Margin="0,0,8,8" />
-                        <NumericUpDown Value="{Binding QueryDays}" Minimum="1" Maximum="30" Width="64" Margin="0,0,4,8" />
-                        <TextBlock Text="天" VerticalAlignment="Center" Margin="0,0,8,8" />
-                        <Button Content="历史上新" Command="{Binding LoadHistoryCommand}" Margin="0,0,8,8" />
                     </WrapPanel>
 
                     <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                        <Button Content="◀ 上页" Command="{Binding PreviousPageCommand}" Margin="0,0,8,8" />
-                        <Button Content="下页 ▶" Command="{Binding NextPageCommand}" Margin="0,0,8,8" />
                         <ComboBox Width="120" ItemsSource="{Binding SearchViewModeOptions}" SelectedItem="{Binding SearchViewMode}" SelectionChanged="OnSearchViewModeChanged" Margin="0,0,8,8" />
                         <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,8,8">
                             <TextBlock Text="最小集数" VerticalAlignment="Center" />

@@ -22,7 +22,10 @@ public sealed record LocalManualDramaImportPreview(
     int EpisodeCount,
     string? PosterPath,
     string? IntroPath,
-    bool MetadataExists);
+    bool MetadataExists)
+{
+    public string OriginalTitle { get; init; } = DisplayName;
+}
 
 public static class LocalManualDramaImportService
 {
@@ -91,13 +94,21 @@ public static class LocalManualDramaImportService
             var metadataPath = Path.Combine(child, MetadataFile);
             var metadata = ReadMetadata(metadataPath);
             var externalInfo = ExternalDramaInfoReader.Read(child, metadata);
+            var displayName = ResolveDisplayName(child, metadata);
+            var placeholderTitles = FolderPlaceholderTitles(child);
             results.Add(new LocalManualDramaImportPreview(
                 ProjectDir: Path.GetFullPath(child),
-                DisplayName: ResolveDisplayName(child, metadata),
+                DisplayName: displayName,
                 EpisodeCount: videos.Count,
                 PosterPath: FindLocalPoster(child),
                 IntroPath: externalInfo.IntroPath,
-                MetadataExists: File.Exists(metadataPath)));
+                MetadataExists: File.Exists(metadataPath))
+            {
+                OriginalTitle = FirstNonEmpty(
+                    ReadTitle(metadata, "originalTitle", placeholderTitles),
+                    placeholderTitles.Contains(externalInfo.OriginalTitle) ? "" : externalInfo.OriginalTitle,
+                    displayName),
+            });
         }
 
         return results;
@@ -183,7 +194,7 @@ public static class LocalManualDramaImportService
         var sourceEpisodeCount = videos.Count;
         if (account is not null)
         {
-            var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds(account);
+            var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds();
             if (sourceEpisodeCount < minimum)
                 throw new InvalidOperationException($"本地剧集共 {sourceEpisodeCount} 集，低于最小限制 {minimum} 集。");
             if (sourceEpisodeCount > maximum)

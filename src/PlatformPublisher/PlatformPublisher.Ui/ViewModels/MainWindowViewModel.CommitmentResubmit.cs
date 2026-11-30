@@ -60,7 +60,7 @@ public sealed partial class MainWindowViewModel
             StatusMessage = message;
             AppendActivityLog(message);
         });
-        using var session = KuaishouApiSession.Open(config.AuthStatePath);
+        using var session = KuaishouApiSession.Open(config.SessionAuthStatePath);
         var service = new KuaishouCommitmentResubmitService();
         var found = await service.ListAsync(session, progress, cancellationToken);
         if (found.Count == 0)

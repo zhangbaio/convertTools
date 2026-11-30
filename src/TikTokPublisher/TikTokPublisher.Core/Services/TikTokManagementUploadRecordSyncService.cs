@@ -21,6 +21,7 @@ public sealed record TikTokManagementDuplicateCheckResult(
 public static class TikTokManagementUploadRecordSyncService
 {
     private const string Platform = "tt";
+    internal const string AccountDedupScope = "tiktok_username";
     private static readonly object PendingFileLock = new();
     private static readonly SemaphoreSlim PendingSyncGate = new(1, 1);
     private static int _retryStarted;
@@ -181,19 +182,11 @@ public static class TikTokManagementUploadRecordSyncService
         }
     }
 
-    public static Task<TikTokManagementDuplicateCheckResult> CheckDuplicateOriginalNamesAsync(
-        IEnumerable<string> originalNames,
-        string dedupeScope,
-        TikTokAccountProfile? account,
-        CancellationToken ct) =>
-        CheckDuplicateOriginalNamesAsync(originalNames, dedupeScope, account, ct, normalizeTitles: false);
-
     public static async Task<TikTokManagementDuplicateCheckResult> CheckDuplicateOriginalNamesAsync(
         IEnumerable<string> originalNames,
-        string dedupeScope,
         TikTokAccountProfile? account,
         CancellationToken ct,
-        bool normalizeTitles)
+        bool normalizeTitles = false)
     {
         var names = originalNames
             .Select(name => (name ?? "").Trim())
@@ -204,8 +197,8 @@ public static class TikTokManagementUploadRecordSyncService
             return new(true, "", new HashSet<string>(StringComparer.Ordinal));
 
         ct.ThrowIfCancellationRequested();
-        var payload = BuildDuplicateCheckPayload(names, dedupeScope, account, normalizeTitles);
-        if (payload.TryGetValue("tiktok_username", out var username) && username is "")
+        var payload = BuildDuplicateCheckPayload(names, account, normalizeTitles);
+        if (payload["tiktok_username"] is "")
             return new(false, "当前账号没有 TikTok 用户名", new HashSet<string>(StringComparer.Ordinal));
 
         var settings = ClientSettingsStore.Load();
@@ -361,7 +354,6 @@ public static class TikTokManagementUploadRecordSyncService
 
     internal static Dictionary<string, object?> BuildDuplicateCheckPayload(
         IEnumerable<string> originalNames,
-        string dedupeScope,
         TikTokAccountProfile? account,
         bool normalizeTitles = false)
     {
@@ -370,25 +362,20 @@ public static class TikTokManagementUploadRecordSyncService
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        var scope = NormalizeDedupeScope(dedupeScope);
+        var username = FirstNonEmpty(
+            account?.TiktokLoginEmail,
+            account?.TiktokLastLoginEmail,
+            account?.TiktokAccountNickname);
         var payload = new Dictionary<string, object?>
         {
             ["original_names"] = names,
             ["platform"] = Platform,
-            ["dedupe_scope"] = scope,
+            ["dedupe_scope"] = AccountDedupScope,
+            ["tiktok_username"] = username,
+            ["tiktok_account_username"] = username,
         };
         if (normalizeTitles)
             payload["normalize_original_names"] = true;
-
-        if (scope == "tiktok_username")
-        {
-            var username = FirstNonEmpty(
-                account?.TiktokLoginEmail,
-                account?.TiktokLastLoginEmail,
-                account?.TiktokAccountNickname);
-            payload["tiktok_username"] = username;
-            payload["tiktok_account_username"] = username;
-        }
 
         return payload;
     }
@@ -410,7 +397,7 @@ public static class TikTokManagementUploadRecordSyncService
         {
             ["new_names"] = names,
             ["platform"] = Platform,
-            ["dedupe_scope"] = "tiktok_username",
+            ["dedupe_scope"] = AccountDedupScope,
             ["tiktok_username"] = username,
             ["tiktok_account_username"] = username,
         };
@@ -588,18 +575,6 @@ public static class TikTokManagementUploadRecordSyncService
 
     private static StringContent JsonContent(object payload) =>
         new(JsonSerializer.Serialize(payload, JsonOptions), Encoding.UTF8, "application/json");
-
-    private static string NormalizeDedupeScope(string? value)
-    {
-        var normalized = (value ?? "tiktok_username").Trim().ToLowerInvariant();
-        return normalized switch
-        {
-            "software" or "login_user" or "owner" or "owner_user" => "software_user",
-            "all" or "global" or "all_records" or "all_tt_series" or "global_series" => "all_series",
-            "software_user" or "all_series" => normalized,
-            _ => "tiktok_username",
-        };
-    }
 
     private static string FirstNonEmpty(params string?[] values)
     {

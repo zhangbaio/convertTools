@@ -451,6 +451,8 @@ public static class WorkspaceQueueService
                 CurrentStep = persisted.CurrentStep,
                 StatusText = persisted.StatusText,
                 LastError = persisted.LastError,
+                AutomaticRetryAttempts = persisted.AutomaticRetryAttempts,
+                UploadConfirmationPending = persisted.UploadConfirmationPending,
                 Remark = persisted.Remark,
                 ManualUploadStatus = persisted.ManualUploadStatus,
                 StepStates = new Dictionary<string, string>(persisted.StepStates),
@@ -674,6 +676,20 @@ public static class WorkspaceQueueService
             return;
         }
 
+        if (item.UploadSeriesStatus == QueueStepStatus.UploadDailyLimit)
+            return;
+
+        if (item.UploadConfirmationPending || item.UploadSeriesStatus == QueueStepStatus.UploadConfirmationRequired)
+        {
+            item.UploadConfirmationPending = true;
+            item.CurrentStep = "";
+            item.StatusText = QueueStepStatus.UploadConfirmationRequired;
+            item.StepStates[QueueStepKeys.UploadSeries] = QueueStepStatus.UploadConfirmationRequired;
+            if (string.IsNullOrWhiteSpace(item.LastError))
+                item.LastError = string.IsNullOrWhiteSpace(uploadError) ? "上次上传结果待核对。" : uploadError;
+            return;
+        }
+
         if (StateBool(uploadState, "upload_step_attempted"))
         {
             item.UploadCompletedAt = "";
@@ -685,7 +701,7 @@ public static class WorkspaceQueueService
                 item.StepStates[QueueStepKeys.UploadSeries] = QueueStepStatus.Failed;
                 item.StatusText = QueueStepStatus.Failed;
             }
-            else if (uploadStatus is QueueStepStatus.Pending or QueueStepStatus.Running or QueueStepStatus.WaitingUploadSlot)
+            else if (IsTransientStatus(uploadStatus))
             {
                 item.StepStates[QueueStepKeys.UploadSeries] = QueueStepStatus.Stopped;
                 if (IsTransientStatus(item.StatusText))
@@ -875,10 +891,11 @@ public static class WorkspaceQueueService
 
     private static bool IsTransientStatus(string? status) =>
         string.IsNullOrWhiteSpace(status) ||
-        status is QueueStepStatus.Pending or QueueStepStatus.Running or QueueStepStatus.WaitingUploadSlot;
+        status is QueueStepStatus.Pending or QueueStepStatus.PreparingUpload or QueueStepStatus.Running ||
+        QueueStepStatus.IsWaitingToUpload(status);
 
     private static bool IsTransientRunningStatus(string? status) =>
-        status is QueueStepStatus.Running or QueueStepStatus.WaitingUploadSlot;
+        status == QueueStepStatus.Running || QueueStepStatus.IsWaitingToUpload(status);
 
     private static string StateText(IReadOnlyDictionary<string, JsonElement> state, string key)
     {

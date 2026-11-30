@@ -100,26 +100,61 @@ public sealed class QueueProjectSlotCoordinator
     /// 按账号顺序时，排在前面且还有剧在等的账号先拿名额，后面的账号只用前面账号用不上的名额。
     /// 轮流时，当前占得最少的账号先拿。
     /// </summary>
-    public bool TryAcquire(string? accountKey, int accountOrder)
+    public bool TryAcquire(string? accountKey, int accountOrder, UploadSlotCoordinator? uploadSlots = null)
     {
         var key = Normalize(accountKey);
         lock (_lock)
         {
-            if (_active.Values.Sum() >= _capacity)
+            if (!CanAcquireCore(key, accountOrder, forUpload: false, uploadSlots))
                 return false;
-            var mine = _active.GetValueOrDefault(key);
-            foreach (var other in AggregateDemand())
-            {
-                if (string.Equals(other.AccountKey, key, StringComparison.OrdinalIgnoreCase) || other.Count <= 0)
-                    continue;
-                var otherActive = _active.GetValueOrDefault(other.AccountKey);
-                if (_mode == AccountOrderMode ? other.AccountOrder < accountOrder : otherActive < mine)
-                    return false;
-            }
-
-            _active[key] = mine + 1;
+            _active[key] = _active.GetValueOrDefault(key) + 1;
             return true;
         }
+    }
+
+    public UploadAdmission TryAcquireForUpload(string? accountKey, int accountOrder, UploadSlotCoordinator uploadSlots)
+    {
+        var key = Normalize(accountKey);
+        lock (_lock)
+        {
+            if (!uploadSlots.CanAcquire(key))
+                return UploadAdmission.WaitingForUploadSlot;
+            if (!CanAcquireCore(key, accountOrder, forUpload: true, uploadSlots))
+                return UploadAdmission.WaitingForProjectSlot;
+            if (!uploadSlots.TryAcquire(key))
+                return UploadAdmission.WaitingForUploadSlot;
+            _active[key] = _active.GetValueOrDefault(key) + 1;
+            return UploadAdmission.Acquired;
+        }
+    }
+
+    private bool CanAcquireCore(
+        string key, int accountOrder, bool forUpload, UploadSlotCoordinator? uploadSlots)
+    {
+        if (_active.Values.Sum() >= _capacity)
+            return false;
+
+        var mine = _active.GetValueOrDefault(key);
+        foreach (var other in AggregateDemand())
+        {
+            if (other.Count <= 0)
+                continue;
+            if (other.ReadyToUpload && uploadSlots?.CanAcquire(other.AccountKey) != true)
+                continue;
+            if (other.ReadyToUpload != forUpload)
+            {
+                if (other.ReadyToUpload)
+                    return false;
+                continue;
+            }
+
+            if (string.Equals(other.AccountKey, key, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var otherActive = _active.GetValueOrDefault(other.AccountKey);
+            if (_mode == AccountOrderMode ? other.AccountOrder < accountOrder : otherActive < mine)
+                return false;
+        }
+        return true;
     }
 
     public void Release(string? accountKey)
@@ -139,13 +174,22 @@ public sealed class QueueProjectSlotCoordinator
         _demand.Values
             .SelectMany(list => list)
             .GroupBy(d => d.AccountKey, StringComparer.OrdinalIgnoreCase)
+            .SelectMany(account => account.GroupBy(d => d.ReadyToUpload))
             .Select(group => new QueueProjectSlotDemand(
-                group.Key,
+                group.First().AccountKey,
                 group.Min(d => d.AccountOrder),
-                group.Sum(d => d.Count)));
+                group.Sum(d => d.Count),
+                group.Key));
 
     private static string Normalize(string? accountKey) =>
         string.IsNullOrWhiteSpace(accountKey) ? "default" : accountKey.Trim();
 }
 
-public sealed record QueueProjectSlotDemand(string AccountKey, int AccountOrder, int Count);
+public sealed record QueueProjectSlotDemand(string AccountKey, int AccountOrder, int Count, bool ReadyToUpload = false);
+
+public enum UploadAdmission
+{
+    Acquired,
+    WaitingForProjectSlot,
+    WaitingForUploadSlot,
+}

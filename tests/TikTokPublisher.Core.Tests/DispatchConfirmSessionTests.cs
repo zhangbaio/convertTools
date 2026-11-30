@@ -6,6 +6,21 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class DispatchConfirmSessionTests
 {
     [Fact]
+    public void Immediate_confirmation_keeps_every_account_in_the_delivered_batch()
+    {
+        var coordinator = new DispatchConfirmCoordinator();
+        var offered = Enumerable.Range(1, 20).Select(index =>
+            Item(index, $"account-{(index - 1) / 5}", "", $"drama-{index}")).ToArray();
+        var result = coordinator.Offer(offered, DateTimeOffset.UnixEpoch, out var session);
+        result.Should().Be(DispatchConfirmOffer.Opened);
+        session!.BodyText().Should().Contain("共 4 个账号，20 部剧");
+        session.Decision.TrySetResult(DispatchConfirmDecision.Execute);
+        coordinator.TryConsume(out var decision, out var items).Should().BeTrue();
+        decision.Should().Be(DispatchConfirmDecision.Execute);
+        items.Select(item => item.MessageId).Should().Equal(offered.Select(item => item.MessageId));
+    }
+
+    [Fact]
     public void Appending_does_not_reset_the_countdown()
     {
         var start = new DateTimeOffset(2026, 11, 3, 8, 0, 0, TimeSpan.Zero);

@@ -30,16 +30,7 @@ public partial class SystemSettingsView : UserControl
     public void BindServices(SystemServicesViewModel vm)
     {
         SoftwareLicenseHost.Bind(vm);
-        var xinge = new XingeConnectionViewModel(null, "TikTokPublisher",
-            "跟随软件登录时，助手自动注册本机。TikTok 账号是否接单由 XINGE 监控屏配置。", supportsLoginFollow: true)
-        {
-            ShowSaveButton = true,
-            ShowHeading = false,
-        };
-        XingeConnectionHost.Bind(xinge);
-        vm.AttachXinge(xinge);
         SoftwareLicenseTab.IsVisible = true;
-        XingeSettingsTab.IsVisible = true;
     }
 
     private async void OnSettingsTabChanged(object? sender, SelectionChangedEventArgs e)
@@ -47,9 +38,8 @@ public partial class SystemSettingsView : UserControl
         if (sender is TabControl { SelectedItem: TabItem selected } tabs &&
             ReferenceEquals(e.Source, tabs) && SettingsSaveFooter is { } footer)
         {
-            var showsConcurrencySettings = selected == KuaishouSettingsTab || selected == TikTokSettingsTab;
-            footer.IsVisible = selected != SoftwareLicenseTab && selected != XingeSettingsTab;
-            if (showsConcurrencySettings && _vm is { } vm)
+            footer.IsVisible = selected != SoftwareLicenseTab;
+            if (selected == PlatformSettingsTab && _vm is { } vm)
             {
                 vm.ProjectConcurrencySettings.RefreshVideoProcessingUsage();
                 _concurrencyUsageTimer.Start();
@@ -76,6 +66,8 @@ public partial class SystemSettingsView : UserControl
         }
 
         _vm = vm;
+        PlatformAiKeys.Configure(vm.PlatformAiKeys,
+            vm.ProjectConcurrencySettings.ShowsTikTok || vm.ProjectConcurrencySettings.ShowsKuaishou);
         if (vm.ShowsKuaishouPublishPrompt && SharedTextPresetEditor.Content is null)
         {
             SharedTextPresetEditor.Configure(SharedAiPresetKind.Text);
@@ -98,8 +90,7 @@ public partial class SystemSettingsView : UserControl
                 or nameof(SystemSettingsViewModel.TiktokRoleVectorViewMode)
                 or nameof(SystemSettingsViewModel.PosterMode)
                 or nameof(SystemSettingsViewModel.ImageModelId)
-                or nameof(SystemSettingsViewModel.PosterTitleVerifyMode)
-                or nameof(SystemSettingsViewModel.ManagementDedupScope))
+                or nameof(SystemSettingsViewModel.PosterTitleVerifyMode))
             {
                 SyncCombosFromVm();
             }
@@ -119,10 +110,9 @@ public partial class SystemSettingsView : UserControl
 
     private async void OnSettingsSaved(ClientSettings settings)
     {
-        if (_vm?.LastSaveSucceeded != true)
+        if (_vm?.LastSaveSucceeded != true || TopLevel.GetTopLevel(this) is not Window { IsVisible: true } owner)
             return;
 
-        var owner = TopLevel.GetTopLevel(this) as Window;
         await InfoDialog.ShowSaveSuccessAsync(owner, "系统设置已保存成功。");
     }
 
@@ -216,12 +206,6 @@ public partial class SystemSettingsView : UserControl
         PosterTitleVerifyModeCombo.Items.Add(CreateItem("AI重试后仅警告", "warn"));
         PosterTitleVerifyModeCombo.Items.Add(CreateItem("AI重试后阻断", "blocking"));
         PosterTitleVerifyModeCombo.SelectionChanged += OnPosterTitleVerifyModeChanged;
-
-        ManagementDedupScopeCombo.Items.Clear();
-        ManagementDedupScopeCombo.Items.Add(CreateItem("按 TIKTOK用户名", "tiktok_username"));
-        ManagementDedupScopeCombo.Items.Add(CreateItem("按软件账号", "software_user"));
-        ManagementDedupScopeCombo.Items.Add(CreateItem("全部剧集", "all_series"));
-        ManagementDedupScopeCombo.SelectionChanged += OnManagementDedupScopeChanged;
     }
 
     private static ComboBoxItem CreateItem(string label, string value) =>
@@ -243,7 +227,6 @@ public partial class SystemSettingsView : UserControl
         SelectComboItem(PosterModeCombo, _vm.PosterMode);
         SelectComboItem(ImageModelCombo, ClientSettingsDefaults.NormalizeImageModelId(_vm.ImageModelId));
         SelectComboItem(PosterTitleVerifyModeCombo, _vm.PosterTitleVerifyMode);
-        SelectComboItem(ManagementDedupScopeCombo, _vm.ManagementDedupScope);
         UpdatePosterModeUi();
     }
 
@@ -434,11 +417,5 @@ public partial class SystemSettingsView : UserControl
             ],
         });
         return files.FirstOrDefault()?.TryGetLocalPath();
-    }
-
-    private void OnManagementDedupScopeChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_vm is null || ManagementDedupScopeCombo.SelectedItem is not ComboBoxItem item) return;
-        _vm.ManagementDedupScope = item.Tag as string ?? "tiktok_username";
     }
 }

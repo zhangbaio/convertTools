@@ -282,8 +282,6 @@ public sealed class TikTokAccountProfile
     public bool? TiktokQueueSyncManagementAfterUpload { get; set; }
     public int TiktokMinimumEpisodeCount { get; set; } = DefaultMinimumEpisodeCount;
     public int TiktokMaximumEpisodeCount { get; set; } = DefaultMaximumEpisodeCount;
-    public bool ManagementDedupEnabled { get; set; }
-    public string ManagementDedupScope { get; set; } = "tiktok_username";
 
     public TikTokAccountAiOptions? AiOptions { get; set; }
 

@@ -60,8 +60,12 @@ public sealed class KuaishouPersonalEpisodeUploadService
 
         if (config.SubmitPreCheckWaitSeconds > 0)
             await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(config.SubmitPreCheckWaitSeconds, 0, 120)), cancellationToken);
+        if (stageChanged is not null) await stageChanged("submission_pending");
         if (!await ClickVisibleEnabledButtonAsync(page, "提交审核", 120_000, cancellationToken))
+        {
+            if (stageChanged is not null) await stageChanged("not_submitted");
             throw new InvalidOperationException("剧集上传完成，但未找到可点击的“提交审核”按钮。");
+        }
         progress?.Report("快手分账个人版：已点击提交审核，等待确认弹窗和平台结果。");
         await WaitForReviewSubmissionAsync(page, data.Title, progress, cancellationToken);
         if (stageChanged is not null) await stageChanged("review_submitted");

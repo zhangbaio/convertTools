@@ -59,6 +59,8 @@ public sealed class KuaishouPersonalUploadService
         var submitted = false;
         if (submit && !state.ReviewSubmitted && check.Inspection.CanSubmit)
         {
+            state.CurrentStage = "submission_pending";
+            await _stateStore.SaveAsync(workflow, state, cancellationToken, job.Platform);
             submitted = await KuaishouDraftSubmission.SubmitAsync(
                 session, state.MiniSeriesId, state.VideoBatchEpisodeCount, cancellationToken);
         }
@@ -261,7 +263,7 @@ public sealed class KuaishouPersonalUploadService
         if (!KuaishouDraftReplace.TryParseSeriesId(seriesId, out var id))
             throw new InvalidOperationException("短剧 ID 只能是数字。");
         var config = KuaishouPersonalConfig.Load(job);
-        if (string.IsNullOrWhiteSpace(config.AuthStatePath) || !File.Exists(config.AuthStatePath))
+        if (string.IsNullOrWhiteSpace(config.SessionAuthStatePath) || !File.Exists(config.SessionAuthStatePath))
             throw new InvalidOperationException("请先打开经营者管理平台登录。");
         var data = await _projectDataService.ResolveForUploadAsync(job, config, cancellationToken);
         if (data.VideoPaths.Count == 0)
@@ -270,7 +272,7 @@ public sealed class KuaishouPersonalUploadService
         var binding = KuaishouDraftReplace.BindingMessage(state.MiniSeriesId, id);
         if (binding.Length > 0)
             throw new InvalidOperationException(binding);
-        using var session = KuaishouApiSession.Open(config.AuthStatePath);
+        using var session = KuaishouApiSession.Open(config.SessionAuthStatePath);
         var listed = await session.PostJsonAsync(KuaishouShelfApi.ListUrl, KuaishouShelfApi.StatusBody(id), cancellationToken);
         using var document = JsonDocument.Parse(listed);
         if (!KuaishouDraftReplace.TryRead(document.RootElement, id, out var target))

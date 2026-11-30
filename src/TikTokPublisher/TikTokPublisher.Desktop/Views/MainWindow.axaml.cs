@@ -1,4 +1,4 @@
-﻿using PublisherShared.Scheduling;
+using PublisherShared.Scheduling;
 using PublisherShared.Licensing.Ui;
 using Avalonia;
 using Avalonia.Controls;
@@ -117,7 +117,8 @@ public partial class MainWindow : Window
         LogView.Bind(_viewModel, _viewModel.Logs);
         SettingsView.Bind(_viewModel.SystemSettings);
         SettingsView.BindServices(_viewModel.SystemServices);
-        _viewModel.SystemServices.GetKuaishouCloudConfigAsync = KuaishouWorkspace.GetCloudConfigSectionAsync;
+        AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices);
+        KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync);
         ClientUpdateCoordinator.Bind(() => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
             WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning || _viewModel.DramaDownload.IsDownloading);
         _viewModel.SystemServices.ConfirmClientUpdate = message =>
@@ -128,6 +129,19 @@ public partial class MainWindow : Window
             _viewModel.SystemSettings.Load();
             _viewModel.SystemServices.Load();
             KuaishouWorkspace.RefreshCloudConfig();
+        };
+        _viewModel.SystemServices.PlatformCloudConfigImported += kuaishou =>
+        {
+            if (kuaishou)
+            {
+                KuaishouWorkspace.RefreshCloudConfig();
+            }
+            else
+            {
+                _viewModel.ReloadAccountsFromDisk();
+                _viewModel.SystemSettings.Load();
+                _viewModel.SystemServices.Load();
+            }
         };
         ArchivedView.Bind(_viewModel.ArchivedProjects);
         _viewModel.BindKuaishouDownloadQueue(() => KuaishouWorkspace.SelectedDownloadTarget,
@@ -296,7 +310,7 @@ public partial class MainWindow : Window
         AccountPanelHost.IsHitTestVisible = showAccounts;
         if (!hasAccounts || showAccounts)
             AccountPanelHost.IsVisible = showAccounts;
-        AccountSidebar.IsVisible = _activeNavTag == "queue";
+        AccountSidebar.SetAccountPanelVisible(_activeNavTag == "queue");
         KuaishouWorkspace.SetAccountPanelVisible(_activeNavTag == "kuaishou");
         WeixinWorkspace.SetAccountPanelVisible(_activeNavTag == "weixin");
 
@@ -437,15 +451,22 @@ public partial class MainWindow : Window
         _licenseVerifyRunning = true;
         try
         {
+            var previousToken = LicenseStore.Load().Token;
             var state = await LicenseGate.VerifyAsync(forceVerify: true);
+            var current = LicenseStore.Load();
             if (state is not null)
             {
+                if (current.Token != state.Token)
+                    return;
                 SaveVerifiedLicenseState(state);
                 _viewModel.StatusMessage = "软件授权联网校验通过";
                 return;
             }
 
+            if (current.IsActivated() && current.Token != previousToken)
+                return;
             _licenseVerifyTimer?.Stop();
+            _viewModel.StopXingeRemoteCommandService();
             _viewModel.StatusMessage = "软件授权联网校验失败，软件即将退出。";
             _viewModel.RequestStopQueue();
             _licenseRequiresClose = true;

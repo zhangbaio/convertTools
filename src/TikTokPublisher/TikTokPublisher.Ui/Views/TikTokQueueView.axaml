@@ -158,11 +158,6 @@
             <Setter Property="HorizontalAlignment" Value="Right" />
             <Setter Property="Cursor" Value="SizeWestEast" />
         </Style>
-        <Style Selector="TextBox.queueRemarkBox">
-            <Setter Property="MinHeight" Value="28" />
-            <Setter Property="Padding" Value="6,2" />
-            <Setter Property="FontSize" Value="12" />
-        </Style>
         <Style Selector="Button.queueStepsToggle">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
@@ -206,7 +201,6 @@
                     <Button Content="删除勾选" Click="OnDeleteSelectedClick" Classes="dangerSoftAction compactAction" />
                     <Button Content="生成注册PDF" Click="OnGenerateArticlesPdfClick" Classes="fileAction compactAction" IsVisible="False" />
                     <Button Content="运行日志" Click="OnOpenLogsClick" Classes="logAction compactAction" />
-                    <Button x:Name="RetryCheckedFailedButton" Content="重试勾选失败项" Click="OnRetryCheckedFailedClick" Classes="selectionAction compactAction" />
                     <Button x:Name="StartQueueButton" Content="执行勾选队列" Click="OnStartQueueClick" Classes="primaryAction compactAction" />
                     <Button x:Name="StopQueueButton" Content="停止" Click="OnStopQueueClick" Classes="stopAction compactAction" IsEnabled="False" />
                     <Button x:Name="StartAllQueuesButton" Content="执行全部账号工作目录" Click="OnStartAllQueuesClick" Classes="primaryAction compactAction" IsVisible="False" />
@@ -348,8 +342,8 @@
                               VerticalScrollBarVisibility="Disabled"
                               AllowAutoHide="False"
                               SizeChanged="OnQueueTableViewportSizeChanged">
-                <Grid x:Name="QueueTableRootGrid" RowDefinitions="Auto,*" Width="1460">
-                    <views:QueueTableGrid x:Name="QueueTableHeaderGrid" Grid.Row="0" ColumnDefinitions="48,56,210,210,60,128,68,68,68,68,84,76,0,68,68,180">
+                <Grid x:Name="QueueTableRootGrid" RowDefinitions="Auto,*" Width="1280">
+                    <views:QueueTableGrid x:Name="QueueTableHeaderGrid" Grid.Row="0" ColumnDefinitions="48,56,210,210,60,128,68,68,68,68,84,76,0,68,68">
                         <TextBlock Grid.Column="0" Text="序号" Classes="tableHeader" />
                         <TextBlock Grid.Column="1" Text="启用" Classes="tableHeader" />
                         <TextBlock Grid.Column="2" Text="原剧名" Classes="tableHeader" />
@@ -365,7 +359,6 @@
                         <TextBlock Grid.Column="12" Text="翻译" Classes="tableHeader stepTableHeader" IsVisible="False" />
                         <TextBlock Grid.Column="13" Text="校验" Classes="tableHeader stepTableHeader" />
                         <TextBlock Grid.Column="14" Text="上传" Classes="tableHeader stepTableHeader" />
-                        <TextBlock Grid.Column="15" Text="备注" Classes="tableHeader" />
                         <Border Grid.Column="0" Classes="queueColumnResizer" Tag="0" PointerPressed="OnQueueColumnResizerPointerPressed" PointerMoved="OnQueueColumnResizerPointerMoved" PointerReleased="OnQueueColumnResizerPointerReleased" />
                         <Border Grid.Column="1" Classes="queueColumnResizer" Tag="1" PointerPressed="OnQueueColumnResizerPointerPressed" PointerMoved="OnQueueColumnResizerPointerMoved" PointerReleased="OnQueueColumnResizerPointerReleased" />
                         <Border Grid.Column="2" Classes="queueColumnResizer" Tag="2" PointerPressed="OnQueueColumnResizerPointerPressed" PointerMoved="OnQueueColumnResizerPointerMoved" PointerReleased="OnQueueColumnResizerPointerReleased" />
@@ -393,7 +386,7 @@
                         <ListBox.ItemTemplate>
                             <DataTemplate x:DataType="vm:QueueProjectRowViewModel">
                                 <Border Classes="queueTableRow" Height="42" HorizontalAlignment="Left" Loaded="OnQueueTableRowLoaded">
-                                    <views:QueueTableGrid ColumnDefinitions="48,56,210,210,60,128,68,68,68,68,84,76,0,68,68,180" ClipToBounds="True">
+                                    <views:QueueTableGrid ColumnDefinitions="48,56,210,210,60,128,68,68,68,68,84,76,0,68,68" ClipToBounds="True">
                                         <TextBlock Grid.Column="0" Text="{Binding RowIndex}" VerticalAlignment="Center" HorizontalAlignment="Center" />
                                         <CheckBox Grid.Column="1" IsChecked="{Binding IsEnabled, Mode=TwoWay}" VerticalAlignment="Center" HorizontalAlignment="Center" />
                                         <Button Grid.Column="2"
@@ -452,7 +445,7 @@
                                         <Border Grid.Column="13" Classes="stepStatusBadge" Background="{Binding ValidateStatusBackgroundBrush}" BorderBrush="{Binding ValidateStatusBorderBrush}" ToolTip.Tip="{Binding ValidateStatus}">
                                             <TextBlock Text="{Binding ValidateStatus}" Foreground="{Binding ValidateStatusBrush}" Classes="stepStatusText" />
                                         </Border>
-                                        <Border Grid.Column="14" Classes="stepStatusBadge" Background="{Binding UploadStatusBackgroundBrush}" BorderBrush="{Binding UploadStatusBorderBrush}" ToolTip.Tip="{Binding DetailText}">
+                                        <Border Grid.Column="14" Classes="stepStatusBadge" Background="{Binding UploadStatusBackgroundBrush}" BorderBrush="{Binding UploadStatusBorderBrush}" ToolTip.Tip="{Binding UploadStatusTooltip}">
                                             <Border.ContextMenu>
                                                 <ContextMenu>
                                                     <MenuItem Header="标记上传成功" Click="OnMarkUploadCompletedClick" />
@@ -461,11 +454,6 @@
                                             </Border.ContextMenu>
                                             <TextBlock Text="{Binding UploadStatus}" Foreground="{Binding UploadStatusBrush}" Classes="stepStatusText" />
                                         </Border>
-                                        <TextBox Grid.Column="15"
-                                                 Classes="queueRemarkBox"
-                                                 Text="{Binding Remark, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                                 Watermark="备注"
-                                                 Margin="6,5" />
                                     </views:QueueTableGrid>
                                 </Border>
                             </DataTemplate>

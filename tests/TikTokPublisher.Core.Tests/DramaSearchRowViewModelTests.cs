@@ -6,6 +6,21 @@ namespace TikTokPublisher.Core.Tests;
 
 public sealed class DramaSearchRowViewModelTests
 {
+    [Fact]
+    public void Search_defaults_to_poster_view_and_can_switch_to_list_view()
+    {
+        var viewModel = new DramaDownloadViewModel();
+
+        viewModel.SearchViewMode.Should().Be("封面视图");
+        viewModel.IsPosterView.Should().BeTrue();
+        viewModel.IsListView.Should().BeFalse();
+
+        viewModel.SearchViewMode = "列表视图";
+
+        viewModel.IsListView.Should().BeTrue();
+        viewModel.IsPosterView.Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

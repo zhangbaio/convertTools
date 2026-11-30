@@ -156,7 +156,9 @@ public sealed class XingeUploadTaskObserver
             return true;
         if (!uploadStepEnabled)
             return false;
-        if (item.StatusText is not (QueueStepStatus.Running or QueueStepStatus.WaitingUploadSlot or QueueStepStatus.ManualIntervention or QueueStepStatus.Failed))
+        if (item.StatusText is not (QueueStepStatus.Running or QueueStepStatus.ManualIntervention or
+                QueueStepStatus.Failed or QueueStepStatus.UploadDailyLimit or QueueStepStatus.UploadConfirmationRequired) &&
+            !QueueStepStatus.IsWaitingToUpload(item.StatusText))
             return false;
         // 上传已在本次运行之前完成的项目只是在补跑其他步骤，不是一次新的上传。
         return item.StepStates.GetValueOrDefault(QueueStepRegistry.UploadSeries) != QueueStepStatus.Completed;
@@ -175,10 +177,14 @@ public sealed class XingeUploadTaskObserver
         return item.StatusText switch
         {
             QueueStepStatus.Failed => FailedReport(dir, item, tracked, marker, progress.Message),
+            QueueStepStatus.UploadDailyLimit =>
+                BuildReport(dir, item, tracked, marker, XingeUploadTaskStatuses.Failed, XingeAutoPublishFailureKinds.AccountDailyLimit, progress.Message),
             QueueStepStatus.Stopped when
                 XingeAutoPublishFailureClassifier.Classify("", progress.Message) == XingeAutoPublishFailureKinds.AccountDailyLimit =>
                 BuildReport(dir, item, tracked, marker, XingeUploadTaskStatuses.Failed, XingeAutoPublishFailureKinds.AccountDailyLimit, progress.Message),
-            QueueStepStatus.Running or QueueStepStatus.WaitingUploadSlot or QueueStepStatus.ManualIntervention =>
+            QueueStepStatus.Running or QueueStepStatus.ManualIntervention or QueueStepStatus.UploadConfirmationRequired =>
+                BuildReport(dir, item, tracked, marker, XingeUploadTaskStatuses.Running),
+            _ when QueueStepStatus.IsWaitingToUpload(item.StatusText) =>
                 BuildReport(dir, item, tracked, marker, XingeUploadTaskStatuses.Running),
             _ => null,
         };
@@ -240,9 +246,13 @@ public sealed class XingeUploadTaskObserver
             marker is { IsActive: true } &&
             XingeAutoPublishRecovery.KeepsLocalRetry(report.FailureKind))
         {
-            if (tracked.LastStatus == "local_retry")
+            var downloadRetriesExhausted = report.FailureKind == XingeAutoPublishFailureKinds.Download &&
+                report.FailureReason.Contains(QueueWorkerRunner.DownloadRateLimitExhausted, StringComparison.Ordinal);
+            if (!downloadRetriesExhausted && tracked.LastStatus == "local_retry")
                 return null;
-            var failures = XingeAutoPublishMarkerStore.RecordLocalFailure(dir, marker.AssignmentId);
+            var failures = downloadRetriesExhausted
+                ? XingeAutoPublishRecovery.LocalRetryLimit
+                : XingeAutoPublishMarkerStore.RecordLocalFailure(dir, marker.AssignmentId);
             if (failures < XingeAutoPublishRecovery.LocalRetryLimit)
             {
                 tracked.LastStatus = "local_retry";

@@ -71,7 +71,7 @@ public sealed class KuaishouApiUploadService
         await _stateStore.SaveAsync(data.WorkflowDirectory, state, cancellationToken, job.Platform);
         try
         {
-            using var session = KuaishouApiSession.Open(config.AuthStatePath);
+            using var session = KuaishouApiSession.Open(config.SessionAuthStatePath);
             var size = await KuaishouPersonalFirstPageService.ProbeVideoSizeAsync(data.VideoPaths.FirstOrDefault(), cancellationToken);
             var resolved = KuaishouPersonalFormResolver.Resolve(config, size.Width, size.Height);
             var form = KuaishouPersonalFormResolver.ClampToEpisodeCount(resolved, data.VideoPaths.Count);
@@ -147,6 +147,8 @@ public sealed class KuaishouApiUploadService
                 await _stateStore.SaveAsync(data.WorkflowDirectory, state, cancellationToken, job.Platform);
             }
 
+            state.CurrentStage = "submission_pending";
+            await _stateStore.SaveAsync(data.WorkflowDirectory, state, cancellationToken, job.Platform);
             progress?.Report($"{label}：正在提交快手审核。");
             await SubmitDespiteDailyCapAsync(session, seriesId, label, progress, cancellationToken);
             state.ReviewSubmitted = true;

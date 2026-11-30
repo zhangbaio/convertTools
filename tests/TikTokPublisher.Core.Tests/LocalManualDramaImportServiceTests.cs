@@ -219,17 +219,18 @@ public sealed class LocalManualDramaImportServiceTests
             File.WriteAllBytes(Path.Combine(source, "第2集.mp4"), [2]);
             File.WriteAllBytes(Path.Combine(source, "第3集.mp4"), [3]);
             File.WriteAllText(Path.Combine(source, "短剧信息.txt"), "剧名: 超长本地剧\n集数: 3\n");
-            var account = new TikTokAccountProfile
+            var settings = new ClientSettings
             {
-                TiktokMinimumEpisodeCount = 1,
-                TiktokMaximumEpisodeCount = 2,
+                PublishMinimumEpisodeCount = 1,
+                PublishMaximumEpisodeCount = 2,
             };
-
+            using var settingsScope = ClientSettingsStore.UseSettingsForTests(() => settings);
+            var account = new TikTokAccountProfile();
             var import = () => LocalManualDramaImportService.Import(workspace, source, account: account);
 
             import.Should().Throw<InvalidOperationException>().WithMessage("*超过最大限制 2 集*");
-            account.TiktokMinimumEpisodeCount = 4;
-            account.TiktokMaximumEpisodeCount = 8;
+            settings.PublishMinimumEpisodeCount = 4;
+            settings.PublishMaximumEpisodeCount = 8;
             import.Should().Throw<InvalidOperationException>().WithMessage("*低于最小限制 4 集*");
             Directory.EnumerateFiles(source, "*.mp4").Should().HaveCount(3);
             File.Exists(Path.Combine(source, "shortdrama-project.json")).Should().BeFalse();
@@ -260,6 +261,35 @@ public sealed class LocalManualDramaImportServiceTests
         finally
         {
             DeleteBestEffort(workspace);
+        }
+    }
+
+    [Theory]
+    [InlineData("shortdrama-project.json", """{"displayName":"展示剧名","originalTitle":"原始剧名"}""")]
+    [InlineData("短剧信息.txt", "剧名：展示剧名\n原剧名：原始剧名")]
+    public void Management_conflicts_match_the_original_title_of_local_imports(string infoFile, string content)
+    {
+        var workspace = Directory.CreateTempSubdirectory("local-import-original-title-");
+        try
+        {
+            var source = Directory.CreateDirectory(Path.Combine(workspace.FullName, "下载目录")).FullName;
+            File.WriteAllBytes(Path.Combine(source, "1.mp4"), [1, 2, 3]);
+            File.WriteAllText(Path.Combine(source, infoFile), content);
+
+            var candidate = LocalManualDramaImportService.ListCandidates(workspace.FullName).Should().ContainSingle().Subject;
+            candidate.DisplayName.Should().Be("展示剧名");
+            candidate.OriginalTitle.Should().Be("原始剧名");
+
+            var conflicts = LocalManualDramaImportConflictFinder.Find([candidate], [], [],
+                new HashSet<string> { "原始剧名" });
+            conflicts.Should().ContainSingle().Which.Reasons.Should()
+                .Contain(LocalManualDramaImportConflictFinder.ManagementReason);
+            LocalManualDramaImportConflictFinder.Find([candidate], [], [], new HashSet<string> { "展示剧名" })
+                .SelectMany(conflict => conflict.Reasons).Should().NotContain(LocalManualDramaImportConflictFinder.ManagementReason);
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
         }
     }
 

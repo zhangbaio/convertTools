@@ -1,10 +1,41 @@
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
+using TikTokPublisher.Ui.Controls;
 
 namespace TikTokPublisher.Core.Tests;
 
 public class TikTokAccountAnalyticsTests
 {
+    [Theory]
+    [InlineData(1_357_014d, "135.7万")]
+    [InlineData(311_200d, "31.12万")]
+    [InlineData(14_954d, "1.5万")]
+    [InlineData(5_198d, "5,198")]
+    [InlineData(0d, "0")]
+    [InlineData(123_450_000d, "1.23亿")]
+    public void Playback_hover_uses_dashboard_units_and_preserves_the_plot_value(double views, string formatted)
+    {
+        var point = AnalyticsChartPoint.ForPlayback("11-27", views, "2026-11-27");
+
+        Assert.Equal($"2026-11-27  {formatted}", point.ToolTip);
+        Assert.Equal(views, point.Value);
+    }
+
+    [Fact]
+    public void Aggregated_playback_hover_uses_the_same_units_and_leaves_missing_data_empty()
+    {
+        var summary = AnalyticsDashboardSummary.Aggregate(
+            [
+                new("first", new("账号1", default, [new("11-27", 1_357_014, ""), new("11-28", double.NaN, "")])),
+                new("second", new("账号2", default, [new("11-27", 311_200, ""), new("11-28", double.NaN, "")])),
+            ],
+            "全部账号");
+
+        Assert.Equal(1_668_214d, summary.Points[0].Value);
+        Assert.Equal("11-27  166.82万", summary.Points[0].ToolTip);
+        Assert.Empty(summary.Points[1].ToolTip);
+    }
+
     [Fact]
     public void First_sync_starts_at_the_platform_earliest_day_and_splits_180_day_windows()
     {

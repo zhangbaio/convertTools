@@ -46,14 +46,20 @@ public sealed class DispatchConfirmSession
     public DateTimeOffset Deadline { get; }
     public TaskCompletionSource<DispatchConfirmDecision> Decision { get; }
 
-    public bool TryAdd(DispatchConfirmItem item)
+    public bool TryAdd(DispatchConfirmItem item) => TryAddRange([item]);
+
+    internal bool TryAddRange(IReadOnlyList<DispatchConfirmItem> items)
     {
         lock (_gate)
         {
-            if (_items.Any(existing => existing.MessageId == item.MessageId))
-                return false;
-            _items.Add(item);
-            return true;
+            var previousCount = _items.Count;
+            var known = _items.Select(item => item.MessageId).ToHashSet();
+            foreach (var item in items)
+            {
+                if (known.Add(item.MessageId))
+                    _items.Add(item);
+            }
+            return _items.Count != previousCount;
         }
     }
 
@@ -131,15 +137,19 @@ public sealed class DispatchConfirmCoordinator
         }
     }
 
-    public DispatchConfirmOffer Offer(DispatchConfirmItem item, DateTimeOffset now, out DispatchConfirmSession? session)
+    public DispatchConfirmOffer Offer(DispatchConfirmItem item, DateTimeOffset now, out DispatchConfirmSession? session) =>
+        Offer([item], now, out session);
+
+    public DispatchConfirmOffer Offer(IReadOnlyList<DispatchConfirmItem> items, DateTimeOffset now, out DispatchConfirmSession? session)
     {
+        ArgumentOutOfRangeException.ThrowIfZero(items.Count);
         lock (_gate)
         {
             if (_session is not null)
             {
                 if (!_session.Decision.Task.IsCompleted)
                 {
-                    _session.TryAdd(item);
+                    _session.TryAddRange(items);
                     session = _session;
                     return DispatchConfirmOffer.Appended;
                 }
@@ -148,8 +158,8 @@ public sealed class DispatchConfirmCoordinator
                 return DispatchConfirmOffer.PendingDecision;
             }
 
-            var opened = new DispatchConfirmSession(now, item.ConfirmSeconds);
-            opened.TryAdd(item);
+            var opened = new DispatchConfirmSession(now, items[0].ConfirmSeconds);
+            opened.TryAddRange(items);
             _session = opened;
             session = opened;
             return DispatchConfirmOffer.Opened;

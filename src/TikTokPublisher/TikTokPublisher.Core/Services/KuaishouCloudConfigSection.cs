@@ -8,11 +8,21 @@ public sealed record KuaishouCloudConfigPdf(string Sha256, string FileName, stri
 public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
 {
     public IReadOnlyList<KuaishouCloudConfigPdf> PDFs { get; init; } = [];
+    public int LoginStateCount { get; init; }
+    public Func<string, byte[]>? ProtectLoginStates { get; init; }
 }
 
 public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> Apply)
 {
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
+    public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
+    public Func<CancellationToken, Task>? PrepareSelectedPDFs { get; init; }
+    public Func<string, bool, string?>? UnlockLoginStates { get; init; }
+}
+
+public sealed record CloudCommitmentChoice(string AccountId, string Account, string LocalPath, string CloudFile)
+{
+    public bool UseCloud { get; set; }
 }
 
 public sealed class CloudDirectoryConflict(string accountId, string account, string local, string cloud,
@@ -28,6 +38,17 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
     public bool KeepLocal { get; private set; } = true;
 
     public bool CanUseCloud => Cloud.Length > 0 && IsUsable(Cloud);
+
+    public CloudDirectoryConflict CopyForEditing() => (CloudDirectoryConflict)MemberwiseClone();
+
+    public void ApplySelection(CloudDirectoryConflict edited)
+    {
+        if (edited.AccountId != AccountId || edited.Local != Local || edited.Cloud != Cloud)
+            throw new InvalidOperationException("目录选项与账号不匹配。");
+        Selected = edited.Selected;
+        KeepLocal = edited.KeepLocal;
+        _sharedRoot = edited._sharedRoot;
+    }
 
     public void RetainLocal()
     {
@@ -94,4 +115,6 @@ public sealed record CloudConfigRestorePreparation(
     bool Ok, string Message, string Summary, Func<Task<TikTokConfigSyncResult>>? Apply = null)
 {
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
+    public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
+    public Func<string, bool, string?>? UnlockKuaishouLoginStates { get; init; }
 }

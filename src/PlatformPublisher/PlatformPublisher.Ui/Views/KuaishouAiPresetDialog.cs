@@ -1,135 +1,69 @@
-using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Layout;
-using Avalonia.Media;
 using PlatformPublisher.Kuaishou.Publishing;
 using TikTokPublisher.Core.Services;
-using static PlatformPublisher.Desktop.Views.KuaishouAccountAiEditor;
+using TikTokPublisher.Ui.Views;
 
 namespace PlatformPublisher.Desktop.Views;
 
 internal static class KuaishouAiPresetDialog
 {
-    internal static Task<KuaishouTextPreset?> EditTextAsync(Window owner, KuaishouTextPreset selected, bool create)
+    internal sealed record EditedPreset<T>(T Preset, string ApiKey);
+
+    internal static async Task<EditedPreset<KuaishouTextPreset>?> EditTextAsync(
+        Window owner, KuaishouTextPreset selected, bool create, bool readOnly, string accountKey)
     {
-        var isNew = create || selected.Id.Length == 0;
-        var name = Input(isNew ? "" : selected.Name);
-        var endpoint = Input(selected.Endpoint);
-        var model = Input(selected.Model);
-        var timeout = Input(selected.Timeout.ToString());
-        return EditAsync<KuaishouTextPreset>(owner, "AI 文本模型预设", isNew,
-            [Field("预设名称", name), Field("接口地址", endpoint), Field("模型", model), Field("超时（秒）", timeout)],
-            () =>
-            {
-                if (!int.TryParse(Read(timeout), out var seconds) || seconds is < 10 or > 600)
-                    throw new ArgumentException("超时请填写 10 到 600 秒。");
-                Validate(name, endpoint, model);
-                return new(Id(selected.Id, isNew), Read(name), Read(endpoint), Read(model), seconds);
-            });
+        var seed = new PlatformAiModelPreset(selected.Id, selected.Name, selected.Endpoint, selected.Model, selected.Timeout);
+        var edited = await EditAsync(owner, seed, image: false, create, readOnly, accountKey);
+        if (edited is not { } result)
+            return null;
+        var (preset, key) = result;
+        return new(readOnly ? selected : new(preset.Id, preset.Name, preset.Endpoint, preset.Model, preset.Timeout), key);
     }
 
-    internal static Task<KuaishouImagePreset?> EditImageAsync(Window owner, KuaishouImagePreset selected, bool create)
+    internal static async Task<EditedPreset<KuaishouImagePreset>?> EditImageAsync(
+        Window owner, KuaishouImagePreset selected, bool create, bool readOnly, string accountKey)
     {
-        var isNew = create || selected.Id.Length == 0;
-        var name = Input(isNew ? "" : selected.Name);
-        var endpoint = Input(selected.Endpoint);
-        var model = Input(selected.Model);
-        var provider = new ComboBox
-        {
-            ItemsSource = new[] { "豆包 Seedream", "OpenAI Image 2 兼容" },
-            SelectedIndex = selected.Provider == "ofox_image2" ? 1 : 0,
-        };
-        var doubaoRatio = new ComboBox
-        {
-            ItemsSource = new[] { "3:4", "9:16", "2:3", "4:3", "16:9", "3:2", "1:1", "21:9", "auto" },
-            SelectedItem = PosterImageConfigHelper.NormalizeDoubaoImageRatio(selected.Provider == "doubao" ? selected.Size : ""),
-        };
-        var imageSize = Input(selected.Provider == "ofox_image2" && selected.Size.Length > 0 ? selected.Size : "auto");
-        var quality = new ComboBox
-        {
-            ItemsSource = new[] { "low", "medium", "high", "auto" },
-            SelectedItem = selected.Provider == "ofox_image2" && selected.Quality is "low" or "medium" or "high" or "auto"
-                ? selected.Quality : "medium",
-        };
-        var doubaoField = Field("竖屏海报比例（2K）", doubaoRatio);
-        var sizeField = Field("竖屏请求尺寸", imageSize);
-        var qualityField = Field("图片质量", quality);
-        void UpdateImageFields()
-        {
-            var openAi = provider.SelectedIndex == 1;
-            doubaoField.IsVisible = !openAi;
-            sizeField.IsVisible = qualityField.IsVisible = openAi;
-        }
-        provider.SelectionChanged += (_, _) => UpdateImageFields();
-        UpdateImageFields();
-
-        return EditAsync<KuaishouImagePreset>(owner, "AI 图片模型预设", isNew,
-            [Field("预设名称", name), Field("图片服务", provider), Field("接口地址", endpoint),
-                Field("模型", model), doubaoField, sizeField, qualityField],
-            () =>
-            {
-                Validate(name, endpoint, model);
-                var openAi = provider.SelectedIndex == 1;
-                var size = openAi ? Read(imageSize) : doubaoRatio.SelectedItem as string ?? "3:4";
-                if (openAi && !ValidImageSize(size))
-                    throw new ArgumentException("图片尺寸请填 auto 或宽x高，例如 1024x1536。");
-                return new(Id(selected.Id, isNew), Read(name), Read(endpoint), Read(model),
-                    openAi ? "ofox_image2" : "doubao", size,
-                    openAi ? quality.SelectedItem as string ?? "medium" : "2K");
-            });
+        var seed = new PlatformAiModelPreset(selected.Id, selected.Name, selected.Endpoint, selected.Model,
+            Provider: selected.Provider, Size: selected.Size, Quality: selected.Quality);
+        var edited = await EditAsync(owner, seed, image: true, create, readOnly, accountKey);
+        if (edited is not { } result)
+            return null;
+        var (preset, key) = result;
+        return new(readOnly ? selected : new(preset.Id, preset.Name, preset.Endpoint, preset.Model,
+            preset.Provider, preset.Size, preset.Quality), key);
     }
 
-    private static Task<T?> EditAsync<T>(Window owner, string title, bool isNew, Control[] fields, Func<T> build)
-        where T : class
+    private static async Task<(PlatformAiModelPreset Preset, string Key)?> EditAsync(
+        Window owner, PlatformAiModelPreset preset, bool image, bool create, bool readOnly, string originalKey)
     {
-        var dialog = new Window
+        var isNew = !readOnly && (create || preset.Id.Length == 0);
+        var form = new AiModelPresetForm(preset, image, readOnly, isNew);
+        var key = new TextBox
         {
-            Title = title,
-            Width = 520,
-            MaxHeight = 680,
-            SizeToContent = SizeToContent.Height,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ShowInTaskbar = false,
+            Text = originalKey, PasswordChar = '●', Watermark = "留空使用匹配服务地址的快手平台 Key",
+            Classes = { "configurationInput" },
         };
-        var message = new TextBlock { Foreground = Brushes.Firebrick, TextWrapping = TextWrapping.Wrap };
-        var save = new Button { Content = isNew ? "保存为预设" : "确定", IsDefault = true };
-        var cancel = new Button { Content = "取消", IsCancel = true };
-        save.Classes.Add("primaryAction");
-        save.Click += (_, _) =>
-        {
-            try { dialog.Close(build()); }
-            catch (ArgumentException ex) { message.Text = ex.Message; }
-        };
-        cancel.Click += (_, _) => dialog.Close();
-        var buttons = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-            Spacing = 8, Children = { cancel, save },
-        };
-        var form = new StackPanel { Margin = new Thickness(16), Spacing = 10 };
-        foreach (var field in fields) form.Children.Add(field);
-        form.Children.Add(message);
-        form.Children.Add(buttons);
-        dialog.Content = new ScrollViewer { Content = form };
-        return dialog.ShowDialog<T?>(owner);
+        var dialog = new AccountAiEditor.DetailWindow(owner, image ? "AI 图片详细配置" : "AI 文本详细配置", isNew,
+            readOnly ? "共享模型参数可在系统设置的「平台配置」中修改。" : null);
+        form.AddTo(dialog);
+        dialog.Fields.Children.Add(AccountAiEditor.KeyRow("账号专用 API Key", key));
+        dialog.Validate = () => (readOnly ? null : form.Validate()) ?? ValidateKey(key, originalKey, form.Endpoint, preset.Endpoint);
+        if (!await dialog.ShowDialog<bool>(owner))
+            return null;
+        return (form.Build(preset, isNew ? Guid.NewGuid().ToString("N") : preset.Id), Read(key));
     }
 
-    private static void Validate(TextBox name, TextBox endpoint, TextBox model)
+    private static string? ValidateKey(TextBox key, string originalKey, TextBox endpoint, string originalEndpoint)
     {
-        if (Read(name).Length == 0 || Read(model).Length == 0)
-            throw new ArgumentException("请填写预设名称和模型。");
-        if (KuaishouAccountAiOptions.EndpointKey(Read(endpoint)).Length == 0)
-            throw new ArgumentException("请输入有效的 HTTP 或 HTTPS 接口地址。");
+        if (Read(key).Length == 0)
+            return null;
+        var address = KuaishouAccountAiOptions.EndpointKey(Read(endpoint));
+        if (address.Length == 0)
+            return "请先填写有效的 HTTP(S) 接口地址。";
+        return Read(key) == originalKey && address != KuaishouAccountAiOptions.EndpointKey(originalEndpoint)
+            ? "接口地址已变更，请清除旧 Key 或填写新地址的 Key。"
+            : null;
     }
 
-    private static bool ValidImageSize(string size)
-    {
-        if (size == "auto") return true;
-        var parts = size.Split('x');
-        return parts.Length == 2 && parts.All(value => int.TryParse(value, out var number) && number > 0);
-    }
-
-    private static string Id(string saved, bool isNew) => isNew ? Guid.NewGuid().ToString("N") : saved;
-    private static TextBox Input(string value) => new() { Text = value };
     private static string Read(TextBox value) => value.Text?.Trim() ?? "";
 }

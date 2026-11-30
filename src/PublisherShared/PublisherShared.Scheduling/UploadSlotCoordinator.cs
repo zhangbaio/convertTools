@@ -56,22 +56,28 @@ public sealed class UploadSlotCoordinator
         lock (_lock) _ready.Remove(owner);
     }
 
+    public bool CanAcquire(string accountKey)
+    {
+        lock (_lock)
+            return CanAcquireCore(Normalize(accountKey));
+    }
+
     public bool TryAcquire(string accountKey)
     {
         var key = Normalize(accountKey);
         lock (_lock)
         {
-            var total = _active.Values.Sum();
-            if (_capacity > 0 && total >= _capacity)
+            if (!CanAcquireCore(key))
                 return false;
-            var mine = _active.GetValueOrDefault(key);
-            if (mine == 0 && AnotherAccountShouldKeepTheSlot(key))
-                return false;
-            _active[key] = mine + 1;
+            _active[key] = _active.GetValueOrDefault(key) + 1;
             _lastAccount = key;
             return true;
         }
     }
+
+    private bool CanAcquireCore(string key) =>
+        (_capacity == 0 || _active.Values.Sum() < _capacity) &&
+        (_active.GetValueOrDefault(key) > 0 || !AnotherAccountShouldKeepTheSlot(key));
 
     public void Release(string accountKey)
     {

@@ -19,8 +19,6 @@ public sealed class KuaishouAccountAiEditor : UserControl
     private readonly ComboBox _imagePresets = new() { DisplayMemberBinding = new Binding(nameof(KuaishouImagePreset.Name)) };
     private readonly RadioButton _direct = new() { Content = "AI 直接生成" };
     private readonly RadioButton _erase = new() { Content = "去字后固定字体写入" };
-    private readonly TextBox _textKey = new() { PasswordChar = '●' };
-    private readonly TextBox _imageKey = new() { PasswordChar = '●' };
     private readonly TextBox _publish = Prompt();
     private readonly TextBox _vertical = Prompt();
     private readonly TextBox _horizontal = Prompt();
@@ -28,9 +26,9 @@ public sealed class KuaishouAccountAiEditor : UserControl
     private KuaishouAccountAiOptions _draft = new();
     private ClientSettings _defaults = new();
     private IReadOnlyList<SharedAiPreset> _sharedPresets = [];
+    private PlatformAiKeyConfiguration? _platform;
+    private int _loadVersion;
     private string _clean = "";
-    private string _shownTextAddress = "";
-    private string _shownImageAddress = "";
     private string _shownPublish = "";
     private string _shownVertical = "";
     private string _shownHorizontal = "";
@@ -45,10 +43,8 @@ public sealed class KuaishouAccountAiEditor : UserControl
         title.Classes.Add("configurationHeading");
         var panel = new StackPanel { Spacing = 10, Children = { title } };
         panel.Children.Add(Field("AI 文本模型", PresetRow(_textPresets, EditTextAsync)));
-        panel.Children.Add(Field("AI 文本 API Key", KeyRow(_textKey)));
         panel.Children.Add(Field("文本提示词", PromptRow(_publish, () => ClientSettingsDefaults.KuaishouPublishInfoPrompt)));
         panel.Children.Add(Field("AI 图片模型", PresetRow(_imagePresets, EditImageAsync)));
-        panel.Children.Add(Field("AI 图片 API Key", KeyRow(_imageKey)));
         _direct.GroupName = _erase.GroupName = $"kuaishou-poster-{Guid.NewGuid():N}";
         panel.Children.Add(Field("海报模式", new WrapPanel
         {
@@ -58,8 +54,6 @@ public sealed class KuaishouAccountAiEditor : UserControl
         panel.Children.Add(Field("16:10 横屏封面提示词", PosterPromptRow(_horizontal, horizontal: true)));
         panel.Children.Add(_feedback);
         Content = panel;
-        _textPresets.SelectionChanged += (_, _) => { if (!_loading) ChangeTextPreset(); };
-        _imagePresets.SelectionChanged += (_, _) => { if (!_loading) ChangeImagePreset(); };
         _textPresets.DropDownOpened += (_, _) => RefreshSharedPresets();
         _imagePresets.DropDownOpened += (_, _) => RefreshSharedPresets();
         _direct.IsCheckedChanged += (_, _) =>
@@ -74,10 +68,12 @@ public sealed class KuaishouAccountAiEditor : UserControl
 
     internal void LoadAccount(string? accountId)
     {
+        _loadVersion++;
         IsEnabled = Store is not null && !string.IsNullOrWhiteSpace(accountId);
         _feedback.Text = "";
         _draft = new();
         _sharedPresets = IsEnabled ? ReadSharedPresets() : [];
+        _platform = IsEnabled ? ReadPlatformPresets() : null;
         _needsExplicitPosterMode = false;
         _defaults = IsEnabled ? YunfanClientSettingsRepository.Shared.Load() : new();
         if (IsEnabled)
@@ -103,7 +99,6 @@ public sealed class KuaishouAccountAiEditor : UserControl
             if (_draft.PublishPrompt.Length > 0)
                 promptSettings.KuaishouPublishInfoPrompt = _draft.PublishPrompt;
             _publish.Text = _shownPublish = ClientSettingsPolicy.ResolveKuaishouPublishInfoPrompt(promptSettings);
-            ShowKeys();
         }
         finally { _loading = false; }
         CaptureClean();
@@ -130,8 +125,6 @@ public sealed class KuaishouAccountAiEditor : UserControl
     private KuaishouAccountAiOptions Capture()
     {
         CapturePoster();
-        StoreKey(_draft.TextKeys, _shownTextAddress, _textKey.Text);
-        StoreKey(_draft.ImageKeys, _shownImageAddress, _imageKey.Text);
         _draft = _draft with
         {
             TextPresetId = (_textPresets.SelectedItem as KuaishouTextPreset)?.Id ?? "",
@@ -141,72 +134,6 @@ public sealed class KuaishouAccountAiEditor : UserControl
         };
         _shownPublish = _publish.Text ?? "";
         return _draft;
-    }
-
-    private void ChangeTextPreset()
-    {
-        StoreKey(_draft.TextKeys, _shownTextAddress, _textKey.Text);
-        ShowTextKey();
-    }
-
-    private void ChangeImagePreset()
-    {
-        StoreKey(_draft.ImageKeys, _shownImageAddress, _imageKey.Text);
-        ShowImageKey();
-    }
-
-    private void ShowKeys()
-    {
-        ShowTextKey();
-        ShowImageKey();
-    }
-
-    private void ShowTextKey()
-    {
-        var preset = _textPresets.SelectedItem as KuaishouTextPreset ?? KuaishouAccountAiSettings.DefaultText(_defaults);
-        if (SharedAiPresetStore.IsShared(preset.Id))
-        {
-            _shownTextAddress = "";
-            ShowSharedKey(_textKey);
-            return;
-        }
-        _shownTextAddress = KuaishouAccountAiOptions.EndpointKey(preset.Endpoint);
-        ShowKey(_textKey, _draft.TextKeys, _shownTextAddress,
-            KuaishouAccountAiOptions.EndpointKey(_defaults.AiTextEndpoint), _defaults.AiTextApiKey);
-    }
-
-    private void ShowImageKey()
-    {
-        var defaults = KuaishouAccountAiSettings.DefaultImage(_defaults);
-        var preset = _imagePresets.SelectedItem as KuaishouImagePreset ?? defaults;
-        if (SharedAiPresetStore.IsShared(preset.Id))
-        {
-            _shownImageAddress = "";
-            ShowSharedKey(_imageKey);
-            return;
-        }
-        _shownImageAddress = KuaishouAccountAiOptions.EndpointKey(preset.Endpoint);
-        ShowKey(_imageKey, _draft.ImageKeys, _shownImageAddress,
-            preset.Provider == defaults.Provider ? KuaishouAccountAiOptions.EndpointKey(defaults.Endpoint) : "",
-            defaults.Provider == "ofox_image2" ? _defaults.OfoxImage2ApiKey : _defaults.ImageModelApiKey);
-    }
-
-    private static void ShowKey(TextBox box, Dictionary<string, string> keys, string address, string defaultAddress, string defaultKey)
-    {
-        box.RevealPassword = false;
-        box.Text = keys.GetValueOrDefault(address) ?? "";
-        box.Watermark = address.Length == 0 ? "请先配置接口地址"
-            : address == defaultAddress && !string.IsNullOrWhiteSpace(defaultKey) ? "留空使用本机 API Key"
-            : "为当前接口地址填写 API Key";
-        box.IsEnabled = address.Length > 0;
-    }
-
-    private static void ShowSharedKey(TextBox box)
-    {
-        box.RevealPassword = false;
-        box.Text = "";
-        box.Watermark = "使用共享预设的 API Key";
-        box.IsEnabled = false;
     }
 
     private static void StoreKey(Dictionary<string, string> keys, string address, string? value)
@@ -258,32 +185,32 @@ public sealed class KuaishouAccountAiEditor : UserControl
     {
         if (TopLevel.GetTopLevel(this) is not Window owner || _textPresets.SelectedItem is not KuaishouTextPreset selected)
             return;
-        if (!create && SharedAiPresetStore.IsShared(selected.Id))
-        {
-            _feedback.Text = "共享预设可在云帆独立版中维护。也可新建账号预设。";
-            return;
-        }
-        var edit = await KuaishouAiPresetDialog.EditTextAsync(owner, selected, create);
-        if (edit is null) return;
-        _draft = _draft with { TextPresets = ReplacePreset(_draft.TextPresets, edit, item => item.Id) };
-        RefillPresets(edit.Id, (_imagePresets.SelectedItem as KuaishouImagePreset)?.Id ?? "");
-        ChangeTextPreset();
+        var readOnly = !create && (SharedAiPresetStore.IsShared(selected.Id) ||
+            PlatformAiModelPreset.IsPlatformPreset(selected.Id) || selected.Id.Length == 0);
+        var version = _loadVersion;
+        var edit = await KuaishouAiPresetDialog.EditTextAsync(owner, selected, create, readOnly,
+            _draft.TextKeys.GetValueOrDefault(KuaishouAccountAiOptions.EndpointKey(selected.Endpoint)) ?? "");
+        if (edit is null || version != _loadVersion) return;
+        StoreKey(_draft.TextKeys, KuaishouAccountAiOptions.EndpointKey(edit.Preset.Endpoint), edit.ApiKey);
+        if (!readOnly)
+            _draft = _draft with { TextPresets = ReplacePreset(_draft.TextPresets, edit.Preset, item => item.Id) };
+        RefillPresets(edit.Preset.Id, (_imagePresets.SelectedItem as KuaishouImagePreset)?.Id ?? "");
     }
 
     private async Task EditImageAsync(bool create)
     {
         if (TopLevel.GetTopLevel(this) is not Window owner || _imagePresets.SelectedItem is not KuaishouImagePreset selected)
             return;
-        if (!create && SharedAiPresetStore.IsShared(selected.Id))
-        {
-            _feedback.Text = "共享预设可在云帆独立版中维护。也可新建账号预设。";
-            return;
-        }
-        var edit = await KuaishouAiPresetDialog.EditImageAsync(owner, selected, create);
-        if (edit is null) return;
-        _draft = _draft with { ImagePresets = ReplacePreset(_draft.ImagePresets, edit, item => item.Id) };
-        RefillPresets((_textPresets.SelectedItem as KuaishouTextPreset)?.Id ?? "", edit.Id);
-        ChangeImagePreset();
+        var readOnly = !create && (SharedAiPresetStore.IsShared(selected.Id) ||
+            PlatformAiModelPreset.IsPlatformPreset(selected.Id) || selected.Id.Length == 0);
+        var version = _loadVersion;
+        var edit = await KuaishouAiPresetDialog.EditImageAsync(owner, selected, create, readOnly,
+            _draft.ImageKeys.GetValueOrDefault(KuaishouAccountAiOptions.EndpointKey(selected.Endpoint)) ?? "");
+        if (edit is null || version != _loadVersion) return;
+        StoreKey(_draft.ImageKeys, KuaishouAccountAiOptions.EndpointKey(edit.Preset.Endpoint), edit.ApiKey);
+        if (!readOnly)
+            _draft = _draft with { ImagePresets = ReplacePreset(_draft.ImagePresets, edit.Preset, item => item.Id) };
+        RefillPresets((_textPresets.SelectedItem as KuaishouTextPreset)?.Id ?? "", edit.Preset.Id);
     }
 
     private static T[] ReplacePreset<T>(IEnumerable<T> presets, T edited, Func<T, string> id) =>
@@ -295,37 +222,53 @@ public sealed class KuaishouAccountAiEditor : UserControl
         catch (InvalidOperationException) { return []; }
     }
 
+    private static PlatformAiKeyConfiguration? ReadPlatformPresets()
+    {
+        try { return PlatformAiDefaults.Load(PlatformAiTarget.Kuaishou); }
+        catch (InvalidOperationException) { return null; }
+    }
+
     private void RefreshSharedPresets()
     {
         if (!IsEnabled || _loading)
             return;
         var latest = ReadSharedPresets();
-        if (_sharedPresets.SequenceEqual(latest))
+        var platform = ReadPlatformPresets();
+        if (_sharedPresets.SequenceEqual(latest) && PlatformAiKeyConfiguration.HasSamePresets(_platform, platform))
             return;
         _sharedPresets = latest;
-        StoreKey(_draft.TextKeys, _shownTextAddress, _textKey.Text);
-        StoreKey(_draft.ImageKeys, _shownImageAddress, _imageKey.Text);
+        _platform = platform;
         RefillPresets((_textPresets.SelectedItem as KuaishouTextPreset)?.Id ?? "",
             (_imagePresets.SelectedItem as KuaishouImagePreset)?.Id ?? "");
-        ShowKeys();
     }
 
     private void RefillPresets(string textId, string imageId)
     {
+        if (textId.Length > 0)
+            textId = _platform?.FindText(textId)?.Id ?? textId;
+        if (_platform?.IsRetiredImagePreset(imageId) == true ||
+            _draft.ImagePresets.Any(item => item.Id == imageId && !KuaishouAccountAiSettings.IsDoubaoImage(item)))
+            imageId = "";
+        else if (imageId.Length > 0)
+            imageId = _platform?.FindDoubaoImage(imageId)?.Id ?? imageId;
         var wasLoading = _loading;
         _loading = true;
         try
         {
-            var text = KuaishouAccountAiSettings.DefaultText(_defaults);
-            var image = KuaishouAccountAiSettings.DefaultImage(_defaults);
+            var text = KuaishouAccountAiSettings.DefaultText(_defaults, _platform);
+            var image = KuaishouAccountAiSettings.DefaultImage(_defaults, _platform);
             SelectPreset(_textPresets, text, _draft.TextPresets.Concat(_sharedPresets
-                .Where(preset => preset.Kind == SharedAiPresetKind.Text)
-                .Select(preset => new KuaishouTextPreset(preset.Id, $"共享 · {preset.Name}", preset.Endpoint, preset.Model, preset.Timeout))),
-                preset => preset.Id, textId, text with { Id = textId, Name = "共享预设缺失（请选择其他预设）" });
-            SelectPreset(_imagePresets, image, _draft.ImagePresets.Concat(_sharedPresets
-                .Where(preset => preset.Kind == SharedAiPresetKind.Image)
-                .Select(preset => new KuaishouImagePreset(preset.Id, $"共享 · {preset.Name}", preset.Endpoint, preset.Model, "doubao", preset.Ratio, "2K"))),
-                preset => preset.Id, imageId, image with { Id = imageId, Name = "共享预设缺失（请选择其他预设）" });
+                .Where(preset => preset.Kind == SharedAiPresetKind.Text && _platform?.FindText(preset.Id) is null)
+                .Select(KuaishouAccountAiSettings.SharedText))
+                .Concat((_platform?.TextPresets ?? []).Select(KuaishouAccountAiSettings.PlatformText)),
+                preset => preset.Id, textId, text with { Id = textId, Name = "预设缺失（请选择其他预设）", Endpoint = "" });
+            SelectPreset(_imagePresets, image, _draft.ImagePresets.Where(KuaishouAccountAiSettings.IsDoubaoImage)
+                .Concat(_sharedPresets
+                    .Where(preset => preset.Kind == SharedAiPresetKind.Image && _platform?.FindDoubaoImage(preset.Id) is null)
+                    .Select(KuaishouAccountAiSettings.SharedImage))
+                .Concat((_platform?.ImagePresets ?? []).Where(preset => preset.SupportsSharedImage)
+                    .Select(KuaishouAccountAiSettings.PlatformImage)),
+                preset => preset.Id, imageId, image with { Id = imageId, Name = "预设缺失（请选择其他预设）", Endpoint = "" });
         }
         finally { _loading = wasLoading; }
     }
@@ -335,7 +278,8 @@ public sealed class KuaishouAccountAiEditor : UserControl
         where T : class
     {
         var items = presets.Prepend(defaults).ToList();
-        if (SharedAiPresetStore.IsShared(selected) && items.All(item => id(item) != selected))
+        if ((SharedAiPresetStore.IsShared(selected) || PlatformAiModelPreset.IsPlatformPreset(selected)) &&
+            items.All(item => id(item) != selected))
             items.Add(missing);
         box.ItemsSource = items;
         box.SelectedItem = items.FirstOrDefault(item => id(item) == selected) ?? defaults;
@@ -348,18 +292,6 @@ public sealed class KuaishouAccountAiEditor : UserControl
         detail.Click += async (_, _) => await edit(false);
         add.Click += async (_, _) => await edit(true);
         return Row(box, detail, add);
-    }
-
-    private static Control KeyRow(TextBox box)
-    {
-        var toggle = new Button { Content = "显示" };
-        toggle.Click += (_, _) => box.RevealPassword = !box.RevealPassword;
-        box.PropertyChanged += (_, e) =>
-        {
-            if (e.Property == TextBox.RevealPasswordProperty)
-                toggle.Content = box.RevealPassword ? "隐藏" : "显示";
-        };
-        return Row(box, toggle);
     }
 
     private static Control PromptRow(TextBox box, Func<string> defaults)

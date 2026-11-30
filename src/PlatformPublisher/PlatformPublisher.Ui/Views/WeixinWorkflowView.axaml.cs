@@ -5,6 +5,8 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ChannelsPublisher.Core.Models;
 using PlatformPublisher.Desktop.ViewModels;
 using PlatformPublisher.Kuaishou.Publishing;
@@ -32,6 +34,9 @@ public partial class WeixinWorkflowView : UserControl
     private Func<PublishAccount?>? _accountProvider;
     private Action<PlatformPublisher.Common.Models.PublishJob>? _openProjectForm;
     private bool _isKuaishouMode;
+    private MainWindowViewModel? _queueViewModel;
+    private bool _queueArtifactRefreshPending;
+    private bool _queueArtifactRefreshRunning;
     public event EventHandler? SettingsRequested;
     public event EventHandler? ViewLogsRequested;
     public event EventHandler? ArchiveRequested;
@@ -52,12 +57,81 @@ public partial class WeixinWorkflowView : UserControl
     {
         InitializeComponent();
         QueueTableGrid.SetColumnWidths(KuaishouTableRoot, _kuaishouColumnWidths);
-        AttachedToVisualTree += (_, _) => ViewModel?.ActivateSeriesWorkflow();
+        KuaishouQueueList.ContainerPrepared += (_, _) => ScheduleKuaishouQueueArtifactRefresh();
+        AttachedToVisualTree += (_, _) =>
+        {
+            SetQueueViewModel(ViewModel);
+            ViewModel?.ActivateSeriesWorkflow();
+        };
+        DetachedFromVisualTree += (_, _) => SetQueueViewModel(null);
+        DataContextChanged += (_, _) => SetQueueViewModel(this.IsAttachedToVisualTree() ? ViewModel : null);
         PropertyChanged += (_, args) =>
         {
             if (args.Property == IsVisibleProperty && IsVisible)
+            {
                 ViewModel?.ActivateSeriesWorkflow();
+                ScheduleKuaishouQueueArtifactRefresh();
+            }
         };
+    }
+
+    private void SetQueueViewModel(MainWindowViewModel? viewModel)
+    {
+        if (ReferenceEquals(_queueViewModel, viewModel))
+            return;
+        if (_queueViewModel is not null)
+        {
+            _queueViewModel.KuaishouQueueRowsRefreshed -= ScheduleKuaishouQueueArtifactRefresh;
+            _queueViewModel.WorkflowSettingsSaved -= OnWorkflowSettingsSaved;
+        }
+        _queueViewModel = viewModel;
+        if (_queueViewModel is not null)
+        {
+            _queueViewModel.KuaishouQueueRowsRefreshed += ScheduleKuaishouQueueArtifactRefresh;
+            _queueViewModel.WorkflowSettingsSaved += OnWorkflowSettingsSaved;
+        }
+        ScheduleKuaishouQueueArtifactRefresh();
+    }
+
+    private async void OnWorkflowSettingsSaved()
+    {
+        if (!_isKuaishouMode && TopLevel.GetTopLevel(this) is Window { IsVisible: true } owner)
+            await InfoDialog.ShowSaveSuccessAsync(owner, "步骤设置已保存成功。");
+    }
+
+    private void ScheduleKuaishouQueueArtifactRefresh()
+    {
+        if (!_isKuaishouMode || !KuaishouQueueList.IsEffectivelyVisible || _queueViewModel is null)
+            return;
+        _queueArtifactRefreshPending = true;
+        if (_queueArtifactRefreshRunning)
+            return;
+
+        _queueArtifactRefreshRunning = true;
+        // 等本轮布局完成，再一次读取已生成的行。
+        Dispatcher.UIThread.Post(RefreshKuaishouQueueArtifacts, DispatcherPriority.Background);
+    }
+
+    private async void RefreshKuaishouQueueArtifacts()
+    {
+        try
+        {
+            while (_queueArtifactRefreshPending)
+            {
+                _queueArtifactRefreshPending = false;
+                if (_queueViewModel is not { } viewModel || !KuaishouQueueList.IsEffectivelyVisible)
+                    return;
+                var rows = KuaishouQueueList.GetRealizedContainers()
+                    .Select(KuaishouQueueList.ItemFromContainer)
+                    .OfType<PublishJobRowViewModel>()
+                    .ToArray();
+                await viewModel.LoadVisibleKuaishouArtifactsAsync(rows);
+            }
+        }
+        finally
+        {
+            _queueArtifactRefreshRunning = false;
+        }
     }
 
     private void OnToggleWeixinStepsClick(object? sender, RoutedEventArgs e)
@@ -178,6 +252,7 @@ public partial class WeixinWorkflowView : UserControl
         WeixinTableRoot.IsVisible = !_isKuaishouMode;
         WorkflowStatus.IsVisible = _isKuaishouMode && !_embeddedUploadLayout;
         Classes.Set("kuaishouQueue", _isKuaishouMode);
+        ScheduleKuaishouQueueArtifactRefresh();
     }
 
     private MainWindowViewModel? ViewModel => DataContext as MainWindowViewModel;
@@ -371,7 +446,8 @@ public partial class WeixinWorkflowView : UserControl
             if(openSettings)SettingsRequested?.Invoke(this,EventArgs.Empty);
             return;
         }
-        var titles=await UploadDramaTitlesDialog.ShowAsync(owner);if(string.IsNullOrWhiteSpace(titles))return;
+        var titles = await UploadDramaTitlesDialog.ShowAsync(owner, ViewModel.IsKuaishouPlatform);
+        if (string.IsNullOrWhiteSpace(titles)) return;
         UploadDramasButton.IsEnabled=false;
         KuaishouUploadDramasButton.IsEnabled=false;
         UploadDramasButton.Content="正在处理…";

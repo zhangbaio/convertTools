@@ -66,8 +66,8 @@ public sealed class SharedAiPresetTests : IDisposable
         var runtime = TikTokAccountAiSettings.Apply(defaults, account);
         Assert.Equal(text.Id, account.AiOptions!.TextPresetId);
         Assert.Equal(image.Id, account.AiOptions.ImagePresetId);
-        Assert.Equal("shared-text", runtime.AiTextApiKey);
-        Assert.Equal("shared-image", runtime.ImageModelApiKey);
+        Assert.Empty(runtime.AiTextApiKey);
+        Assert.Empty(runtime.ImageModelApiKey);
         Assert.Equal("9:16", runtime.DoubaoImageRatio);
         Assert.Equal(image.Model, runtime.ImageModelId);
         Assert.Equal("账号自己的提示词", runtime.AiPublishInfoPrompt);

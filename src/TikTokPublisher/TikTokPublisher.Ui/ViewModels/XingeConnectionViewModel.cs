@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using TikTokPublisher.Core.Models;
@@ -12,34 +10,16 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
     private readonly string? _databasePath;
     private readonly string _defaultClientName;
 
-    public XingeConnectionViewModel(string? databasePath, string defaultClientName, string hint, bool supportsLoginFollow = false)
+    public XingeConnectionViewModel(string? databasePath, string defaultClientName, string hint)
     {
         _databasePath = databasePath;
         _defaultClientName = string.IsNullOrWhiteSpace(defaultClientName) ? "TikTokPublisher" : defaultClientName.Trim();
         Hint = hint ?? "";
-        SupportsLoginFollow = supportsLoginFollow;
         ClientName = _defaultClientName;
     }
 
     public string Hint { get; }
-    public bool SupportsLoginFollow { get; }
-    public bool ShowLegacyToggle => !SupportsLoginFollow;
-    public bool ShowManual => !SupportsLoginFollow || ModeIndex == 1;
-    public bool ShowAutomatic => SupportsLoginFollow && ModeIndex == 0;
-    public string SelectedMode => ModeIndex switch { 1 => XingeRuntimeConnection.Manual, 2 => XingeRuntimeConnection.Off, _ => XingeRuntimeConnection.FollowLogin };
-    public string DeviceName
-    {
-        get
-        {
-            var session = SelectedMode == XingeRuntimeConnection.FollowLogin ? XingeRuntimeConnection.ReadSoftwareSession() : null;
-            var machineId = XingeRuntimeConnection.ResolveMachineId(session);
-            var code = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(machineId)))[..8];
-            return $"{XingeRuntimeConnection.ComputerName} · #{code}";
-        }
-    }
-
     public event Action<string>? StatusRequested;
-    internal void RefreshDeviceName() => OnPropertyChanged(nameof(DeviceName));
     public event Action? SettingsSaved;
 
     [ObservableProperty] private bool _showHeading;
@@ -47,8 +27,6 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
     [ObservableProperty] private string _heading = "系统服务";
     [ObservableProperty] private string _status = "未启用";
     [ObservableProperty] private bool _enabled;
-    [ObservableProperty] private int _modeIndex;
-    [ObservableProperty] private string _loginServer = "";
     [ObservableProperty] private string _serverUrl = "";
     [ObservableProperty] private string _account = "";
     [ObservableProperty] private string _password = "";
@@ -72,8 +50,7 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
             settings.XingeClientToken ?? "",
             ResolveClientName(settings.XingeClientName),
             ClientSettingsDefaults.NormalizeXingePollIntervalSeconds(settings.XingePollIntervalSeconds),
-            settings.XingeRemoteEnabled ? "等待连接" : "未启用",
-            SupportsLoginFollow ? XingeRuntimeConnection.Mode(settings) : null);
+            settings.XingeRemoteEnabled ? "等待连接" : "未启用");
     }
 
     public void CopyFrom(
@@ -85,8 +62,7 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
         string? clientToken,
         string? clientName,
         int pollIntervalSeconds,
-        string? status,
-        string? mode = null)
+        string? status)
     {
         Enabled = enabled;
         ServerUrl = serverUrl ?? "";
@@ -97,12 +73,6 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
         ClientName = string.IsNullOrWhiteSpace(clientName) ? _defaultClientName : clientName.Trim();
         PollIntervalSeconds = ClientSettingsDefaults.NormalizeXingePollIntervalSeconds(pollIntervalSeconds);
         Status = string.IsNullOrWhiteSpace(status) ? (enabled ? "等待连接" : "未启用") : status;
-        if (SupportsLoginFollow)
-        {
-            ModeIndex = mode switch { XingeRuntimeConnection.Manual => 1, XingeRuntimeConnection.Off => 2, _ => 0 };
-            Enabled = ModeIndex != 2;
-            LoginServer = XingeRuntimeConnection.ReadSoftwareSession()?.BaseUrl ?? "软件尚未登录";
-        }
     }
 
     public void RefreshCredentials()
@@ -116,11 +86,7 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
 
     public void ApplyTo(ClientSettings settings)
     {
-        if (SupportsLoginFollow)
-            settings.XingeConnectionMode = SelectedMode;
         settings.XingeRemoteEnabled = Enabled;
-        if (SupportsLoginFollow && !ShowManual)
-            return;
         settings.XingeServerUrl = (ServerUrl ?? "").Trim();
         settings.XingeAccount = (Account ?? "").Trim();
         settings.XingePassword = Password ?? "";
@@ -144,7 +110,7 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanTestLogin))]
     public async Task TestLoginAsync()
     {
-        if (IsBusy || !ShowManual)
+        if (IsBusy)
             return;
         IsBusy = true;
         Status = "正在使用用户名和密码登录 XINGE...";
@@ -174,19 +140,9 @@ public sealed partial class XingeConnectionViewModel : ViewModelBase
         }
     }
 
-    private bool CanTestLogin() => !IsBusy && ShowManual;
+    private bool CanTestLogin() => !IsBusy;
 
     partial void OnIsBusyChanged(bool value) => TestLoginCommand.NotifyCanExecuteChanged();
-
-    partial void OnModeIndexChanged(int value)
-    {
-        if (SupportsLoginFollow)
-            Enabled = value != 2;
-        OnPropertyChanged(nameof(ShowManual));
-        OnPropertyChanged(nameof(ShowAutomatic));
-        OnPropertyChanged(nameof(DeviceName));
-        TestLoginCommand.NotifyCanExecuteChanged();
-    }
 
     private string ResolveClientName(string? configured)
     {

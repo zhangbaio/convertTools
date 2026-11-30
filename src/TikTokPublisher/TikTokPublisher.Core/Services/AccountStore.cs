@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
 using TikTokPublisher.Core.Queue;
@@ -385,7 +385,8 @@ public sealed class AccountStore
         account.TiktokRewriteFollowsSourceLanguage =
             TikTokAccountProfile.RewriteFollowsImportedLanguage(account.TiktokDramaMarket);
         (account.TiktokMinimumEpisodeCount, account.TiktokMaximumEpisodeCount) =
-            OverLimitEpisodePolicy.ResolveEpisodeBounds(account);
+            TikTokAccountProfile.NormalizeEpisodeCountBounds(
+                account.TiktokMinimumEpisodeCount, account.TiktokMaximumEpisodeCount);
         if (account.TiktokProfilePreviewEpisodes <= 0) account.TiktokProfilePreviewEpisodes = 3;
         if (account.TiktokFreePreviewEpisodes <= 0) account.TiktokFreePreviewEpisodes = 3;
         if (account.TiktokProjectConcurrency <= 0) account.TiktokProjectConcurrency = 4;
@@ -400,7 +401,6 @@ public sealed class AccountStore
         account.TiktokCopyrightMaterialTypes = TikTokPublishConstants
             .NormalizeAccountCopyrightMaterialTypes(account.TiktokCopyrightMaterialTypes)
             .ToList();
-        account.ManagementDedupScope = NormalizeManagementDedupScope(account.ManagementDedupScope);
         account.TiktokAiNewTitleRandomness = ClientSettingsDefaults.NormalizeAiNewTitleRandomness(
             account.TiktokAiNewTitleRandomness);
         account.TiktokAiSynopsisRandomness = ClientSettingsDefaults.NormalizeAiNewTitleRandomness(
@@ -520,19 +520,6 @@ public sealed class AccountStore
         return normalized is "embedded" or "playwright"
             ? normalized
             : "playwright";
-    }
-
-    private static string NormalizeManagementDedupScope(string? value)
-    {
-        var normalized = (value ?? "tiktok_username").Trim().ToLowerInvariant();
-        return normalized switch
-        {
-            "tiktok" or "tiktok_account" or "tiktok_account_username" or "tt_account" or "account_username" => "tiktok_username",
-            "software" or "login_user" or "owner" or "owner_user" => "software_user",
-            "all" or "global" or "all_records" or "all_tt_series" or "global_series" => "all_series",
-            "tiktok_username" or "software_user" or "all_series" => normalized,
-            _ => "tiktok_username"
-        };
     }
 
     private sealed class ActiveAccountPointer

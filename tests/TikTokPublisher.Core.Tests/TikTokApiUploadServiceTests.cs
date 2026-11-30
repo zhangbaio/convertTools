@@ -13,6 +13,22 @@ namespace TikTokPublisher.Core.Tests;
 
 public sealed class TikTokApiUploadServiceTests
 {
+    [Fact]
+    public void Previous_upload_review_uses_the_known_id_and_rejects_uncertain_platform_states()
+    {
+        var draft = new TikTokSeriesListRow("测试剧", "草稿", "7123456789012345678", "", "");
+        var submitted = draft with { SeriesId = "8123456789012345678", PlatformStatus = "审核中" };
+        TikTokApiUploadService.ClassifyPreviousUpload([draft, submitted], submitted.SeriesId).Submitted.Should().BeTrue();
+        TikTokApiUploadService.ClassifyPreviousUpload([draft], null).DraftId.Should().Be(draft.SeriesId);
+
+        Action duplicate = () => TikTokApiUploadService.ClassifyPreviousUpload([draft, submitted], null);
+        Action missingKnown = () => TikTokApiUploadService.ClassifyPreviousUpload([], draft.SeriesId);
+        Action unknown = () => TikTokApiUploadService.ClassifyPreviousUpload([draft with { PlatformStatus = "" }], null);
+        duplicate.Should().Throw<TikTokApiUploadService.PreviousUploadReviewException>();
+        missingKnown.Should().Throw<TikTokApiUploadService.PreviousUploadReviewException>();
+        unknown.Should().Throw<TikTokApiUploadService.PreviousUploadReviewException>();
+    }
+
     private static readonly TikTokVodSigner.Credentials FakeCredentials = new("AKFAKE", "SKFAKE", "TOKENFAKE");
 
     [Theory]
@@ -1273,6 +1289,39 @@ public sealed class TikTokApiUploadServiceTests
         TikTokApiSeriesDocument.MatchPriceOption(options, "0.3", 50).Should().Be(2);
         TikTokApiSeriesDocument.MatchPriceOption(options, "$13.64", 50).Should().Be(1);
         TikTokApiSeriesDocument.ReadPrice("$0.30").Should().Be("0.3");
+    }
+
+    [Theory]
+    [InlineData(200, 5000, "Internal Server Error", true, true)]
+    [InlineData(503, 5000, "Internal Server Error", true, true)]
+    [InlineData(200, 4019, "Mismatch Part List", false, true)]
+    [InlineData(403, 5000, "Forbidden", false, false)]
+    [InlineData(200, 4003, "Unauthorized", false, false)]
+    public async Task Tos_response_uses_the_correct_retry_policy(
+        int status, int code, string message, bool retriesOnSameAddress, bool retriesEpisode)
+    {
+        var body = JsonSerializer.Serialize(new { code, message });
+        using var http = new HttpClient(new TosResponseHandler(status, body));
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://tos.example.test/upload");
+
+        var exception = await Assert.ThrowsAnyAsync<InvalidOperationException>(async () =>
+        {
+            using var response = await TikTokApiUploadService.SendTosAsync(http, request, CancellationToken.None);
+        });
+
+        exception.Message.Should().Be($"TOS 上传失败（HTTP {status}，code {code}）：{message}");
+        TikTokApiUploadService.RetriesOnTheSameAddress(exception).Should().Be(retriesOnSameAddress);
+        TikTokApiUploadService.ShouldRetryEpisode(exception).Should().Be(retriesEpisode);
+    }
+
+    private sealed class TosResponseHandler(int status, string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage((System.Net.HttpStatusCode)status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json"),
+            });
     }
 
     [Fact]

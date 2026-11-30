@@ -226,10 +226,10 @@ public sealed partial class AnalyticsViewModel : ObservableObject
             .Select(card => new KuaishouPlayCardViewModel(card, UpdateAccountCommand)));
         var accounts = board.Series.Select((item, index) => new AnalyticsAccountSeries(item.Key,
             new AnalyticsChartSeries(item.Name, Color.Parse(Palette[index % Palette.Length]),
-                item.Points.Select(point => new AnalyticsChartPoint(
+                item.Points.Select(point => AnalyticsChartPoint.ForPlayback(
                     point.Date.ToString("MM-dd"),
-                    point.Views ?? double.NaN,
-                    point.Views is long views ? $"{point.Date:yyyy-MM-dd} · {views:N0}" : "")).ToArray())))
+                    point.Views is long views ? views : double.NaN,
+                    point.Date.ToString("yyyy-MM-dd"))).ToArray())))
             .ToArray();
         var selected = accounts.FirstOrDefault(account => account.Key == _selectedKey);
         var latest = _records.Where(record => record.Status == AnalyticsRecordStatus.Success)

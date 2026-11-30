@@ -160,27 +160,36 @@ public partial class SystemServicesView : UserControl
         }
     }
 
-    private async void OnUploadCloudConfigClick(object? sender, RoutedEventArgs e)
+    internal static async Task UploadCloudConfigAsync(Window? owner, SystemServicesViewModel vm, TikTokManagementConfigSyncService service, bool kuaishou)
     {
-        if (DataContext is not SystemServicesViewModel vm || vm.IsBusy)
+        if (vm.IsBusy)
             return;
 
-        var owner = TopLevel.GetTopLevel(this) as Window;
         vm.IsBusy = true;
         TikTokConfigUploadPackage? package = null;
         try
         {
-            var section = vm.GetKuaishouCloudConfigAsync is { } getSection ? await getSection() : null;
-            var service = new TikTokManagementConfigSyncService(section);
-            package = await Task.Run(service.PrepareUpload);
+            package = await Task.Run(() => service.PrepareUpload(kuaishou));
             if (!package.Ok)
             {
                 await InfoDialog.ShowAsync(owner, package.Message, "上传配置失败", 520, 180);
                 return;
             }
 
-            var confirmed = await ConfirmDialog.ShowAsync(owner, "上传配置到云端", package.Summary, 560, 340);
+            var meta = await service.FetchPlatformMetaAsync(kuaishou);
+            var current = meta.Meta is { } backup ? $"云端版本 {backup.Revision} · {backup.UpdatedAt}" :
+                meta.Ok ? "暂无云端备份" : "未能读取当前云端备份";
+            var confirmed = await ConfirmDialog.ShowAsync(owner, kuaishou ? "上传快手配置到云端" : "上传 TikTok 配置到云端",
+                $"{package.Summary}\n\n{current}", 560, 340);
             if (!confirmed)
+                return;
+
+            if (package.NeedsKuaishouBackupPassphrase &&
+                !await CloudLoginPassphraseDialog.ShowAsync(owner, uploading: true, (passphrase, _) =>
+                {
+                    package.SetKuaishouBackupPassphrase(passphrase);
+                    return null;
+                }))
                 return;
 
             var result = await service.UploadAsync(package);
@@ -202,18 +211,15 @@ public partial class SystemServicesView : UserControl
         }
     }
 
-    private async void OnDownloadCloudConfigClick(object? sender, RoutedEventArgs e)
+    internal static async Task DownloadCloudConfigAsync(Window? owner, SystemServicesViewModel vm, TikTokManagementConfigSyncService service, bool kuaishou)
     {
-        if (DataContext is not SystemServicesViewModel vm || vm.IsBusy)
+        if (vm.IsBusy)
             return;
 
-        var owner = TopLevel.GetTopLevel(this) as Window;
         vm.IsBusy = true;
         try
         {
-            var section = vm.GetKuaishouCloudConfigAsync is { } getSection ? await getSection() : null;
-            var service = new TikTokManagementConfigSyncService(section);
-            var preparation = await service.PrepareRestoreAsync();
+            var preparation = await service.PrepareRestoreAsync(kuaishou);
             if (!preparation.Ok || preparation.Apply is not { } apply)
             {
                 await InfoDialog.ShowAsync(
@@ -225,23 +231,45 @@ public partial class SystemServicesView : UserControl
                 return;
             }
 
-            if (preparation.Directories.Any(d => !CloudDirectoryConflict.PathsMatch(d.Local, d.Cloud) ||
-                    d.Local.Length == 0) &&
-                (owner is null || !await ConfirmCloudDirectoriesAsync(owner, preparation.Directories)))
-                return;
+            var directories = preparation.Directories.Where(d => !CloudDirectoryConflict.PathsMatch(d.Local, d.Cloud) ||
+                !Directory.Exists(d.Local)).ToArray();
+            string Summary()
+            {
+                var replace = preparation.Commitments.Count(item => item.UseCloud);
+                var summary = preparation.Summary + (replace > 0 ? $"\n另有 {replace} 个账号已选用云端承诺函。" : "");
+                if (directories.Length == 0) return summary;
+                var kept = directories.Count(d => d.KeepLocal);
+                var needsFolder = directories.Count(d => d.KeepLocal && !Directory.Exists(d.Local));
+                return summary + $"\n\n上传工作目录将保留本机 {kept} 项，更新 {directories.Length - kept} 项。" +
+                    (needsFolder > 0 ? $"\n其中 {needsFolder} 项本机目录为空或不可用，可在「目录差异」中选择。" : "");
+            }
 
             var confirmed = await ConfirmDialog.ShowAsync(
                 owner,
-                "从云端下载配置",
-                preparation.Summary,
+                kuaishou ? "从云端下载快手配置" : "从云端下载 TikTok 配置",
+                Summary(),
                 640,
-                460);
+                460,
+                editDetails: directories.Length == 0 ? null : async dialog =>
+                {
+                    await ConfirmCloudDirectoriesAsync(dialog, directories);
+                    return Summary();
+                },
+                editCommitments: preparation.Commitments.Count == 0 ? null : async dialog =>
+                {
+                    await ConfirmCloudCommitmentsAsync(dialog, preparation.Commitments);
+                    return Summary();
+                });
             if (!confirmed)
+                return;
+
+            if (preparation.UnlockKuaishouLoginStates is { } unlock &&
+                !await CloudLoginPassphraseDialog.ShowAsync(owner, uploading: false, unlock))
                 return;
 
             var result = await apply();
             if (result.Ok || result.ConfigChanged)
-                vm.NotifyConfigImported();
+                vm.NotifyPlatformCloudConfigImported(kuaishou);
             await InfoDialog.ShowAsync(
                 owner,
                 result.Message,
@@ -259,13 +287,42 @@ public partial class SystemServicesView : UserControl
         }
     }
 
-    private static async Task<bool> ConfirmCloudDirectoriesAsync(Window owner, IReadOnlyList<CloudDirectoryConflict> items)
+    private static async Task ConfirmCloudCommitmentsAsync(Window owner, IReadOnlyList<CloudCommitmentChoice> choices)
     {
+        var dialog = new Window { Title = "承诺函差异", Width = 720, Height = 420, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var body = new StackPanel { Spacing = 10 };
+        var selections = new List<CheckBox>();
+        foreach (var item in choices)
+        {
+            var checkbox = new CheckBox { Content = "使用云端承诺函", IsChecked = item.UseCloud };
+            selections.Add(checkbox);
+            body.Children.Add(new StackPanel { Spacing = 4, Children =
+            {
+                new TextBlock { Text = item.Account, FontWeight = FontWeight.SemiBold },
+                new TextBlock { Text = $"本机  {item.LocalPath}", TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = $"云端  {item.CloudFile}", TextWrapping = TextWrapping.Wrap },
+                checkbox
+            } });
+        }
+        var cancel = new Button { Content = "取消", IsCancel = true };
+        cancel.Click += (_, _) => dialog.Close(false);
+        var done = new Button { Content = "确定", IsDefault = true };
+        done.Click += (_, _) => dialog.Close(true);
+        dialog.Content = MessageDialogLayout.Create(body, new StackPanel { Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Children = { cancel, done } });
+        if (await dialog.ShowDialog<bool>(owner))
+            for (var i = 0; i < choices.Count; i++) choices[i].UseCloud = selections[i].IsChecked == true;
+    }
+
+    private static async Task<bool> ConfirmCloudDirectoriesAsync(Window owner, IReadOnlyList<CloudDirectoryConflict> original)
+    {
+        IReadOnlyList<CloudDirectoryConflict> items = original.Select(item => item.CopyForEditing()).ToArray();
+        Action? refreshRows = null;
         var dialog = new Window
         {
-            Title = "统一配置上传工作目录",
+            Title = "上传工作目录差异",
             Width = 760,
-            Height = 300,
+            Height = 480,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var body = new StackPanel { Spacing = 12 };
@@ -305,6 +362,7 @@ public partial class SystemServicesView : UserControl
                 if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
                 foreach (var item in items) item.SelectSharedRoot(path);
                 selection.Text = $"统一根目录：{path}\n示例：{items[0].Account} → {items[0].Selected}";
+                refreshRows?.Invoke();
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
             {
@@ -324,6 +382,50 @@ public partial class SystemServicesView : UserControl
         } };
         body.Children.Add(new Border { Padding = new Thickness(10), BorderThickness = new Thickness(1),
             BorderBrush = Brushes.Gray, Child = detail });
+        foreach (var item in items)
+        {
+            var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            void Refresh() => status.Text = item.KeepLocal ? "保留本机" : $"使用 {item.Selected}";
+            void RefreshIndividualChoice()
+            {
+                selection.Text = "当前：按下方账号逐项设置";
+                Refresh();
+            }
+            refreshRows += Refresh;
+            Refresh();
+            var keepItem = new Button { Content = "保留本机" };
+            keepItem.Click += (_, _) => { item.RetainLocal(); RefreshIndividualChoice(); };
+            var useCloud = new Button { Content = "使用云端", IsEnabled = item.CanUseCloud };
+            useCloud.Click += async (_, _) =>
+            {
+                try { item.Select(item.Cloud); RefreshIndividualChoice(); }
+                catch (InvalidOperationException ex) { await InfoDialog.ShowAsync(dialog, ex.Message, "目录不可用", 420, 160); }
+            };
+            var pick = new Button { Content = "浏览本机目录…" };
+            pick.Click += async (_, _) =>
+            {
+                try
+                {
+                    var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "选择上传工作目录", AllowMultiple = false });
+                    if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
+                    item.Select(path);
+                    RefreshIndividualChoice();
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+                {
+                    await InfoDialog.ShowAsync(dialog, ex.Message, "目录不可用", 420, 160);
+                }
+            };
+            foreach (var bulk in new[] { keep, cloud }) bulk.Click += (_, _) => Refresh();
+            var options = new WrapPanel { Children = { keepItem, useCloud, pick } };
+            body.Children.Add(new StackPanel { Spacing = 5, Children =
+            {
+                new TextBlock { Text = item.Account, FontWeight = FontWeight.SemiBold },
+                new TextBlock { Text = $"本机  {(item.Local.Length == 0 ? "未配置" : item.Local)}", TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = $"云端（{item.SourceDevice}）  {(item.Cloud.Length == 0 ? "未配置" : item.Cloud)}", TextWrapping = TextWrapping.Wrap },
+                options, status
+            } });
+        }
         var cancel = new Button { Content = "取消", IsCancel = true };
         cancel.Click += (_, _) => dialog.Close(false);
         var next = new Button { Content = "继续", IsDefault = true };
@@ -335,6 +437,9 @@ public partial class SystemServicesView : UserControl
         {
             buttons, new ScrollViewer { Content = body, Margin = new Thickness(0, 0, 0, 12) }
         } };
-        return await dialog.ShowDialog<bool>(owner);
+        var accepted = await dialog.ShowDialog<bool>(owner);
+        if (accepted)
+            for (var i = 0; i < items.Count; i++) original[i].ApplySelection(items[i]);
+        return accepted;
     }
 }

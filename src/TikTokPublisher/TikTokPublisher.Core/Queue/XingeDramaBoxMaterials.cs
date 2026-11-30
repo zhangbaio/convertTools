@@ -30,10 +30,13 @@ internal static class XingeDramaBoxMaterials
         bool replace,
         Action<string> log,
         CancellationToken ct,
-        HttpClient? client = null)
+        HttpClient? client = null,
+        XingeConnectionCredentials? connection = null)
     {
         client ??= Http;
-        var manifest = await ReadManifestAsync(client, assignment, settings, ct).ConfigureAwait(false);
+        connection ??= XingeRuntimeConnection.Resolve()
+            ?? throw new InvalidOperationException("请先登录 XINGE，再下载 DramaBox 派单素材。");
+        var manifest = await ReadManifestAsync(client, assignment, connection, ct).ConfigureAwait(false);
         var byNumber = manifest.Items.ToDictionary(episode => episode.Number);
         var requested = episodeNumbers.Count == 0 ? byNumber.Keys.Order().ToArray() : episodeNumbers;
         if (requested.Count == 0 || requested.Any(number => !byNumber.ContainsKey(number)))
@@ -70,10 +73,8 @@ internal static class XingeDramaBoxMaterials
         log($"XINGE DramaBox 分集已就绪，共 {requested.Count} 集。");
     }
 
-    private static async Task<Manifest> ReadManifestAsync(HttpClient client, XingeAutoPublishMarker assignment, ClientSettings settings, CancellationToken ct)
+    private static async Task<Manifest> ReadManifestAsync(HttpClient client, XingeAutoPublishMarker assignment, XingeConnectionCredentials connection, CancellationToken ct)
     {
-        var connection = XingeRuntimeConnection.Resolve(settings)
-            ?? throw new InvalidOperationException("请先连接 XINGE，再下载 DramaBox 派单素材。");
         if (!string.IsNullOrEmpty(assignment.ConnectionScope) && assignment.ConnectionScope != connection.Scope)
             throw new InvalidOperationException("此派单属于之前的 XINGE 连接，请恢复该账号后再下载素材。");
 

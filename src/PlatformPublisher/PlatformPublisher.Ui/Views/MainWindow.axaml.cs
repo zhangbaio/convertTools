@@ -323,7 +323,6 @@ public partial class MainWindow : Window
         };
         var view = new DramaDownloadView();
         view.Bind(viewModel, message => mainViewModel.StatusMessage = message);
-        viewModel.SearchViewMode = "封面视图";
         void RefreshTarget()
         {
             var account = WeixinPublisherView.SelectedAccountProfile;
