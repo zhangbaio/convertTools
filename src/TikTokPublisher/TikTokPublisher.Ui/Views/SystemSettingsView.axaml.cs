@@ -47,9 +47,8 @@ public partial class SystemSettingsView : UserControl
         if (sender is TabControl { SelectedItem: TabItem selected } tabs &&
             ReferenceEquals(e.Source, tabs) && SettingsSaveFooter is { } footer)
         {
-            var showsConcurrencySettings = selected == KuaishouSettingsTab || selected == TikTokSettingsTab;
             footer.IsVisible = selected != SoftwareLicenseTab && selected != XingeSettingsTab;
-            if (showsConcurrencySettings && _vm is { } vm)
+            if (selected == PlatformSettingsTab && _vm is { } vm)
             {
                 vm.ProjectConcurrencySettings.RefreshVideoProcessingUsage();
                 _concurrencyUsageTimer.Start();

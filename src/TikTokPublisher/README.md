@@ -57,7 +57,7 @@ dotnet run --project src\TikTokPublisher\TikTokPublisher.Desktop
 
 ## 队列 Excel
 
-在「TikTok → 任务队列」第二行左侧点击「导出 Excel」，即可根据当前队列生成或更新全账号汇总表。「打开 Excel」读取上次导出的文件。Excel 自动导出默认关闭，需要时可在「系统设置 → TikTok 配置」开启。
+在「TikTok → 任务队列」第二行左侧点击「导出 Excel」，即可根据当前队列生成或更新全账号汇总表。「打开 Excel」读取上次导出的文件。Excel 自动导出默认关闭，需要时可在「系统设置 → 平台配置」开启。
 
 ## 队列失败重试
 
@@ -73,7 +73,7 @@ dotnet run --project src\TikTokPublisher\TikTokPublisher.Desktop
 
 ## 证明材料和时间戳
 
-权利声明等由 DOCX 转换的 PDF 优先使用 WPS。Windows 使用 WPS COM，失败时尝试 LibreOffice。macOS 使用本地 WPS Office 自带的 `Contents/MacOS/wpscli` 后台转换，需要该版本支持 `word2pdf` 且账号已获授权。在「系统设置 → TikTok 配置」可指定 WPS 的 .app 路径，留空时自动检测；点击「测试 WPS 导出」可验证当前安装。
+权利声明等由 DOCX 转换的 PDF 优先使用 WPS。Windows 使用 WPS COM，失败时尝试 LibreOffice。macOS 使用本地 WPS Office 自带的 `Contents/MacOS/wpscli` 后台转换，需要该版本支持 `word2pdf` 且账号已获授权。在「系统设置 → 平台配置」可指定 WPS 的 .app 路径，留空时自动检测；点击「测试 WPS 导出」可验证当前安装。
 
 「证明材料」按剧集所属账号的备案／发行许可开关决定是否准备时间戳 PDF。开启时可复用已有有效文件，关闭后保留本地文件。仅上传时会检查账号所需的现有 PDF，缺失时提示先执行「证明材料」。旧队列配置中的「时间戳」会自动映射到「证明材料」。
 
@@ -97,7 +97,7 @@ TikTok 和快手的「视频去重」页共用模板库，两端都可新建、�
 
 任务队列按各项目所属账号的默认模板执行视频去重，并在每次执行开始时固定参数。视频处理并发在系统设置统一管理。
 
-Apple Silicon Mac 可在「系统设置 → TikTok 配置」开启「Mac 混合转码加速（仅本机）」并保存。默认关闭，不随账号、模板或云配置同步。共享视频处理上限为 4 路且满载时，TikTok 去重可在第 4 路用双线程 libx264 编码，其余路仍走 VideoToolbox。仅适用于硬件优先、1080×1920 或 1920×1080 的 H.264 VBR 输出；不满足条件时沿用原路径。软编码失败会在原名额内用 VideoToolbox 重试该集。关闭并保存后，后续分集不再使用混合模式，已开始的分集不中断。
+Apple Silicon Mac 可在「系统设置 → 平台配置」开启「Mac 混合转码加速（仅本机）」并保存。默认关闭，不随账号、模板或云配置同步。共享视频处理上限为 4 路且满载时，TikTok 去重可在第 4 路用双线程 libx264 编码，其余路仍走 VideoToolbox。仅适用于硬件优先、1080×1920 或 1920×1080 的 H.264 VBR 输出；不满足条件时沿用原路径。软编码失败会在原名额内用 VideoToolbox 重试该集。关闭并保存后，后续分集不再使用混合模式，已开始的分集不中断。
 
 macOS 26 及以上的 Apple Silicon Mac 还可单独开启「Metal 4 左滑 / 淡化转场（仅本机）」。先按 [Mac 转场工具说明](../../tools/MacMetalTransitions/README.md) 在本机安装工具。开启后，4 路共享上限中的前两个槽位用 VideoToolbox，后两个用双线程 libx264；仅对符合条件的 TikTok 去重分集生效，不要求同时开启 3+1 开关。若某集的实际接点包含其他转场、素材或效果不受支持，则整集仍按原策略处理。关闭后不打断已经开始的分集。
 
