@@ -53,7 +53,7 @@ public sealed class KuaishouCloudConfigTransferTests
     }
 
     [Fact]
-    public void DirectoryChoicesDefaultToLocalAndApplyOnlyTheSelectedCloudDirectory()
+    public void RestoreOffersOnlyTheWorkspaceAndPreservesTheLocalArchive()
     {
         var root = Directory.CreateTempSubdirectory("ks-cloud-dirs-");
         try
@@ -69,13 +69,39 @@ public sealed class KuaishouCloudConfigTransferTests
             target.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "enterprise",
                 KuaishouEnterpriseWorkRootDirectory = localWork, KuaishouEnterpriseArchiveRootDirectory = localArchive }, new());
             var plan = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
-            Assert.Equal(2, plan.Directories.Count);
-            Assert.All(plan.Directories, item => Assert.Equal(item.Local, item.Selected));
-            plan.Directories.Single(item => item.Field == "归档目录").Select(cloudArchive);
+            var choice = Assert.Single(plan.Directories);
+            Assert.Equal(localWork, choice.Selected);
+            choice.Select(cloudWork);
             plan.Apply();
             var account = Assert.Single(target.ReadAccounts());
-            Assert.Equal(localWork, account.KuaishouEnterpriseWorkRootDirectory);
-            Assert.Equal(cloudArchive, account.KuaishouEnterpriseArchiveRootDirectory);
+            Assert.Equal(cloudWork, account.KuaishouEnterpriseWorkRootDirectory);
+            Assert.Equal(localArchive, account.KuaishouEnterpriseArchiveRootDirectory);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void UnifiedWorkRootAppliesToBothEditionsEvenWhenSourcePathsAreEmpty()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-unified-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            foreach (var edition in new[] { "personal", "enterprise" })
+                source.Add(new PublishAccount { Id = edition, Name = edition, KuaishouAccountEdition = edition }, new());
+            var plan = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
+            var shared = root.CreateSubdirectory("projects").FullName;
+            var work = plan.Directories.ToDictionary(item => item.AccountId);
+            Assert.Equal(2, work.Count);
+            foreach (var item in work.Values) item.SelectSharedRoot(shared);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(shared));
+            plan.Apply();
+            var saved = target.ReadAccounts().ToDictionary(a => a.Id);
+            Assert.Equal(work["personal"].Selected, saved["personal"].KuaishouPersonalWorkRootDirectory);
+            Assert.Equal(work["enterprise"].Selected, saved["enterprise"].KuaishouEnterpriseWorkRootDirectory);
+            Assert.NotEqual(work["personal"].Selected, work["enterprise"].Selected);
+            Assert.All(work.Values, item => Assert.True(Directory.Exists(item.Selected)));
         }
         finally { root.Delete(recursive: true); }
     }

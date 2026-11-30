@@ -33,7 +33,7 @@ public sealed record TikTokConfigPackageMeta(
             $"TikTok 登录态 {LoginStateCount} 个",
             $"印章 {SealCount} 个",
             "不会删除本机多出来的账号，也不会覆盖队列、运行记录和软件授权。",
-            "工作目录和归档目录有差异时，默认保留本机路径。");
+            "可统一选择上传工作目录，归档目录沿用本机设置。");
     }
 
     private static string Display(string? value) =>

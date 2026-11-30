@@ -37,7 +37,6 @@ public sealed class KuaishouCloudConfigTransfer(
         nameof(Config.CopyrightValidStartTime), nameof(Config.CopyrightValidEndTime), nameof(Config.HasSubAuthorizationRight),
         nameof(Config.FullSceneDisplay), nameof(Config.RevenueShareFullSceneDisplay), nameof(Config.UploadTransport),
         nameof(Config.BroadcastTimeMode), nameof(Config.SpecialTheme), nameof(Config.QueueMaxParallelProjects),
-        nameof(Config.ApiEpisodeUploadConcurrency),
         nameof(Config.UploadTimeoutMinutes), nameof(Config.RunMode), nameof(Config.ForceRerun),
         nameof(Config.StepCreateSeries), nameof(Config.StepUploadImages), nameof(Config.StepUploadVideos),
         nameof(Config.StepUploadVideosOss), nameof(Config.StepSubmitSeries), nameof(Config.StepOnlineSeries),
@@ -132,10 +131,8 @@ public sealed class KuaishouCloudConfigTransfer(
         {
             var source = item.Source;
             var account = $"快手 · {source.Name}（{KuaishouAccountEdition.Label(source.Edition)}）";
-            if (source.WorkDirectory is { } work && !CloudDirectoryConflict.PathsMatch(WorkPath(item.Destination, source.Edition), work))
-                directories.Add(new(source.Id, account, "上传工作目录", WorkPath(item.Destination, source.Edition), work));
-            if (source.ArchiveDirectory is { } archive && !CloudDirectoryConflict.PathsMatch(ArchivePath(item.Destination, source.Edition), archive))
-                directories.Add(new(source.Id, account, "归档目录", ArchivePath(item.Destination, source.Edition), archive));
+            if (source.WorkDirectory is { } work)
+                directories.Add(new(source.Id, account, WorkPath(item.Destination, source.Edition), work, true, item.Destination?.Id));
         }
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
         var downloaded = 0;
@@ -176,20 +173,18 @@ public sealed class KuaishouCloudConfigTransfer(
             var result = item.Kind switch
             {
                 Change.Add when item.DuplicateName => "同名账号会另建独立档案",
-                Change.Add => "新增，需要设置本机目录并授权",
+                Change.Add => "新增，需要在本机授权",
                 Change.Update => $"更新本机账号「{item.Destination!.Name}」",
                 _ => "身份冲突，跳过"
             };
             preview.Add($"{item.Source.Name}（{edition}） · {result}");
         }
-        preview.Add("恢复沿用本机登录授权。目录差异默认保留本机设置。");
+        preview.Add("工作目录按本次选择处理，归档目录和登录授权沿用本机设置。");
         if (files.Count > 0)
             preview.Add($"承诺函 PDF 下载 {downloaded} 份，复用 {files.Count - downloaded} 份。");
         foreach (var item in plan.Where(item => item.Kind != Change.Skip && item.Source.CommitmentPdf is null))
             if (item.Destination is null || ReadPdfHash(ReadConfig(item.Destination).CommitmentPdfPath) is null)
                 preview.Add($"「{item.Source.Name}」的云配置没有承诺函 PDF，需要时请在本机选择。");
-        if (plan.Any(item => item.Kind == Change.Add))
-            preview.Add("新增账号需要在本机选择目录并完成授权。");
         return new KuaishouCloudConfigRestore(string.Join(Environment.NewLine, preview), () =>
             Apply(package.Accounts, plan, files, directories) + (files.Count == 0 ? "" :
                 $" 承诺函 PDF 下载 {downloaded} 份，复用 {files.Count - downloaded} 份。")) { Directories = directories };
@@ -272,21 +267,15 @@ public sealed class KuaishouCloudConfigTransfer(
         account.KuaishouAccountEdition = source.Edition;
         foreach (var choice in directories.Where(choice => choice.AccountId == source.Id))
         {
-            var isWork = choice.Field == "上传工作目录";
-            var current = isWork ? WorkPath(account, source.Edition) : ArchivePath(account, source.Edition);
+            var current = WorkPath(account, source.Edition);
             if (!CloudDirectoryConflict.PathsMatch(current, choice.Local))
                 throw new InvalidOperationException("本机目录已变更，请重新下载并确认。");
-            choice.Select(choice.Selected);
+            if (choice.KeepLocal) continue;
+            choice.PrepareSelectedDirectory();
             if (source.Edition == "enterprise")
-            {
-                if (isWork) account.KuaishouEnterpriseWorkRootDirectory = choice.Selected;
-                else account.KuaishouEnterpriseArchiveRootDirectory = choice.Selected;
-            }
+                account.KuaishouEnterpriseWorkRootDirectory = choice.Selected;
             else
-            {
-                if (isWork) account.KuaishouPersonalWorkRootDirectory = choice.Selected;
-                else account.KuaishouPersonalArchiveRootDirectory = choice.Selected;
-            }
+                account.KuaishouPersonalWorkRootDirectory = choice.Selected;
         }
         account.KuaishouRemovedFromWorkspace = false;
         if (!string.IsNullOrWhiteSpace(source.PersonalAccount)) account.KuaishouPersonalAccount = source.PersonalAccount;

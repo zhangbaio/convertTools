@@ -172,13 +172,8 @@ public static class PublisherConfigTransfer
             var existing = local.FirstOrDefault(item => item.Id == account.Id ||
                 string.Equals(item.Name, account.Name, StringComparison.OrdinalIgnoreCase));
             var work = WorkPath(account);
-            var archive = account.TiktokArchiveRootDir;
-            if ((raw.TryGetProperty("tiktokUploadProfilePath", out _) || raw.TryGetProperty("lastWorkspace", out _)) &&
-                !CloudDirectoryConflict.PathsMatch(WorkPath(existing), work))
-                differences.Add(new(account.Id, $"TikTok · {account.Name}", "上传工作目录", WorkPath(existing), work) { SourceDevice = sourceDevice });
-            if (raw.TryGetProperty("tiktokArchiveRootDir", out _) &&
-                !CloudDirectoryConflict.PathsMatch(existing?.TiktokArchiveRootDir ?? "", archive ?? ""))
-                differences.Add(new(account.Id, $"TikTok · {account.Name}", "归档目录", existing?.TiktokArchiveRootDir ?? "", archive ?? "") { SourceDevice = sourceDevice });
+            if (raw.TryGetProperty("tiktokUploadProfilePath", out _) || raw.TryGetProperty("lastWorkspace", out _))
+                differences.Add(new(account.Id, $"TikTok · {account.Name}", WorkPath(existing), work, localAccountId: existing?.Id) { SourceDevice = sourceDevice });
         }
         return differences;
     }
@@ -203,19 +198,16 @@ public static class PublisherConfigTransfer
                     var existing = current.FirstOrDefault(item => item.Id == account.Id ||
                         string.Equals(item.Name, account.Name, StringComparison.OrdinalIgnoreCase));
                     var workspace = WorkPath(existing);
-                    var archive = existing?.TiktokArchiveRootDir ?? "";
                     foreach (var choice in cloudDirectories.Where(item => item.AccountId == account.Id))
                     {
-                        var value = choice.Field == "上传工作目录" ? workspace : archive;
-                        if (!CloudDirectoryConflict.PathsMatch(value, choice.Local))
+                        if (!CloudDirectoryConflict.PathsMatch(workspace, choice.Local))
                             throw new InvalidOperationException("本机目录已变更，请重新下载并确认。");
-                        choice.Select(choice.Selected);
-                        if (choice.Field == "上传工作目录") workspace = choice.Selected;
-                        else archive = choice.Selected;
+                        choice.PrepareSelectedDirectory();
+                        workspace = choice.Selected;
                     }
                     account.TiktokUploadProfilePath = workspace;
                     account.LastWorkspace = workspace;
-                    account.TiktokArchiveRootDir = archive;
+                    account.TiktokArchiveRootDir = existing?.TiktokArchiveRootDir ?? "";
                 }
             }
             var applyData = includeRunData && manifest.IncludesRunData;

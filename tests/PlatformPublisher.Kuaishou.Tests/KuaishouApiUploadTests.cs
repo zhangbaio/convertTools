@@ -351,37 +351,37 @@ public sealed class KuaishouApiUploadTests
     }
 
     [Fact]
-    public async Task Slow_episode_and_pending_platform_confirmation_do_not_block_refilling_upload_slots()
+    public async Task Each_episode_waits_for_platform_confirmation_before_the_next_upload_starts()
     {
         var storage = Storage();
         var video = Write("test video");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var fourthStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var starts = new System.Collections.Concurrent.ConcurrentBag<int>();
-        var active = 0;
+        var starts = new List<int>();
+        var confirmed = new List<int>();
+        var finished = 0;
+        var firstPolls = 0;
         var handler = new AsyncHandler(async (request, token) =>
         {
             switch (request.RequestUri!.Segments.Last())
             {
                 case "detail":
+                    if (finished == 1) firstPolls++;
                     return JsonResponse(JsonSerializer.Serialize(new { result = 1, episodeList =
                         Enumerable.Range(1, 6).Reverse().Select(id => new { episodeId = id, orderNo = id.ToString(),
-                            videoUploadStatus = id == 6 || release.Task.IsCompleted ? "SUCCESS" : id == 5 ? "PROCESSING" : "" }) }));
+                            videoUploadStatus = id == 6 || (id == 5 && finished == 4) ? "SUCCESS" :
+                                id == 5 || (id == 1 && firstPolls == 1) ? "PROCESSING" : id <= finished ? "SUCCESS" : "" }) }));
                 case "start":
                     using (var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token)))
                     {
                         var id = body.RootElement.GetProperty("episodeId").GetInt32();
                         starts.Add(id);
-                        Assert.InRange(Interlocked.Increment(ref active), 1, 2);
-                        if (id == 1) await release.Task.WaitAsync(token);
-                        if (id == 4) fourthStarted.TrySetResult();
+                        Assert.Equal(id - 1, confirmed.Count);
                         return JsonResponse(JsonSerializer.Serialize(new { endpoint = "upload.example.test", uploadTaskId = id, uploadToken = id }));
                     }
                 case "resume": return JsonResponse("""{"fragment_index":"-1"}""");
                 case "fragment":
                 case "complete": break;
-                case "finish": Interlocked.Decrement(ref active); break;
+                case "finish": finished++; break;
                 default: throw new InvalidOperationException("Unexpected request: " + request.RequestUri.AbsolutePath);
             }
             return JsonResponse("""{"result":1}""");
@@ -389,19 +389,16 @@ public sealed class KuaishouApiUploadTests
         try
         {
             using var session = KuaishouApiSession.Open(storage, handler);
-            var confirmed = new List<int>();
-            var upload = new KuaishouApiVideoUploader().UploadAsync(session, "42",
+            await new KuaishouApiVideoUploader().UploadAsync(session, "42",
                 [video, video, video, video, "not-needed", "not-needed"], null, timeout.Token,
-                (index, _) => { confirmed.Add(index); return Task.CompletedTask; }, concurrency: 2);
-            try
-            {
-                await Task.WhenAny(fourthStarted.Task, upload).WaitAsync(timeout.Token);
-                Assert.True(fourthStarted.Task.IsCompletedSuccessfully);
-                Assert.False(upload.IsCompleted);
-            }
-            finally { release.TrySetResult(); await upload; }
-            Assert.Equal(Enumerable.Range(1, 4), starts.Order());
-            Assert.Equal(Enumerable.Range(0, 6), confirmed.Order());
+                (index, _) =>
+                {
+                    if (index == 0) Assert.Equal(2, firstPolls);
+                    confirmed.Add(index);
+                    return Task.CompletedTask;
+                });
+            Assert.Equal(Enumerable.Range(1, 4), starts);
+            Assert.Equal(Enumerable.Range(0, 6), confirmed);
         }
         finally { File.Delete(video); File.Delete(storage); }
     }

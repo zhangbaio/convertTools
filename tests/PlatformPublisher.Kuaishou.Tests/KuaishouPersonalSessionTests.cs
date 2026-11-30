@@ -151,8 +151,10 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
         public LoginBrowser()
         {
             Page = Create<IPage>(InvokePage);
-            Context = Create<IBrowserContext>((method, _) => method switch
+            Context = Create<IBrowserContext>((method, args) => method switch
             {
+                "add_Response" => _response += (EventHandler<IResponse>)args![0]!,
+                "remove_Response" => _response -= (EventHandler<IResponse>)args![0]!,
                 "get_Pages" => ReadPages(),
                 nameof(IBrowserContext.StorageStateAsync) => CaptureSnapshot(),
                 _ => throw new NotSupportedException(method)
@@ -199,6 +201,8 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
                     return null;
                 case "get_Url":
                     return _url;
+                case "get_IsClosed":
+                    return _closed;
                 case nameof(IPage.GotoAsync):
                     OnOpen?.Invoke();
                     return Task.FromResult<IResponse?>(null);

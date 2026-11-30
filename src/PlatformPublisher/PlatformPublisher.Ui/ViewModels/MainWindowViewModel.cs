@@ -4358,7 +4358,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return Task.CompletedTask;
         }
 
-        StatusMessage = $"已打开「{accountName}」的经营者管理平台。请等待内容列表加载完成，登录确认后会自动保存。";
+        StatusMessage = $"正在打开「{accountName}」的经营者管理平台。请等待内容列表加载完成，登录确认后会自动保存。";
         AppendActivityLog(StatusMessage);
         Task? task = null;
         task = Task.Run(async () =>

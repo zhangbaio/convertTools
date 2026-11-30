@@ -225,7 +225,8 @@ public partial class SystemServicesView : UserControl
                 return;
             }
 
-            if (preparation.Directories.Count > 0 &&
+            if (preparation.Directories.Any(d => !CloudDirectoryConflict.PathsMatch(d.Local, d.Cloud) ||
+                    d.Local.Length == 0) &&
                 (owner is null || !await ConfirmCloudDirectoriesAsync(owner, preparation.Directories)))
                 return;
 
@@ -258,58 +259,71 @@ public partial class SystemServicesView : UserControl
         }
     }
 
-    private static async Task<bool> ConfirmCloudDirectoriesAsync(Window owner, IReadOnlyList<CloudDirectoryConflict> differences)
+    private static async Task<bool> ConfirmCloudDirectoriesAsync(Window owner, IReadOnlyList<CloudDirectoryConflict> items)
     {
         var dialog = new Window
         {
-            Title = "确认工作和归档目录",
+            Title = "统一配置上传工作目录",
             Width = 760,
-            Height = 540,
+            Height = 300,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(new TextBlock
         {
-            Text = "目录有差异，默认保留本机。选择云端目录只更新配置路径，剧集文件留在原处。",
+            Text = "以下选择应用到本次导入的所有相关账号。默认保留各账号本机设置，不移动已有剧集。选择统一根目录后，系统会按平台和账号建立独立子目录。",
             TextWrapping = TextWrapping.Wrap
         });
-        foreach (var item in differences)
+        var available = items.Count(item => item.CanUseCloud);
+        var selection = new TextBlock { Text = "当前：保留各账号的本机设置", TextWrapping = TextWrapping.Wrap };
+        var keep = new Button { Content = "保留本机" };
+        keep.Click += (_, _) =>
         {
-            var detail = new StackPanel { Spacing = 5 };
-            string Display(string path) => path.Length == 0 && item.Field == "归档目录" ? "跟随上传工作目录" :
-                path.Length == 0 ? "未配置" : path;
-            detail.Children.Add(new TextBlock { Text = $"{item.Account} · {item.Field}", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
-            detail.Children.Add(new TextBlock { Text = $"云端（{(item.SourceDevice.Length > 0 ? item.SourceDevice : "未知电脑")}）  {Display(item.Cloud)}", TextWrapping = TextWrapping.Wrap });
-            detail.Children.Add(new TextBlock { Text = $"本机  {Display(item.Local)}", TextWrapping = TextWrapping.Wrap });
-            var selection = new TextBlock { Text = "保留本机", TextWrapping = TextWrapping.Wrap };
-            var keep = new Button { Content = "保留本机" };
-            keep.Click += (_, _) => { item.Select(item.Local); selection.Text = "保留本机"; };
-            var cloud = new Button { Content = item.CanUseCloud ? "使用云端" : "云端目录在本机不可用", IsEnabled = item.CanUseCloud };
-            cloud.Click += async (_, _) =>
+            foreach (var item in items) item.RetainLocal();
+            selection.Text = "当前：保留各账号的本机设置";
+        };
+        var cloud = new Button { Content = $"使用可用云端设置（{available}/{items.Count}）", IsEnabled = available > 0 };
+        cloud.Click += async (_, _) =>
+        {
+            try
             {
-                try { item.Select(item.Cloud); selection.Text = $"使用云端  {Display(item.Selected)}"; }
-                catch (InvalidOperationException ex) { await InfoDialog.ShowAsync(dialog, ex.Message, "目录不可用", 420, 160); }
-            };
-            var browse = new Button { Content = "浏览本机目录…" };
-            browse.Click += async (_, _) =>
+                foreach (var item in items)
+                {
+                    if (item.CanUseCloud) item.Select(item.Cloud);
+                    else item.RetainLocal();
+                }
+                selection.Text = "当前：使用各账号的云端设置；不可用的保留本机";
+            }
+            catch (InvalidOperationException ex) { await InfoDialog.ShowAsync(dialog, ex.Message, "目录不可用", 420, 160); }
+        };
+        var browse = new Button { Content = "选择统一根目录…" };
+        browse.Click += async (_, _) =>
+        {
+            try
             {
-                try
-                {
-                    var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = item.Field, AllowMultiple = false });
-                    if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
-                    item.Select(path);
-                    selection.Text = $"使用所选目录  {path}";
-                }
-                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
-                {
-                    await InfoDialog.ShowAsync(dialog, ex.Message, "目录不可用", 420, 160);
-                }
-            };
-            detail.Children.Add(new StackPanel { Spacing = 8, Orientation = Orientation.Horizontal, Children = { keep, cloud, browse } });
-            detail.Children.Add(selection);
-            body.Children.Add(new Border { Padding = new Thickness(10), BorderThickness = new Thickness(1),
-                BorderBrush = Brushes.Gray, Child = detail });
+                var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "选择上传工作目录的统一根目录", AllowMultiple = false });
+                if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
+                foreach (var item in items) item.SelectSharedRoot(path);
+                selection.Text = $"统一根目录：{path}\n示例：{items[0].Account} → {items[0].Selected}";
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+            {
+                await InfoDialog.ShowAsync(dialog, ex.Message, "目录不可用", 420, 160);
+            }
+        };
+        var actions = new WrapPanel();
+        foreach (var button in new[] { keep, cloud, browse })
+        {
+            button.Margin = new Thickness(0, 0, 6, 6);
+            actions.Children.Add(button);
         }
+        var detail = new StackPanel { Spacing = 6, Children =
+        {
+            new TextBlock { Text = $"上传工作目录 · {items.Count} 个账号", FontWeight = FontWeight.SemiBold },
+            actions, selection
+        } };
+        body.Children.Add(new Border { Padding = new Thickness(10), BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Gray, Child = detail });
         var cancel = new Button { Content = "取消", IsCancel = true };
         cancel.Click += (_, _) => dialog.Close(false);
         var next = new Button { Content = "继续", IsDefault = true };

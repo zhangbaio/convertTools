@@ -103,6 +103,7 @@ public sealed class AccountAiEditor : UserControl
         _draftKeys = new();
         _shownTextEndpoint = _shownImageEndpoint = null;
         _shownTextKey = _shownImageKey = "";
+        _textKey.RevealPassword = _imageKey.RevealPassword = false;
         _textKey.Text = _imageKey.Text = _publish.Text = "";
         _imagePromptLabel.Text = "图片提示词";
         _imagePrompt.Text = "";
@@ -541,9 +542,39 @@ public sealed class AccountAiEditor : UserControl
 
     private static Control KeyRow(string label, TextBox box)
     {
-        var toggle = new Button { Content = "显示" };
-        toggle.Click += (_, _) => toggle.Content = (box.RevealPassword = !box.RevealPassword) ? "隐藏" : "显示";
-        return Field(label, Row(box, toggle));
+        var toggle = new Button();
+        var copy = new Button();
+        void Refresh()
+        {
+            toggle.Content = box.RevealPassword ? "隐藏" : "显示";
+            toggle.IsEnabled = box.IsEnabled;
+            copy.Content = "复制密钥";
+            copy.IsVisible = box.IsEnabled && box.RevealPassword;
+            copy.IsEnabled = copy.IsVisible && !string.IsNullOrWhiteSpace(box.Text);
+        }
+        box.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.RevealPasswordProperty || e.Property == TextBox.TextProperty || e.Property == IsEnabledProperty)
+                Refresh();
+        };
+        Refresh();
+        toggle.Click += (_, _) => box.RevealPassword = !box.RevealPassword;
+        copy.Click += async (_, _) =>
+        {
+            if (!box.IsEffectivelyEnabled || !box.RevealPassword || string.IsNullOrWhiteSpace(box.Text)) return;
+            try
+            {
+                var clipboard = TopLevel.GetTopLevel(box)?.Clipboard;
+                if (clipboard is null) { copy.Content = "剪贴板不可用"; return; }
+                await clipboard.SetTextAsync(box.Text);
+                if (copy.IsVisible) copy.Content = "已复制";
+            }
+            catch (Exception)
+            {
+                if (copy.IsVisible) copy.Content = "复制失败，请重试";
+            }
+        };
+        return Field(label, Row(box, toggle, copy));
     }
 
     private static Control PromptRow(string label, TextBox box, string defaultPrompt)

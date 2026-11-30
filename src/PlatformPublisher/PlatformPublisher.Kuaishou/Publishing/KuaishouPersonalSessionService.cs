@@ -26,23 +26,30 @@ public sealed class KuaishouPersonalSessionService
         IPage page, IBrowserContext context, string entryUrl, string authStatePath, int timeout,
         CancellationToken cancellationToken)
     {
-        using var confirmation = new ContentListConfirmation(page);
+        using var confirmation = new ContentListConfirmation(page, managementContext: context);
         var saved = false;
         try
         {
-            await OpenEntryAsync(page, entryUrl, timeout);
             await page.BringToFrontAsync();
+            try
+            {
+                await page.GotoAsync(entryUrl, new PageGotoOptions { WaitUntil = WaitUntilState.Commit, Timeout = timeout });
+            }
+            catch (PlaywrightException ex) when (NavigationInterrupted(ex) || page.IsClosed)
+            {
+                // The login redirect may continue in a replacement tab in this account's context.
+            }
             while (context.Pages.Count > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!saved && confirmation.Result.IsCompletedSuccessfully)
                 {
-                    await SaveStorageStateAsync(context, authStatePath, cancellationToken);
-                    saved = true;
+                    saved = await TrySaveManagementLoginAsync(() => confirmation.Result,
+                        () => SaveStorageStateAsync(context, authStatePath, cancellationToken), () => context.Pages.Count == 0);
                 }
 
                 var delay = Task.Delay(250, cancellationToken);
-                if (saved)
+                if (confirmation.Result.IsCompleted)
                     await delay;
                 else
                     await Task.WhenAny(confirmation.Result, delay);
@@ -56,6 +63,24 @@ public sealed class KuaishouPersonalSessionService
         cancellationToken.ThrowIfCancellationRequested();
         return saved;
     }
+
+    internal static async Task<bool> TrySaveManagementLoginAsync(Func<Task<bool>> check, Func<Task> save, Func<bool> pageClosed)
+    {
+        try
+        {
+            if (!await check()) return false;
+            await save();
+            return true;
+        }
+        catch (PlaywrightException ex) when (pageClosed() || NavigationInterrupted(ex))
+        {
+            return false;
+        }
+    }
+
+    private static bool NavigationInterrupted(PlaywrightException ex) =>
+        ex.Message.Contains("Execution context was destroyed", StringComparison.OrdinalIgnoreCase) ||
+        ex.Message.Contains("interrupted by another navigation", StringComparison.OrdinalIgnoreCase);
 
     public async Task ValidateLoginAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken)
     {
@@ -281,10 +306,14 @@ public sealed class KuaishouPersonalSessionService
         private readonly IPage _page;
         private readonly TaskCompletionSource<bool> _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ContentListConfirmation(IPage page, bool stopAtLoginPage = false)
+        private readonly IBrowserContext? _managementContext;
+
+        public ContentListConfirmation(IPage page, bool stopAtLoginPage = false, IBrowserContext? managementContext = null)
         {
             _page = page;
-            _page.Response += OnResponse;
+            _managementContext = managementContext;
+            if (_managementContext is not null) _managementContext.Response += OnResponse;
+            else _page.Response += OnResponse;
             if (stopAtLoginPage)
                 _page.FrameNavigated += OnFrameNavigated;
         }
@@ -325,7 +354,8 @@ public sealed class KuaishouPersonalSessionService
 
         public void Dispose()
         {
-            _page.Response -= OnResponse;
+            if (_managementContext is not null) _managementContext.Response -= OnResponse;
+            else _page.Response -= OnResponse;
             _page.FrameNavigated -= OnFrameNavigated;
         }
     }
