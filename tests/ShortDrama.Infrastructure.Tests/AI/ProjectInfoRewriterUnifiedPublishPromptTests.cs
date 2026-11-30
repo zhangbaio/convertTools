@@ -103,11 +103,13 @@ public sealed class ProjectInfoRewriterUnifiedPublishPromptTests
         (await File.ReadAllBytesAsync(fixture.InfoPath)).Should().Equal(previous);
     }
 
-    [Fact]
-    public async Task Caller_cancellation_does_not_retry_or_replace_existing_output()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Caller_cancellation_does_not_retry_or_replace_existing_output(bool useEnglish)
     {
         using var source = new CancellationTokenSource();
-        using var fixture = new RewriteFixture(true, true, [], source.Cancel);
+        using var fixture = new RewriteFixture(true, true, [], source.Cancel, useEnglish: useEnglish);
         var previous = await File.ReadAllBytesAsync(fixture.InfoPath);
 
         var run = () => fixture.RunAsync(source.Token);
@@ -187,17 +189,37 @@ public sealed class ProjectInfoRewriterUnifiedPublishPromptTests
     {
         using var fixture = new RewriteFixture(true, false,
             [Reply("Ledger", new string('a', 1028)), Reply(new string('b', 81), new string('a', 951)),
+                Reply(new string('b', 81), new string('a', 951)),
                 Reply(new string('b', 81), new string('a', 951))], useEnglish: true);
         var previous = await File.ReadAllBytesAsync(fixture.InfoPath);
         var run = () => fixture.RunAsync();
 
         await run.Should().ThrowAsync<InvalidOperationException>()
-            .WithMessage("*修正不合规字段2 次后仍然失败*英文新剧名 81 个字符*8–80*英文简介 951 个字符*900 个字符*");
+            .WithMessage("*修正不合规字段3 次后仍然失败*英文新剧名 81 个字符*8–80*英文简介 951 个字符*900 个字符*");
 
-        fixture.Requests.Should().HaveCount(3);
+        fixture.Requests.Should().HaveCount(4);
         var fields = ReadRequestInput(fixture.Requests[1]).GetProperty("repair_fields");
         fields.EnumerateObject().Select(field => field.Name).Should().BeEquivalentTo(new[] { "title", "description" });
         (await File.ReadAllBytesAsync(fixture.InfoPath)).Should().Equal(previous);
+    }
+
+    [Fact]
+    public async Task Third_english_repair_can_succeed_without_regenerating_valid_fields()
+    {
+        const string title = "Secrets in the Ledger";
+        var tooLong = new string('a', 922);
+        var repair = JsonSerializer.Serialize(new { description = tooLong });
+        var valid = new string('b', 900);
+        using var fixture = new RewriteFixture(true, false,
+            [Reply(title, tooLong), repair, repair, JsonSerializer.Serialize(new { description = valid })], useEnglish: true);
+
+        var result = await fixture.RunAsync();
+
+        fixture.Requests.Should().HaveCount(4);
+        result.Title.Should().Be(title);
+        result.Synopsis.Should().Be(valid);
+        ReadRequestInput(fixture.Requests[3]).GetProperty("repair_fields").EnumerateObject()
+            .Select(field => field.Name).Should().Equal("description");
     }
 
     [Fact]
@@ -249,12 +271,12 @@ public sealed class ProjectInfoRewriterUnifiedPublishPromptTests
         string title, string synopsis, string language)
     {
         var invalidResponse = Reply(title, synopsis, language);
-        using var fixture = new RewriteFixture(false, false, [invalidResponse, invalidResponse, invalidResponse], useEnglish: true);
+        using var fixture = new RewriteFixture(false, false, Enumerable.Repeat(invalidResponse, 4), useEnglish: true);
         var previous = await File.ReadAllBytesAsync(fixture.InfoPath);
 
         var run = () => fixture.RunAsync();
         await run.Should().ThrowAsync<InvalidOperationException>();
-        fixture.Requests.Should().HaveCount(3);
+        fixture.Requests.Should().HaveCount(4);
         (await File.ReadAllBytesAsync(fixture.InfoPath)).Should().Equal(previous);
     }
 
