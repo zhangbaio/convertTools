@@ -951,7 +951,7 @@ public sealed class QueueWorkerRunner
 
                     if (options.IsStepEnabled(QueueStepRegistry.UploadSeries) && ShouldRunStep(item, QueueStepRegistry.UploadSeries, options))
                     {
-                        MarkWaitingSlot(item);
+                        MarkPendingUpload(item);
                         readyForUpload.Enqueue(item);
                     }
                     else
@@ -967,6 +967,14 @@ public sealed class QueueWorkerRunner
                     pendingPreUpload.Enqueue(entry);
                 PublishProjectSlotDemand();
             }
+        }
+
+        void ClearUploadSlotWait(QueueProjectItem item)
+        {
+            if (item.UploadSeriesStatus != QueueStepStatus.WaitingUploadSlot)
+                return;
+            MarkPendingUpload(item);
+            Persist(workspace, items, onPersist);
         }
 
         int StartReadyUploads()
@@ -994,6 +1002,7 @@ public sealed class QueueWorkerRunner
                     }
                     if (!item.Enabled)
                     {
+                        ClearUploadSlotWait(item);
                         ReleaseProjectSlot(item);
                         rotations = readyForUpload.Count;
                         continue;
@@ -1017,6 +1026,12 @@ public sealed class QueueWorkerRunner
 
                     if (!_uploadSlots.TryAcquire(accountKey))
                     {
+                        if (item.UploadSeriesStatus != QueueStepStatus.WaitingUploadSlot)
+                        {
+                            MarkWaitingSlot(item);
+                            Persist(workspace, items, onPersist);
+                            Report(onProgress, workspace, item, "等待上传名额。", QueueStepRegistry.UploadSeries);
+                        }
                         readyForUpload.Enqueue(item);
                         rotations--;
                         continue;
@@ -1026,6 +1041,7 @@ public sealed class QueueWorkerRunner
                     if (!TryAcquireProjectSlot(item, accountKey, AccountOrderOf(accountStore, accountKey)))
                     {
                         _uploadSlots.Release(accountKey);
+                        ClearUploadSlotWait(item);
                         readyForUpload.Enqueue(item);
                         ReportWaitingProjectSlot(item);
                         rotations--;
@@ -1268,7 +1284,7 @@ public sealed class QueueWorkerRunner
                         }
                         else if (uploadEnabledNow && ShouldRunStep(preItem, QueueStepRegistry.UploadSeries, options))
                         {
-                            MarkWaitingSlot(preItem);
+                            MarkPendingUpload(preItem);
                             readyForUpload.Enqueue(preItem);
                         }
                         else
@@ -1711,6 +1727,10 @@ public sealed class QueueWorkerRunner
             ? QueueStepLogFilters.SummaryOnly(msg =>
                 Report(onProgress, workspace, item, msg, QueueStepRegistry.UploadSeries))
             : msg => Report(onProgress, workspace, item, msg, QueueStepRegistry.UploadSeries);
+
+        ct.ThrowIfCancellationRequested();
+        mutate(() => MarkRunning(item, QueueStepRegistry.UploadSeries));
+        Report(onProgress, workspace, item, "已获得上传名额，开始上传前检查。", QueueStepRegistry.UploadSeries);
 
         var copyrightProofOnly = options.IsCopyrightProofOnlyRun();
         if (options.IsAiOutlineSupplementRun())
@@ -2792,6 +2812,14 @@ public sealed class QueueWorkerRunner
         item.StatusText = QueueStepStatus.Stopped;
         if (!string.IsNullOrWhiteSpace(stepKey))
             item.StepStates[stepKey] = QueueStepStatus.Stopped;
+    }
+
+    private static void MarkPendingUpload(QueueProjectItem item)
+    {
+        item.ManualUploadStatus = "";
+        item.CurrentStep = "";
+        item.StatusText = QueueStepStatus.Pending;
+        item.StepStates[QueueStepRegistry.UploadSeries] = QueueStepStatus.Pending;
     }
 
     private static void MarkWaitingSlot(QueueProjectItem item)

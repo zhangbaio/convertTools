@@ -1958,6 +1958,74 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         alreadyOff.Enabled.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Upload_waiting_status_is_only_persisted_when_a_slot_is_unavailable(bool slotOccupied)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var slots = new UploadSlotCoordinator();
+        slots.Configure(1);
+        var account = CreateCommandAccount(directory.FullName);
+        var item = CreateReadyToUploadItem(1, account, directory.FullName);
+        var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checking = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var persisted = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var held = slotOccupied;
+        if (held)
+            slots.TryAcquire(account.Id).Should().BeTrue();
+
+        var run = new QueueWorkerRunner(sharedUploadSlots: slots).RunAsync(
+            directory.FullName, [item], new QueueRunOptions
+            {
+                EnabledSteps = [QueueStepRegistry.UploadSeries],
+                ProjectConcurrency = 1,
+            },
+            new ImmediatePublishHost(), CreateAccountStore(account), FinalAction.None,
+            onProgress: progress =>
+            {
+                if (progress.Item != item)
+                    return;
+                if (progress.Item.UploadSeriesStatus == QueueStepStatus.WaitingUploadSlot)
+                    queued.TrySetResult();
+                if (progress.Message.Contains("开始上传前检查", StringComparison.Ordinal))
+                    checking.TrySetResult(progress.Item.UploadSeriesStatus);
+            },
+            onPersist: snapshot =>
+            {
+                foreach (var project in snapshot)
+                    persisted.Enqueue(project.UploadSeriesStatus);
+            },
+            timeout.Token);
+
+        try
+        {
+            if (held)
+            {
+                await queued.Task.WaitAsync(timeout.Token);
+                checking.Task.IsCompleted.Should().BeFalse();
+                slots.Release(account.Id);
+                held = false;
+            }
+
+            (await checking.Task.WaitAsync(timeout.Token)).Should().Be(QueueStepStatus.Running);
+            var result = await run.WaitAsync(timeout.Token);
+            result.SuccessCount.Should().Be(1);
+            persisted.Contains(QueueStepStatus.WaitingUploadSlot).Should().Be(slotOccupied);
+            persisted.Should().ContainInOrder(QueueStepStatus.Running, QueueStepStatus.Completed);
+        }
+        finally
+        {
+            if (held)
+                slots.Release(account.Id);
+            timeout.Cancel();
+            await run;
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            directory.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task RunAsync_skips_unchecked_pending_projects_and_runs_the_appended_dispatch()
     {
