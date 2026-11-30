@@ -225,17 +225,28 @@ public partial class SystemServicesView : UserControl
                 return;
             }
 
-            if (preparation.Directories.Any(d => !CloudDirectoryConflict.PathsMatch(d.Local, d.Cloud) ||
-                    d.Local.Length == 0) &&
-                (owner is null || !await ConfirmCloudDirectoriesAsync(owner, preparation.Directories)))
-                return;
+            var directories = preparation.Directories.Where(d => !CloudDirectoryConflict.PathsMatch(d.Local, d.Cloud) ||
+                !Directory.Exists(d.Local)).ToArray();
+            string Summary()
+            {
+                if (directories.Length == 0) return preparation.Summary;
+                var kept = directories.Count(d => d.KeepLocal);
+                var needsFolder = directories.Count(d => d.KeepLocal && !Directory.Exists(d.Local));
+                return preparation.Summary + $"\n\n上传工作目录将保留本机 {kept} 项，更新 {directories.Length - kept} 项。" +
+                    (needsFolder > 0 ? $"\n其中 {needsFolder} 项本机目录为空或不可用，可在「目录差异」中选择。" : "");
+            }
 
             var confirmed = await ConfirmDialog.ShowAsync(
                 owner,
                 "从云端下载配置",
-                preparation.Summary,
+                Summary(),
                 640,
-                460);
+                460,
+                editDetails: directories.Length == 0 ? null : async dialog =>
+                {
+                    await ConfirmCloudDirectoriesAsync(dialog, directories);
+                    return Summary();
+                });
             if (!confirmed)
                 return;
 
@@ -259,13 +270,15 @@ public partial class SystemServicesView : UserControl
         }
     }
 
-    private static async Task<bool> ConfirmCloudDirectoriesAsync(Window owner, IReadOnlyList<CloudDirectoryConflict> items)
+    private static async Task<bool> ConfirmCloudDirectoriesAsync(Window owner, IReadOnlyList<CloudDirectoryConflict> original)
     {
+        IReadOnlyList<CloudDirectoryConflict> items = original.Select(item => item.CopyForEditing()).ToArray();
+        Action? refreshRows = null;
         var dialog = new Window
         {
-            Title = "统一配置上传工作目录",
+            Title = "上传工作目录差异",
             Width = 760,
-            Height = 300,
+            Height = 480,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var body = new StackPanel { Spacing = 12 };
@@ -305,6 +318,7 @@ public partial class SystemServicesView : UserControl
                 if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
                 foreach (var item in items) item.SelectSharedRoot(path);
                 selection.Text = $"统一根目录：{path}\n示例：{items[0].Account} → {items[0].Selected}";
+                refreshRows?.Invoke();
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
             {
@@ -324,6 +338,50 @@ public partial class SystemServicesView : UserControl
         } };
         body.Children.Add(new Border { Padding = new Thickness(10), BorderThickness = new Thickness(1),
             BorderBrush = Brushes.Gray, Child = detail });
+        foreach (var item in items)
+        {
+            var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            void Refresh() => status.Text = item.KeepLocal ? "保留本机" : $"使用 {item.Selected}";
+            void RefreshIndividualChoice()
+            {
+                selection.Text = "当前：按下方账号逐项设置";
+                Refresh();
+            }
+            refreshRows += Refresh;
+            Refresh();
+            var keepItem = new Button { Content = "保留本机" };
+            keepItem.Click += (_, _) => { item.RetainLocal(); RefreshIndividualChoice(); };
+            var useCloud = new Button { Content = "使用云端", IsEnabled = item.CanUseCloud };
+            useCloud.Click += async (_, _) =>
+            {
+                try { item.Select(item.Cloud); RefreshIndividualChoice(); }
+                catch (InvalidOperationException ex) { await InfoDialog.ShowAsync(dialog, ex.Message, "目录不可用", 420, 160); }
+            };
+            var pick = new Button { Content = "浏览本机目录…" };
+            pick.Click += async (_, _) =>
+            {
+                try
+                {
+                    var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "选择上传工作目录", AllowMultiple = false });
+                    if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
+                    item.Select(path);
+                    RefreshIndividualChoice();
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+                {
+                    await InfoDialog.ShowAsync(dialog, ex.Message, "目录不可用", 420, 160);
+                }
+            };
+            foreach (var bulk in new[] { keep, cloud }) bulk.Click += (_, _) => Refresh();
+            var options = new WrapPanel { Children = { keepItem, useCloud, pick } };
+            body.Children.Add(new StackPanel { Spacing = 5, Children =
+            {
+                new TextBlock { Text = item.Account, FontWeight = FontWeight.SemiBold },
+                new TextBlock { Text = $"本机  {(item.Local.Length == 0 ? "未配置" : item.Local)}", TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = $"云端（{item.SourceDevice}）  {(item.Cloud.Length == 0 ? "未配置" : item.Cloud)}", TextWrapping = TextWrapping.Wrap },
+                options, status
+            } });
+        }
         var cancel = new Button { Content = "取消", IsCancel = true };
         cancel.Click += (_, _) => dialog.Close(false);
         var next = new Button { Content = "继续", IsDefault = true };
@@ -335,6 +393,9 @@ public partial class SystemServicesView : UserControl
         {
             buttons, new ScrollViewer { Content = body, Margin = new Thickness(0, 0, 0, 12) }
         } };
-        return await dialog.ShowDialog<bool>(owner);
+        var accepted = await dialog.ShowDialog<bool>(owner);
+        if (accepted)
+            for (var i = 0; i < items.Count; i++) original[i].ApplySelection(items[i]);
+        return accepted;
     }
 }

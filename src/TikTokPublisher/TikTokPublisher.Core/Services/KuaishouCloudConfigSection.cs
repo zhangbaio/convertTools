@@ -29,6 +29,17 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
 
     public bool CanUseCloud => Cloud.Length > 0 && IsUsable(Cloud);
 
+    public CloudDirectoryConflict CopyForEditing() => (CloudDirectoryConflict)MemberwiseClone();
+
+    public void ApplySelection(CloudDirectoryConflict edited)
+    {
+        if (edited.AccountId != AccountId || edited.Local != Local || edited.Cloud != Cloud)
+            throw new InvalidOperationException("目录选项与账号不匹配。");
+        Selected = edited.Selected;
+        KeepLocal = edited.KeepLocal;
+        _sharedRoot = edited._sharedRoot;
+    }
+
     public void RetainLocal()
     {
         Selected = Local;

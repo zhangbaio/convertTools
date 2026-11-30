@@ -37,7 +37,11 @@ public sealed class TikTokManagementConfigSyncServiceTests
             var choice = PublisherConfigTransfer.CompareCloudDirectories(File.ReadAllBytes(zip), "来源电脑").Single();
             choice.Selected.Should().Be(Path.Combine(localRoot, "workspace"));
             choice.CanUseCloud.Should().BeTrue();
-            choice.Select(choice.Cloud);
+            var edit = choice.CopyForEditing();
+            edit.Select(edit.Cloud);
+            PublisherConfigTransfer.ImportFrom(zip, includeRunData: false, cloudDirectories: [choice]);
+            ReadAccounts(accounts).Single().TiktokUploadProfilePath.Should().Be(Path.Combine(localRoot, "workspace"));
+            choice.ApplySelection(edit);
             PublisherConfigTransfer.ImportFrom(zip, includeRunData: false, cloudDirectories: [choice]);
             ReadAccounts(accounts).Single().TiktokUploadProfilePath.Should().Be(Path.Combine(cloudRoot, "workspace"));
             ReadAccounts(accounts).Single().TiktokArchiveRootDir.Should().Be(archive);

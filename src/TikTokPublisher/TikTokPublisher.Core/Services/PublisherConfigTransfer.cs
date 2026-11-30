@@ -198,15 +198,20 @@ public static class PublisherConfigTransfer
                     var existing = current.FirstOrDefault(item => item.Id == account.Id ||
                         string.Equals(item.Name, account.Name, StringComparison.OrdinalIgnoreCase));
                     var workspace = WorkPath(existing);
+                    var useSelectedWorkspace = false;
                     foreach (var choice in cloudDirectories.Where(item => item.AccountId == account.Id))
                     {
                         if (!CloudDirectoryConflict.PathsMatch(workspace, choice.Local))
                             throw new InvalidOperationException("本机目录已变更，请重新下载并确认。");
-                        choice.PrepareSelectedDirectory();
-                        workspace = choice.Selected;
+                        if (!choice.KeepLocal)
+                        {
+                            choice.PrepareSelectedDirectory();
+                            workspace = choice.Selected;
+                            useSelectedWorkspace = true;
+                        }
                     }
-                    account.TiktokUploadProfilePath = workspace;
-                    account.LastWorkspace = workspace;
+                    account.TiktokUploadProfilePath = useSelectedWorkspace ? workspace : existing?.TiktokUploadProfilePath ?? "";
+                    account.LastWorkspace = useSelectedWorkspace ? workspace : existing?.LastWorkspace ?? "";
                     account.TiktokArchiveRootDir = existing?.TiktokArchiveRootDir ?? "";
                 }
             }

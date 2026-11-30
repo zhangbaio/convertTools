@@ -10,7 +10,7 @@ public sealed class ConfirmDialog : Window
     private bool? _accepted;
 
     private ConfirmDialog(string title, string message, double width, double height, string confirmText, string cancelText,
-        string? discardText = null)
+        string? discardText = null, Func<Window, Task<string?>>? editDetails = null)
     {
         Title = title;
         Width = width;
@@ -41,6 +41,16 @@ public sealed class ConfirmDialog : Window
         };
         cancel.Click += (_, _) => Close();
         buttons.Children.Add(ok);
+        if (editDetails is not null)
+        {
+            var edit = new Button { Content = "目录差异…" };
+            edit.Click += async (_, _) =>
+            {
+                var updated = await editDetails(this);
+                if (updated is not null) body.Text = updated;
+            };
+            buttons.Children.Add(edit);
+        }
         if (discardText is not null)
         {
             var discard = new Button { Content = discardText, MinWidth = 88 };
@@ -62,9 +72,10 @@ public sealed class ConfirmDialog : Window
         double width = 420,
         double height = 170,
         string confirmText = "确定",
-        string cancelText = "取消")
+        string cancelText = "取消",
+        Func<Window, Task<string?>>? editDetails = null)
     {
-        var dialog = new ConfirmDialog(title, message, width, height, confirmText, cancelText);
+        var dialog = new ConfirmDialog(title, message, width, height, confirmText, cancelText, editDetails: editDetails);
         if (owner is not null)
             await dialog.ShowDialog(owner);
         else
