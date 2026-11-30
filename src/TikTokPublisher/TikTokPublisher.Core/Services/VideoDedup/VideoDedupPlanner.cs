@@ -30,7 +30,7 @@ internal static partial class VideoDedupPlanner
     public static IReadOnlyList<IReadOnlyList<VideoDedupSlice>> Plan(
         IReadOnlyList<double> rawDurations,
         VideoDedupPreset preset,
-        IReadOnlyList<string>? clipPaths = null)
+        IReadOnlyList<VideoDedupArrangementSource>? sources = null, string? userId = null)
     {
         var count = rawDurations.Count;
         if (count == 0)
@@ -44,104 +44,23 @@ internal static partial class VideoDedupPlanner
             return single;
         }
 
-        return ArrangeAverage(rawDurations, preset, clipPaths);
+        return ArrangeTimeline(rawDurations, preset, sources, userId);
     }
 
-    /// <summary>
-    /// 用排好的切片估算成片秒数。切片已经裁过开头和结尾，这里只再算变速、抽帧，
-    /// 以及不同片段接缝上的转场重叠。
-    /// </summary>
     internal static double PredictedOutputSeconds(
-        IReadOnlyList<VideoDedupSlice> slices,
-        VideoDedupPreset preset,
-        IReadOnlyList<string>? clipPaths = null)
+        IReadOnlyList<VideoDedupSlice> slices, VideoDedupPreset preset, int seed)
     {
-        if (slices.Count == 0)
-            return 0;
-
-        var elapsed = OutputDuration(slices[0].Length, preset);
-        if (!CanTransition(preset, slices))
-        {
+        var seconds = slices.Sum(slice => slice.Length);
+        if (CanTransition(preset, slices))
             for (var index = 1; index < slices.Count; index++)
-                elapsed += OutputDuration(slices[index].Length, preset);
-            return elapsed;
-        }
-
-        var seed = 0;
-        if (clipPaths is { Count: > 0 })
-            seed = Math.Abs(clipPaths[slices[0].ClipIndex].GetHashCode(StringComparison.Ordinal));
-        for (var index = 1; index < slices.Count; index++)
-        {
-            var overlap = clipPaths is { Count: > 0 }
-                ? TransitionSeconds(Hash(
-                    clipPaths[slices[index - 1].ClipIndex],
-                    clipPaths[slices[index].ClipIndex],
-                    seed + index))
-                : TransitionSeconds(index);
-            elapsed += OutputDuration(slices[index].Length, preset) - overlap;
-        }
-
-        return elapsed;
+                seconds -= Junction(preset, slices, seed, index).Duration;
+        return seconds / preset.SpeedFactor;
     }
-
-    internal static double RoundDuration(double seconds) =>
-        Math.Round(seconds, 1, MidpointRounding.AwayFromZero);
 
     internal const string DurationAdjustmentHint = "请调整单集时长，或改原片后再重跑。";
 
-    internal static string FormatDurationStop(string mismatch) =>
-        DurationAdjustmentHint + Environment.NewLine + mismatch;
-
-    /// <summary>每一集按 0.1 秒取整后都落在最短和最长之内时返回 null。</summary>
-    internal static string? DescribeDurationMismatch(
-        IReadOnlyList<IReadOnlyList<VideoDedupSlice>> plan,
-        VideoDedupPreset preset,
-        IReadOnlyList<string>? clipPaths = null)
-    {
-        if (!preset.HasDurationLimit || plan.Count == 0)
-            return null;
-
-        var minimum = preset.MinimumDurationSeconds;
-        var maximum = preset.MaximumDurationSeconds;
-        var problems = new List<string>();
-        for (var index = 0; index < plan.Count; index++)
-        {
-            var seconds = RoundDuration(PredictedOutputSeconds(plan[index], preset, clipPaths));
-            var episode = (index + 1).ToString(CultureInfo.InvariantCulture);
-            if (seconds < minimum)
-                problems.Add($"第 {episode} 集预计 {Seconds(seconds)} 秒，短于最小 {Seconds(minimum)} 秒");
-            else if (seconds > maximum)
-                problems.Add($"第 {episode} 集预计 {Seconds(seconds)} 秒，超过最大 {Seconds(maximum)} 秒");
-        }
-
-        if (problems.Count == 0)
-            return null;
-
-        var listed = problems.Count <= 12
-            ? string.Join("；", problems)
-            : string.Join("；", problems.Take(12)) + $" 等 {problems.Count.ToString(CultureInfo.InvariantCulture)} 集";
-        return $"视频去重已停止，不会开始编码。按 {Seconds(minimum)}–{Seconds(maximum)} 秒平均分集，{listed}。";
-    }
-
-    internal static string DescribeDurationCheckPassed(
-        int sourceCount,
-        IReadOnlyList<IReadOnlyList<VideoDedupSlice>> plan,
-        VideoDedupPreset preset,
-        IReadOnlyList<string>? clipPaths = null)
-    {
-        var durations = plan
-            .Select(group => RoundDuration(PredictedOutputSeconds(group, preset, clipPaths)))
-            .ToList();
-        var low = durations.Min();
-        var high = durations.Max();
-        var span = Math.Abs(low - high) < 0.001
-            ? $"每集 {Seconds(low)} 秒"
-            : $"每集 {Seconds(low)}–{Seconds(high)} 秒";
-        var minutes = (durations.Sum() / 60d).ToString("0.#", CultureInfo.InvariantCulture);
-        return $"分集计算通过：{sourceCount.ToString(CultureInfo.InvariantCulture)} 个原片共 {minutes} 分钟，平均分成 {plan.Count.ToString(CultureInfo.InvariantCulture)} 集，{span}，在 {Seconds(preset.MinimumDurationSeconds)}–{Seconds(preset.MaximumDurationSeconds)} 秒内。";
-    }
-
-    private static string Seconds(double value) => value.ToString("0.#", CultureInfo.InvariantCulture);
+    internal static string DescribeArrangement(int sourceCount, int episodeCount) =>
+        $"分集完成：{sourceCount.ToString(CultureInfo.InvariantCulture)} 个原片按原始时间轴切成 {episodeCount.ToString(CultureInfo.InvariantCulture)} 集。";
 
     private static List<VideoDedupSlice> TrimWholeClip(int index, double duration, VideoDedupPreset preset)
     {
@@ -152,262 +71,73 @@ internal static partial class VideoDedupPlanner
         return [new VideoDedupSlice(index, start, end)];
     }
 
-    private static List<List<VideoDedupSlice>> ArrangeAverage(
-        IReadOnlyList<double> durations,
-        VideoDedupPreset preset,
-        IReadOnlyList<string>? clipPaths)
+    private static List<List<VideoDedupSlice>> ArrangeTimeline(
+        IReadOnlyList<double> durations, VideoDedupPreset preset,
+        IReadOnlyList<VideoDedupArrangementSource>? sources, string? userId)
     {
-        var total = 0d;
-        foreach (var duration in durations)
-            total += Math.Max(0, duration);
-        if (total <= 0)
-            return [];
-
-        var minimum = preset.MinimumDurationSeconds;
-        var maximum = preset.MaximumDurationSeconds;
-        var trim = Math.Max(0, preset.TrimStartSeconds) + Math.Max(0, preset.TrimEndSeconds);
-        var scale = OutputScale(preset);
-        var count = ChooseEpisodeCount(total, minimum, maximum, trim, scale);
-        var cuts = new double[count + 1];
-        for (var index = 1; index < count; index++)
-            cuts[index] = total * index / count;
-        cuts[count] = total;
-
-        var groups = Realize(durations, cuts, preset);
-        if (count < 2 || !CanTransition(preset, groups.SelectMany(group => group).ToArray()))
-            return groups;
-
-        var minimumGap = trim + 0.25;
-        for (var pass = 0; pass < 8; pass++)
+        var source = durations.Select(duration => Milliseconds(Math.Max(0, duration))).ToArray();
+        var minimum = Milliseconds(preset.MinimumDurationSeconds);
+        var maximum = Milliseconds(preset.MaximumDurationSeconds);
+        var state = VideoDedupRandom.ArrangementSeed(source, minimum, maximum, sources, userId);
+        var lengths = new List<long>();
+        for (var remaining = source.Sum(); remaining > 0;)
         {
-            var predicted = Measure(groups, preset, clipPaths);
-            if (AllInside(predicted, minimum, maximum))
-                return groups;
-
-            var moved = false;
-            for (var index = 0; index < predicted.Length; index++)
+            if (remaining < minimum && lengths.Count > 0)
             {
-                if (predicted[index] >= minimum && predicted[index] <= maximum)
-                    continue;
-
-                var neighbor = index + 1 < predicted.Length ? index + 1 : index - 1;
-                if (neighbor < 0)
-                    continue;
-
-                var grow = predicted[index] < minimum;
-                var raw = grow
-                    ? Math.Min(minimum - predicted[index], Math.Max(0, predicted[neighbor] - minimum)) / scale
-                    : Math.Min(predicted[index] - maximum, Math.Max(0, maximum - predicted[neighbor])) / scale;
-                if (raw < 0.02)
-                    continue;
-
-                var boundary = Math.Max(index, neighbor);
-                var direction = neighbor > index ? 1d : -1d;
-                if (!grow)
-                    direction = -direction;
-
-                var saved = cuts[boundary];
-                var accepted = false;
-                var step = raw;
-                for (var attempt = 0; attempt < 2 && step >= 0.02; attempt++)
-                {
-                    var next = saved + direction * step;
-                    if (next < cuts[boundary - 1] + minimumGap || next > cuts[boundary + 1] - minimumGap)
-                    {
-                        step /= 2;
-                        continue;
-                    }
-
-                    cuts[boundary] = next;
-                    var candidate = Realize(durations, cuts, preset);
-                    var after = Measure(candidate, preset, clipPaths);
-                    var targetImproved = RangeDistance(after[index], minimum, maximum) <
-                                         RangeDistance(predicted[index], minimum, maximum) - 0.001;
-                    var neighborOk = RangeDistance(after[neighbor], minimum, maximum) <=
-                                     RangeDistance(predicted[neighbor], minimum, maximum) + 0.001;
-                    if (targetImproved && neighborOk)
-                    {
-                        groups = candidate;
-                        accepted = true;
-                        break;
-                    }
-
-                    cuts[boundary] = saved;
-                    step /= 2;
-                }
-
-                if (!accepted)
-                    continue;
-
-                moved = true;
+                lengths[^1] += remaining;
                 break;
             }
 
-            if (!moved)
-                return groups;
+            var upper = Math.Min(maximum, remaining - minimum);
+            if (remaining <= maximum || upper < minimum)
+            {
+                lengths.Add(remaining);
+                break;
+            }
+
+            var steps = (ulong)((upper - minimum) / 1000 + 1);
+            var length = minimum + (long)(VideoDedupRandom.Next(ref state) % steps) * 1000;
+            lengths.Add(length);
+            remaining -= length;
         }
 
+        var trimStart = Milliseconds(preset.TrimStartSeconds);
+        var trimEnd = Milliseconds(preset.TrimEndSeconds);
+        var groups = new List<List<VideoDedupSlice>>(lengths.Count);
+        var clip = 0;
+        var sourceStart = 0L;
+        var episodeStart = 0L;
+        foreach (var length in lengths)
+        {
+            if (length <= trimStart + trimEnd)
+                throw new InvalidOperationException($"第 {groups.Count + 1} 集时长不足以裁剪头尾。");
+
+            var begin = episodeStart + trimStart;
+            var end = episodeStart + length - trimEnd;
+            var slices = new List<VideoDedupSlice>();
+            while (sourceStart < end && clip < source.Length)
+            {
+                var sourceEnd = sourceStart + source[clip];
+                var start = Math.Max(begin, sourceStart);
+                var stop = Math.Min(end, sourceEnd);
+                if (stop > start)
+                    slices.Add(new VideoDedupSlice(clip, (start - sourceStart) / 1000d, (stop - sourceStart) / 1000d));
+                if (sourceEnd > end)
+                    break;
+                sourceStart = sourceEnd;
+                clip++;
+            }
+            groups.Add(slices);
+            episodeStart += length;
+        }
         return groups;
     }
 
-    private static int ChooseEpisodeCount(double total, double minimum, double maximum, double trim, double scale)
-    {
-        var midpoint = (minimum + maximum) / 2d;
-        var bestFit = 0;
-        var bestFitDistance = double.MaxValue;
-        var nearest = 1;
-        var nearestDistance = double.MaxValue;
-        var limit = Math.Max(1, (int)Math.Floor(total / 0.2));
-        for (var count = 1; count <= limit; count++)
-        {
-            var raw = total / count;
-            if (raw <= trim + 0.05)
-                break;
+    private static long Milliseconds(double duration) =>
+        checked((long)Math.Round(duration * 1000, MidpointRounding.ToEven));
 
-            var output = RoundDuration(Math.Max(0.2, raw - trim) * scale);
-            var outside = RangeDistance(output, minimum, maximum);
-            if (outside == 0)
-            {
-                var distance = Math.Abs(output - midpoint);
-                if (bestFit == 0 || distance < bestFitDistance - 0.001)
-                {
-                    bestFit = count;
-                    bestFitDistance = distance;
-                }
-            }
-            else if (bestFit == 0 && outside < nearestDistance - 0.001)
-            {
-                nearest = count;
-                nearestDistance = outside;
-            }
-
-            if (output < minimum)
-                break;
-        }
-
-        return bestFit != 0 ? bestFit : nearest;
-    }
-
-    private static List<List<VideoDedupSlice>> Realize(
-        IReadOnlyList<double> durations,
-        IReadOnlyList<double> cuts,
-        VideoDedupPreset preset)
-    {
-        var groups = new List<List<VideoDedupSlice>>(cuts.Count - 1);
-        for (var index = 0; index < cuts.Count - 1; index++)
-        {
-            var group = SliceRange(durations, cuts[index], cuts[index + 1]);
-            if (group.Count == 0)
-                continue;
-            TrimArrangedEpisode(group, preset);
-            if (group.Count > 0)
-                groups.Add(group);
-        }
-
-        return groups;
-    }
-
-    private static List<VideoDedupSlice> SliceRange(IReadOnlyList<double> durations, double start, double end)
-    {
-        var slices = new List<VideoDedupSlice>();
-        var cursor = 0d;
-        for (var index = 0; index < durations.Count && cursor < end - 0.0001; index++)
-        {
-            var length = Math.Max(0, durations[index]);
-            var clipEnd = cursor + length;
-            var lower = Math.Max(start, cursor);
-            var upper = Math.Min(end, clipEnd);
-            if (upper - lower > 0.0005)
-                slices.Add(new VideoDedupSlice(index, lower - cursor, upper - cursor));
-            cursor = clipEnd;
-        }
-
-        return slices;
-    }
-
-    private static double[] Measure(
-        IReadOnlyList<IReadOnlyList<VideoDedupSlice>> groups,
-        VideoDedupPreset preset,
-        IReadOnlyList<string>? clipPaths)
-    {
-        var predicted = new double[groups.Count];
-        for (var index = 0; index < groups.Count; index++)
-            predicted[index] = RoundDuration(PredictedOutputSeconds(groups[index], preset, clipPaths));
-        return predicted;
-    }
-
-    private static bool AllInside(IReadOnlyList<double> seconds, double minimum, double maximum)
-    {
-        foreach (var value in seconds)
-        {
-            if (value < minimum || value > maximum)
-                return false;
-        }
-
-        return true;
-    }
-
-    private static double RangeDistance(double seconds, double minimum, double maximum) =>
-        seconds < minimum ? minimum - seconds : seconds > maximum ? seconds - maximum : 0;
-
-    private static double OutputScale(VideoDedupPreset preset)
-    {
-        var speed = preset.SpeedFactor <= 0 ? 1 : preset.SpeedFactor;
-        var keep = preset.FrameDropPercent <= 0
-            ? 1
-            : 1 - 1d / FrameDropInterval(preset.FrameDropPercent);
-        return keep / speed;
-    }
-
-    /// <summary>对已经排好的一集做开头和结尾裁剪。裁掉的是原片秒数，变速还在这之后。</summary>
-    private static void TrimArrangedEpisode(List<VideoDedupSlice> group, VideoDedupPreset preset)
-    {
-        var pendingStart = Math.Max(0, preset.TrimStartSeconds);
-        var pendingEnd = Math.Max(0, preset.TrimEndSeconds);
-        if (pendingStart <= 0.001 && pendingEnd <= 0.001)
-            return;
-
-        while (pendingStart > 0.001 && group.Count > 0)
-        {
-            var slice = group[0];
-            if (slice.Length - pendingStart >= 0.2 || group.Count == 1)
-            {
-                var take = Math.Min(pendingStart, Math.Max(0, slice.Length - 0.2));
-                group[0] = slice with { StartSeconds = slice.StartSeconds + take };
-                break;
-            }
-
-            pendingStart -= slice.Length;
-            group.RemoveAt(0);
-        }
-
-        while (pendingEnd > 0.001 && group.Count > 0)
-        {
-            var slice = group[^1];
-            if (slice.Length - pendingEnd >= 0.2 || group.Count == 1)
-            {
-                var take = Math.Min(pendingEnd, Math.Max(0, slice.Length - 0.2));
-                var trimmed = slice with { EndSeconds = slice.EndSeconds - take };
-                if (trimmed.EndSeconds < trimmed.StartSeconds + 0.2)
-                    trimmed = trimmed with { EndSeconds = Math.Min(slice.EndSeconds, trimmed.StartSeconds + 0.2) };
-                group[^1] = trimmed;
-                break;
-            }
-
-            pendingEnd -= slice.Length;
-            group.RemoveAt(group.Count - 1);
-        }
-    }
-
-    public static double ProcessedDuration(double rawSeconds, VideoDedupPreset preset)
-    {
-        var trimmed = Math.Max(0.2, rawSeconds - preset.TrimStartSeconds - preset.TrimEndSeconds);
-        var speed = preset.SpeedFactor <= 0 ? 1 : preset.SpeedFactor;
-        var keep = preset.FrameDropPercent <= 0
-            ? 1
-            : 1 - 1d / FrameDropInterval(preset.FrameDropPercent);
-        return trimmed / speed * keep;
-    }
+    public static double ProcessedDuration(double rawSeconds, VideoDedupPreset preset) =>
+        Math.Max(0.2, rawSeconds - preset.TrimStartSeconds - preset.TrimEndSeconds) / preset.SpeedFactor;
 
     public static IReadOnlyList<string> BuildArguments(
         VideoDedupPreset preset,
@@ -425,13 +155,37 @@ internal static partial class VideoDedupPlanner
         string videoEncoder,
         int seed,
         VideoDedupHardwareDevice? outputDevice = null,
-        bool macHybrid = false)
+        bool macHybrid = false,
+        VideoDedupProcessorEpisode? reference = null,
+        ulong? frameDropSeed = null)
     {
         if (slices.Count == 0)
             throw new InvalidOperationException("没有可编码的视频。");
 
         VideoDedupEffectFilters.Validate(preset);
-        var opened = OpenInputs(slices);
+        var useComplex = slices.Count > 1;
+        var hasFrameDrop = preset.FrameDropPercent > 0;
+        var dropSeed = reference?.FrameDropSeed ?? frameDropSeed ?? unchecked((ulong)(uint)seed);
+        var videoSlices = slices;
+        var joinedDropFrames = 0;
+        var singleDropFrames = 0;
+        if (hasFrameDrop)
+        {
+            if (useComplex)
+            {
+                joinedDropFrames = reference?.FrameDropInputFrames ??
+                    FrameCount((reference?.OutputSeconds ?? PredictedOutputSeconds(slices, preset, seed)) * preset.Fps);
+            }
+            else
+            {
+                var slice = slices[0];
+                var rate = SourceFrameRate(clips[slice.ClipIndex].Probe, preset.Fps);
+                var firstFrame = Math.Floor(slice.StartSeconds * rate + 0.00001);
+                videoSlices = [slice with { StartSeconds = firstFrame / rate }];
+                singleDropFrames = reference?.FrameDropInputFrames ?? FrameCount(slice.EndSeconds * rate - firstFrame);
+            }
+        }
+        var opened = OpenInputs(videoSlices);
         var args = new List<string> { "-y", "-hide_banner", "-loglevel", "error" };
         outputDevice?.AppendDevice(args);
         var threads = macHybrid ? new VideoDedupCpuBudget.EncodeThreads(1, 2, 1)
@@ -452,12 +206,12 @@ internal static partial class VideoDedupPlanner
             args.AddRange(["-i", image]);
 
         var hasAudio = slices.All(slice => clips[slice.ClipIndex].Probe.HasAudio);
-        var useComplex = slices.Count > 1;
         var transitions = useComplex && CanTransition(preset, slices);
         if (useComplex)
         {
-            var graph = new StringBuilder(BuildFilterComplex(preset, clips, slices, opened, transitions, seed));
+            var graph = new StringBuilder(BuildFilterComplex(preset, clips, slices, opened, transitions, seed, reference));
             var label = VideoDedupEffectFilters.Finish(graph, "vout", preset, opened.Inputs.Count);
+            label = AppendTimelineVideo(graph, label, preset, dropSeed, joinedDropFrames, afterJoin: true, reference?.OutputSeconds);
             args.AddRange(["-filter_complex", graph.ToString()]);
             args.AddRange(["-map", $"[{label}]"]);
             if (hasAudio)
@@ -469,26 +223,34 @@ internal static partial class VideoDedupPlanner
         {
             var slice = slices[0];
             var video = CombineFilters(
-                BuildVideoFilter(clips[slice.ClipIndex], slice, preset, seed, opened.Origin[0],
-                    reduceFramesBeforeScaling: preset.FrameDropPercent <= 0),
+                BuildVideoFilter(clips[slice.ClipIndex], videoSlices[0], preset, opened.Origin[0],
+                    reduceFramesBeforeScaling: !hasFrameDrop, skipFrameRate: hasFrameDrop),
                 VideoDedupEffectFilters.LinearFilters(preset));
+            if (hasFrameDrop)
+                video = CombineFilters(video, FinalizeTimelineVideo(preset, dropSeed, singleDropFrames, afterJoin: false));
+            if (reference is not null)
+                video = CombineFilters(video, ReferenceVideoLength(reference.OutputSeconds, preset.Fps));
             if (outputDevice is not null)
                 video = CombineFilters(video, "format=nv12,hwupload");
             if (video.Length > 0)
                 args.AddRange(["-vf", video]);
-            AppendSingleAudio(args, clips[slice.ClipIndex], slice, preset, opened.Origin[0]);
+            AppendSingleAudio(args, clips[slice.ClipIndex], slice, preset, opened.Origin[0], reference?.OutputSeconds);
         }
         else
         {
             var slice = slices[0];
             var graph = new StringBuilder();
-            graph.Append("[0:v]").Append(BuildVideoFilter(clips[slice.ClipIndex], slice, preset, seed, opened.Origin[0])).Append("[vgeo]");
+            graph.Append("[0:v]").Append(BuildVideoFilter(clips[slice.ClipIndex], videoSlices[0], preset,
+                opened.Origin[0], skipFrameRate: hasFrameDrop)).Append("[vgeo]");
             var label = VideoDedupEffectFilters.Finish(graph, "vgeo", preset, opened.Inputs.Count);
+            label = AppendTimelineVideo(graph, label, preset, dropSeed, singleDropFrames, afterJoin: false, reference?.OutputSeconds);
             args.AddRange(["-filter_complex", graph.ToString(), "-map", $"[{label}]"]);
             if (clips[slice.ClipIndex].Probe.HasAudio)
             {
                 args.AddRange(["-map", "0:a"]);
                 var audio = BuildAudioFilter(clips[slice.ClipIndex], slice, preset, opened.Origin[0]);
+                if (reference is not null)
+                    audio = CombineFilters(audio, ReferenceAudioLength(reference.OutputSeconds));
                 if (audio.Length > 0)
                     args.AddRange(["-af", audio]);
             }
@@ -499,7 +261,7 @@ internal static partial class VideoDedupPlanner
         }
 
         args.AddRange(["-threads:v", threads.EncoderThreads.ToString(CultureInfo.InvariantCulture)]);
-        AppendEncoder(args, preset, videoEncoder, hasAudio, ResolveSourceAudioBitrateKbps(clips, slices),
+        AppendEncoder(args, preset, videoEncoder, hasAudio,
             hardwareFrames: outputDevice is not null,
             videoBitrateMbps: ResolveVideoBitrate(preset, clips, slices).Mbps,
             softwareThreads: macHybrid ? threads.EncoderThreads : null);
@@ -507,12 +269,8 @@ internal static partial class VideoDedupPlanner
         return args;
     }
 
-    public static bool CanTransition(VideoDedupPreset preset, IReadOnlyList<VideoDedupSlice> slices)
-    {
-        if (!preset.TransitionsEnabled || !preset.HasAnyTransition || slices.Count < 2)
-            return false;
-        return slices.All(slice => OutputDuration(slice.Length, preset) >= 0.8);
-    }
+    public static bool CanTransition(VideoDedupPreset preset, IReadOnlyList<VideoDedupSlice> slices) =>
+        preset.TransitionsEnabled && preset.HasAnyTransition && slices.Count > 1;
 
     private static VideoDedupSlice[] WholeSlices(IReadOnlyList<VideoDedupClip> clips, VideoDedupPreset preset)
     {
@@ -530,31 +288,20 @@ internal static partial class VideoDedupPlanner
         return slices;
     }
 
-    private static double OutputDuration(double contentSeconds, VideoDedupPreset preset)
+    private static string PickTransition(VideoDedupPreset preset, Random random)
     {
-        var speed = preset.SpeedFactor <= 0 ? 1 : preset.SpeedFactor;
-        var keep = preset.FrameDropPercent <= 0
-            ? 1
-            : 1 - 1d / FrameDropInterval(preset.FrameDropPercent);
-        return Math.Max(0.2, contentSeconds) / speed * keep;
-    }
-
-    public static string PickTransition(VideoDedupPreset preset, int seed)
-    {
-        var options = new List<string>();
+        var options = new List<string>(5);
         if (preset.TransitionFadeBlack) options.Add("fadeblack");
         if (preset.TransitionDissolve) options.Add("fade");
-        if (preset.TransitionPush) options.Add("smoothleft");
-        if (preset.TransitionSlide) options.Add("slideleft");
+        if (preset.TransitionPush) options.Add("slide");
+        if (preset.TransitionSlide) options.Add("cover");
         if (preset.TransitionZoom) options.Add("zoomin");
-        if (options.Count == 0)
-            return "fade";
-        var index = Math.Abs(seed) % options.Count;
-        return options[index];
-    }
 
-    public static double TransitionSeconds(int seed) =>
-        0.3 + (Math.Abs(seed) % 31) / 100d;
+        var name = options[random.Next(options.Count)];
+        if (name is "slide" or "cover")
+            name += random.Next(4) switch { 0 => "left", 1 => "right", 2 => "up", _ => "down" };
+        return name;
+    }
 
     /// <summary>用正式编码参数试编几帧，避免试编码通过而正式参数（profile、码控、B 帧）在这张卡上不被支持。</summary>
     public static IReadOnlyList<string> BuildProbeArguments(VideoDedupPreset preset, string videoEncoder)
@@ -576,7 +323,6 @@ internal static partial class VideoDedupPlanner
         VideoDedupPreset preset,
         string videoEncoder,
         bool includeAudio,
-        int sourceAudioBitrateKbps = 0,
         bool hardwareFrames = false,
         double? videoBitrateMbps = null,
         int? softwareThreads = null)
@@ -604,26 +350,8 @@ internal static partial class VideoDedupPlanner
         if (!includeAudio)
             return;
 
-        args.AddRange(["-c:a", "aac"]);
-        var bitrate = preset.AudioBitrateKbps > 0 ? preset.AudioBitrateKbps : sourceAudioBitrateKbps;
-        if (bitrate > 0)
-            args.AddRange(["-b:a", $"{bitrate.ToString(CultureInfo.InvariantCulture)}k"]);
-    }
-
-    internal static int ResolveSourceAudioBitrateKbps(
-        IReadOnlyList<VideoDedupClip> clips,
-        IReadOnlyList<VideoDedupSlice> slices)
-    {
-        foreach (var slice in slices)
-        {
-            if ((uint)slice.ClipIndex >= (uint)clips.Count)
-                continue;
-            var bitrate = clips[slice.ClipIndex].Probe.AudioBitrateKbps;
-            if (bitrate > 0)
-                return bitrate;
-        }
-
-        return 0;
+        var bitrate = preset.AudioBitrateKbps > 0 ? preset.AudioBitrateKbps : 128;
+        args.AddRange(["-c:a", "aac", "-b:a", $"{bitrate.ToString(CultureInfo.InvariantCulture)}k"]);
     }
 
     internal static bool UsesSourceVideoBitrate(VideoDedupPreset preset) => preset.UseSourceVideoBitrate && !IsCrf(preset);
@@ -769,23 +497,25 @@ internal static partial class VideoDedupPlanner
         IReadOnlyList<VideoDedupSlice> slices,
         OpenedInputs opened,
         bool transitions,
-        int seed)
+        int seed,
+        VideoDedupProcessorEpisode? reference)
     {
         var graph = new StringBuilder();
         var sharedFrame = SharedEpisodeFrame(clips, slices, preset);
+        var hasAudio = slices.All(slice => clips[slice.ClipIndex].Probe.HasAudio);
         for (var i = 0; i < slices.Count; i++)
         {
             var slice = slices[i];
             var clip = clips[slice.ClipIndex];
             var input = opened.SliceInput[i].ToString(CultureInfo.InvariantCulture);
             var label = i.ToString(CultureInfo.InvariantCulture);
-            var video = BuildVideoFilter(clip, slice, preset, seed + i * 17, opened.Origin[i], sharedFrame);
+            var video = BuildVideoFilter(clip, slice, preset, opened.Origin[i], sharedFrame, timelineSegment: true);
             if (video.Length == 0)
                 video = "setpts=PTS-STARTPTS";
             graph.Append($"[{input}:v]{video},format=yuv420p,settb=AVTB[v{label}];");
-            if (clip.Probe.HasAudio)
+            if (hasAudio)
             {
-                var audio = BuildAudioFilter(clip, slice, preset, opened.Origin[i]);
+                var audio = BuildAudioFilter(clip, slice, preset, opened.Origin[i], timelineSegment: true);
                 if (audio.Length == 0)
                     audio = "asetpts=PTS-STARTPTS";
                 graph.Append($"[{input}:a]{audio}[a{label}];");
@@ -797,12 +527,13 @@ internal static partial class VideoDedupPlanner
             for (var i = 0; i < slices.Count; i++)
                 graph.Append($"[v{i.ToString(CultureInfo.InvariantCulture)}]");
             graph.Append($"concat=n={slices.Count.ToString(CultureInfo.InvariantCulture)}:v=1:a=0[vout]");
-            if (slices.All(slice => clips[slice.ClipIndex].Probe.HasAudio))
+            if (hasAudio)
             {
                 graph.Append(';');
                 for (var i = 0; i < slices.Count; i++)
                     graph.Append($"[a{i.ToString(CultureInfo.InvariantCulture)}]");
-                graph.Append($"concat=n={slices.Count.ToString(CultureInfo.InvariantCulture)}:v=0:a=1[aout]");
+                graph.Append($"concat=n={slices.Count.ToString(CultureInfo.InvariantCulture)}:v=0:a=1[ajoin]");
+                AppendTimelineAudio(graph, preset, reference?.OutputSeconds);
             }
 
             return graph.ToString();
@@ -810,40 +541,49 @@ internal static partial class VideoDedupPlanner
 
         var videoLabel = "v0";
         var audioLabel = "a0";
-        var hasAudio = slices.All(slice => clips[slice.ClipIndex].Probe.HasAudio);
-        double elapsed = OutputDuration(slices[0].Length, preset);
+        var elapsed = slices[0].Length;
         for (var i = 1; i < slices.Count; i++)
         {
-            if (graph.Length > 0 && graph[^1] != ';')
+            if (graph[^1] != ';')
                 graph.Append(';');
-            var (name, duration) = Junction(preset, clips, slices, seed, i);
-            var offset = Math.Max(0, elapsed - duration);
-            var nextVideo = i == slices.Count - 1 ? "vout" : $"vx{i.ToString(CultureInfo.InvariantCulture)}";
-            graph.Append(
-                $"[{videoLabel}][v{i.ToString(CultureInfo.InvariantCulture)}]xfade=transition={name}:duration={Num(duration)}:offset={Num(offset)}[{nextVideo}]");
+            var (name, duration) = reference?.Transitions[i - 1] ?? Junction(preset, slices, seed, i);
+            var index = i.ToString(CultureInfo.InvariantCulture);
+            var nextVideo = i == slices.Count - 1 ? "vout" : $"vx{index}";
+            var videoJoin = duration > 0
+                ? $"xfade=transition={name}:duration={Num(duration)}:offset={Num(Math.Max(0, elapsed - duration))}"
+                : $"concat=n=2:v=1:a=0,fps={preset.Fps.ToString(CultureInfo.InvariantCulture)},settb=AVTB";
+            graph.Append($"[{videoLabel}][v{index}]{videoJoin}[{nextVideo}]");
             videoLabel = nextVideo;
             if (hasAudio)
             {
-                var nextAudio = i == slices.Count - 1 ? "aout" : $"ax{i.ToString(CultureInfo.InvariantCulture)}";
-                graph.Append(
-                    $";[{audioLabel}][a{i.ToString(CultureInfo.InvariantCulture)}]acrossfade=d={Num(duration)}:c1=tri:c2=tri[{nextAudio}]");
+                var nextAudio = i == slices.Count - 1 ? "ajoin" : $"ax{index}";
+                var audioJoin = duration > 0 ? $"acrossfade=d={Num(duration)}:c1=tri:c2=tri" : "concat=n=2:v=0:a=1";
+                graph.Append($";[{audioLabel}][a{index}]{audioJoin}[{nextAudio}]");
                 audioLabel = nextAudio;
             }
-
-            elapsed += OutputDuration(slices[i].Length, preset) - duration;
+            elapsed += slices[i].Length - duration;
         }
 
-        return graph.ToString().TrimEnd(';');
+        if (hasAudio)
+            AppendTimelineAudio(graph, preset, reference?.OutputSeconds);
+        return graph.ToString();
     }
 
     internal readonly record struct UploadFrame(int Width, int Height, bool Scaled);
 
-    private static (string Name, double Duration) Junction(VideoDedupPreset preset, IReadOnlyList<VideoDedupClip> clips,
-        IReadOnlyList<VideoDedupSlice> slices, int seed, int i)
+    private static VideoDedupTransition Junction(
+        VideoDedupPreset preset, IReadOnlyList<VideoDedupSlice> slices, int seed, int index)
     {
-        var junction = Hash(clips[slices[i - 1].ClipIndex].Path, clips[slices[i].ClipIndex].Path, seed + i);
-        return (PickTransition(preset, junction), TransitionSeconds(junction));
+        var random = new Random(unchecked(seed + index * 397));
+        var name = PickTransition(preset, random);
+        var requested = random.Next(300, 601) / 1000d * preset.SpeedFactor;
+        var available = Math.Min(slices[index - 1].Length, slices[index].Length) / 3;
+        var duration = Math.Min(requested, available);
+        return new VideoDedupTransition(name, duration * preset.Fps >= 1 ? duration : 0);
     }
+
+    internal static int EpisodeSeed(string path, int index) =>
+        Hash(Path.GetFileName(path), index.ToString(CultureInfo.InvariantCulture), 17);
 
     internal static UploadFrame ResolveUploadFrame(VideoDedupProbe source, VideoDedupPreset preset)
     {
@@ -856,13 +596,6 @@ internal static partial class VideoDedupPlanner
             // Keep the coded raster when the difference fits inside one chroma-aligned pixel pair.
             if (Math.Abs(displayWidth - width) >= 2 && displayWidth is >= 2 and <= int.MaxValue - 1)
                 width = RoundEven(displayWidth);
-        }
-
-        var shortSide = Math.Min(width, source.Height);
-        if (width != source.Width && shortSide is > 0 and < TikTokVideoConstraints.MinShortSide)
-        {
-            var scale = TikTokVideoConstraints.MinShortSide / (double)shortSide;
-            return new UploadFrame(RoundEven(width * scale), RoundEven(source.Height * scale), true);
         }
 
         var frame = ResolveUploadFrame(width, source.Height, preset);
@@ -894,15 +627,7 @@ internal static partial class VideoDedupPlanner
             return new UploadFrame(targetWidth, targetHeight, targetWidth != croppedWidth || targetHeight != croppedHeight);
         }
 
-        if (Math.Min(croppedWidth, croppedHeight) >= TikTokVideoConstraints.MinShortSide)
-            return new UploadFrame(croppedWidth, croppedHeight, false);
-
-        if (Math.Min(sourceWidth, sourceHeight) >= TikTokVideoConstraints.MinShortSide)
-            return new UploadFrame(Even(sourceWidth), Even(sourceHeight), true);
-
-        return portrait
-            ? new UploadFrame(TikTokVideoConstraints.UploadPortraitWidth, TikTokVideoConstraints.UploadPortraitHeight, true)
-            : new UploadFrame(TikTokVideoConstraints.UploadPortraitHeight, TikTokVideoConstraints.UploadPortraitWidth, true);
+        return new UploadFrame(croppedWidth, croppedHeight, false);
     }
 
     /// <summary>
@@ -970,10 +695,11 @@ internal static partial class VideoDedupPlanner
         VideoDedupClip clip,
         VideoDedupSlice slice,
         VideoDedupPreset preset,
-        int seed,
         double originSeconds,
         UploadFrame? sharedFrame = null,
-        bool reduceFramesBeforeScaling = false)
+        bool reduceFramesBeforeScaling = false,
+        bool timelineSegment = false,
+        bool skipFrameRate = false)
     {
         var filters = new List<string>();
         var start = slice.StartSeconds - originSeconds;
@@ -1009,12 +735,10 @@ internal static partial class VideoDedupPlanner
         filters.Add("setsar=1");
         filters.Add("format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709");
 
-        if (!downsampleBeforeScale)
+        if (timelineSegment)
+            filters.Add($"fps={preset.Fps.ToString(CultureInfo.InvariantCulture)}");
+        else if (!downsampleBeforeScale && !skipFrameRate)
             AppendFrameRateFilters(filters, preset);
-
-        if (preset.FrameDropPercent > 0)
-            filters.Add(FrameDropFilter(preset.FrameDropPercent, seed));
-
         return string.Join(",", filters);
     }
 
@@ -1026,15 +750,41 @@ internal static partial class VideoDedupPlanner
         filters.Add($"fps={preset.Fps.ToString(CultureInfo.InvariantCulture)}");
     }
 
-    internal static int FrameDropInterval(double percent) =>
-        Math.Max(2, (int)Math.Round(100d / percent));
-
-    /// <summary>每 interval 帧恰好丢 1 帧，位置在块内随机，丢帧总数与音频补偿速率一致。</summary>
-    internal static string FrameDropFilter(double percent, int seed)
+    private static string AppendTimelineVideo(
+        StringBuilder graph, string input, VideoDedupPreset preset, ulong seed, int dropFrames,
+        bool afterJoin, double? outputSeconds)
     {
-        var interval = FrameDropInterval(percent).ToString(CultureInfo.InvariantCulture);
-        var salt = (Math.Abs(seed % 9973) + 1).ToString(CultureInfo.InvariantCulture);
-        return $"select='not(eq(mod(n\\,{interval})\\,mod(floor(abs(sin((floor(n/{interval})+{salt})*12.9898))*43758.5453)\\,{interval})))',setpts=N/FRAME_RATE/TB";
+        var filter = FinalizeTimelineVideo(preset, seed, dropFrames, afterJoin);
+        if (outputSeconds is double seconds)
+            filter = CombineFilters(filter, ReferenceVideoLength(seconds, preset.Fps));
+        if (filter.Length == 0)
+            return input;
+        graph.Append($";[{input}]{filter}[vfinal]");
+        return "vfinal";
+    }
+
+    private static string FinalizeTimelineVideo(VideoDedupPreset preset, ulong seed, int dropFrames, bool afterJoin)
+    {
+        var filters = new List<string>();
+        if (afterJoin)
+            AppendFrameRateFilters(filters, preset);
+        if (dropFrames > 0)
+        {
+            filters.Add(FrameDropFilter(preset.FrameDropPercent, seed, dropFrames));
+            if (afterJoin)
+                filters.Add($"fps={preset.Fps.ToString(CultureInfo.InvariantCulture)}:eof_action=pass");
+            else
+                AppendFrameRateFilters(filters, preset);
+        }
+        return string.Join(",", filters);
+    }
+
+    private static void AppendTimelineAudio(StringBuilder graph, VideoDedupPreset preset, double? outputSeconds)
+    {
+        var tempo = Math.Abs(preset.SpeedFactor - 1) > 0.0001 ? BuildAtempo(preset.SpeedFactor) : "anull";
+        if (outputSeconds is double seconds)
+            tempo = CombineFilters(tempo, ReferenceAudioLength(seconds));
+        graph.Append($";[ajoin]{tempo}[aout]");
     }
 
     private static void AppendSingleAudio(
@@ -1042,7 +792,8 @@ internal static partial class VideoDedupPlanner
         VideoDedupClip clip,
         VideoDedupSlice slice,
         VideoDedupPreset preset,
-        double originSeconds)
+        double originSeconds,
+        double? outputSeconds = null)
     {
         if (!clip.Probe.HasAudio)
         {
@@ -1051,9 +802,17 @@ internal static partial class VideoDedupPlanner
         }
 
         var audio = BuildAudioFilter(clip, slice, preset, originSeconds);
+        if (outputSeconds is double seconds)
+            audio = CombineFilters(audio, ReferenceAudioLength(seconds));
         if (audio.Length > 0)
             args.AddRange(["-af", audio]);
     }
+
+    private static string ReferenceVideoLength(double seconds, int fps) =>
+        FormattableString.Invariant($"tpad=stop_mode=clone:stop_duration=0.25,trim=end_frame={Math.Ceiling(seconds * fps)}");
+
+    private static string ReferenceAudioLength(double seconds) =>
+        FormattableString.Invariant($"apad=pad_dur=0.25,atrim=end_sample={Math.Round(seconds * 48000)}");
 
     private static string CombineFilters(string left, string right)
     {
@@ -1064,7 +823,8 @@ internal static partial class VideoDedupPlanner
         return left + "," + right;
     }
 
-    private static string BuildAudioFilter(VideoDedupClip clip, VideoDedupSlice slice, VideoDedupPreset preset, double originSeconds)
+    private static string BuildAudioFilter(
+        VideoDedupClip clip, VideoDedupSlice slice, VideoDedupPreset preset, double originSeconds, bool timelineSegment = false)
     {
         var filters = new List<string>();
         var start = slice.StartSeconds - originSeconds;
@@ -1074,15 +834,8 @@ internal static partial class VideoDedupPlanner
             filters.Add($"atrim=start={Num(start)}:end={Num(end)},asetpts=PTS-STARTPTS");
         filters.Add("aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo");
 
-        var tempo = preset.SpeedFactor <= 0 ? 1 : preset.SpeedFactor;
-        if (preset.FrameDropPercent > 0)
-        {
-            var interval = FrameDropInterval(preset.FrameDropPercent);
-            tempo *= interval / (double)(interval - 1);
-        }
-
-        if (Math.Abs(tempo - 1) > 0.0001)
-            filters.Add(BuildAtempo(tempo));
+        if (!timelineSegment && Math.Abs(preset.SpeedFactor - 1) > 0.0001)
+            filters.Add(BuildAtempo(preset.SpeedFactor));
 
         if (Math.Abs(preset.AudioLowGainDb) > 0.01)
             filters.Add($"equalizer=f=100:t=q:w=1:g={Num(preset.AudioLowGainDb)}");

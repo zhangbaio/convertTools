@@ -111,7 +111,7 @@ public sealed class VideoDedupTests
     }
 
     [Fact]
-    public void Speed_change_runs_before_fps_and_frame_drop_so_audio_stays_in_sync()
+    public void Single_source_drops_frames_before_speed_and_fps_without_speeding_audio_twice()
     {
         var preset = VideoDedupPreset.CreateDefault();
         preset.SpeedFactor = 1.1;
@@ -126,71 +126,60 @@ public sealed class VideoDedupTests
         var drop = joined.IndexOf("select=", StringComparison.Ordinal);
         speed.Should().BeGreaterThan(0);
         fps.Should().BeGreaterThan(speed);
-        drop.Should().BeGreaterThan(fps);
-        joined.Should().Contain("atempo=1.2 ");
+        drop.Should().BeGreaterThan(0).And.BeLessThan(speed);
+        joined.Should().Contain("atempo=1.1 ");
         joined.Should().Contain("aresample=48000");
-        VideoDedupPlanner.ProcessedDuration(60, preset).Should().BeApproximately(60 / 1.1 * 11 / 12, 0.0001);
+        VideoDedupPlanner.ProcessedDuration(60, preset).Should().BeApproximately(60 / 1.1, 0.0001);
     }
 
     [Fact]
-    public void Frame_drop_picks_one_seeded_position_per_block()
+    public void SplitMix64_keeps_first_and_last_and_matches_the_processor_drop_positions()
     {
-        var first = VideoDedupPlanner.FrameDropFilter(8, seed: 1);
-        var second = VideoDedupPlanner.FrameDropFilter(8, seed: 2);
-
-        first.Should().Contain("mod(n\\,12)");
-        first.Should().Contain("floor(n/12)");
-        first.Should().EndWith("setpts=N/FRAME_RATE/TB");
-        second.Should().NotBe(first);
+        const ulong seed = 0xfedcba9876543210;
+        const int frames = 100;
+        var masks = VideoDedupPlanner.BuildFrameKeepMasks(8, seed, frames);
+        var width = VideoDedupPlanner.FrameMaskWidth;
+        var dropped = Enumerable.Range(0, frames)
+            .Where(index => (masks[index / width] & (1u << (index % width))) == 0)
+            .Select(index => index + 1);
+        dropped.Should().Equal(3, 7, 13, 22, 53, 71, 81, 93, 96);
+        VideoDedupPlanner.BuildFrameKeepMasks(40, seed, 1).Should().Equal(1u);
+        VideoDedupPlanner.BuildFrameKeepMasks(40, seed, 2).Should().Equal(3u);
     }
 
     [Fact]
-    public void Duration_limit_averages_the_whole_timeline_across_source_episodes()
+    public void Duration_limit_selects_cut_points_on_the_original_timeline()
     {
-        var preset = VideoDedupPreset.CreateDefault();
-        preset.MinimumDurationSeconds = 60;
-        preset.MaximumDurationSeconds = 100;
-        preset.Normalize();
+        var preset = LimitedPreset(35, 65);
+        var inputs = new[] { 40.123, 50.567, 60.321 };
+        var plan = VideoDedupPlanner.Plan(inputs, preset);
+        var lengths = plan.Select(group => group.Sum(slice => slice.Length)).ToArray();
 
-        var groups = VideoDedupPlanner.Plan([80, 80, 20], preset);
+        lengths.Should().OnlyContain(length => length >= 35 && length <= 65);
+        lengths.Sum().Should().BeApproximately(inputs.Sum(), 0.001);
+        lengths.Take(lengths.Length - 1).Should().OnlyContain(length => Math.Abs(length - Math.Round(length)) < 0.001);
+        plan.SelectMany(group => group).Select(slice => slice.ClipIndex).Should().BeInAscendingOrder();
 
-        groups.Should().HaveCount(2);
-        groups[0].Sum(slice => slice.Length).Should().Be(90);
-        groups[1].Sum(slice => slice.Length).Should().Be(90);
-        groups[0].Select(slice => slice.ClipIndex).Should().Equal(0, 1);
-        groups[1].Select(slice => slice.ClipIndex).Should().Equal(1, 2);
+        preset.SpeedFactor = 1.3;
+        preset.FrameDropPercent = 8;
+        VideoDedupPlanner.Plan(inputs, preset).Should().BeEquivalentTo(plan, options => options.WithStrictOrdering());
     }
 
     [Fact]
-    public void Long_episode_is_split_on_the_pre_trim_duration_and_a_short_tail_stays()
+    public void Long_episode_is_split_before_each_result_is_trimmed()
     {
-        var preset = VideoDedupPreset.CreateDefault();
-        preset.MinimumDurationSeconds = 60;
-        preset.MaximumDurationSeconds = 130;
-        preset.TrimStartSeconds = 2;
-        preset.TrimEndSeconds = 2;
-        preset.Normalize();
-
-        var split = VideoDedupPlanner.Plan([214.321], preset);
+        var preset = LimitedPreset(110, 110);
+        preset.TrimStartSeconds = preset.TrimEndSeconds = 2;
+        var split = VideoDedupPlanner.Plan([224.321], preset);
         split.Should().HaveCount(2);
-        split[0][0].StartSeconds.Should().Be(2);
-        split[0][0].EndSeconds.Should().BeApproximately(105.1605, 0.001);
-        split[1][0].StartSeconds.Should().BeApproximately(109.1605, 0.001);
-        split[1][0].EndSeconds.Should().BeApproximately(212.321, 0.001);
+        split[0][0].Should().Be(new VideoDedupSlice(0, 2, 108));
+        split[1][0].Should().Be(new VideoDedupSlice(0, 112, 222.321));
 
-        var even = VideoDedupPlanner.Plan([140], preset);
-        even.Should().HaveCount(2);
-        even[0][0].StartSeconds.Should().Be(2);
-        even[0][0].EndSeconds.Should().Be(68);
-        even[1][0].StartSeconds.Should().Be(72);
-        even[1][0].EndSeconds.Should().Be(138);
-
-        var clip = new VideoDedupClip("long.mp4", new VideoDedupProbe(214.321, 1080, 1920, true));
+        var clip = new VideoDedupClip("long.mp4", new VideoDedupProbe(224.321, 1080, 1920, true));
         var joined = string.Join(" ", VideoDedupPlanner.BuildArguments(preset, [clip], split[1], "out.mp4", "libx264", seed: 1));
-        joined.Should().Contain("-ss 109.1605 -t 104.1605 -i long.mp4");
-        joined.Should().Contain("trim=start=0:end=103.1605");
-        joined.Should().Contain("atrim=start=0:end=103.1605");
-        joined.Should().NotContain("trim=start=109.1605");
+        joined.Should().Contain("-ss 112 -t 111.321 -i long.mp4");
+        joined.Should().Contain("trim=start=0:end=110.321");
+        joined.Should().Contain("atrim=start=0:end=110.321");
     }
 
     [Fact]
@@ -209,25 +198,13 @@ public sealed class VideoDedupTests
     }
 
     [Fact]
-    public void A_tail_shorter_than_fifteen_seconds_after_speed_joins_the_previous_episode()
+    public void An_input_shorter_than_the_requested_minimum_is_kept()
     {
-        var preset = VideoDedupPreset.CreateDefault();
-        preset.MinimumDurationSeconds = 30;
-        preset.MaximumDurationSeconds = 40;
-        preset.TrimStartSeconds = 2;
-        preset.TrimEndSeconds = 2;
-        preset.SpeedFactor = 1.3;
-        preset.Normalize();
-
-        var shortTail = VideoDedupPlanner.Plan([49.9], preset);
-        shortTail.Should().ContainSingle();
-        shortTail[0].Should().ContainSingle();
-        shortTail[0][0].StartSeconds.Should().Be(2);
-        shortTail[0][0].EndSeconds.Should().BeApproximately(47.9, 0.001);
-        (shortTail[0].Sum(slice => slice.Length) / preset.SpeedFactor).Should().BeGreaterThanOrEqualTo(15);
-
-        VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan([64.7], preset), preset)
-            .Should().Contain("第 1 集预计 46.7 秒，超过最大 40 秒");
+        var preset = LimitedPreset(60, 130);
+        preset.TrimStartSeconds = preset.TrimEndSeconds = 2;
+        var tail = VideoDedupPlanner.Plan([49.9], preset);
+        tail.Should().ContainSingle();
+        tail[0].Should().ContainSingle().Which.Should().Be(new VideoDedupSlice(0, 2, 47.9));
     }
 
     [Fact]
@@ -264,120 +241,111 @@ public sealed class VideoDedupTests
     }
 
     [Fact]
-    public void Duration_check_passes_when_every_planned_episode_is_inside_the_range()
+    public async Task Direct_dedup_uses_matching_processor_cuts_and_replans_after_source_changes()
     {
-        var preset = LimitedPreset(35, 65);
-        var plan = VideoDedupPlanner.Plan([40, 50, 60], preset);
+        var root = Directory.CreateTempSubdirectory("video-dedup-reference-");
+        var source = root.CreateSubdirectory("input");
+        var output = root.CreateSubdirectory("output");
+        var jobs = source.CreateSubdirectory(Path.Combine(".sdp", "jobs"));
+        var first = Path.Combine(source.FullName, "1.mp4");
+        var second = Path.Combine(source.FullName, "2.mp4");
+        try
+        {
+            await File.WriteAllBytesAsync(first, [1]);
+            await File.WriteAllBytesAsync(second, [2]);
+            var manifest = new
+            {
+                items = new[] { first, second }.Select(path => new
+                {
+                    relativePath = Path.GetFileName(path),
+                    size = new FileInfo(path).Length,
+                    lastWriteTimeUtc = File.GetLastWriteTimeUtc(path),
+                    durationMs = 30_000,
+                }),
+            };
+            await File.WriteAllTextAsync(Path.Combine(source.FullName, ".sdp", "manifest.json"),
+                System.Text.Json.JsonSerializer.Serialize(manifest));
+            const string job = """
+                {
+                  "schemaVersion": 1, "status": "Completed",
+                  "presetSnapshot": {
+                    "minimumDurationSeconds": 20, "maximumDurationSeconds": 60,
+                    "transitions": { "enabled": true, "candidates": ["Push"] },
+                    "steps": [{ "type": "frameDrop", "frameDropPercent": 8 }]
+                  },
+                  "items": [{
+                    "planSnapshot": {
+                      "planVersion": 6,
+                      "estimatedOutputDuration": "00:00:57.600",
+                      "inputs": [
+                        { "sourceRelativePath": "1.mp4", "start": "00:00:02", "duration": "00:00:28" },
+                        { "sourceRelativePath": "2.mp4", "start": "00:00:00", "duration": "00:00:30" }
+                      ],
+                      "frameDrop": { "seed": 18446744073709551600 },
+                      "timeline": { "transitions": { "seams": [
+                        { "leftIndex": 0, "rightIndex": 1, "kind": "Push", "direction": "Down", "overlap": "00:00:00.400" }
+                      ] } }
+                    }
+                  }]
+                }
+                """;
+            await File.WriteAllTextAsync(Path.Combine(jobs.FullName, "job-1.json"), job);
+            using var document = System.Text.Json.JsonDocument.Parse(job);
+            var preset = VideoDedupPresetImporter.FromProcessorJson(
+                document.RootElement.GetProperty("presetSnapshot").GetRawText());
+            VideoDedupService.ProbeForTests = (_, _) =>
+                Task.FromResult(new VideoDedupProbe(30, 1036, 1804, true));
+            VideoDedupService.EncoderForTests = "h264_amf";
+            string? arguments = null;
+            VideoDedupService.RunProcessForTests = (args, _) =>
+            {
+                arguments = string.Join(' ', args);
+                File.WriteAllBytes(args[^1], [8]);
+                return Task.CompletedTask;
+            };
 
-        VideoDedupPlanner.DescribeDurationMismatch(plan, preset).Should().BeNull();
-        plan.Should().HaveCount(3);
-        plan.Select(group => group.Sum(slice => slice.Length)).Should().AllBeEquivalentTo(50d);
-        VideoDedupPlanner.DescribeDurationCheckPassed(3, plan, preset)
-            .Should().Be("分集计算通过：3 个原片共 2.5 分钟，平均分成 3 集，每集 50 秒，在 35–65 秒内。");
+            var run = () => VideoDedupService.RunDirectSeriesAsync(
+                output.FullName, [first, second], "a", preset, _ => { }, null, CancellationToken.None);
+
+            (await run()).Should().ContainSingle();
+            arguments.Should().Contain("-ss 2 -t 29").And.Contain("transition=slidedown:duration=0.4:offset=27.6");
+            arguments.Should().Contain("trim=end_frame=1728").And.Contain("atrim=end_sample=2764800");
+
+            await File.WriteAllBytesAsync(first, [1, 3]);
+            (await run()).Should().ContainSingle();
+            arguments.Should().NotContain("-ss 2").And.NotContain("atrim=end_sample=");
+        }
+        finally
+        {
+            VideoDedupService.ProbeForTests = null;
+            VideoDedupService.EncoderForTests = null;
+            VideoDedupService.RunProcessForTests = null;
+            root.Delete(recursive: true);
+        }
     }
 
     [Fact]
-    public void Duration_check_rounds_to_a_tenth_and_accepts_the_exact_limits()
+    public void Multi_slice_timeline_transitions_before_speed_and_random_frame_drop()
     {
-        var preset = LimitedPreset(35, 65);
+        var preset = LimitedPreset(60, 130);
+        preset.TransitionsEnabled = preset.TransitionDissolve = true;
+        preset.SpeedFactor = 1.1;
+        preset.FrameDropPercent = 8;
+        VideoDedupClip[] clips =
+        [
+            new("a.mp4", new VideoDedupProbe(60, 1080, 1880, true)),
+            new("b.mp4", new VideoDedupProbe(1, 1080, 1880, true)),
+        ];
+        VideoDedupSlice[] slices = [new(0, 0, 60), new(1, 0, 1)];
+        var args = VideoDedupPlanner.BuildArguments(preset, clips, slices, "out.mp4", "h264_amf", seed: 1);
+        var graph = args.SkipWhile(arg => arg != "-filter_complex").Skip(1).First();
 
-        VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan([34.96], preset), preset).Should().BeNull();
-        VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan([65.04], preset), preset).Should().BeNull();
-        VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan([34.94], preset), preset)
-            .Should().Contain("第 1 集预计 34.9 秒，短于最小 35 秒");
-        VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan([65.05], preset), preset)
-            .Should().Contain("第 1 集预计 65.1 秒，超过最大 65 秒");
-    }
-
-    [Fact]
-    public void Duration_check_averages_a_short_source_and_stops_when_no_split_fits()
-    {
-        var merged = LimitedPreset(35, 65);
-        var plan = VideoDedupPlanner.Plan([60, 20], merged);
-        VideoDedupPlanner.DescribeDurationMismatch(plan, merged).Should().BeNull();
-        plan.Should().HaveCount(2);
-        plan.Select(group => group.Sum(slice => slice.Length)).Should().AllBeEquivalentTo(40d);
-
-        var impossible = LimitedPreset(35, 50);
-        VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan([50, 10], impossible), impossible)
-            .Should().Be("视频去重已停止，不会开始编码。按 35–50 秒平均分集，第 1 集预计 30 秒，短于最小 35 秒；第 2 集预计 30 秒，短于最小 35 秒。");
-
-        VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan([66.5], merged), merged)
-            .Should().Contain("第 1 集预计 66.5 秒，超过最大 65 秒");
-        var rescued = VideoDedupPlanner.Plan([66.5, 72.8], merged);
-        VideoDedupPlanner.DescribeDurationMismatch(rescued, merged).Should().BeNull();
-        rescued.Should().HaveCount(3);
-    }
-
-    [Fact]
-    public void Duration_check_counts_speed_frame_drop_and_transition_overlap()
-    {
-        var sped = LimitedPreset(35, 65);
-        sped.SpeedFactor = 1.2;
-        sped.Normalize();
-        VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan([40], sped), sped)
-            .Should().Contain("第 1 集预计 33.3 秒，短于最小 35 秒");
-
-        var dropped = LimitedPreset(35, 65);
-        dropped.FrameDropPercent = 8;
-        dropped.Normalize();
-        VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan([36], dropped), dropped)
-            .Should().Contain("第 1 集预计 33 秒，短于最小 35 秒");
-
-        var transition = LimitedPreset(72, 100);
-        transition.TransitionsEnabled = true;
-        transition.TransitionFadeBlack = true;
-        transition.Normalize();
-        var joined = VideoDedupPlanner.Plan([36, 36], transition);
-        VideoDedupPlanner.DescribeDurationMismatch(joined, transition, ["a.mp4", "b.mp4"])
-            .Should().Contain("短于最小 72 秒");
-    }
-
-    [Fact]
-    public void Transition_overlap_borrows_from_the_neighbor_to_stay_inside_the_range()
-    {
-        var preset = LimitedPreset(54.8, 70);
-        preset.TransitionsEnabled = true;
-        preset.TransitionFadeBlack = true;
-        preset.Normalize();
-
-        var plan = VideoDedupPlanner.Plan([50, 60], preset);
-
-        VideoDedupPlanner.DescribeDurationMismatch(plan, preset).Should().BeNull();
-        plan.Should().HaveCount(2);
-        plan[0].Sum(slice => slice.Length).Should().BeGreaterThan(55);
-        plan[1].Sum(slice => slice.Length).Should().BeLessThan(55);
-    }
-
-    [Fact]
-    public void Duration_check_lists_the_first_twelve_episodes_when_more_fail()
-    {
-        var preset = LimitedPreset(60, 64);
-        var durations = Enumerable.Repeat(59.6, 13).ToArray();
-
-        var message = VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan(durations, preset), preset);
-
-        message.Should().Contain("第 1 集预计 59.6 秒，短于最小 60 秒");
-        message.Should().Contain("第 12 集预计 59.6 秒，短于最小 60 秒");
-        message.Should().Contain("等 13 集");
-        message.Should().NotContain("第 13 集预计");
-        VideoDedupPlanner.FormatDurationStop(message!).Should().StartWith(
-            "请调整单集时长，或改原片后再重跑。" + Environment.NewLine);
-
-        var averaged = LimitedPreset(35, 50);
-        averaged.SpeedFactor = 1.3;
-        averaged.Normalize();
-        var merged = VideoDedupPlanner.Plan(Enumerable.Repeat(40d, 13).ToArray(), averaged);
-        VideoDedupPlanner.DescribeDurationMismatch(merged, averaged).Should().BeNull();
-        merged.Should().HaveCount(9);
-    }
-
-    [Fact]
-    public void Duration_check_is_skipped_when_the_range_is_unset()
-    {
-        var preset = VideoDedupPreset.CreateDefault().NormalizedCopy();
-
-        VideoDedupPlanner.DescribeDurationMismatch(VideoDedupPlanner.Plan([5], preset), preset).Should().BeNull();
+        graph.Should().Contain("xfade=transition=fade:duration=0.3333:offset=59.6667");
+        graph.Should().Contain("[ajoin]atempo=1.1[aout]");
+        graph.Should().Contain("setpts=PTS/1.1,fps=30,tpad=").And.Contain("select='gt(bitand(");
+        graph.Split("select=").Should().HaveCount(2);
+        VideoDedupPlanner.PredictedOutputSeconds(slices, preset, seed: 1)
+            .Should().BeApproximately((61 - 1d / 3) / 1.1, 0.001);
     }
 
     private static VideoDedupPreset LimitedPreset(double minimum, double maximum)
@@ -404,7 +372,7 @@ public sealed class VideoDedupTests
         joined.Should().Contain("-b:v 2000k");
         joined.Should().Contain("-r 30");
         joined.Should().Contain("-c:a aac");
-        joined.Should().NotContain("-b:a");
+        joined.Should().Contain("-b:a 128k");
         joined.Should().Contain("-profile:v main");
         joined.Should().Contain("setparams=range=tv:color_primaries=bt709");
         joined.Should().Contain("aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo");
@@ -413,7 +381,7 @@ public sealed class VideoDedupTests
     }
 
     [Fact]
-    public void Empty_audio_bitrate_uses_the_probed_source_bitrate()
+    public void Empty_audio_bitrate_uses_128_kbps()
     {
         var preset = VideoDedupPreset.CreateDefault().NormalizedCopy();
         var clip = new VideoDedupClip(
@@ -421,12 +389,12 @@ public sealed class VideoDedupTests
             new VideoDedupProbe(12, 1080, 1920, true, 192));
 
         var joined = string.Join(" ", VideoDedupPlanner.BuildArguments(preset, [clip], "out.mp4", "libx264", seed: 3));
-        joined.Should().Contain("-b:a 192k");
+        joined.Should().Contain("-b:a 128k");
 
         preset.AudioBitrateKbps = 160;
         var configured = string.Join(" ", VideoDedupPlanner.BuildArguments(preset, [clip], "out.mp4", "libx264", seed: 3));
         configured.Should().Contain("-b:a 160k");
-        configured.Should().NotContain("-b:a 192k");
+        configured.Should().NotContain("-b:a 128k");
     }
 
     [Fact]
@@ -455,7 +423,7 @@ public sealed class VideoDedupTests
     }
 
     [Fact]
-    public void Crop_below_1080_scales_back_to_the_source()
+    public void Crop_below_1080_keeps_the_cropped_size()
     {
         var preset = VideoDedupPreset.CreateDefault();
         preset.PortraitWidth = 0;
@@ -467,18 +435,17 @@ public sealed class VideoDedupTests
         preset.Normalize();
 
         var frame = VideoDedupPlanner.ResolveUploadFrame(1080, 1920, preset);
-        frame.Width.Should().Be(1080);
-        frame.Height.Should().Be(1920);
-        frame.Scaled.Should().BeTrue();
+        frame.Width.Should().Be(1014);
+        frame.Height.Should().Be(1804);
+        frame.Scaled.Should().BeFalse();
 
         var clip = new VideoDedupClip("tall.mp4", new VideoDedupProbe(42, 1080, 1920, true));
         var joined = string.Join(" ", VideoDedupPlanner.BuildArguments(preset, [clip], "out.mp4", "libx264", seed: 1));
-        joined.Should().Contain("scale=1080:1920:flags=bicubic");
+        joined.Should().NotContain("scale=");
         joined.Should().Contain("crop=trunc(iw*");
     }
 
     [Theory]
-    [InlineData("3844:3843", 1080, 1922)]
     [InlineData("4:3", 1382, 1844)]
     public void Single_episode_scales_after_crop_and_normalizes_sample_aspect_ratio(
         string sourceRatio, int outputWidth, int outputHeight)
@@ -499,7 +466,7 @@ public sealed class VideoDedupTests
     }
 
     [Fact]
-    public void Anamorphic_sd_keeps_its_display_shape_when_upscaled()
+    public void Anamorphic_sd_keeps_its_display_shape_at_source_height()
     {
         var format = new VideoDedupSourceFormat(
             "h264", "High", "yuv420p", "16:15", "tv", "bt709", "bt709", "bt709",
@@ -508,7 +475,7 @@ public sealed class VideoDedupTests
         var preset = new VideoDedupPreset { PortraitWidth = 0, PortraitHeight = 0 };
 
         VideoDedupPlanner.ResolveUploadFrame(source, preset)
-            .Should().Be(new VideoDedupPlanner.UploadFrame(1440, 1080, true));
+            .Should().Be(new VideoDedupPlanner.UploadFrame(768, 576, true));
     }
 
     [Fact]
@@ -547,8 +514,7 @@ public sealed class VideoDedupTests
             "out.mp4",
             "libx264",
             seed: 1));
-        uniform.Should().Contain("scale=1080:1922:");
-        uniform.Should().NotContain("scale=1080:1920:");
+        uniform.Should().NotContain("scale=");
 
         var wide = string.Join(" ", VideoDedupPlanner.BuildArguments(
             preset,
@@ -605,7 +571,7 @@ public sealed class VideoDedupTests
     }
 
     [Fact]
-    public void Source_below_1080_scales_to_the_upload_frame()
+    public void Source_below_1080_keeps_its_size_without_a_scale_step()
     {
         var preset = VideoDedupPreset.CreateDefault();
         preset.PortraitWidth = 0;
@@ -613,12 +579,12 @@ public sealed class VideoDedupTests
         preset.Normalize();
 
         var portrait = VideoDedupPlanner.ResolveUploadFrame(720, 1280, preset);
-        portrait.Width.Should().Be(1080);
-        portrait.Height.Should().Be(1920);
+        portrait.Width.Should().Be(720);
+        portrait.Height.Should().Be(1280);
 
         var landscape = VideoDedupPlanner.ResolveUploadFrame(1280, 720, preset);
-        landscape.Width.Should().Be(1920);
-        landscape.Height.Should().Be(1080);
+        landscape.Width.Should().Be(1280);
+        landscape.Height.Should().Be(720);
 
         var smallTarget = VideoDedupPreset.CreateDefault();
         smallTarget.PortraitWidth = 720;
@@ -822,7 +788,7 @@ public sealed class VideoDedupTests
             (await File.ReadAllBytesAsync(archived)).Should().Equal([1, 2, 3, 4]);
             logs.Should().Contain(line => line.Contains("使用内置默认方案", StringComparison.Ordinal));
             logs.Should().Contain(line => line.Contains("去重操作：上裁边 0%，下裁边 0%，左裁边 0%，右裁边 0%", StringComparison.Ordinal) && line.Contains("编码器自动选择", StringComparison.Ordinal) && line.Contains("H.264", StringComparison.Ordinal) && line.Contains("VBR 2 Mbps", StringComparison.Ordinal));
-            logs.Should().Contain(line => line.Contains("第 1/1 集去重准备：01.mp4（8 秒，720x1280） → 01.mp4，成片 1080×1920。", StringComparison.Ordinal));
+            logs.Should().Contain(line => line.Contains("第 1/1 集去重准备：01.mp4（8 秒，720x1280） → 01.mp4，成片 720×1280。", StringComparison.Ordinal));
             logs.Should().NotContain(line => line.Contains("集去重准备", StringComparison.Ordinal) && line.Contains("裁边", StringComparison.Ordinal));
             logs.Count(line => line.Contains("去重操作：", StringComparison.Ordinal)).Should().Be(1);
             logs.Single(line => line.Contains("第 1/1 集去重完成", StringComparison.Ordinal))
@@ -875,7 +841,7 @@ public sealed class VideoDedupTests
 
             await RunWithTestPresetAsync(item, account, force: false, logs.Add, CancellationToken.None);
 
-            logs.Should().Contain(line => line.Contains("分集计算通过：2 个原片共 0.5 分钟，平均分成 1 集，每集 30 秒，在 20–40 秒内。", StringComparison.Ordinal));
+            logs.Should().Contain(line => line.Contains("分集完成：2 个原片按原始时间轴切成 1 集。", StringComparison.Ordinal));
 
             item.EpisodeCount.Should().Be(1);
             item.SourceEpisodeCount.Should().Be(2);
@@ -924,8 +890,8 @@ public sealed class VideoDedupTests
             };
 
             var preset = VideoDedupPreset.CreateDefault();
-            preset.MinimumDurationSeconds = 20;
-            preset.MaximumDurationSeconds = 40;
+            preset.MinimumDurationSeconds = 30;
+            preset.MaximumDurationSeconds = 30;
             var account = new TikTokAccountProfile { Id = "a1", Name = "账号1", VideoDedupPreset = preset };
             var item = new QueueProjectItem { ProjectDir = project.FullName, EpisodeCount = sourceCount };
             Func<Task> run = () => RunWithTestPresetAsync(item, account, force: false, null, CancellationToken.None,
@@ -958,7 +924,7 @@ public sealed class VideoDedupTests
     }
 
     [Fact]
-    public async Task Duration_check_stops_before_encode_when_a_planned_episode_is_too_short()
+    public async Task Duration_limit_keeps_one_episode_when_remaining_time_cannot_form_two()
     {
         var root = Path.Combine(Path.GetTempPath(), "video-dedup-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -974,9 +940,10 @@ public sealed class VideoDedupTests
                 1920,
                 true));
         VideoDedupService.EncoderForTests = "libx264";
-        VideoDedupService.RunProcessForTests = (_, _) =>
+        VideoDedupService.RunProcessForTests = (args, _) =>
         {
-            encoded++;
+            Interlocked.Increment(ref encoded);
+            File.WriteAllBytes(args[^1], [8]);
             return Task.CompletedTask;
         };
         try
@@ -988,16 +955,13 @@ public sealed class VideoDedupTests
             var account = new TikTokAccountProfile { Id = "a1", Name = "账号1", VideoDedupPreset = preset };
             var logs = new List<string>();
 
-            var act = () => RunWithTestPresetAsync(item, account, force: false, logs.Add, CancellationToken.None);
+            await RunWithTestPresetAsync(item, account, force: false, logs.Add, CancellationToken.None);
 
-            await act.Should().ThrowAsync<InvalidOperationException>()
-                .WithMessage("*第 1 集预计 30 秒，短于最小 35 秒*");
-            encoded.Should().Be(0);
-            item.EpisodeCount.Should().Be(2);
-            (await File.ReadAllBytesAsync(first)).Should().Equal([1, 1]);
-            (await File.ReadAllBytesAsync(second)).Should().Equal([2, 2, 2]);
-            logs.Should().NotContain(line => line.Contains("分集计算通过", StringComparison.Ordinal));
-            logs.Should().NotContain(line => line.Contains("集去重准备", StringComparison.Ordinal));
+            encoded.Should().Be(1);
+            item.EpisodeCount.Should().Be(1);
+            (await File.ReadAllBytesAsync(Path.Combine(root, "source-originals", "a.mp4"))).Should().Equal([1, 1]);
+            (await File.ReadAllBytesAsync(Path.Combine(root, "source-originals", "b.mp4"))).Should().Equal([2, 2, 2]);
+            logs.Should().Contain(line => line.Contains("分集完成", StringComparison.Ordinal));
         }
         finally
         {
@@ -1142,10 +1106,14 @@ public sealed class VideoDedupTests
         VideoDedupService.ProbeForTests = (_, _) =>
             Task.FromResult(new VideoDedupProbe(8, 1080, 1920, true));
         VideoDedupService.EncoderForTests = "libx264";
+        string? interruptedFilter = null;
         VideoDedupService.RunProcessForTests = (args, _) =>
         {
             if (Path.GetFileName(args[^1]).StartsWith("02", StringComparison.OrdinalIgnoreCase))
+            {
+                interruptedFilter = args.SkipWhile(arg => arg != "-vf").Skip(1).First();
                 throw new InvalidOperationException("第二集中断");
+            }
             File.WriteAllBytes(args[^1], [9, 9, 9]);
             return Task.CompletedTask;
         };
@@ -1154,6 +1122,7 @@ public sealed class VideoDedupTests
             VideoDedupCpuBudget.ConcurrencyForTests = 1;
             var preset = VideoDedupPreset.CreateDefault();
             preset.Parallel = 1;
+            preset.FrameDropPercent = 8;
             var item = new QueueProjectItem { ProjectDir = root, EpisodeCount = 2 };
             var account = new TikTokAccountProfile { Id = "a1", Name = "账号1", VideoDedupPreset = preset };
 
@@ -1166,6 +1135,8 @@ public sealed class VideoDedupTests
             {
                 encoded++;
                 Path.GetFileName(args[^1]).Should().Be("02.mp4");
+                interruptedFilter.Should().NotBeNullOrEmpty();
+                args.SkipWhile(arg => arg != "-vf").Skip(1).First().Should().Be(interruptedFilter);
                 File.WriteAllBytes(args[^1], [8, 8, 8]);
                 return Task.CompletedTask;
             };
@@ -1617,6 +1588,8 @@ public sealed class VideoDedupTests
     public void Only_downsampling_a_simple_clip_moves_fps_before_scale(double sourceFps, bool downsample)
     {
         var preset = VideoDedupPreset.CreateDefault().NormalizedCopy();
+        preset.PortraitWidth = 1080;
+        preset.PortraitHeight = 1920;
         preset.FrameDropPercent = 0;
         preset.Fps = 30;
         preset.SpeedFactor = 1.1;

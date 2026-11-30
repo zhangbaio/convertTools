@@ -193,19 +193,36 @@ public static class VideoDedupService
             Write($"读取第 {(inputIndex + 1).ToString(CultureInfo.InvariantCulture)}/{inputs.Count.ToString(CultureInfo.InvariantCulture)} 个原片：{DescribeClip(clips[^1])}。");
         }
 
-        var clipPaths = clips.Select(clip => clip.Path).ToArray();
-        var plan = VideoDedupPlanner.Plan(
-            clips.Select(clip => clip.Probe.DurationSeconds).ToArray(),
-            preset,
-            clipPaths);
+        var reference = preset.HasDurationLimit
+            ? VideoDedupProcessorPlan.TryRead(inputs.Select(input => input.ReadPath).ToArray(), clips, preset, ct)
+            : null;
+        VideoDedupArrangementSource[]? arrangementSources = null;
+        string? arrangementUser = null;
+        if (preset.HasDurationLimit && reference is null)
+        {
+            arrangementSources = new VideoDedupArrangementSource[inputs.Count];
+            for (var index = 0; index < inputs.Count; index++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var input = inputs[index];
+                var relative = directOutput is null
+                    ? Path.GetRelativePath(originalsRoot, input.ArchivePath).Replace('\\', '/')
+                    : Path.GetFileName(input.ReadPath);
+                arrangementSources[index] = new VideoDedupArrangementSource(relative, VideoDedupProcessorPlan.QuickFingerprint(input.ReadPath));
+            }
+            arrangementUser = VideoDedupProcessorPlan.ReadUserId();
+        }
+
+        var plan = reference?.Episodes.Select(episode => episode.Slices).ToArray() ?? VideoDedupPlanner.Plan(
+            clips.Select(clip => clip.Probe.DurationSeconds).ToArray(), preset, arrangementSources, arrangementUser);
+        if (reference is not null)
+            Write($"沿用已保存的 SDPwh 分集与转场，共 {reference.Episodes.Count} 集。");
         if (preset.HasDurationLimit)
         {
             if (plan.Count == 0)
                 throw new InvalidOperationException("视频去重已停止，不会开始编码。没有算出可输出的集。");
             EnsureMinimumEpisodeCount(plan.Count, minimumEpisodeCount);
-            if (VideoDedupPlanner.DescribeDurationMismatch(plan, preset, clipPaths) is { } mismatch)
-                throw new InvalidOperationException(VideoDedupPlanner.FormatDurationStop(mismatch));
-            Write(VideoDedupPlanner.DescribeDurationCheckPassed(clips.Count, plan, preset, clipPaths));
+            Write(VideoDedupPlanner.DescribeArrangement(clips.Count, plan.Count));
         }
 
         var encodeParallel = await ApplyGlobalConcurrencyAsync(ct, Write).ConfigureAwait(false);
@@ -233,7 +250,7 @@ public static class VideoDedupService
                 : renumber
                     ? Path.Combine(outputDirectory, stagedSeries ? $"第{episodeNumber}集.mp4" : $"{episodeNumber}.mp4")
                     : VisiblePathFor(project, originalsRoot, clips[slices[0].ClipIndex].Path);
-            jobs.Add(new RenderJob(slices, destination));
+            jobs.Add(new RenderJob(slices, destination, reference?.Episodes[index]));
         }
 
         var workRoot = Path.Combine(originalsRoot, ".work");
@@ -241,16 +258,27 @@ public static class VideoDedupService
         var resumeIdentity = string.Empty;
         var completed = new System.Collections.Concurrent.ConcurrentDictionary<int, ResumeEpisode>();
         var processedCount = 0;
+        var dropSeeds = preset.FrameDropPercent > 0
+            ? jobs.Select(job => job.Reference?.FrameDropSeed ?? VideoDedupRandom.NewSeed()).ToArray()
+            : [];
         if (directOutput is null)
         {
             Directory.CreateDirectory(workRoot);
-            resumeIdentity = ResumeIdentity(preset, clips, originalsRoot);
+            resumeIdentity = ResumeIdentity(preset, clips, originalsRoot, reference?.Id, plan);
             var resume = force ? null : ReadResume(resumePath);
-            if (resume is null || !string.Equals(resume.Identity, resumeIdentity, StringComparison.Ordinal))
+            if (resume is null || !string.Equals(resume.Identity, resumeIdentity, StringComparison.Ordinal) ||
+                (resume.DropSeeds?.Length ?? 0) != dropSeeds.Length)
+            {
                 ClearDirectory(workRoot);
+                if (dropSeeds.Length > 0)
+                    WriteResume(resumePath, resumeIdentity, [], dropSeeds);
+            }
             else
+            {
+                dropSeeds = resume.DropSeeds ?? [];
                 foreach (var episode in resume.Episodes)
                     completed[episode.Index] = episode;
+            }
         }
         else
         {
@@ -341,7 +369,7 @@ public static class VideoDedupService
                     var temp = directOutput is not null ? entry.job.Destination : Path.Combine(
                         workRoot,
                         $"{(entry.index + 1).ToString("00", CultureInfo.InvariantCulture)}.mp4");
-                    var seed = Math.Abs(clips[entry.job.Slices[0].ClipIndex].Path.GetHashCode(StringComparison.Ordinal));
+                    var seed = VideoDedupPlanner.EpisodeSeed(clips[entry.job.Slices[0].ClipIndex].Path, entry.index);
                     var episode = (entry.index + 1).ToString(CultureInfo.InvariantCulture);
                     if (completed.TryGetValue(entry.index, out var saved) &&
                         saved.Length > 0 &&
@@ -364,7 +392,7 @@ public static class VideoDedupService
                             lock (resumeLock)
                             {
                                 completed[entry.index] = new ResumeEpisode(entry.index, reusedLength);
-                                WriteResume(resumePath, resumeIdentity, completed.Values.OrderBy(item => item.Index).ToArray());
+                                WriteResume(resumePath, resumeIdentity, completed.Values.OrderBy(item => item.Index).ToArray(), dropSeeds);
                             }
                             entry.job.TempPath = temp;
                             progress?.Invoke(Interlocked.Increment(ref processedCount), jobs.Count);
@@ -416,7 +444,7 @@ public static class VideoDedupService
                                 return;
 
                             var jobEncoder = await GetCompatibleEncoderAsync().ConfigureAwait(false);
-                            if (allowMacHybrid && MacMetalTransitions.Enabled && jobEncoder == "h264_videotoolbox" &&
+                            if (entry.job.Reference is null && allowMacHybrid && MacMetalTransitions.Enabled && jobEncoder == "h264_videotoolbox" &&
                                 VideoDedupEncodeGate.ReadUsage() is { Limit: 4, Active: <= 4 } &&
                                 VideoDedupCpuBudget.CurrentLane is >= 0 and < 4)
                             {
@@ -448,7 +476,8 @@ public static class VideoDedupService
                             while (true)
                             {
                                 var arguments = VideoDedupPlanner.BuildArguments(preset, clips, slices, temp,
-                                    hybrid ? "libx264" : jobEncoder, seed, macHybrid: hybrid);
+                                    hybrid ? "libx264" : jobEncoder, seed, macHybrid: hybrid, reference: entry.job.Reference,
+                                    frameDropSeed: dropSeeds.Length > 0 ? dropSeeds[entry.index] : null);
                                 try
                                 {
                                     await RunFfmpegAsync(arguments, encodingTime, token).ConfigureAwait(false);
@@ -476,7 +505,7 @@ public static class VideoDedupService
                             lock (resumeLock)
                             {
                                 completed[entry.index] = new ResumeEpisode(entry.index, length);
-                                WriteResume(resumePath, resumeIdentity, completed.Values.OrderBy(item => item.Index).ToArray());
+                                WriteResume(resumePath, resumeIdentity, completed.Values.OrderBy(item => item.Index).ToArray(), dropSeeds);
                             }
                         }
 
@@ -520,7 +549,7 @@ public static class VideoDedupService
     private static string DescribeOperations(VideoDedupPreset preset)
     {
         var resolution = preset.KeepsOriginalResolution
-            ? "分辨率保持裁剪后的尺寸，短边不足 1080 时放大回源尺寸，源片不足 1080 时放到 1080×1920"
+            ? "分辨率保持裁剪后的尺寸"
             : Math.Min(preset.PortraitWidth, preset.PortraitHeight) < TikTokVideoConstraints.MinShortSide
                 ? "分辨率按 1080×1920 输出，横屏改为 1920×1080"
                 : $"分辨率 {preset.PortraitWidth.ToString(CultureInfo.InvariantCulture)}×{preset.PortraitHeight.ToString(CultureInfo.InvariantCulture)}，横屏对调宽高";
@@ -542,7 +571,7 @@ public static class VideoDedupService
         if (Math.Abs(preset.AudioLowGainDb) > 0.01 || Math.Abs(preset.AudioMidGainDb) > 0.01 || Math.Abs(preset.AudioHighGainDb) > 0.01)
             parts.Add($"均衡器 低频 {Num(preset.AudioLowGainDb)} dB、中频 {Num(preset.AudioMidGainDb)} dB、高频 {Num(preset.AudioHighGainDb)} dB");
         parts.Add(preset.HasDurationLimit
-            ? $"按总时长平均分集，最短 {Num(preset.MinimumDurationSeconds)} 秒，最长 {Num(preset.MaximumDurationSeconds)} 秒。全部原片先接成一条，再切成接近区间中间的等长集，相邻原片可以合在同一集。每一集再做开头、结尾裁剪和变速。转场把某一集拉出范围时向相邻集借时长。无法落在最短和最长之内就停止，不开始编码"
+            ? $"按原始时间轴分集，切点在 {Num(preset.MinimumDurationSeconds)}–{Num(preset.MaximumDurationSeconds)} 秒范围内选取。分集后再剪头尾、合成转场、变速和抽帧"
             : "不按单集时长重新分集");
         if (!preset.TransitionsEnabled || !preset.HasAnyTransition)
             parts.Add("转场关");
@@ -636,7 +665,7 @@ public static class VideoDedupService
         if (string.Equals(preset.AudioCodec, VideoDedupPreset.AudioDefault, StringComparison.Ordinal))
             return "默认";
         if (preset.AudioBitrateKbps <= 0)
-            return "AAC 源码率";
+            return "AAC 128 Kbps";
         return $"AAC {preset.AudioBitrateKbps.ToString(CultureInfo.InvariantCulture)} kbps";
     }
 
@@ -1106,10 +1135,41 @@ public static class VideoDedupService
                 return;
             }
 
-            await FfmpegRunner.RunAsync(executable ?? FfmpegLocator.ResolveFfmpeg(), arguments, ct, belowNormal: true)
+            await RunWithFilterFileAsync(executable ?? FfmpegLocator.ResolveFfmpeg(), arguments, ct)
                 .ConfigureAwait(false);
         }
         finally { encodingTime.Stop(); }
+    }
+
+    private static async Task RunWithFilterFileAsync(
+        string executable, IReadOnlyList<string> arguments, CancellationToken ct)
+    {
+        string? script = null;
+        try
+        {
+            for (var index = 0; index + 1 < arguments.Count; index++)
+            {
+                if (arguments[index] is not ("-vf" or "-filter_complex") || arguments[index + 1].Length < 6000)
+                    continue;
+
+                script = Path.GetTempFileName();
+                await File.WriteAllTextAsync(script, arguments[index + 1], ct).ConfigureAwait(false);
+                var updated = arguments.ToArray();
+                updated[index] = arguments[index] == "-vf" ? "-/vf" : "-/filter_complex";
+                updated[index + 1] = script;
+                arguments = updated;
+                break;
+            }
+            await FfmpegRunner.RunAsync(executable, arguments, ct, belowNormal: true).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (script is not null)
+            {
+                try { File.Delete(script); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
     }
 
     private static async Task WithEncodeSlotAsync(VideoDedupEncodeGate.Series series, Func<Task> action,
@@ -1372,7 +1432,9 @@ public static class VideoDedupService
         return reset;
     }
 
-    private static string ResumeIdentity(VideoDedupPreset preset, IReadOnlyList<VideoDedupClip> clips, string originalsRoot)
+    private static string ResumeIdentity(
+        VideoDedupPreset preset, IReadOnlyList<VideoDedupClip> clips, string originalsRoot, string? referenceId,
+        IReadOnlyList<IReadOnlyList<VideoDedupSlice>> plan)
     {
         var files = string.Join(
             "\n",
@@ -1386,7 +1448,9 @@ public static class VideoDedupService
                     length.ToString(CultureInfo.InvariantCulture),
                     clip.Probe.DurationSeconds.ToString("0.####", CultureInfo.InvariantCulture));
             }));
-        return "square-pixel-v1\n" + preset.Fingerprint() + "\n" + files;
+        var cuts = string.Join("\n", plan.Select(group => string.Join(",", group.Select(slice =>
+            FormattableString.Invariant($"{slice.ClipIndex}:{slice.StartSeconds:R}:{slice.EndSeconds:R}")))));
+        return preset.Fingerprint() + "\n" + referenceId + "\n" + files + "\n" + cuts;
     }
 
     private static DedupResume? ReadResume(string path)
@@ -1406,10 +1470,20 @@ public static class VideoDedupService
         }
     }
 
-    private static void WriteResume(string path, string identity, IReadOnlyList<ResumeEpisode> episodes)
+    private static void WriteResume(string path, string identity, IReadOnlyList<ResumeEpisode> episodes, ulong[] dropSeeds)
     {
-        var payload = new DedupResume(identity, episodes.ToList());
-        File.WriteAllText(path, JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
+        var payload = new DedupResume(identity, episodes.ToList(), dropSeeds);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, JsonSerializer.Serialize(payload));
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     private static string FingerprintPath(string project) =>
@@ -1470,9 +1544,11 @@ public static class VideoDedupService
     private static string NaturalKey(string path) =>
         Regex.Replace(Path.GetFileName(path), @"\d+", match => match.Value.PadLeft(8, '0'));
 
-    private sealed class RenderJob(IReadOnlyList<VideoDedupSlice> slices, string destination)
+    private sealed class RenderJob(
+        IReadOnlyList<VideoDedupSlice> slices, string destination, VideoDedupProcessorEpisode? reference)
     {
         public IReadOnlyList<VideoDedupSlice> Slices { get; } = slices;
+        public VideoDedupProcessorEpisode? Reference { get; } = reference;
         public string Destination { get; } = destination;
         public string TempPath { get; set; } = "";
     }
@@ -1481,7 +1557,7 @@ public static class VideoDedupService
 
     private sealed record FingerprintOutput(string Path, long Length);
 
-    private sealed record DedupResume(string Identity, List<ResumeEpisode> Episodes);
+    private sealed record DedupResume(string Identity, List<ResumeEpisode> Episodes, ulong[]? DropSeeds);
 
     private sealed record ResumeEpisode(int Index, long Length);
 }

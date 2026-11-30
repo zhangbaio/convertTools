@@ -229,11 +229,11 @@ public sealed class VideoDedupPreset
     {
         var preset = NormalizedCopy();
         var text = string.Join('\n',
+            "timeline-v3",
             preset.EncodingPreference,
             preset.Parallel.ToString(CultureInfo.InvariantCulture),
             Num(preset.MinimumDurationSeconds),
-            Num(preset.MaximumDurationSeconds) +
-                (preset.HasDurationLimit ? "\naverage-split" : ""),
+            Num(preset.MaximumDurationSeconds),
             preset.TransitionsEnabled ? "1" : "0",
             Flag(preset.TransitionFadeBlack),
             Flag(preset.TransitionDissolve),

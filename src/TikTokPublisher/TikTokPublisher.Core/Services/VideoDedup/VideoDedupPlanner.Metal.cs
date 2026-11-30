@@ -8,8 +8,7 @@ internal static partial class VideoDedupPlanner
         IReadOnlyList<VideoDedupSlice> slices, int seed, VideoDedupProbe output)
     {
         var source = clips[slices[0].ClipIndex].Probe;
-        var expected = slices.Sum(s => OutputDuration(s.Length, preset)) -
-            Enumerable.Range(1, slices.Count - 1).Sum(i => Junction(preset, clips, slices, seed, i).Duration);
+        var expected = PredictedOutputSeconds(slices, preset, seed);
         var tolerance = 0.20 + slices.Count * 2d / preset.Fps;
         return output.Format is
         {
@@ -25,7 +24,8 @@ internal static partial class VideoDedupPlanner
     internal static IReadOnlyList<string>? MetalArguments(VideoDedupPreset preset, IReadOnlyList<VideoDedupClip> clips,
         IReadOnlyList<VideoDedupSlice> slices, string output, int seed, bool software)
     {
-        if (!CanTransition(preset, slices) || preset.EncodingPreference != VideoDedupPreset.EncodingHardwareFirst ||
+        if (!CanTransition(preset, slices) || preset.FrameDropPercent > 0 ||
+            Math.Abs(preset.SpeedFactor - 1) > 0.0001 || preset.EncodingPreference != VideoDedupPreset.EncodingHardwareFirst ||
             preset.VideoCodec is not (VideoDedupPreset.CodecDefault or VideoDedupPreset.CodecH264) ||
             preset.BitrateMode != VideoDedupPreset.BitrateVbr || VideoDedupEffectFilters.NeedsGraph(preset))
             return null;
@@ -49,8 +49,8 @@ internal static partial class VideoDedupPlanner
                 return null;
         }
 
-        var junctions = Enumerable.Range(1, slices.Count - 1).Select(i => Junction(preset, clips, slices, seed, i)).ToArray();
-        if (junctions.Any(j => j.Name is not ("slideleft" or "fade"))) return null;
+        var junctions = Enumerable.Range(1, slices.Count - 1).Select(i => Junction(preset, slices, seed, i)).ToArray();
+        if (junctions.Any(j => j.Duration <= 0 || j.Name is not ("slideleft" or "fade"))) return null;
         var opened = OpenInputs(slices);
         var args = new List<string> { "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-filter_complex_threads", "1" };
         foreach (var input in opened.Inputs)
@@ -70,7 +70,6 @@ internal static partial class VideoDedupPlanner
             if (slice.StartSeconds - origin > 0.001 || slice.EndSeconds < clip.Probe.DurationSeconds - 0.001)
                 filters.Add($"trim=start={Num(slice.StartSeconds - origin)}:end={Num(slice.EndSeconds - origin)},setpts=PTS-STARTPTS");
             AppendFrameRateFilters(filters, preset);
-            if (preset.FrameDropPercent > 0) filters.Add(FrameDropFilter(preset.FrameDropPercent, seed + i * 17));
             filters.Add("settb=AVTB");
             graph.Add($"[{input}:v]{string.Join(",", filters)}[v{i}]");
             if (first.HasAudio) graph.Add($"[{input}:a]{BuildAudioFilter(clip, slice, preset, origin)}[a{i}]");
@@ -80,7 +79,7 @@ internal static partial class VideoDedupPlanner
         var x = CroppedEven(first.Width, preset.CropLeftPercent / 100d);
         var y = CroppedEven(first.Height, preset.CropTopPercent / 100d);
         if (width < 2 || height < 2 || x + width > first.Width || y + height > first.Height) return null;
-        var elapsed = OutputDuration(slices[0].Length, preset);
+        var elapsed = slices[0].Length;
         string video = "v0", audio = "a0";
         for (var i = 1; i < slices.Count; i++)
         {
@@ -91,12 +90,12 @@ internal static partial class VideoDedupPlanner
             graph.Add(FormattableString.Invariant($"[{video}][v{i}]tttransition=mode={(name == "fade" ? 2 : 1)}:duration={Num(duration)}:offset={Num(Math.Max(0, elapsed - duration))}:x={x}:y={y}:w={width}:h={height}:prepared={(i > 1 ? 1 : 0)}:strength={Num(final ? strength / 100d : 0)}{tail}[vx{i}]"));
             if (first.HasAudio) graph.Add($"[{audio}][a{i}]acrossfade=d={Num(duration)}:c1=tri:c2=tri[ax{i}]");
             video = $"vx{i}"; audio = $"ax{i}";
-            elapsed += OutputDuration(slices[i].Length, preset) - duration;
+            elapsed += slices[i].Length - duration;
         }
         args.AddRange(["-filter_complex", string.Join(";", graph), "-map", $"[{video}]"]);
         if (first.HasAudio) args.AddRange(["-map", $"[{audio}]"]); else args.Add("-an");
         args.AddRange(["-threads:v", software ? "2" : "1"]);
-        AppendEncoder(args, preset, software ? "libx264" : "h264_videotoolbox", first.HasAudio, ResolveSourceAudioBitrateKbps(clips, slices),
+        AppendEncoder(args, preset, software ? "libx264" : "h264_videotoolbox", first.HasAudio,
             hardwareFrames: !software, videoBitrateMbps: ResolveVideoBitrate(preset, clips, slices).Mbps, softwareThreads: 2);
         if (!software) args.AddRange(["-pix_fmt", "videotoolbox_vld"]);
         args.AddRange(["-movflags", "+faststart", output]);

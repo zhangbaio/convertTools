@@ -32,7 +32,7 @@
 
                 <StackPanel x:Name="ResegmentationOptions" Spacing="12">
                     <TextBlock Text="单集时长" Classes="configurationHeading" />
-                    <TextBlock Classes="dedupHint" Text="两个都留空表示不重新分集。都填写时把全部原片接成一条，按总时长平均切开，每集长度靠近最短和最长的中间。相邻原片可以合进同一集。每一集再做开头、结尾裁剪和变速。转场让某一集超出范围时，向相邻集借一点时长。没有任何分法能落在最短和最长之内时，去重直接失败，不会开始编码。" />
+                    <TextBlock Classes="dedupHint" Text="两个都留空表示不重新分集。都填写时，先按原始时间轴在指定范围内选取切点，再剪头尾、合成转场和变速。" />
                     <UniformGrid Classes="dedupFields" Columns="2">
                         <StackPanel Classes="configurationField" Spacing="5">
                             <TextBlock Classes="configurationLabel" Text="单集最小时长" />
@@ -82,7 +82,7 @@
                         <TextBlock Classes="configurationLabel" Text="分辨率" />
                         <ComboBox Classes="configurationInput" x:Name="ResolutionBox" HorizontalAlignment="Stretch" />
                     </StackPanel>
-                    <TextBlock Classes="dedupHint" Text="裁边后短边小于 1080 会放大到可上传尺寸。横屏自动对调宽高。" VerticalAlignment="Center" />
+                    <TextBlock Classes="dedupHint" Text="选择原尺寸时保留裁边后的分辨率。指定分辨率时，横屏自动对调宽高。" VerticalAlignment="Center" />
                 </UniformGrid>
                 <UniformGrid Classes="dedupFields" Columns="2">
                     <StackPanel Classes="configurationField" Spacing="5">
@@ -177,9 +177,9 @@
                 </StackPanel>
                 <Grid ColumnDefinitions="140,*" ColumnSpacing="10">
                     <TextBlock Classes="dedupLabel" Text="音频码率 Kbps" />
-                    <NumericUpDown Grid.Column="1" Classes="configurationInput" x:Name="AudioBitrateBox" Minimum="64" Maximum="320" Increment="16" FormatString="0" Watermark="留空表示原码率" />
+                    <NumericUpDown Grid.Column="1" Classes="configurationInput" x:Name="AudioBitrateBox" Minimum="64" Maximum="320" Increment="16" FormatString="0" Watermark="128" />
                 </Grid>
-                <TextBlock Classes="dedupHint" Text="音频码率留空表示使用源码率，单位 Kbps。填写后按该码率重新编码。变速、抽帧、裁剪或均衡开启时会重新编码音频。" />
+                <TextBlock Classes="dedupHint" Text="留空时使用 128 Kbps。" />
 
                 <UniformGrid Classes="dedupFields" Columns="2">
                     <StackPanel Classes="configurationField" Spacing="5">
