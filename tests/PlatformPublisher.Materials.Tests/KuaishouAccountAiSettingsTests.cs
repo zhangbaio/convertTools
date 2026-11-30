@@ -125,6 +125,73 @@ public sealed class KuaishouAccountAiSettingsTests
     }
 
     [Fact]
+    public void QueuePreflightInheritsLegacySystemKeyBeforeCatalogIsSaved()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) return;
+        var encryptionKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var defaults = MakeDefaults();
+        defaults.ImageModelEndpoint = "https://system.example/images";
+        var legacyTikTok = defaults.Clone();
+        legacyTikTok.AiTextApiKey = "fixture-legacy-system-key";
+        legacyTikTok.ImageModelApiKey = "";
+        var store = new PlatformAiDefaultsStore(new MemoryBlobs(), OperatingSystem.IsMacOS()
+            ? new MacKeychainDataProtector(_ => encryptionKey.ToArray()) : new WindowsDataProtector(),
+            () => legacyTikTok, () => defaults);
+
+        var platform = store.Load(PlatformAiTarget.Kuaishou);
+        var effective = KuaishouAccountAiSettings.Apply(defaults, new(), platform);
+        Assert.Null(store.LoadShared());
+        Assert.Equal("fixture-legacy-system-key", effective.AiTextApiKey);
+        Assert.Equal("fixture-legacy-system-key", effective.ImageModelApiKey);
+        Assert.Empty(MainWindowViewModel.CheckKuaishouAiConfiguration(effective, text: true, poster: true));
+        Assert.Empty(platform!.Resolve("https://other-service.example/v1"));
+
+        var catalog = SharedPlatformAiModels.FromLegacy(legacyTikTok, null, defaults, null);
+        store.SaveShared(catalog with { ServiceKeys = [] });
+        effective = KuaishouAccountAiSettings.Apply(defaults, new(), store.Load(PlatformAiTarget.Kuaishou));
+        Assert.Empty(effective.AiTextApiKey);
+        Assert.Empty(effective.ImageModelApiKey);
+    }
+
+    [Fact]
+    public void LegacyPlatformKeysStaySeparateUntilTheSharedCatalogIsSaved()
+    {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) return;
+        var encryptionKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var defaults = MakeDefaults();
+        var store = new PlatformAiDefaultsStore(new MemoryBlobs(), OperatingSystem.IsMacOS()
+            ? new MacKeychainDataProtector(_ => encryptionKey.ToArray()) : new WindowsDataProtector());
+        var tikTok = new PlatformAiKeyConfiguration(
+            PlatformAiServiceKey.Create(defaults.AiTextEndpoint, "fixture-tiktok-key"));
+        var kuaishou = new PlatformAiKeyConfiguration(
+            PlatformAiServiceKey.Create(defaults.AiTextEndpoint, "fixture-kuaishou-key"))
+        {
+            TextPresets =
+            [
+                new("platform-ai:kuaishou-text", "快手文本", defaults.AiTextEndpoint, defaults.AiTextModel,
+                    ApiKey: "fixture-kuaishou-preset-key"),
+            ],
+        };
+        store.Save(PlatformAiTarget.TikTok, tikTok);
+        store.Save(PlatformAiTarget.Kuaishou, kuaishou);
+
+        Assert.Null(store.LoadShared());
+        Assert.Equal("fixture-tiktok-key", store.Load(PlatformAiTarget.TikTok)!.Resolve(defaults.AiTextEndpoint));
+        var runtime = store.Load(PlatformAiTarget.Kuaishou)!;
+        Assert.Equal("fixture-kuaishou-key", KuaishouAccountAiSettings.Apply(defaults, new(), runtime).AiTextApiKey);
+        Assert.Equal("fixture-kuaishou-preset-key", runtime.Resolve(defaults.AiTextEndpoint,
+            runtime.FindText("platform-ai:kuaishou-text")));
+
+        var catalog = SharedPlatformAiModels.FromLegacy(defaults, tikTok, defaults, kuaishou);
+        store.SaveShared(catalog with
+        {
+            ServiceKeys = [PlatformAiServiceKey.Create(defaults.AiTextEndpoint, "fixture-confirmed-shared-key")!],
+        });
+        Assert.Equal("fixture-confirmed-shared-key", store.Load(PlatformAiTarget.TikTok)!.Resolve(defaults.AiTextEndpoint));
+        Assert.Equal("fixture-confirmed-shared-key", store.Load(PlatformAiTarget.Kuaishou)!.Resolve(defaults.AiTextEndpoint));
+    }
+
+    [Fact]
     public void Shared_catalog_encrypts_one_key_for_both_platforms()
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS()) return;

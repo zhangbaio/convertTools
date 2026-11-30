@@ -100,6 +100,33 @@ public sealed class PlatformAiDefaultsTests
     }
 
     [Fact]
+    public void Saving_platform_settings_can_persist_a_legacy_key_without_editing_the_presets()
+    {
+        var previousRoot = AppPaths.DataRootOverride;
+        var root = Directory.CreateTempSubdirectory("save-legacy-platform-key-");
+        AppPaths.DataRootOverride = root.FullName;
+        try
+        {
+            var tikTok = new ClientSettings { AiTextApiKey = "fixture-imported-key" };
+            var store = new MemoryDefaults();
+            var editor = new PlatformAiKeySettingsViewModel(store, () => tikTok, () => new ClientSettings());
+            editor.Load();
+
+            Assert.Equal("fixture-imported-key", editor.FindServiceKey(editor.SelectedTextPreset!.Model.Endpoint));
+            Assert.Null(store.LoadShared());
+            editor.Save(Assert.IsType<SharedPlatformAiModels>(editor.PrepareSave()));
+            Assert.Equal("fixture-imported-key", store.Load(PlatformAiTarget.Kuaishou)!.Resolve(tikTok.AiTextEndpoint));
+            Assert.Null(editor.PrepareSave());
+        }
+        finally
+        {
+            AppPaths.DataRootOverride = previousRoot;
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void Migration_merges_equal_presets_keeps_aliases_and_requires_a_choice_for_conflicting_defaults()
     {
         var shared = new PlatformAiModelPreset("platform-ai:tt", "Text A", "https://text.example.test/v1", "text");

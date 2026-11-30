@@ -41,6 +41,8 @@ public sealed record PlatformAiKeyConfiguration(PlatformAiServiceKey? Primary = 
     public string DefaultTextPresetId { get; init; } = "";
     public string DefaultImagePresetId { get; init; } = "";
     public PlatformAiServiceKey[]? SharedServiceKeys { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PlatformAiServiceKey[]? LegacyFallbackServiceKeys { get; init; }
     public string[]? RetiredImagePresetIds { get; init; }
 
     public PlatformAiModelPreset? FindText(string? id) =>
@@ -63,6 +65,7 @@ public sealed record PlatformAiKeyConfiguration(PlatformAiServiceKey? Primary = 
         left?.DefaultImagePresetId == right?.DefaultImagePresetId &&
         left?.ActiveKey == right?.ActiveKey &&
         (left?.SharedServiceKeys ?? []).SequenceEqual(right?.SharedServiceKeys ?? []) &&
+        (left?.LegacyFallbackServiceKeys ?? []).SequenceEqual(right?.LegacyFallbackServiceKeys ?? []) &&
         (left?.RetiredImagePresetIds ?? []).SequenceEqual(right?.RetiredImagePresetIds ?? []) &&
         SameCatalog(left?.TextPresets, right?.TextPresets) &&
         SameCatalog(left?.ImagePresets, right?.ImagePresets);
@@ -103,13 +106,16 @@ public sealed record PlatformAiKeyConfiguration(PlatformAiServiceKey? Primary = 
         if (key is not null)
             return key;
         return ActiveKey is { } active && string.Equals(active.Origin, origin, StringComparison.OrdinalIgnoreCase)
-            ? active.Value : "";
+            ? active.Value
+            : LegacyFallbackServiceKeys?.FirstOrDefault(key =>
+                string.Equals(key.Origin, origin, StringComparison.OrdinalIgnoreCase))?.Value ?? "";
     }
 }
 
 public interface IPlatformAiDefaultsStore
 {
     PlatformAiKeyConfiguration? Load(PlatformAiTarget platform);
+    PlatformAiKeyConfiguration? LoadLegacy(PlatformAiTarget platform) => Load(platform);
     void Save(PlatformAiTarget platform, PlatformAiKeyConfiguration settings);
     SharedPlatformAiModels? LoadShared();
     void SaveShared(SharedPlatformAiModels settings);

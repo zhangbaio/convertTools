@@ -11,6 +11,7 @@ public sealed partial class PlatformAiKeySettingsViewModel(
     private bool _readable;
     private bool _loading;
     private bool _dirty;
+    private bool _pendingLegacySave;
     private PlatformAiServiceKey[] _serviceKeys = [];
 
     [ObservableProperty] private string _status = "";
@@ -25,10 +26,12 @@ public sealed partial class PlatformAiKeySettingsViewModel(
         {
             var shared = store.LoadShared()?.UseSharedKeys().UseDoubaoImages();
             _loaded = shared ?? SharedPlatformAiModels.FromLegacy(
-                loadTikTok(), store.Load(PlatformAiTarget.TikTok),
-                loadKuaishou(), store.Load(PlatformAiTarget.Kuaishou), SharedAiPresetStore.List());
+                loadTikTok(), store.LoadLegacy(PlatformAiTarget.TikTok),
+                loadKuaishou(), store.LoadLegacy(PlatformAiTarget.Kuaishou), SharedAiPresetStore.List());
             _readable = true;
             Apply(_loaded);
+            _pendingLegacySave = shared is null && _loaded.ServiceKeys is { Length: > 0 } &&
+                SelectedTextPreset is not null && SelectedImagePreset is not null;
             Status = SelectedTextPreset is null || SelectedImagePreset is null
                 ? "两平台的旧默认配置不同。请选择共享默认模型后保存。"
                 : "";
@@ -36,6 +39,7 @@ public sealed partial class PlatformAiKeySettingsViewModel(
         catch (Exception)
         {
             _readable = false;
+            _pendingLegacySave = false;
             Status = "读取 AI 配置失败，请重新打开系统设置。";
         }
     }
@@ -45,7 +49,7 @@ public sealed partial class PlatformAiKeySettingsViewModel(
 
     internal SharedPlatformAiModels? PrepareSave()
     {
-        if (!_dirty)
+        if (!_dirty && !_pendingLegacySave)
             return null;
         if (!_readable || _loaded is null)
             throw new InvalidOperationException("请先重新读取共享 AI 配置。");
@@ -114,6 +118,7 @@ public sealed partial class PlatformAiKeySettingsViewModel(
         try
         {
             store.SaveShared(settings);
+            _pendingLegacySave = false;
             _loaded = settings;
             Apply(settings);
             Status = "";

@@ -3,12 +3,17 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using PlatformPublisher.Common.Services;
 using PlatformPublisher.Persistence;
+using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
 
 namespace PlatformPublisher.Desktop.Services;
 
-/// <summary>Stores the shared catalog and independent credentials as encrypted, machine-local settings.</summary>
-public sealed class PlatformAiDefaultsStore(ISecureBlobStore blobs, IDataProtector protector)
+/// <summary>Stores the shared catalog and credentials as encrypted, machine-local settings.</summary>
+public sealed class PlatformAiDefaultsStore(
+    ISecureBlobStore blobs,
+    IDataProtector protector,
+    Func<ClientSettings?>? loadLegacyTikTok = null,
+    Func<ClientSettings?>? loadLegacyKuaishou = null)
     : IPlatformAiDefaultsStore, ITikTokAiKeyProtector
 {
     byte[] ITikTokAiKeyProtector.Protect(byte[] data) => protector.Protect(data);
@@ -23,13 +28,39 @@ public sealed class PlatformAiDefaultsStore(ISecureBlobStore blobs, IDataProtect
         IDataProtector protector = OperatingSystem.IsMacOS()
             ? new MacKeychainDataProtector() : new WindowsDataProtector();
         PlatformAiDefaults.Store = new PlatformAiDefaultsStore(
-            new SecureBlobStore(new PlatformDatabase(PlatformPublisherPaths.MainDatabasePath)), protector);
+            new SecureBlobStore(new PlatformDatabase(PlatformPublisherPaths.MainDatabasePath)), protector,
+            static () => ClientSettingsStore.Load(),
+            static () => YunfanClientSettingsRepository.Shared.Load());
     }
 
     private const string SharedIdentity = "platform.ai.models.shared";
 
-    public PlatformAiKeyConfiguration? Load(PlatformAiTarget platform) =>
-        LoadShared()?.ForPlatform(platform) ?? Read<PlatformAiKeyConfiguration>(SettingKey(platform));
+    public PlatformAiKeyConfiguration? Load(PlatformAiTarget platform)
+    {
+        if (LoadShared() is { } shared)
+            return shared.ForPlatform(platform);
+
+        var tikTok = LoadLegacy(PlatformAiTarget.TikTok);
+        var kuaishou = LoadLegacy(PlatformAiTarget.Kuaishou);
+        var tikTokKeys = SharedPlatformAiModels.FromLegacy(loadLegacyTikTok?.Invoke(), tikTok, null, null).ServiceKeys ?? [];
+        var kuaishouKeys = SharedPlatformAiModels.FromLegacy(null, null, loadLegacyKuaishou?.Invoke(), kuaishou).ServiceKeys ?? [];
+        var (platformDefaults, ownKeys, otherKeys) = platform switch
+        {
+            PlatformAiTarget.TikTok => (tikTok, tikTokKeys, kuaishouKeys),
+            PlatformAiTarget.Kuaishou => (kuaishou, kuaishouKeys, tikTokKeys),
+            _ => throw new ArgumentOutOfRangeException(nameof(platform)),
+        };
+        var fallbackKeys = ownKeys.Concat(otherKeys)
+            .DistinctBy(key => key.Origin, StringComparer.OrdinalIgnoreCase).ToArray();
+
+        // Until the catalog is saved, inherit keys only where the existing platform settings have none.
+        return fallbackKeys.Length > 0
+            ? (platformDefaults ?? new()) with { LegacyFallbackServiceKeys = fallbackKeys }
+            : platformDefaults;
+    }
+
+    public PlatformAiKeyConfiguration? LoadLegacy(PlatformAiTarget platform) =>
+        Read<PlatformAiKeyConfiguration>(SettingKey(platform));
 
     public SharedPlatformAiModels? LoadShared() => Read<SharedPlatformAiModels>(SharedIdentity)?.UseSharedKeys().UseDoubaoImages();
 
