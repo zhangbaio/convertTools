@@ -16,6 +16,10 @@ public sealed record TikTokSeriesSnapshot(
     long Comments,
     long Likes);
 
+public sealed record TikTokSeriesCatalogEntry(string SeriesId, int Status, long? PublishTime);
+
+public sealed record TikTokSeriesCatalogSummary(int Listed, int AddedToday, DateTimeOffset FetchedAt);
+
 public sealed record TikTokAccountRevenue(
     string TotalAmount,
     string PendingAmount,
