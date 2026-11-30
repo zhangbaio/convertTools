@@ -30,7 +30,7 @@ public sealed class KuaishouApiUploadService
         if (configurationIssues.Count > 0)
             throw new InvalidOperationException("快手配置校验失败：" + string.Join("；", configurationIssues));
         var label = job.Platform.DisplayName();
-        var (data, lease) = await _projectDataService.OpenForUploadAsync(job, config, cancellationToken);
+        var (data, lease) = await _projectDataService.OpenForUploadAsync(job, config, cancellationToken, progress);
         await using var videoLease = lease;
         var videoBatch = string.IsNullOrEmpty(data.VideoBatchIdentity)
             ? null : new PublishVideoBatch(data.VideoBatchIdentity, data.VideoPaths);

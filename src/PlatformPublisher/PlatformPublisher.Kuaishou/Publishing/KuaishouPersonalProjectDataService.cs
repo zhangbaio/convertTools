@@ -25,7 +25,13 @@ public sealed record KuaishouPersonalProjectData(
 public sealed class KuaishouPersonalProjectDataService
 {
     private readonly IProjectScanner _projectScanner;
-    public KuaishouPersonalProjectDataService(IProjectScanner projectScanner) => _projectScanner = projectScanner;
+    private readonly KuaishouPersonalUploadStateStore _uploadStates;
+
+    public KuaishouPersonalProjectDataService(IProjectScanner projectScanner, KuaishouPersonalUploadStateStore? uploadStates = null)
+    {
+        _projectScanner = projectScanner;
+        _uploadStates = uploadStates ?? new KuaishouPersonalUploadStateStore();
+    }
 
     public async Task<KuaishouPersonalProjectData> ResolveForUploadAsync(
         PublishJob job, KuaishouPersonalConfig config, CancellationToken cancellationToken)
@@ -36,29 +42,46 @@ public sealed class KuaishouPersonalProjectDataService
     }
 
     internal async Task<(KuaishouPersonalProjectData Data, FileStream Lease)> OpenForUploadAsync(
-        PublishJob job, KuaishouPersonalConfig config, CancellationToken cancellationToken)
+        PublishJob job, KuaishouPersonalConfig config, CancellationToken cancellationToken, IProgress<string>? progress = null)
     {
         var data = await ResolveAsync(job.ProjectDirectory, config, cancellationToken, readVideos: false);
         var lease = await KuaishouSettlementEpisodeVideoService.AcquireOutputLockAsync(data.WorkflowDirectory, cancellationToken);
         try
         {
-            if (job.UseOriginalUploadVideos)
+            var upload = _uploadStates.Load(data.WorkflowDirectory, job.Platform);
+            var bound = upload.HasBoundDedupBatch();
+            var label = job.Platform.DisplayName();
+            if (job.UseOriginalUploadVideos && !bound)
             {
-                var videosDirectory = Path.Combine(data.WorkflowDirectory, KuaishouSettlementEpisodeVideoService.VideosDirectoryName);
-                data = await ResolveAsync(job.ProjectDirectory, config, cancellationToken,
-                    prepareVideos: !KuaishouSettlementEpisodeVideoService.HasManagedDedupVideos(videosDirectory));
+                data = await ResolveAsync(job.ProjectDirectory, config, cancellationToken, prepareVideos: false);
                 if (data.VideoPaths.Count == 0)
-                    throw new InvalidOperationException("远程派单未启用视频去重，未找到可上传的原片，请重新下载或导入剧集。");
+                    throw new InvalidOperationException("未找到可上传的原片，请重新下载或导入剧集。");
+                for (var index = 0; index < data.VideoPaths.Count; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var file = new FileInfo(data.VideoPaths[index]);
+                    if (!file.Exists || file.Length == 0)
+                        throw new InvalidOperationException($"第 {index + 1} 集原片缺失或为空：{file.Name}。");
+                }
+                progress?.Report($"{label}：本次使用原片，共 {data.VideoPaths.Count} 集。");
                 return (data, lease);
             }
 
-            var batch = KuaishouSettlementEpisodeVideoService.ReadCurrentDedupBatch(data.WorkflowDirectory, job.AccountId);
+            var batch = bound
+                ? KuaishouSettlementEpisodeVideoService.ReadBoundDedupBatch(data.WorkflowDirectory, job.AccountId, upload.VideoBatchIdentity)
+                : KuaishouSettlementEpisodeVideoService.ReadCurrentDedupBatch(data.WorkflowDirectory, job.AccountId);
             if (job.PreparedUploadVideos is { } expected && expected.Identity != batch?.Identity)
                 throw new InvalidOperationException("去重成片批次已变更，请确认最新成片后重新执行上传。");
             if (batch is null)
                 data = await ResolveAsync(job.ProjectDirectory, config, cancellationToken);
             else
+            {
+                if (bound)
+                    upload.BindVideoBatch(batch);
                 data = data with { VideoPaths = batch.Paths, VideoBatchIdentity = batch.Identity };
+                var source = bound ? "沿用草稿绑定的去重批次" : "本次使用已校验去重成片";
+                progress?.Report($"{label}：{source}，共 {batch.Paths.Count} 集。");
+            }
             return (data, lease);
         }
         catch
