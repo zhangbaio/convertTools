@@ -265,7 +265,6 @@ public static class DramaDownloadExistenceService
 
         var check = await TikTokManagementUploadRecordSyncService.CheckDuplicateOriginalNamesAsync(
             titles,
-            "tiktok_username",
             account,
             cancellationToken,
             normalizeTitles: true).ConfigureAwait(false);

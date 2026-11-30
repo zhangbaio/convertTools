@@ -263,6 +263,35 @@ public sealed class LocalManualDramaImportServiceTests
         }
     }
 
+    [Theory]
+    [InlineData("shortdrama-project.json", """{"displayName":"展示剧名","originalTitle":"原始剧名"}""")]
+    [InlineData("短剧信息.txt", "剧名：展示剧名\n原剧名：原始剧名")]
+    public void Management_conflicts_match_the_original_title_of_local_imports(string infoFile, string content)
+    {
+        var workspace = Directory.CreateTempSubdirectory("local-import-original-title-");
+        try
+        {
+            var source = Directory.CreateDirectory(Path.Combine(workspace.FullName, "下载目录")).FullName;
+            File.WriteAllBytes(Path.Combine(source, "1.mp4"), [1, 2, 3]);
+            File.WriteAllText(Path.Combine(source, infoFile), content);
+
+            var candidate = LocalManualDramaImportService.ListCandidates(workspace.FullName).Should().ContainSingle().Subject;
+            candidate.DisplayName.Should().Be("展示剧名");
+            candidate.OriginalTitle.Should().Be("原始剧名");
+
+            var conflicts = LocalManualDramaImportConflictFinder.Find([candidate], [], [],
+                new HashSet<string> { "原始剧名" });
+            conflicts.Should().ContainSingle().Which.Reasons.Should()
+                .Contain(LocalManualDramaImportConflictFinder.ManagementReason);
+            LocalManualDramaImportConflictFinder.Find([candidate], [], [], new HashSet<string> { "展示剧名" })
+                .SelectMany(conflict => conflict.Reasons).Should().NotContain(LocalManualDramaImportConflictFinder.ManagementReason);
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void Import_Accepts_DramaBox_Numbered_Videos_Cover_And_Synopsis()
     {

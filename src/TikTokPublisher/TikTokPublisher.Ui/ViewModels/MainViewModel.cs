@@ -6040,7 +6040,8 @@ public sealed partial class MainViewModel : ViewModelBase
         if (string.IsNullOrWhiteSpace(root) || selected.Count == 0)
             return Array.Empty<LocalManualDramaImportConflictFinder.Conflict>();
 
-        var archiveRoot = SelectedAccount?.Model.ResolveArchiveRootPath(root);
+        var account = SelectedAccount?.Model;
+        var archiveRoot = account?.ResolveArchiveRootPath(root);
         var (queueItems, archived, archiveError) = await Task.Run(() =>
         {
             var queue = WorkspaceQueueService.ScanProjects(root);
@@ -6056,23 +6057,15 @@ public sealed partial class MainViewModel : ViewModelBase
         if (!string.IsNullOrWhiteSpace(archiveError))
             AppendLog($"读取归档项目失败，本次不按归档确认：{archiveError}");
 
-        IReadOnlySet<string>? managementDuplicates = null;
-        var settings = ClientSettingsStore.Load();
-        if (settings.ManagementDedupEnabled)
-        {
-            StatusMessage = "正在按管理系统去重检查本地剧集…";
-            var check = await TikTokManagementUploadRecordSyncService.CheckDuplicateOriginalNamesAsync(
-                selected.Select(item => item.DisplayName),
-                settings.ManagementDedupScope,
-                SelectedAccount?.Model,
-                CancellationToken.None).ConfigureAwait(true);
-            if (!check.Ok)
-                AppendLog($"管理系统去重检查失败，本次不按管理系统确认：{check.Message}");
-            else
-                managementDuplicates = check.Duplicates;
-        }
+        StatusMessage = "正在按管理系统去重检查本地剧集…";
+        var check = await TikTokManagementUploadRecordSyncService.CheckDuplicateOriginalNamesAsync(
+            selected.Select(item => item.OriginalTitle),
+            account,
+            CancellationToken.None).ConfigureAwait(true);
+        if (!check.Ok)
+            AppendLog($"管理系统去重检查失败，本次不按管理系统确认：{check.Message}");
 
-        return LocalManualDramaImportConflictFinder.Find(selected, queueItems, archived, managementDuplicates);
+        return LocalManualDramaImportConflictFinder.Find(selected, queueItems, archived, check.Ok ? check.Duplicates : null);
     }
 
     public async Task<LocalManualDramaBatchImportResult> ImportLocalManualDramasAsync(
@@ -6581,11 +6574,6 @@ public sealed partial class MainViewModel : ViewModelBase
             settings = settings.Clone();
             settings.DramaSourceChain = "dramabox";
         }
-        if (useXingeProcessedHistory && settings.ManagementDedupEnabled)
-        {
-            settings = settings.Clone();
-            settings.ManagementDedupEnabled = false;
-        }
         using var chainHold = ShortDramaDramaServices.HoldSettings(settings);
         AppendLog(manualTarget is null
             ? $"使用{VisibleDramaSource.Describe(loaded, market)}导入。"
@@ -6606,7 +6594,8 @@ public sealed partial class MainViewModel : ViewModelBase
             seriesId: forcedSeriesId,
             requireExactIdentity: strictMatch,
             uploadTitleRoute: manualTarget?.Route,
-            preparedLookup: preparedLookup);
+            preparedLookup: preparedLookup,
+            useXingeProcessedHistory: useXingeProcessedHistory);
 
         // 标记必须在项目进入运行队列之前写好，队列观察者才能从第一条进度起识别派单。
         if (autoPublish is not null)

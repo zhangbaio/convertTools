@@ -243,8 +243,6 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     [ObservableProperty] private bool _tiktokProofKeepDocx = ClientSettingsDefaults.TiktokProofKeepDocx;
     [ObservableProperty] private bool _tiktokExcelAutoExportEnabled;
     [ObservableProperty] private string _tiktokSyncWorkspaceRoot = "";
-    [ObservableProperty] private bool _managementDedupEnabled;
-    [ObservableProperty] private string _managementDedupScope = "tiktok_username";
 
     public IReadOnlyList<string> DramaSourceOptions { get; } =
     [
@@ -259,7 +257,6 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     public IReadOnlyList<string> PosterModeOptions { get; } = [ClientSettingsDefaults.PosterMode];
     public IReadOnlyList<string> PosterTitleVerifyModeOptions { get; } = ["fallback_repaint", "warn", "blocking"];
     public IReadOnlyList<string> ProjectImageSubtitleAiModeOptions { get; } = ["fast", "accurate", "off"];
-    public IReadOnlyList<string> ManagementDedupScopeOptions { get; } = ["tiktok_username", "software_user", "all_series"];
 
     public void Load()
     {
@@ -441,8 +438,6 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         settings.TiktokProofKeepDocx = TiktokProofKeepDocx;
         settings.TiktokExcelAutoExportEnabled = TiktokExcelAutoExportEnabled;
         settings.TiktokSyncWorkspaceRoot = TiktokSyncWorkspaceRoot.Trim();
-        settings.ManagementDedupEnabled = ManagementDedupEnabled;
-        settings.ManagementDedupScope = ManagementDedupScope;
         return settings;
     }
 
@@ -1225,8 +1220,6 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         TiktokProofKeepDocx = settings.TiktokProofKeepDocx;
         TiktokExcelAutoExportEnabled = settings.TiktokExcelAutoExportEnabled;
         TiktokSyncWorkspaceRoot = settings.TiktokSyncWorkspaceRoot;
-        ManagementDedupEnabled = settings.ManagementDedupEnabled;
-        ManagementDedupScope = settings.ManagementDedupScope;
     }
 
     private static string NormalizeHghighClientVersion(string? value, string fallback)

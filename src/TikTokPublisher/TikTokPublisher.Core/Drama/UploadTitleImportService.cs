@@ -124,7 +124,8 @@ public static class UploadTitleImportService
         string? seriesId = null,
         bool requireExactIdentity = false,
         TikTokUploadTitleRoute? uploadTitleRoute = null,
-        PreparedLookup? preparedLookup = null)
+        PreparedLookup? preparedLookup = null,
+        bool useXingeProcessedHistory = false)
     {
         var workspace = Path.GetFullPath(workspaceRoot);
         if (!Directory.Exists(workspace))
@@ -149,11 +150,10 @@ public static class UploadTitleImportService
         result.RequestedTitles.AddRange(requests.Select(FormatRequestLabel));
         result.Failures.AddRange(parseFailures);
 
-        if (settings.ManagementDedupEnabled && requests.Count > 0)
+        if (!useXingeProcessedHistory && requests.Count > 0)
         {
             var check = await TikTokManagementUploadRecordSyncService.CheckDuplicateOriginalNamesAsync(
                 requests.Select(r => r.Title),
-                settings.ManagementDedupScope,
                 account,
                 ct).ConfigureAwait(false);
             if (!check.Ok)

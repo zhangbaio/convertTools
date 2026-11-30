@@ -152,6 +152,8 @@ public static class ClientSettingsPolicy
         existing.Remove("tiktok_minimum_episode_count");
         existing.Remove("tiktok_maximum_episode_count");
         existing.Remove("tiktok_over_limit_download_episode_count");
+        existing.Remove("management_dedup_enabled");
+        existing.Remove("management_dedup_scope");
     }
 
     internal static void RemoveRetiredCommandSettings(JsonObject settings)
@@ -457,7 +459,6 @@ public static class ClientSettingsPolicy
         settings.AuthPassword ??= "";
         settings.AuthLastUsername = (settings.AuthLastUsername ?? "").Trim();
         settings.AuthLastLoginAt = (settings.AuthLastLoginAt ?? "").Trim();
-        settings.ManagementDedupScope = NormalizeManagementDedupScope(settings.ManagementDedupScope);
         settings.XingeServerUrl = (settings.XingeServerUrl ?? "").Trim().TrimEnd('/');
         settings.XingeAccount = (settings.XingeAccount ?? "").Trim();
         settings.XingePassword ??= "";
@@ -672,18 +673,5 @@ public static class ClientSettingsPolicy
             "accurate" or "fast" or "off" => (value ?? ClientSettingsDefaults.TiktokProjectImageSubtitleAiMode).Trim().ToLowerInvariant(),
             _ => ClientSettingsDefaults.TiktokProjectImageSubtitleAiMode
         };
-
-    private static string NormalizeManagementDedupScope(string? value)
-    {
-        var normalized = (value ?? "tiktok_username").Trim().ToLowerInvariant();
-        return normalized switch
-        {
-            "tiktok" or "tiktok_account" or "tiktok_account_username" or "tt_account" or "account_username" => "tiktok_username",
-            "software" or "login_user" or "owner" or "owner_user" => "software_user",
-            "all" or "global" or "all_records" or "all_tt_series" or "global_series" => "all_series",
-            "tiktok_username" or "software_user" or "all_series" => normalized,
-            _ => "tiktok_username"
-        };
-    }
 
 }

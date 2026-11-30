@@ -69,7 +69,7 @@ public static class LocalManualDramaImportConflictFinder
                 reasons.Add(LocalImportedReason);
             if (Matches(path, names, archivePaths, archiveNames))
                 reasons.Add(ArchiveReason);
-            if (names.Any(managementNames.Contains))
+            if (managementNames.Contains(preview.OriginalTitle.Trim()))
                 reasons.Add(ManagementReason);
             if (reasons.Count == 0)
                 continue;

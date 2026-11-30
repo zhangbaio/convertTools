@@ -447,15 +447,9 @@
 
                         <StackPanel Spacing="14">
                             <TextBlock Text="TikTok 业务设置" FontWeight="Bold" />
-                            <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
-                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Excel 自动导出" VerticalAlignment="Center" />
-                                <ToggleSwitch Grid.Row="0" Grid.Column="1" IsChecked="{Binding TiktokExcelAutoExportEnabled}" OnContent="队列状态变化后自动导出 Excel" OffContent="队列状态变化后自动导出 Excel" />
-
-                                <TextBlock Grid.Row="1" Grid.Column="0" Text="管理系统去重" VerticalAlignment="Center" />
-                                <ToggleSwitch Grid.Row="1" Grid.Column="1" IsChecked="{Binding ManagementDedupEnabled}" OnContent="上传短剧批量导入前检查原剧名重复" OffContent="上传短剧批量导入前检查原剧名重复" />
-
-                                <TextBlock Grid.Row="2" Grid.Column="0" Text="去重范围" VerticalAlignment="Center" />
-                                <ComboBox Classes="configurationInput" Grid.Row="2" Grid.Column="1" x:Name="ManagementDedupScopeCombo" Width="220" HorizontalAlignment="Left" />
+                            <Grid ColumnDefinitions="140,*" ColumnSpacing="10">
+                                <TextBlock Grid.Column="0" Text="Excel 自动导出" VerticalAlignment="Center" />
+                                <ToggleSwitch Grid.Column="1" IsChecked="{Binding TiktokExcelAutoExportEnabled}" OnContent="队列状态变化后自动导出 Excel" OffContent="队列状态变化后自动导出 Excel" />
                             </Grid>
                         </StackPanel>
 

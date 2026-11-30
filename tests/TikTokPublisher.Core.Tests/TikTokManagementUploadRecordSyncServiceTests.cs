@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
@@ -9,21 +9,27 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class TikTokManagementUploadRecordSyncServiceTests
 {
     [Theory]
-    [InlineData(null, true, "tiktok_username")]
-    [InlineData("{}", true, "tiktok_username")]
-    [InlineData("{\"management_dedup_enabled\":false}", false, "tiktok_username")]
-    [InlineData("{\"management_dedup_scope\":\"all_series\"}", true, "all_series")]
-    public void Management_dedup_defaults_preserve_explicit_settings(string? json, bool enabled, string scope)
+    [InlineData("software_user")]
+    [InlineData("all_series")]
+    public void Legacy_management_dedup_settings_are_ignored_and_removed_on_save(string scope)
     {
-        var settings = json is null
-            ? new ClientSettings()
-            : JsonSerializer.Deserialize<ClientSettings>(json, new JsonSerializerOptions
-            {
-                PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-            })!;
+        var legacy = new JsonObject
+        {
+            ["management_dedup_enabled"] = false,
+            ["management_dedup_scope"] = scope,
+            ["tiktok_global_project_concurrency"] = 3,
+        };
+        var settings = ClientSettingsPolicy.Decode(legacy);
+        using var settingsScope = ClientSettingsStore.UseSettingsForTests(() => settings);
 
-        settings.ManagementDedupEnabled.Should().Be(enabled);
-        settings.ManagementDedupScope.Should().Be(scope);
+        var snapshot = TikTokUploadManifestService.BuildPublishConfigSnapshot(new TikTokAccountProfile());
+        snapshot["management_dedup_enabled"].Should().Be(true);
+        snapshot["management_dedup_scope"].Should().Be("tiktok_username");
+
+        ClientSettingsPolicy.Merge(legacy, settings);
+        legacy.ContainsKey("management_dedup_enabled").Should().BeFalse();
+        legacy.ContainsKey("management_dedup_scope").Should().BeFalse();
+        legacy["tiktok_global_project_concurrency"]!.GetValue<int>().Should().Be(3);
     }
 
     [Fact]
@@ -32,7 +38,7 @@ public sealed class TikTokManagementUploadRecordSyncServiceTests
         var account = new TikTokAccountProfile { TiktokLoginEmail = " ", TiktokAccountNickname = " " };
 
         var result = await TikTokManagementUploadRecordSyncService.CheckDuplicateOriginalNamesAsync(
-            ["测试剧名"], "tiktok_username", account, CancellationToken.None);
+            ["测试剧名"], account, CancellationToken.None);
 
         result.Ok.Should().BeFalse();
         result.Message.Should().Be("当前账号没有 TikTok 用户名");
@@ -75,25 +81,26 @@ public sealed class TikTokManagementUploadRecordSyncServiceTests
         record["remark"].Should().Be("需要人工复核封面");
     }
 
-    [Fact]
-    public void BuildDuplicateCheckPayload_all_series_uses_original_names_without_account_scope()
+    [Theory]
+    [InlineData("account-a@example.com")]
+    [InlineData("account-b@example.com")]
+    public void BuildDuplicateCheckPayload_scopes_original_names_to_the_target_account(string username)
     {
         var account = new TikTokAccountProfile
         {
-            TiktokLoginEmail = "15327086817@163.com",
-            TiktokAccountNickname = "账号3",
+            TiktokLoginEmail = username,
+            TiktokAccountNickname = "相同的昵称",
         };
 
         var payload = TikTokManagementUploadRecordSyncService.BuildDuplicateCheckPayload(
             ["盛夏的浪起", "盛夏的浪起", "金钱照冷暖"],
-            "all_series",
             account);
 
-        payload["dedupe_scope"].Should().Be("all_series");
+        payload["dedupe_scope"].Should().Be("tiktok_username");
         payload["platform"].Should().Be("tt");
         ((IEnumerable<string>)payload["original_names"]!).Should().Equal("盛夏的浪起", "金钱照冷暖");
-        payload.Should().NotContainKey("tiktok_username");
-        payload.Should().NotContainKey("tiktok_account_username");
+        payload["tiktok_username"].Should().Be(username);
+        payload["tiktok_account_username"].Should().Be(username);
         payload.Should().NotContainKey("normalize_original_names");
     }
 
@@ -108,7 +115,6 @@ public sealed class TikTokManagementUploadRecordSyncServiceTests
 
         var payload = TikTokManagementUploadRecordSyncService.BuildDuplicateCheckPayload(
             ["《烬九州：第二十九季》"],
-            "tiktok_username",
             account,
             normalizeTitles: true);
 

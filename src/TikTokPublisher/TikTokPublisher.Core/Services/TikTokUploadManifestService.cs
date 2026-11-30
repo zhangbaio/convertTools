@@ -66,7 +66,6 @@ public static class TikTokUploadManifestService
         TikTokAccountProfile? account,
         string? workflowProjectDir = null)
     {
-        var settings = ClientSettingsStore.Load();
         var options = TikTokPublishOptionsBuilder.FromAccount(account, workflowProjectDir);
         if (account is not null)
             TikTokNewTitleLanguageService.ApplyKnown(options, account, workflowProjectDir);
@@ -87,8 +86,8 @@ public static class TikTokUploadManifestService
             ["content_creation_type"] = options.ContentCreationType,
             ["publish_mode"] = options.PublishMode,
             ["consignment_enabled"] = options.ConsignmentEnabled,
-            ["management_dedup_enabled"] = settings.ManagementDedupEnabled,
-            ["management_dedup_scope"] = settings.ManagementDedupScope,
+            ["management_dedup_enabled"] = true,
+            ["management_dedup_scope"] = TikTokManagementUploadRecordSyncService.AccountDedupScope,
             ["paid_enabled"] = options.PaidEnabled,
             ["profile_preview_episodes"] = options.ProfilePreviewEpisodes,
         };

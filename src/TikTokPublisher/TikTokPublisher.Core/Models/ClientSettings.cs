@@ -182,8 +182,6 @@ public sealed class ClientSettings
     // A new key keeps the old default-on setting from becoming an explicit opt-in.
     [JsonPropertyName("tiktok_excel_auto_export_opt_in")]
     public bool TiktokExcelAutoExportEnabled { get; set; }
-    public bool ManagementDedupEnabled { get; set; } = true;
-    public string ManagementDedupScope { get; set; } = "tiktok_username";
     public bool XingeRemoteEnabled { get; set; }
     public string XingeConnectionMode { get; set; } = "";
     public string XingeServerUrl { get; set; } = "";
@@ -344,8 +342,6 @@ public sealed class ClientSettings
         AuthLastUsername = AuthLastUsername,
         AuthLastLoginAt = AuthLastLoginAt,
         TiktokExcelAutoExportEnabled = TiktokExcelAutoExportEnabled,
-        ManagementDedupEnabled = ManagementDedupEnabled,
-        ManagementDedupScope = ManagementDedupScope,
         XingeRemoteEnabled = XingeRemoteEnabled,
         XingeConnectionMode = XingeConnectionMode,
         XingeServerUrl = XingeServerUrl,

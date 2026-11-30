@@ -98,8 +98,7 @@ public partial class SystemSettingsView : UserControl
                 or nameof(SystemSettingsViewModel.TiktokRoleVectorViewMode)
                 or nameof(SystemSettingsViewModel.PosterMode)
                 or nameof(SystemSettingsViewModel.ImageModelId)
-                or nameof(SystemSettingsViewModel.PosterTitleVerifyMode)
-                or nameof(SystemSettingsViewModel.ManagementDedupScope))
+                or nameof(SystemSettingsViewModel.PosterTitleVerifyMode))
             {
                 SyncCombosFromVm();
             }
@@ -216,12 +215,6 @@ public partial class SystemSettingsView : UserControl
         PosterTitleVerifyModeCombo.Items.Add(CreateItem("AI重试后仅警告", "warn"));
         PosterTitleVerifyModeCombo.Items.Add(CreateItem("AI重试后阻断", "blocking"));
         PosterTitleVerifyModeCombo.SelectionChanged += OnPosterTitleVerifyModeChanged;
-
-        ManagementDedupScopeCombo.Items.Clear();
-        ManagementDedupScopeCombo.Items.Add(CreateItem("按 TIKTOK用户名", "tiktok_username"));
-        ManagementDedupScopeCombo.Items.Add(CreateItem("按软件账号", "software_user"));
-        ManagementDedupScopeCombo.Items.Add(CreateItem("全部剧集", "all_series"));
-        ManagementDedupScopeCombo.SelectionChanged += OnManagementDedupScopeChanged;
     }
 
     private static ComboBoxItem CreateItem(string label, string value) =>
@@ -243,7 +236,6 @@ public partial class SystemSettingsView : UserControl
         SelectComboItem(PosterModeCombo, _vm.PosterMode);
         SelectComboItem(ImageModelCombo, ClientSettingsDefaults.NormalizeImageModelId(_vm.ImageModelId));
         SelectComboItem(PosterTitleVerifyModeCombo, _vm.PosterTitleVerifyMode);
-        SelectComboItem(ManagementDedupScopeCombo, _vm.ManagementDedupScope);
         UpdatePosterModeUi();
     }
 
@@ -434,11 +426,5 @@ public partial class SystemSettingsView : UserControl
             ],
         });
         return files.FirstOrDefault()?.TryGetLocalPath();
-    }
-
-    private void OnManagementDedupScopeChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_vm is null || ManagementDedupScopeCombo.SelectedItem is not ComboBoxItem item) return;
-        _vm.ManagementDedupScope = item.Tag as string ?? "tiktok_username";
     }
 }
