@@ -24,7 +24,7 @@ internal sealed class BusinessLicenseSheet
     public static BusinessLicenseSheet From(BusinessLicenseDraft draft)
     {
         var individual = draft.Kind == "个体工商户";
-        var duplicateNo = string.IsNullOrWhiteSpace(draft.EnglishDuplicateNo) ? draft.DuplicateNo.Trim() : draft.EnglishDuplicateNo.Trim();
+        var duplicateNo = draft.EffectiveDuplicateNumber;
         return new BusinessLicenseSheet
         {
             Credit = BusinessLicenseCreditCode.Normalize(draft.CreditCode),
@@ -41,7 +41,9 @@ internal sealed class BusinessLicenseSheet
             Scope = draft.EnglishScope.Trim(),
             Authority = draft.EnglishAuthority.Trim(),
             Issued = draft.EnglishIssueDate.Trim(),
-            Duplicate = duplicateNo.Length == 0 ? "(Duplicate)(1-1)" : "(Duplicate)(" + duplicateNo + ")",
+            Duplicate = draft.EffectiveEdition == BusinessLicenseEdition.Duplicate
+                ? duplicateNo.Length == 0 ? "(Duplicate)" : $"(Duplicate)({duplicateNo})"
+                : "",
             TranslatedOn = DateTime.Now.ToString("MMMM d, yyyy", CultureInfo.InvariantCulture),
         };
     }

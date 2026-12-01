@@ -40,7 +40,8 @@ public static class BusinessLicensePdfWriter
         Draw(graphics, "Unified Social Credit Code", bold, 54, 103.5);
         Draw(graphics, sheet.Credit, body, 54, 117.5);
         DrawCentered(graphics, "Business License", title, 114.5);
-        DrawCentered(graphics, sheet.Duplicate, subtitle, 129.5);
+        if (sheet.Duplicate.Length > 0)
+            DrawCentered(graphics, sheet.Duplicate, subtitle, 129.5);
         DrawWrapped(graphics, "Scan the QR code to log in the \"National Enterprise Credit Information Publicity System\" for more information on registration, filing, licensing and supervision.", body, new XRect(628, 90, 162, 55));
 
         Draw(graphics, "Name", bold, 54, 163.5);

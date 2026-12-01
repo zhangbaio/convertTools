@@ -130,10 +130,19 @@ public static class BusinessLicenseVision
         string Read(string name) => node[name]?.GetValue<string>()?.Trim() ?? "";
         var type = Read("type");
         var individual = type.Contains("个体", StringComparison.Ordinal);
+        var edition = Read("edition") switch
+        {
+            "original" => BusinessLicenseEdition.Original,
+            "duplicate" => BusinessLicenseEdition.Duplicate,
+            _ => BusinessLicenseEdition.Unknown,
+        };
         return new BusinessLicenseDraft
         {
             SourcePath = imagePath,
             Kind = individual ? "个体工商户" : "公司",
+            Edition = edition,
+            DuplicateNo = edition == BusinessLicenseEdition.Duplicate
+                ? BusinessLicenseDraft.NormalizeDuplicateNumber(Read("duplicateNo")) : "",
             CreditCode = BusinessLicenseCreditCode.Normalize(Read("creditCode")),
             Name = Read("name"),
             Type = type,
@@ -158,7 +167,9 @@ public static class BusinessLicenseVision
     private const string Prompt = """
         你在读取一张中国营业执照照片。只输出一个 JSON 对象，不要 Markdown。
         按原件逐字抄录，不要翻译，不要编造看不清的字。看不清就留空字符串。
-        键名为 creditCode、name、type、personName、capital、establishDate、address、scope、authority、issueDate、creditBounds、creditRotation。
+        键名为 creditCode、name、type、personName、capital、establishDate、address、scope、authority、issueDate、edition、duplicateNo、creditBounds、creditRotation。
+        标题区域明确标有“副本”时 edition 填 duplicate；标题清晰且没有副本标记时填 original；模糊或裁切时填 unknown。
+        仅在明确是副本、编号可读时填写 duplicateNo，例如标题附近编号末尾括号中的 1-1，其他情况留空。
         creditCode 是 18 位统一社会信用代码，连续书写，不要空格。
         creditBounds 是输入图上的 [左,上,右,下]，横纵坐标各按 0–1000 表示，只框选统一社会信用代码标签和完整号码，留少量空白。
         creditRotation 是把局部顺时针转正的角度，只允许 0、90、180、270。不能确定位置或方向则对应字段返回 null。

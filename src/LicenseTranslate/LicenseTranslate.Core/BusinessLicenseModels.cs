@@ -1,7 +1,20 @@
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
 namespace LicenseTranslate.Core;
+
+public enum BusinessLicenseEdition
+{
+    Unknown,
+    Original,
+    Duplicate,
+}
 
 public sealed class BusinessLicenseDraft
 {
+    private static readonly Regex DuplicateSequence = new(@"[(（](?<number>[0-9]{1,5}(?:\s*[-–－]\s*[0-9]{1,5})?)[)）]\s*$");
+    private static readonly Regex DuplicateNumber = new(@"^[0-9]{1,5}(?:\s*[-–－]\s*[0-9]{1,5})?$");
+
     public string SourcePath { get; set; } = "";
     public string Kind { get; set; } = "公司";
     public string CreditCode { get; set; } = "";
@@ -27,6 +40,16 @@ public sealed class BusinessLicenseDraft
     public string Authority { get; set; } = "";
     public string IssueDate { get; set; } = "";
     public string DuplicateNo { get; set; } = "";
+    public BusinessLicenseEdition? Edition { get; set; }
+    public bool EditionEdited { get; set; }
+
+    public void ApplyRecognizedEdition(BusinessLicenseDraft parsed)
+    {
+        if (EditionEdited) return;
+        Edition = parsed.Edition;
+        DuplicateNo = parsed.DuplicateNo;
+        EnglishDuplicateNo = "";
+    }
 
     public string EnglishName { get; set; } = "";
     public string EnglishType { get; set; } = "";
@@ -42,6 +65,31 @@ public sealed class BusinessLicenseDraft
     public string EnglishAuthority { get; set; } = "";
     public string EnglishIssueDate { get; set; } = "";
     public string EnglishDuplicateNo { get; set; } = "";
+
+    [JsonIgnore]
+    public string EffectiveDuplicateNumber
+    {
+        get
+        {
+            var translated = NormalizeDuplicateNumber(EnglishDuplicateNo);
+            return translated.Length != 0 ? translated : NormalizeDuplicateNumber(DuplicateNo);
+        }
+    }
+
+    [JsonIgnore]
+    public BusinessLicenseEdition EffectiveEdition => Edition ??
+        (EffectiveDuplicateNumber.Length != 0 ? BusinessLicenseEdition.Duplicate : BusinessLicenseEdition.Unknown);
+
+    internal static string NormalizeDuplicateNumber(string? value)
+    {
+        var number = value?.Trim() ?? "";
+        var match = DuplicateSequence.Match(number);
+        if (match.Success)
+            number = match.Groups["number"].Value;
+        return DuplicateNumber.IsMatch(number)
+            ? Regex.Replace(number, @"\s+", "").Replace('–', '-').Replace('－', '-')
+            : "";
+    }
 
     public string DisplayName => string.IsNullOrWhiteSpace(PersonName)
         ? Path.GetFileName(SourcePath)

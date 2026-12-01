@@ -154,10 +154,22 @@ public partial class BusinessLicenseTranslateView : UserControl
         EnglishCreditBox.Text = code;
     }
 
+    private void EditionBox_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || _current is null || EditionBox.SelectedIndex < 0) return;
+        var edition = (BusinessLicenseEdition)EditionBox.SelectedIndex;
+        _current.Edition = edition;
+        _current.EditionEdited = true;
+        DuplicateNumberForm.IsVisible = edition == BusinessLicenseEdition.Duplicate;
+    }
+
     private void Show(BusinessLicenseDraft draft)
     {
         _current = draft;
         _loading = true;
+        EditionBox.SelectedIndex = (int)draft.EffectiveEdition;
+        DuplicateNumberForm.IsVisible = draft.EffectiveEdition == BusinessLicenseEdition.Duplicate;
+        DuplicateNumberBox.Text = draft.EffectiveDuplicateNumber;
         CreditBox.Text = draft.CreditCode;
         EnglishCreditBox.Text = draft.CreditCode;
         NameBox.Text = draft.Name;
@@ -192,6 +204,12 @@ public partial class BusinessLicenseTranslateView : UserControl
     private void SaveCurrent()
     {
         if (_current is null || _loading) return;
+        var duplicateNumber = DuplicateNumberBox.Text ?? "";
+        if (_current.EffectiveEdition == BusinessLicenseEdition.Duplicate && duplicateNumber != _current.EffectiveDuplicateNumber)
+        {
+            _current.DuplicateNo = _current.EnglishDuplicateNo = duplicateNumber;
+            _current.EditionEdited = true;
+        }
         _current.CreditCode = BusinessLicenseCreditCode.Normalize(CreditBox.Text ?? "");
         _current.Name = NameBox.Text ?? "";
         _current.Type = TypeBox.Text ?? "";
@@ -258,6 +276,6 @@ public partial class BusinessLicenseTranslateView : UserControl
         target.Scope = parsed.Scope;
         target.Authority = parsed.Authority;
         target.IssueDate = parsed.IssueDate;
-        target.DuplicateNo = parsed.DuplicateNo;
+        target.ApplyRecognizedEdition(parsed);
     }
 }

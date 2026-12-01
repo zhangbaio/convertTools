@@ -14,6 +14,15 @@ public static class BusinessLicenseParser
         var flat = string.Join("\n", lines);
         var individual = flat.Contains("个体工商户", StringComparison.Ordinal) || flat.Contains("经营者", StringComparison.Ordinal);
         var dates = Dates(flat).ToList();
+        var title = lines.FindIndex(line => line == "营业执照" || Regex.IsMatch(line, @"^营业执照[(（]副本[)）]$"));
+        var header = title < 0 ? "" : string.Join("\n", lines.Skip(Math.Max(0, title - 4)).Take(6));
+        var duplicate = title >= 0 &&
+            (Regex.IsMatch(lines[title], @"[(（]副本[)）]$") ||
+             title + 1 < lines.Count && Regex.IsMatch(lines[title + 1], @"^[(（]?副本[)）]?$") ||
+             Regex.IsMatch(header, @"^副本编号", RegexOptions.Multiline));
+        var duplicateNumber = duplicate
+            ? Regex.Match(header, @"^(?:副本)?编号\s*[:：]?\s*(?<number>[^\r\n]+)", RegexOptions.Multiline).Groups["number"].Value
+            : "";
         var draft = new BusinessLicenseDraft
         {
             SourcePath = sourcePath,
@@ -36,7 +45,9 @@ public static class BusinessLicenseParser
             Authority = FirstLine(lines, line => line.Contains("市场监督管理局", StringComparison.Ordinal)),
             IssueDate = dates.Skip(1).FirstOrDefault() ?? dates.FirstOrDefault() ?? "",
             PersonRole = individual ? "经营者" : "法定代表人",
-            DuplicateNo = Regex.Match(flat, @"副本编号[:：]?([0-9]+)").Groups[1].Value,
+            Edition = duplicate ? BusinessLicenseEdition.Duplicate
+                : title >= 0 ? BusinessLicenseEdition.Original : BusinessLicenseEdition.Unknown,
+            DuplicateNo = BusinessLicenseDraft.NormalizeDuplicateNumber(duplicateNumber),
         };
         if (!string.IsNullOrWhiteSpace(draft.Type))
             draft.Type = Regex.Replace(draft.Type, @"^[^有个]+", "");

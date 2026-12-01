@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using LicenseTranslate.Core;
 using Xunit;
 
@@ -6,6 +7,43 @@ namespace LicenseTranslate.Auth.Tests;
 public class BusinessLicenseExporterTests : IDisposable
 {
     private readonly DirectoryInfo _output = Directory.CreateTempSubdirectory("license-export-");
+
+    [Theory]
+    [InlineData(BusinessLicenseEdition.Original, "1-1", "")]
+    [InlineData(BusinessLicenseEdition.Unknown, "1-1", "")]
+    [InlineData(BusinessLicenseEdition.Duplicate, "", "(Duplicate)")]
+    [InlineData(BusinessLicenseEdition.Duplicate, "S2512026035827G（1－1）", "(Duplicate)(1-1)")]
+    [InlineData(null, "2-1", "(Duplicate)(2-1)")]
+    [InlineData(null, "—", "")]
+    [InlineData(null, "", "")]
+    public void Word_and_pdf_export_accept_the_reviewed_license_edition(BusinessLicenseEdition? edition, string number, string subtitle)
+    {
+        var draft = CreateDraft();
+        draft.Edition = edition;
+        draft.DuplicateNo = number;
+        var (word, pdf) = BusinessLicenseExporter.ExportWordAndPdf(draft);
+        using var archive = ZipFile.OpenRead(word);
+        using var reader = new StreamReader(archive.GetEntry("word/document.xml")!.Open());
+        var text = reader.ReadToEnd();
+        Assert.Contains("Business License", text);
+        if (subtitle.Length == 0)
+            Assert.DoesNotContain("(Duplicate)", text);
+        else
+            Assert.Contains(subtitle, text);
+        Assert.True(File.ReadAllBytes(pdf).AsSpan().StartsWith("%PDF-"u8));
+    }
+
+    [Theory]
+    [InlineData("营业执照\n统一社会信用代码", BusinessLicenseEdition.Original, "")]
+    [InlineData("编号：S2512026035827G(1-1)\n营 业 执 照\n（副 本）", BusinessLicenseEdition.Duplicate, "1-1")]
+    [InlineData("营业执照（副本）", BusinessLicenseEdition.Duplicate, "")]
+    [InlineData("统一社会信用代码\n编号：S2512026035827G(1-1)", BusinessLicenseEdition.Unknown, "")]
+    public void Ocr_uses_the_title_region_to_identify_duplicates(string text, BusinessLicenseEdition edition, string number)
+    {
+        var draft = BusinessLicenseParser.Parse("sample.png", text);
+        Assert.Equal(edition, draft.EffectiveEdition);
+        Assert.Equal(number, draft.EffectiveDuplicateNumber);
+    }
 
     [Fact]
     public void Local_credit_code_with_invalid_checksum_does_not_block_export()
