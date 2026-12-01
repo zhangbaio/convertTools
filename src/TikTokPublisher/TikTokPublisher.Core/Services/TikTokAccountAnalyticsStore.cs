@@ -19,6 +19,7 @@ public sealed class TikTokAccountAnalyticsStore
                 total_views INTEGER NOT NULL,
                 valid_views INTEGER NOT NULL,
                 fetched_at TEXT NOT NULL,
+                valid_views_reported INTEGER,
                 PRIMARY KEY (account_id, event_date)
             );
             CREATE TABLE IF NOT EXISTS series_snapshots (
@@ -65,6 +66,21 @@ public sealed class TikTokAccountAnalyticsStore
                 fetched_at TEXT NOT NULL
             );
             """);
+        EnsureDailyCoverageColumn(conn);
+    }
+
+    private static void EnsureDailyCoverageColumn(SqliteConnection conn)
+    {
+        using var transaction = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info('account_daily_stats') WHERE name = 'valid_views_reported'";
+        if ((long)cmd.ExecuteScalar()! == 0)
+        {
+            cmd.CommandText = "ALTER TABLE account_daily_stats ADD COLUMN valid_views_reported INTEGER";
+            cmd.ExecuteNonQuery();
+        }
+        transaction.Commit();
     }
 
     internal void ReplaceSeriesCatalog(string accountId, string site, IReadOnlyCollection<TikTokSeriesCatalogEntry> entries,
@@ -194,31 +210,38 @@ public sealed class TikTokAccountAnalyticsStore
         return DateOnly.TryParse(value, out var date) ? date : null;
     }
 
-    public void UpsertDaily(string accountId, IEnumerable<TikTokAccountDailyStat> rows)
+    public void UpsertDaily(string accountId, IEnumerable<TikTokAccountDailyStat> rows, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var now = DateTimeOffset.Now.ToString("O");
         using var conn = Open();
         using var tx = conn.BeginTransaction();
         foreach (var row in rows)
         {
+            ct.ThrowIfCancellationRequested();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
-                INSERT INTO account_daily_stats (account_id, event_date, total_views, valid_views, fetched_at)
-                VALUES ($id, $date, $total, $valid, $at)
+                INSERT INTO account_daily_stats (account_id, event_date, total_views, valid_views, fetched_at, valid_views_reported)
+                VALUES ($id, $date, $total, $valid, $at, $reported)
                 ON CONFLICT(account_id, event_date) DO UPDATE SET
                     total_views = excluded.total_views,
                     valid_views = excluded.valid_views,
-                    fetched_at = excluded.fetched_at
+                    fetched_at = excluded.fetched_at,
+                    valid_views_reported = excluded.valid_views_reported
+                WHERE excluded.valid_views_reported = 1
+                   OR COALESCE(account_daily_stats.valid_views_reported, account_daily_stats.valid_views > 0) = 0
                 """;
             cmd.Parameters.AddWithValue("$id", accountId);
             cmd.Parameters.AddWithValue("$date", row.Date.ToString("yyyy-MM-dd"));
             cmd.Parameters.AddWithValue("$total", row.TotalViews);
             cmd.Parameters.AddWithValue("$valid", row.ValidViews);
             cmd.Parameters.AddWithValue("$at", now);
+            cmd.Parameters.AddWithValue("$reported", (object?)row.ValidViewsReported ?? DBNull.Value);
             cmd.ExecuteNonQuery();
         }
 
+        ct.ThrowIfCancellationRequested();
         tx.Commit();
     }
 
@@ -227,7 +250,7 @@ public sealed class TikTokAccountAnalyticsStore
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT event_date, total_views, valid_views, fetched_at
+            SELECT event_date, total_views, valid_views, fetched_at, valid_views_reported
             FROM account_daily_stats
             WHERE account_id = $id
             ORDER BY event_date
@@ -243,6 +266,7 @@ public sealed class TikTokAccountAnalyticsStore
                 reader.GetInt64(2))
             {
                 FetchedAt = DateTimeOffset.TryParse(reader.GetString(3), out var fetchedAt) ? fetchedAt : null,
+                ValidViewsReported = reader.IsDBNull(4) ? null : reader.GetBoolean(4),
             });
         }
 

@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.Controls;
 using TikTokPublisher.Ui.Services;
@@ -23,6 +24,10 @@ public partial class TikTokAccountAnalyticsView : UserControl
         Color.Parse("#0891B2"),
         Color.Parse("#BE185D"),
         Color.Parse("#4B5563"),
+        Color.Parse("#0F766E"),
+        Color.Parse("#C2410C"),
+        Color.Parse("#4338CA"),
+        Color.Parse("#A16207"),
     ];
 
     private static readonly (int Days, string Label)[] DailyRanges =
@@ -41,6 +46,7 @@ public partial class TikTokAccountAnalyticsView : UserControl
     private readonly Dictionary<string, Button> _accountUpdateButtons = new(StringComparer.Ordinal);
     private int _dailyRangeDays = 30;
     private string? _trendAccountId;
+    private bool _updatingMonthlyAccounts;
     private int _fullSyncCount;
     private DispatcherTimer? _morningTimer;
     private bool _viewReady;
@@ -50,11 +56,15 @@ public partial class TikTokAccountAnalyticsView : UserControl
     private const string MorningSyncMarker = "morning_series_catalog_sync";
 
     private sealed record ListingDisplay(int Listed, int? AddedToday, DateTimeOffset? FetchedAt);
+    private sealed record MonthlyAccountChoice(string? Id, string Name)
+    {
+        public override string ToString() => Name;
+    }
 
     public TikTokAccountAnalyticsView()
     {
         InitializeComponent();
-        MonthlyChart.HoverTextChanged += text => DailyHoverText.Text = text ?? string.Empty;
+        MonthlyChart.HoverTextChanged += text => MonthlyHoverText.Text = text ?? "";
         DailyChart.HoverTextChanged += text => DailyHoverText.Text = text ?? "";
         BuildDailyRangeButtons();
     }
@@ -85,7 +95,12 @@ public partial class TikTokAccountAnalyticsView : UserControl
 
     public void Activate()
     {
-        if (!_enabled || _store is null || _viewReady) return;
+        if (!_enabled || _store is null) return;
+        if (_viewReady)
+        {
+            BuildCharts();
+            return;
+        }
         StatusText.Text = "正在加载统计";
         Dispatcher.UIThread.Post(LoadVisiblePage, DispatcherPriority.Background);
     }
@@ -347,7 +362,7 @@ public partial class TikTokAccountAnalyticsView : UserControl
     private void BuildCharts()
     {
         if (_store is null) return;
-        var loaded = _accounts.Select(account => (account, rows: _store.ListDaily(account.Id))).ToList();
+        var loaded = LoadPlaybackRows(_store);
         var lastFetched = loaded.SelectMany(item => item.rows).Select(row => row.FetchedAt).Max();
         LastFetchedText.Text = lastFetched is { } time ? $"播放数据最近拉取 · {time.ToLocalTime():yyyy-MM-dd HH:mm}" : "播放数据最近拉取 · 暂无记录";
         var today = DateOnly.FromDateTime(DateTime.Now);
@@ -357,12 +372,7 @@ public partial class TikTokAccountAnalyticsView : UserControl
             .Distinct()
             .OrderBy(date => date)
             .ToList();
-        var months = loaded.SelectMany(item => TikTokAccountAnalyticsLogic.SumByMonth(item.rows).Select(row => row.Month))
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(month => month, StringComparer.Ordinal)
-            .ToList();
         var daily = new List<AnalyticsChartSeries>();
-        var monthly = new List<AnalyticsChartSeries>();
         for (var index = 0; index < loaded.Count; index++)
         {
             var (account, rows) = loaded[index];
@@ -375,16 +385,9 @@ public partial class TikTokAccountAnalyticsView : UserControl
                     date.ToString("MM-dd"),
                     byDate.TryGetValue(date, out var row) ? row.ValidViews : double.NaN,
                     date.ToString("yyyy-MM-dd"))).ToList()));
-            var byMonth = TikTokAccountAnalyticsLogic.SumByMonth(rows).ToDictionary(item => item.Month, item => item.ValidViews);
-            monthly.Add(new AnalyticsChartSeries(
-                account.DisplayName,
-                color,
-                months.Select(month => AnalyticsChartPoint.ForPlayback(
-                    month, byMonth.TryGetValue(month, out var views) ? views : double.NaN, month)).ToList()));
         }
 
         var accounts = loaded.Select((item, index) => new AnalyticsAccountSeries(item.account.Id, daily[index])).ToArray();
-        var monthlyAccounts = loaded.Select((item, index) => new AnalyticsAccountSeries(item.account.Id, monthly[index])).ToArray();
         var selected = Array.FindIndex(accounts, item => item.Key == _trendAccountId);
         if (selected < 0)
             _trendAccountId = null;
@@ -392,7 +395,7 @@ public partial class TikTokAccountAnalyticsView : UserControl
         ChartScopeText.Text = compare ? "全部账号 · 悬停查看各账号数据" : selected < 0 ? "全部账号" : daily[selected].Name;
         DailyHoverText.Text = "";
         DailyChart.Series = compare ? daily : selected < 0 ? [AnalyticsDashboardSummary.Aggregate(accounts, "全部账号")] : [daily[selected]];
-        MonthlyChart.Series = compare ? monthly : selected < 0 ? [AnalyticsDashboardSummary.Aggregate(monthlyAccounts, "全部账号")] : [monthly[selected]];
+        BuildMonthlyChart(loaded);
         var refreshed = _listings.Values.Where(item => item.AddedToday.HasValue).ToArray();
         DashboardSummary.Update(accounts,
             ("已上架", FormatCount(_listings.Values.Sum(item => (long)item.Listed))),
@@ -410,13 +413,81 @@ public partial class TikTokAccountAnalyticsView : UserControl
 
     private void OnCompareToggleChanged(object? sender, Avalonia.Interactivity.RoutedEventArgs e) => BuildCharts();
 
-    private void OnMonthlyToggleChanged(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    private List<(AccountItemViewModel account, IReadOnlyList<TikTokAccountDailyStat> rows)> LoadPlaybackRows(
+        TikTokAccountAnalyticsStore store) =>
+        _accounts.Select(account => (account, rows: store.ListDaily(account.Id))).ToList();
+
+    private void OnMonthlyAccountChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (DailyChart is null || MonthlyChart is null) return;
-        var monthly = MonthlyToggle.IsChecked == true;
-        DailyChart.IsVisible = !monthly;
-        MonthlyChart.IsVisible = monthly;
-        DailyHoverText.Text = "";
+        if (!_updatingMonthlyAccounts && _viewReady && _store is { } store)
+            BuildMonthlyChart(LoadPlaybackRows(store));
+    }
+
+    private void BuildMonthlyChart(IReadOnlyList<(AccountItemViewModel account, IReadOnlyList<TikTokAccountDailyStat> rows)> loaded)
+    {
+        RefreshMonthlyAccountChoices();
+        var today = TikTokSeriesCatalogSyncService.BeijingDate(DateTimeOffset.UtcNow);
+        var start = TikTokAccountAnalyticsLogic.NextDailyStart(null, today);
+        var months = Enumerable.Range(0, (today.Year - start.Year) * 12 + today.Month - start.Month + 1)
+            .Select(offset => new DateOnly(start.Year, start.Month, 1).AddMonths(offset)).ToArray();
+        var selectedId = (MonthlyAccountPicker.SelectedItem as MonthlyAccountChoice)?.Id;
+        var series = new List<AnalyticsChartSeries>();
+        DateTimeOffset? fetchedAt = null;
+        for (var index = 0; index < loaded.Count; index++)
+        {
+            var (account, rows) = loaded[index];
+            if (selectedId is not null && account.Id != selectedId)
+                continue;
+
+            var latest = rows.Where(row => row.HasValidViews).Select(row => row.FetchedAt).Max();
+            if (latest is not null && (fetchedAt is null || latest > fetchedAt))
+                fetchedAt = latest;
+
+            series.Add(new AnalyticsChartSeries(
+                account.DisplayName, Palette[index % Palette.Length], BuildMonthlyPoints(months, rows)));
+        }
+
+        MonthlyHoverText.Text = "";
+        MonthlyFetchedText.Text = fetchedAt is { } at
+            ? $"月度播放数据最近拉取 · {at.ToOffset(TikTokSeriesCatalogSyncService.BeijingOffset):yyyy-MM-dd HH:mm}（北京时间）"
+            : "";
+        MonthlyChart.Series = series;
+    }
+
+    private void RefreshMonthlyAccountChoices()
+    {
+        var choices = _accounts.Select(account => new MonthlyAccountChoice(account.Id, account.DisplayName))
+            .Prepend(new MonthlyAccountChoice(null, "全部账号")).ToArray();
+        if (MonthlyAccountPicker.ItemsSource is IEnumerable<MonthlyAccountChoice> previous && choices.SequenceEqual(previous))
+            return;
+
+        var selectedId = (MonthlyAccountPicker.SelectedItem as MonthlyAccountChoice)?.Id;
+        _updatingMonthlyAccounts = true;
+        try
+        {
+            MonthlyAccountPicker.ItemsSource = choices;
+            MonthlyAccountPicker.SelectedItem = choices.FirstOrDefault(choice => choice.Id == selectedId) ?? choices[0];
+        }
+        finally
+        {
+            _updatingMonthlyAccounts = false;
+        }
+    }
+
+    internal static AnalyticsChartPoint[] BuildMonthlyPoints(
+        IReadOnlyList<DateOnly> months, IReadOnlyList<TikTokAccountDailyStat> rows)
+    {
+        var byMonth = TikTokAccountAnalyticsLogic.SumByMonth(rows).ToDictionary(stat => stat.Month);
+        return months.Select(month =>
+        {
+            var label = month.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+            if (!byMonth.TryGetValue(month, out var stat))
+                return new AnalyticsChartPoint(label, double.NaN, "");
+
+            var point = AnalyticsChartPoint.ForPlayback(label, stat.ValidViews, label);
+            var coverage = stat.IsPartial ? $"，部分数据 · {stat.CoveredDays} 天" : "";
+            return point with { ToolTip = $"{point.ToolTip}（截至 {stat.LatestDate:MM-dd}{coverage}）" };
+        }).ToArray();
     }
 
     private static string FormatListingFetchedAt(DateTimeOffset? fetchedAt) =>

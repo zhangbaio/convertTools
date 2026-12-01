@@ -34,20 +34,20 @@ public static class TikTokAccountAnalyticsSyncService
 
         var (cookie, proxy) = ReadConnection(account, name);
         var today = DateOnly.FromDateTime(DateTime.Now);
-        var start = TikTokAccountAnalyticsLogic.NextDailyStart(store.LatestDailyDate(account.Id), today);
-        foreach (var (windowStart, windowEnd) in TikTokAccountAnalyticsLogic.Windows(start, today))
+        var dailyThrough = TikTokSeriesCatalogSyncService.BeijingDate(DateTimeOffset.UtcNow);
+        foreach (var (windowStart, windowEnd) in
+                 TikTokAccountAnalyticsLogic.DailySyncWindows(store.ListDaily(account.Id), dailyThrough))
         {
             ct.ThrowIfCancellationRequested();
             log?.Invoke($"{prefix} 正在拉取 {windowStart:yyyy-MM-dd} 至 {windowEnd:yyyy-MM-dd} 的每日播放");
             try
             {
                 var json = await client.PostDailyStatsAsync(cookie, proxy, windowStart, windowEnd, ct).ConfigureAwait(false);
-                store.UpsertDaily(account.Id, TikTokAccountAnalyticsLogic.ParseDailyStats(json, windowStart, windowEnd));
+                store.UpsertDaily(account.Id, TikTokAccountAnalyticsLogic.ParseDailyStats(json, windowStart, windowEnd), ct);
             }
             catch (Exception ex) when (IsRequestFailure(ex, ct))
             {
                 failures.Add($"{windowStart:yyyy-MM-dd} 至 {windowEnd:yyyy-MM-dd} 的每日播放：{DescribeFailure(ex)}");
-                break;
             }
         }
 

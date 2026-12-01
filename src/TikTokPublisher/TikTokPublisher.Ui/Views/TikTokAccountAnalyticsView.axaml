@@ -4,7 +4,7 @@
              x:Class="TikTokPublisher.Ui.Views.TikTokAccountAnalyticsView"
              Background="{StaticResource PythonPanelBgBrush}">
     <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-    <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto" Margin="16" RowSpacing="12">
+    <Grid RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" Margin="16" RowSpacing="12">
         <Grid ColumnDefinitions="*,Auto,Auto">
             <StackPanel>
                 <TextBlock Text="数据统计" FontSize="20" FontWeight="SemiBold" />
@@ -28,14 +28,10 @@
                         <TextBlock Text="有效播放趋势" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
                         <StackPanel x:Name="DailyRangePanel" Orientation="Horizontal" Spacing="6" />
                         <ToggleButton x:Name="CompareToggle" Content="账号对比" IsChecked="True" Margin="8,0,0,0" IsCheckedChanged="OnCompareToggleChanged" />
-                        <ToggleButton x:Name="MonthlyToggle" Content="按月" Margin="8,0,0,0" IsCheckedChanged="OnMonthlyToggleChanged" />
                     </WrapPanel>
                     <TextBlock x:Name="DailyHoverText" DockPanel.Dock="Top" Foreground="#475569" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="ChartScopeText" DockPanel.Dock="Top" Foreground="#475569" FontSize="12" />
-                    <Panel Height="245">
-                        <controls:AnalyticsLineChart x:Name="DailyChart" />
-                        <controls:AnalyticsLineChart x:Name="MonthlyChart" IsVisible="False" />
-                    </Panel>
+                    <controls:AnalyticsLineChart x:Name="DailyChart" Height="245" />
                 </DockPanel>
             </Border>
             <Border Grid.Column="1" Background="White" CornerRadius="8" Padding="14">
@@ -48,11 +44,24 @@
             </Border>
         </Grid>
 
-        <Expander Grid.Row="3" Header="账号收益与上架明细" HorizontalAlignment="Stretch">
+        <Border Grid.Row="3" Background="White" CornerRadius="8" Padding="14">
+            <DockPanel>
+                <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <TextBlock Text="每月有效播放量" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
+                    <ComboBox x:Name="MonthlyAccountPicker" MinWidth="160"
+                              AutomationProperties.Name="月度统计账号" SelectionChanged="OnMonthlyAccountChanged" />
+                </WrapPanel>
+                <TextBlock x:Name="MonthlyFetchedText" DockPanel.Dock="Top" Foreground="#475569" FontSize="12" />
+                <TextBlock x:Name="MonthlyHoverText" DockPanel.Dock="Top" Foreground="#475569" TextTrimming="CharacterEllipsis" />
+                <controls:AnalyticsLineChart x:Name="MonthlyChart" Height="300" />
+            </DockPanel>
+        </Border>
+
+        <Expander Grid.Row="4" Header="账号收益与上架明细" HorizontalAlignment="Stretch">
             <StackPanel x:Name="RevenuePanel" />
         </Expander>
 
-        <TextBlock x:Name="ErrorText" Grid.Row="4" Foreground="#B45309" TextWrapping="Wrap" />
+        <TextBlock x:Name="ErrorText" Grid.Row="5" Foreground="#B45309" TextWrapping="Wrap" />
     </Grid>
     </ScrollViewer>
 </UserControl>

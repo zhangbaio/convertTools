@@ -34,6 +34,28 @@ public static class TikTokAccountAnalyticsLogic
         }
     }
 
+    public static IEnumerable<(DateOnly Start, DateOnly End)> DailySyncWindows(
+        IReadOnlyList<TikTokAccountDailyStat> cached, DateOnly today)
+    {
+        var covered = cached.Where(row => row.HasValidViews).Select(row => row.Date).ToHashSet();
+        var latest = cached.Select(row => (DateOnly?)row.Date).Max();
+        var incrementalStart = NextDailyStart(latest, today);
+        var earliest = NextDailyStart(null, today);
+        var pending = Enumerable.Range(0, today.DayNumber - earliest.DayNumber + 1)
+            .Select(earliest.AddDays)
+            .Where(date => date >= incrementalStart || !covered.Contains(date))
+            .ToArray();
+
+        for (var index = 0; index < pending.Length;)
+        {
+            var start = pending[index++];
+            var end = start;
+            while (index < pending.Length && pending[index].DayNumber - start.DayNumber < MaxWindowDays)
+                end = pending[index++];
+            yield return (start, end);
+        }
+    }
+
     public static IReadOnlyList<TikTokAccountDailyStat> ParseDailyStats(string json, DateOnly requestedStart, DateOnly requestedEnd)
     {
         using var document = JsonDocument.Parse(json);
@@ -49,16 +71,25 @@ public static class TikTokAccountAnalyticsLogic
                 continue;
             if (date < requestedStart || date > requestedEnd) continue;
             var metrics = row.TryGetProperty("metrics", out var node) ? node : row;
-            parsed[date] = new TikTokAccountDailyStat(date, ReadLong(metrics, "vv"), ReadLong(metrics, "innerfeedVv"));
+            var reported = TryReadLong(metrics, "innerfeedVv", out var validViews) && validViews >= 0;
+            parsed[date] = new TikTokAccountDailyStat(date, ReadLong(metrics, "vv"), reported ? validViews : 0)
+            {
+                ValidViewsReported = reported,
+            };
         }
 
         var latest = ReadDate(data, "latestEventDate");
+        if (latest == DateOnly.MinValue && parsed.Count > 0)
+            latest = parsed.Keys.Max();
         var last = requestedEnd < latest ? requestedEnd : latest;
         if (last < requestedStart) return [];
 
         var result = new List<TikTokAccountDailyStat>();
         for (var date = requestedStart; date <= last; date = date.AddDays(1))
-            result.Add(parsed.GetValueOrDefault(date) ?? new TikTokAccountDailyStat(date, 0, 0));
+            result.Add(parsed.GetValueOrDefault(date) ?? new TikTokAccountDailyStat(date, 0, 0)
+            {
+                ValidViewsReported = false,
+            });
         return result;
     }
 
@@ -150,10 +181,12 @@ public static class TikTokAccountAnalyticsLogic
         return points;
     }
 
-    public static IReadOnlyList<(string Month, long ValidViews)> SumByMonth(IEnumerable<TikTokAccountDailyStat> rows) =>
-        rows.GroupBy(row => row.Date.ToString("yyyy-MM", CultureInfo.InvariantCulture))
-            .OrderBy(group => group.Key, StringComparer.Ordinal)
-            .Select(group => (group.Key, group.Sum(row => row.ValidViews)))
+    public static IReadOnlyList<TikTokAccountMonthlyStat> SumByMonth(IEnumerable<TikTokAccountDailyStat> rows) =>
+        rows.Where(row => row.HasValidViews)
+            .GroupBy(row => new DateOnly(row.Date.Year, row.Date.Month, 1))
+            .OrderBy(group => group.Key)
+            .Select(group => new TikTokAccountMonthlyStat(
+                group.Key, group.Sum(row => row.ValidViews), group.Count(), group.Max(row => row.Date)))
             .ToList();
 
     private static void EnsureSuccess(JsonElement root)
@@ -214,15 +247,19 @@ public static class TikTokAccountAnalyticsLogic
         };
     }
 
-    private static long ReadLong(JsonElement element, string name)
+    private static long ReadLong(JsonElement element, string name) =>
+        TryReadLong(element, name, out var value) ? value : 0;
+
+    private static bool TryReadLong(JsonElement element, string name, out long result)
     {
+        result = 0;
         if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(name, out var value))
-            return 0;
-        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number))
-            return number;
-        if (value.ValueKind == JsonValueKind.String &&
-            long.TryParse(value.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
-            return parsed;
-        return 0;
+            return false;
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number => value.TryGetInt64(out result),
+            JsonValueKind.String => long.TryParse(value.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out result),
+            _ => false,
+        };
     }
 }

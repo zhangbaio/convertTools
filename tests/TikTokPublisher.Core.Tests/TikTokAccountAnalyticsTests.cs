@@ -1,6 +1,8 @@
+using Microsoft.Data.Sqlite;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.Controls;
+using TikTokPublisher.Ui.Views;
 
 namespace TikTokPublisher.Core.Tests;
 
@@ -70,8 +72,106 @@ public class TikTokAccountAnalyticsTests
         var rows = TikTokAccountAnalyticsLogic.ParseDailyStats(json, new DateOnly(2026, 10, 6), new DateOnly(2026, 10, 8));
         Assert.Equal(3, rows.Count);
         Assert.Equal(0, rows[0].ValidViews);
+        Assert.False(rows[0].HasValidViews);
         Assert.Equal(8, rows[1].ValidViews);
+        Assert.True(rows[1].HasValidViews);
         Assert.Equal(2, rows[2].ValidViews);
+    }
+
+    [Fact]
+    public void Monthly_chart_distinguishes_reported_zero_from_an_empty_month_and_shows_partial_coverage()
+    {
+        const string json = """
+            {"code":0,"data":{"latestEventDate":"2027-01-03","dailyRows":[
+              {"eventDate":"2026-11-29","metrics":{"innerfeedVv":"10"}},
+              {"eventDate":"2026-11-30","metrics":{"innerfeedVv":"25"}},
+              {"eventDate":"2026-12-01","metrics":{"vv":"10"}},
+              {"eventDate":"2027-01-03","metrics":{"innerfeedVv":"0"}}
+            ]}}
+            """;
+        var months = new[] { new DateOnly(2026, 11, 1), new DateOnly(2026, 12, 1), new DateOnly(2027, 1, 1) };
+        var rows = TikTokAccountAnalyticsLogic.ParseDailyStats(json, months[0], new DateOnly(2027, 1, 5));
+        var points = TikTokAccountAnalyticsView.BuildMonthlyPoints(months, rows);
+
+        Assert.Equal(new[] { "2026-11", "2026-12", "2027-01" }, points.Select(point => point.Label));
+        Assert.Equal(35d, points[0].Value);
+        Assert.Contains("截至 11-30", points[0].ToolTip);
+        Assert.Contains("部分数据 · 2 天", points[0].ToolTip);
+        Assert.True(double.IsNaN(points[1].Value));
+        Assert.Empty(points[1].ToolTip);
+        Assert.Equal(0d, points[2].Value);
+        Assert.Contains("截至 01-03", points[2].ToolTip);
+    }
+
+    [Fact]
+    public void Daily_sync_backfills_missing_history_and_also_rechecks_the_latest_window_without_overlap()
+    {
+        var today = new DateOnly(2026, 12, 1);
+        var first = TikTokAccountAnalyticsLogic.EarliestDate;
+        var gap = first.AddDays(5);
+        var last = today.AddDays(-3);
+        var rows = Enumerable.Range(0, last.DayNumber - first.DayNumber + 1)
+            .Select(first.AddDays)
+            .Select(date => new TikTokAccountDailyStat(date, 0, 0) { ValidViewsReported = date != gap })
+            .ToArray();
+
+        var windows = TikTokAccountAnalyticsLogic.DailySyncWindows(rows, today).ToArray();
+
+        Assert.Equal(2, windows.Length);
+        Assert.Equal((gap, gap), windows[0]);
+        Assert.Equal((last, today), windows[1]);
+        Assert.Equal((last, today), Assert.Single(TikTokAccountAnalyticsLogic.DailySyncWindows(
+            rows.Select(row => row with { ValidViewsReported = true }).ToArray(), today)));
+    }
+
+    [Fact]
+    public void Old_daily_cache_keeps_known_views_and_can_recover_an_unverified_zero_from_the_api()
+    {
+        var directory = Directory.CreateTempSubdirectory("tiktok-monthly-cache-");
+        var path = Path.Combine(directory.FullName, "analytics.db");
+        try
+        {
+            using (var conn = new SqliteConnection($"Data Source={path}"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    CREATE TABLE account_daily_stats (
+                        account_id TEXT NOT NULL, event_date TEXT NOT NULL,
+                        total_views INTEGER NOT NULL, valid_views INTEGER NOT NULL, fetched_at TEXT NOT NULL,
+                        PRIMARY KEY (account_id, event_date)
+                    );
+                    INSERT INTO account_daily_stats VALUES
+                        ('a', '2026-10-01', 10, 8, '2026-10-05T00:00:00Z'),
+                        ('a', '2026-10-02', 0, 0, '2026-10-05T00:00:00Z');
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+            var store = new TikTokAccountAnalyticsStore(path);
+            var rows = store.ListDaily("a");
+            Assert.Null(rows[0].ValidViewsReported);
+            Assert.True(rows[0].HasValidViews);
+            Assert.False(rows[1].HasValidViews);
+            Assert.Equal(1, Assert.Single(TikTokAccountAnalyticsLogic.SumByMonth(rows)).CoveredDays);
+
+            store.UpsertDaily("a",
+            [
+                new(rows[0].Date, 0, 0) { ValidViewsReported = false },
+                new(rows[1].Date, 0, 0),
+            ]);
+            store.UpsertDaily("b", [new(rows[0].Date, 110, 100)]);
+            var reopened = new TikTokAccountAnalyticsStore(path);
+            var monthly = Assert.Single(TikTokAccountAnalyticsLogic.SumByMonth(reopened.ListDaily("a")));
+            Assert.Equal(8, monthly.ValidViews);
+            Assert.Equal(2, monthly.CoveredDays);
+            Assert.Equal(rows[1].Date, monthly.LatestDate);
+            Assert.Equal(100, Assert.Single(TikTokAccountAnalyticsLogic.SumByMonth(reopened.ListDaily("b"))).ValidViews);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            directory.Delete(recursive: true);
+        }
     }
 
     [Fact]

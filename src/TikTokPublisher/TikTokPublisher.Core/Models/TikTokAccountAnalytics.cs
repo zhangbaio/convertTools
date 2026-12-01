@@ -3,6 +3,15 @@ namespace TikTokPublisher.Core.Models;
 public sealed record TikTokAccountDailyStat(DateOnly Date, long TotalViews, long ValidViews)
 {
     public DateTimeOffset? FetchedAt { get; init; }
+    public bool? ValidViewsReported { get; init; } = true;
+
+    // Older cache entries do not distinguish reported zeroes from generated placeholders.
+    public bool HasValidViews => ValidViewsReported ?? ValidViews > 0;
+}
+
+public sealed record TikTokAccountMonthlyStat(DateOnly Month, long ValidViews, int CoveredDays, DateOnly LatestDate)
+{
+    public bool IsPartial => CoveredDays < DateTime.DaysInMonth(Month.Year, Month.Month);
 }
 
 public sealed record TikTokSeriesSnapshot(
