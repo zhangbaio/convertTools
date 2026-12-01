@@ -102,7 +102,7 @@ public sealed partial class ProjectInfoRewriter
         PublishInfoContext context, string prompt, string input, bool generateSynopsis, bool useEnglish,
         Action<string>? log, CancellationToken ct)
     {
-        var maxAttempts = useEnglish ? 3 : 2;
+        var maxAttempts = useEnglish ? 4 : 2;
         EnglishPublishRepair? repair = null;
         for (var attempt = 1; ; attempt++)
         {
