@@ -27,7 +27,7 @@ internal sealed class BusinessLicenseSheet
         var duplicateNo = string.IsNullOrWhiteSpace(draft.EnglishDuplicateNo) ? draft.DuplicateNo.Trim() : draft.EnglishDuplicateNo.Trim();
         return new BusinessLicenseSheet
         {
-            Credit = string.Concat(draft.CreditCode.Where(character => !char.IsWhiteSpace(character))),
+            Credit = BusinessLicenseCreditCode.Normalize(draft.CreditCode),
             Name = draft.EnglishName.Trim(),
             Type = draft.EnglishType.Trim(),
             ExtraLabel = individual ? "Form of Organization" : "Registered capital",

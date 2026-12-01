@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SkiaSharp;
 
 namespace LicenseTranslate.Core;
 
@@ -15,8 +16,85 @@ public static class BusinessLicenseVision
         if (string.IsNullOrWhiteSpace(options.ApiKey))
             throw new InvalidOperationException(BusinessLicenseAiTranslator.MissingApiKeyMessage);
 
+        if (new FileInfo(imagePath).Length > BusinessLicenseImage.MaxBytes)
+            throw new InvalidOperationException("执照图片超过 10 MB。");
         var bytes = await File.ReadAllBytesAsync(imagePath, cancellationToken);
-        var dataUri = "data:image/png;base64," + Convert.ToBase64String(bytes);
+        if (bytes.Length > BusinessLicenseImage.MaxBytes)
+            throw new InvalidOperationException("执照图片超过 10 MB。");
+        using var original = BusinessLicenseImage.Decode(bytes, out var format, out var origin);
+        using var oriented = origin == SKEncodedOrigin.TopLeft ? null : BusinessLicenseImage.Orient(original, origin);
+        var image = oriented ?? original;
+        if (oriented is not null || format is not (SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Png))
+        {
+            format = SKEncodedImageFormat.Jpeg;
+            bytes = BusinessLicenseImage.Encode(image, format);
+            if (bytes.Length > BusinessLicenseImage.MaxBytes)
+                throw new InvalidOperationException("转正后的执照图片超过 10 MB。");
+        }
+        var mediaType = format == SKEncodedImageFormat.Png ? "image/png" : "image/jpeg";
+
+        using var client = options.Handler is null ? new HttpClient() : new HttpClient(options.Handler, disposeHandler: false);
+        client.Timeout = TimeSpan.FromSeconds(120);
+        var data = await RequestAsync(client, options, Prompt, mediaType, bytes, cancellationToken);
+        var draft = Parse(imagePath, data);
+        draft.CreditReview = await ReviewCreditAsync(client, options, image, data, draft.CreditCode, cancellationToken);
+        if (draft.CreditReview.Pending) draft.CreditCode = "";
+        return draft;
+    }
+
+    private static async Task<BusinessLicenseCreditReview> ReviewCreditAsync(
+        HttpClient client, BusinessLicenseTranslationOptions options, SKBitmap image, JsonObject data, string full,
+        CancellationToken cancellationToken)
+    {
+        var review = new BusinessLicenseCreditReview(full, "", null);
+        if (data["creditBounds"] is not JsonArray bounds || bounds.Count != 4 ||
+            data["creditRotation"] is not JsonValue angle || !angle.TryGetValue<int>(out var rotation) ||
+            rotation is not (0 or 90 or 180 or 270)) return review;
+        var values = new int[4];
+        for (var i = 0; i < values.Length; i++)
+        {
+            if (bounds[i] is not JsonValue coordinate || !coordinate.TryGetValue(out values[i]) || values[i] is < 0 or > 1000)
+                return review;
+        }
+        if (values[0] >= values[2] || values[1] >= values[3]) return review;
+        var left = values[0] * image.Width / 1000;
+        var top = values[1] * image.Height / 1000;
+        var width = (values[2] * image.Width + 999) / 1000 - left;
+        var height = (values[3] * image.Height + 999) / 1000 - top;
+        if (width < 4 || height < 4 || (long)width * height > (long)image.Width * image.Height / 3) return review;
+        cancellationToken.ThrowIfCancellationRequested();
+        using var crop = BusinessLicenseImage.Crop(image, SKRect.Create(left, top, width, height), rotation);
+        var local = BusinessLicenseImage.Encode(crop, SKEncodedImageFormat.Png);
+        if (local.Length > BusinessLicenseImage.MaxBytes) return review;
+        review = review with { Image = local };
+        try
+        {
+            using var localTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            localTimeout.CancelAfter(TimeSpan.FromSeconds(20));
+            var second = await RequestAsync(client, options, CreditPrompt, "image/png", local, localTimeout.Token,
+                BusinessLicenseImage.ContrastPreview(crop));
+            if (second["creditCode"] is JsonValue code && code.TryGetValue<string>(out var value) && value.Length <= 64)
+                review = review with { Detail = BusinessLicenseCreditCode.Normalize(value) };
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+            error is HttpRequestException or OperationCanceledException or JsonException or InvalidOperationException)
+        {
+            // Keep the other recognized fields and let the operator verify the identifier.
+        }
+        return review;
+    }
+
+    private static async Task<JsonObject> RequestAsync(HttpClient client, BusinessLicenseTranslationOptions options,
+        string prompt, string mediaType, byte[] bytes, CancellationToken cancellationToken, byte[]? contrast = null)
+    {
+        var dataUri = $"data:{mediaType};base64," + Convert.ToBase64String(bytes);
+        var content = new List<object>
+        {
+            new { type = "text", text = "请按定义读取图片。若有第二张图，它是同一区域提高对比度后的辅助图，仍以第一张原图为准。" },
+            new { type = "image_url", image_url = new { url = dataUri, detail = "high" } }
+        };
+        if (contrast is not null)
+            content.Add(new { type = "image_url", image_url = new { url = "data:image/png;base64," + Convert.ToBase64String(contrast), detail = "high" } });
         var payload = JsonSerializer.Serialize(new
         {
             model = string.IsNullOrWhiteSpace(options.Model) ? "doubao-seed-2-1-lite-260915" : options.Model,
@@ -25,14 +103,11 @@ public static class BusinessLicenseVision
             max_tokens = 4096,
             messages = new object[]
             {
+                new { role = "system", content = prompt },
                 new
                 {
                     role = "user",
-                    content = new object[]
-                    {
-                        new { type = "text", text = Prompt },
-                        new { type = "image_url", image_url = new { url = dataUri, detail = "high" } },
-                    },
+                    content,
                 },
             },
         });
@@ -42,18 +117,17 @@ public static class BusinessLicenseVision
         using var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/chat/completions");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
         request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
         using var response = await client.SendAsync(request, cancellationToken);
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"执照识别失败：{(int)response.StatusCode} {Trim(body)}");
-        var content = JsonDocument.Parse(body).RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
-        return Parse(imagePath, BusinessLicenseAiTranslator.ExtractJson(content));
+        var result = JsonDocument.Parse(body).RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
+        return JsonNode.Parse(BusinessLicenseAiTranslator.ExtractJson(result))?.AsObject()
+            ?? throw new InvalidOperationException("执照识别没有返回 JSON。");
     }
 
-    private static BusinessLicenseDraft Parse(string imagePath, string json)
+    private static BusinessLicenseDraft Parse(string imagePath, JsonObject node)
     {
-        var node = JsonNode.Parse(json)?.AsObject() ?? throw new InvalidOperationException("执照识别没有返回 JSON。");
         string Read(string name) => node[name]?.GetValue<string>()?.Trim() ?? "";
         var type = Read("type");
         var individual = type.Contains("个体", StringComparison.Ordinal);
@@ -61,7 +135,7 @@ public static class BusinessLicenseVision
         {
             SourcePath = imagePath,
             Kind = individual ? "个体工商户" : "公司",
-            CreditCode = CompactCredit(Read("creditCode")),
+            CreditCode = BusinessLicenseCreditCode.Normalize(Read("creditCode")),
             Name = Read("name"),
             Type = type,
             PersonRole = individual ? "经营者" : "法定代表人",
@@ -80,14 +154,15 @@ public static class BusinessLicenseVision
 
     private static string Trim(string text) => text.Length <= 240 ? text : text[..240];
 
-    private static string CompactCredit(string value) =>
-        string.Concat(value.Where(character => !char.IsWhiteSpace(character)));
+    private const string CreditPrompt = "只读取图片上统一社会信用代码标签下的号码。逐字符抄录，尤其区分 3/8、5/S、0/O。勿猜测、补齐、改写或翻译。任一字符无法确认就返回空字符串。只输出 JSON 对象，键名为 creditCode。";
 
     private const string Prompt = """
         你在读取一张中国营业执照照片。只输出一个 JSON 对象，不要 Markdown。
         按原件逐字抄录，不要翻译，不要编造看不清的字。看不清就留空字符串。
-        键名只能是 creditCode、name、type、personName、capital、establishDate、address、scope、authority、issueDate。
+        键名为 creditCode、name、type、personName、capital、establishDate、address、scope、authority、issueDate、creditBounds、creditRotation。
         creditCode 是 18 位统一社会信用代码，连续书写，不要空格。
+        creditBounds 是输入图上的 [左,上,右,下]，横纵坐标各按 0–1000 表示，只框选统一社会信用代码标签和完整号码，留少量空白。
+        creditRotation 是把局部顺时针转正的角度，只允许 0、90、180、270。不能确定位置或方向则对应字段返回 null。
         capital 抄注册资本原文，例如壹拾万圆人民币。
         establishDate 和 issueDate 用原件日期，发照日期在登记机关红章旁边，不要和成立日期搞混。
         address 抄完整住所，包括小区、楼栋、楼层和房号。

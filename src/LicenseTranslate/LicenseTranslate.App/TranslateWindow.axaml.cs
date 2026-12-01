@@ -317,17 +317,47 @@ public partial class TranslateWindow : Window
             UpdateActions();
     }
 
-    private void CreditBox_TextChanging(object? sender, TextChangingEventArgs e) => CopyCredit(CreditBox, EnglishCreditBox);
-
-    private void EnglishCreditBox_TextChanging(object? sender, TextChangingEventArgs e) => CopyCredit(EnglishCreditBox, CreditBox);
-
-    private void CopyCredit(TextBox source, TextBox target)
+    private void CreditBox_TextChanging(object? sender, TextChangingEventArgs e)
     {
-        // 同步另一栏后，切换执照时才能读到最新的信用代码。
-        if (_loading || source.Text == target.Text) return;
-        _loading = true;
-        target.Text = source.Text;
-        _loading = false;
+        if (_loading || _current is null) return;
+        var code = CreditBox.Text ?? "";
+        if (code == _current.CreditCode) return;
+        _current.CreditCode = code;
+        _current.CreditCodeEdited = true;
+        _editedDrafts.Add(_current);
+        EnglishCreditBox.Text = code;
+        UpdateCreditReviewText(_current);
+    }
+
+    private void UpdateCreditReviewText(BusinessLicenseDraft draft)
+    {
+        var review = draft.CreditReview;
+        CreditReviewText.IsVisible = review is not null;
+        CreditReviewText.Text = review?.Description(draft.CreditCode);
+    }
+
+    private void ShowCreditReview(BusinessLicenseDraft draft)
+    {
+        UpdateCreditReviewText(draft);
+        var previous = CreditPreview.Source as IDisposable;
+        CreditPreview.Source = draft.CreditReview?.Image is { Length: > 0 } image
+            ? new Avalonia.Media.Imaging.Bitmap(new MemoryStream(image, writable: false)) : null;
+        previous?.Dispose();
+        CreditPreview.IsVisible = CreditPreview.Source is not null;
+        OpenCreditOriginal.IsVisible = draft.CreditReview is not null && !CreditPreview.IsVisible && File.Exists(draft.SourcePath);
+    }
+
+    private void OpenCreditOriginal_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_current is not { } draft || !File.Exists(draft.SourcePath)) return;
+        try
+        {
+            using var viewer = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(draft.SourcePath) { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            StatusText.Text = "无法打开原图，请直接查看所选执照文件。";
+        }
     }
 
     private void Show(BusinessLicenseDraft? draft)
@@ -337,6 +367,7 @@ public partial class TranslateWindow : Window
         _loading = true;
         CreditBox.Text = draft.CreditCode;
         EnglishCreditBox.Text = draft.CreditCode;
+        ShowCreditReview(draft);
         NameBox.Text = draft.Name;
         TypeBox.Text = draft.Type;
         PersonLabel.Text = draft.PersonRole;
@@ -370,7 +401,7 @@ public partial class TranslateWindow : Window
     private void SaveCurrent()
     {
         if (_current is null || _loading) return;
-        _current.CreditCode = CreditBox.Text ?? "";
+        _current.CreditCode = BusinessLicenseCreditCode.Normalize(CreditBox.Text ?? "");
         _current.Name = NameBox.Text ?? "";
         _current.Type = TypeBox.Text ?? "";
         _current.PersonRole = PersonLabel.Text ?? "";
@@ -402,7 +433,7 @@ public partial class TranslateWindow : Window
     private static void CopyParsed(BusinessLicenseDraft target, BusinessLicenseDraft parsed)
     {
         target.Kind = parsed.Kind;
-        target.CreditCode = parsed.CreditCode;
+        target.ApplyRecognizedCredit(parsed);
         target.Name = parsed.Name;
         target.Type = parsed.Type;
         target.PersonRole = parsed.PersonRole;

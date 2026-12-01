@@ -5,6 +5,14 @@ public sealed class BusinessLicenseDraft
     public string SourcePath { get; set; } = "";
     public string Kind { get; set; } = "公司";
     public string CreditCode { get; set; } = "";
+    public BusinessLicenseCreditReview? CreditReview { get; set; }
+    public bool CreditCodeEdited { get; set; }
+
+    public void ApplyRecognizedCredit(BusinessLicenseDraft parsed)
+    {
+        CreditReview = parsed.CreditReview;
+        if (!CreditCodeEdited) CreditCode = parsed.CreditCode;
+    }
     public string Name { get; set; } = "";
     public string Type { get; set; } = "";
     public string PersonRole { get; set; } = "法定代表人";
