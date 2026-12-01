@@ -2398,7 +2398,7 @@ public sealed class QueueWorkerRunner
                     item,
                     account,
                     dedupPreset,
-                    minimumEpisodeCount: 1,
+                    materialOptions.MinimumEpisodeCount,
                     options.ForceRerunCompletedSteps,
                     log,
                     ct, allowMacHybrid: true, stageForTikTok: true).ConfigureAwait(false);

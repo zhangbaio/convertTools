@@ -68,7 +68,7 @@ public static class VideoDedupService
             item,
             account,
             VideoDedupTemplateCatalog.OpenDefault().CaptureRunPreset(VideoDedupTemplateAccount.ForTikTok(account), log),
-            minimumEpisodeCount: 1,
+            OverLimitEpisodePolicy.ResolveEpisodeBounds().Minimum,
             force,
             log,
             ct, allowMacHybrid: true, stageForTikTok: true);

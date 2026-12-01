@@ -637,15 +637,19 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task Queue_allows_short_series_dedup_and_enforces_the_minimum_for_upload(
-        bool alreadyDeduplicated, bool includeUpload)
+    [InlineData(30, 29, false, false)]
+    [InlineData(30, 29, false, true)]
+    [InlineData(30, 30, false, false)]
+    [InlineData(32, 31, false, false)]
+    [InlineData(32, 27, true, false)]
+    [InlineData(32, 27, true, true)]
+    public async Task Queue_enforces_the_configured_minimum_for_new_dedup_and_upload(
+        int minimum, int plannedCount, bool alreadyDeduplicated, bool includeUpload)
     {
         using var settings = ClientSettingsStore.UseSettingsForTests(
-            () => new ClientSettings { PublishMinimumEpisodeCount = 32 });
+            () => minimum == TikTokAccountProfile.DefaultMinimumEpisodeCount
+                ? new ClientSettings()
+                : new ClientSettings { PublishMinimumEpisodeCount = minimum });
         var workspace = Directory.CreateTempSubdirectory("tiktok-dedup-count-");
         var previousDataRoot = AppPaths.DataRootOverride;
         var previousProbe = VideoDedupService.ProbeForTests;
@@ -658,18 +662,19 @@ public sealed class QueueWorkerRunnerTests : IDisposable
             VideoDedupTemplateCatalog.OpenDefault().SaveAccountConfiguration(
                 VideoDedupTemplateAccount.ForTikTok(account),
                 VideoDedupTemplateCatalog.FollowDefaultId,
-                preset: VideoDedupPreset.CreateDefault());
+                preset: new VideoDedupPreset { MinimumDurationSeconds = 30, MaximumDurationSeconds = 30 });
             var item = CreateCommandProject(workspace.FullName, account);
-            for (var index = 2; index <= 27; index++)
+            var sourceCount = alreadyDeduplicated ? plannedCount : plannedCount * 2;
+            for (var index = 2; index <= sourceCount; index++)
                 await File.WriteAllBytesAsync(Path.Combine(item.ProjectDir, $"episode-{index}.mp4"), TinyMp4Bytes.Value);
-            item.EpisodeCount = 27;
+            item.EpisodeCount = sourceCount;
             item.StepStates[QueueStepRegistry.VideoDedup] =
                 alreadyDeduplicated ? QueueStepStatus.Completed : QueueStepStatus.Pending;
             item.StepStates[QueueStepRegistry.RewriteInfo] = QueueStepStatus.Pending;
             item.StepStates[QueueStepRegistry.MaterialValidate] = QueueStepStatus.Pending;
             var encoded = 0;
             VideoDedupService.ProbeForTests = (_, _) =>
-                Task.FromResult(new VideoDedupProbe(8, 1080, 1920, true));
+                Task.FromResult(new VideoDedupProbe(15, 1080, 1920, true));
             VideoDedupService.EncoderForTests = "libx264";
             VideoDedupService.RunProcessForTests = (arguments, _) =>
             {
@@ -690,16 +695,21 @@ public sealed class QueueWorkerRunnerTests : IDisposable
                 workspace.FullName, [item], options, host, CreateAccountStore(account), FinalAction.None,
                 onProgress: null, onPersist: null, CancellationToken.None);
 
-            encoded.Should().Be(alreadyDeduplicated ? 0 : 27);
-            item.StepStates[QueueStepRegistry.VideoDedup].Should().Be(QueueStepStatus.Completed);
+            var dedupRejected = !alreadyDeduplicated && plannedCount < minimum;
+            var uploadRejected = includeUpload && alreadyDeduplicated && plannedCount < minimum;
+            encoded.Should().Be(!alreadyDeduplicated && !dedupRejected ? plannedCount : 0);
+            item.StepStates[QueueStepRegistry.VideoDedup].Should().Be(
+                dedupRejected ? QueueStepStatus.Failed : QueueStepStatus.Completed);
             item.StepStates[QueueStepRegistry.RewriteInfo].Should().Be(QueueStepStatus.Pending);
             item.StepStates[QueueStepRegistry.MaterialValidate].Should().Be(
-                includeUpload ? QueueStepStatus.Failed : QueueStepStatus.Pending);
-            summary.FailedCount.Should().Be(includeUpload ? 1 : 0);
-            if (includeUpload)
-                item.LastError.Should().Contain("实际视频 27 集，低于平台配置的最小集数 32");
+                uploadRejected ? QueueStepStatus.Failed : QueueStepStatus.Pending);
+            summary.FailedCount.Should().Be(dedupRejected || uploadRejected ? 1 : 0);
+            if (dedupRejected)
+                item.LastError.Should().Contain($"预计去重后 {plannedCount} 集，低于平台配置的最小集数 {minimum}，未开始编码。");
+            if (uploadRejected)
+                item.LastError.Should().Contain($"实际视频 {plannedCount} 集，低于平台配置的最小集数 {minimum}");
             host.PublishedProjectDirs.Should().BeEmpty();
-            Directory.GetFiles(item.ProjectDir, "*.mp4").Should().HaveCount(27);
+            Directory.GetFiles(item.ProjectDir, "*.mp4").Should().HaveCount(sourceCount);
         }
         finally
         {
