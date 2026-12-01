@@ -44,6 +44,10 @@ public sealed class YunfanXingeDispatchService
     private readonly KuaishouDispatchQuota _dispatchQuota = new();
     private DispatchConfirmCoordinator _confirm = new();
     private readonly bool _followSoftwareLogin;
+    private readonly object _softwareLoginGate = new();
+    private string? _softwareDispatchIdentity;
+    private CancellationTokenSource? _softwareDispatchCancellation;
+    private volatile string? _quotaDispatchIdentity;
     private RemoteConfig? _softwareConfig;
     private RemoteConfig? _executingConfig;
     private readonly Dictionary<long, RemoteMessage> _heldConfirmMessages = new();
@@ -62,10 +66,50 @@ public sealed class YunfanXingeDispatchService
 
     public void Start()
     {
+        if (_followSoftwareLogin)
+            LicenseStore.StateChanged += OnSoftwareLoginChanged;
         _ = Task.Run(() => LoopAsync(_cts.Token));
     }
 
-    public void Stop() => _cts.Cancel();
+    public void Stop()
+    {
+        LicenseStore.StateChanged -= OnSoftwareLoginChanged;
+        _cts.Cancel();
+        lock (_softwareLoginGate)
+        {
+            _softwareDispatchCancellation?.Cancel();
+            _softwareDispatchCancellation?.Dispose();
+            _softwareDispatchCancellation = null;
+            _quotaDispatchIdentity = null;
+        }
+    }
+
+    private void OnSoftwareLoginChanged() => RefreshSoftwareDispatchToken();
+
+    private CancellationToken RefreshSoftwareDispatchToken()
+    {
+        var identity = XingeRuntimeConnection.ReadDispatchSession()?.DispatchIdentity;
+        CancellationToken token;
+        bool quotaChanged;
+        lock (_softwareLoginGate)
+        {
+            if (_cts.IsCancellationRequested)
+                return _cts.Token;
+            if (_softwareDispatchCancellation is not null && _softwareDispatchIdentity == identity)
+                return _softwareDispatchCancellation.Token;
+
+            _softwareDispatchCancellation?.Cancel();
+            _softwareDispatchCancellation?.Dispose();
+            _softwareDispatchCancellation = new CancellationTokenSource();
+            _softwareDispatchIdentity = identity;
+            _quotaDispatchIdentity = null;
+            quotaChanged = _dispatchQuota.Replace([]);
+            token = _softwareDispatchCancellation.Token;
+        }
+        if (quotaChanged)
+            QuotaFullAccountsChanged?.Invoke();
+        return token;
+    }
 
     public void ReportDailyUploadLimit(string accountId)
     {
@@ -80,10 +124,13 @@ public sealed class YunfanXingeDispatchService
         {
             var settings = YunfanClientSettingsRepository.Shared.Load();
             var config = _executingConfig ?? ResolveConfig(settings);
-            if ((!_followSoftwareLogin && !settings.XingeRemoteEnabled) || !config.IsReady)
+            if ((!_followSoftwareLogin && !settings.XingeRemoteEnabled) || !config.IsReady || !config.IsCurrentLogin)
                 return;
+            using var login = _followSoftwareLogin
+                ? CancellationTokenSource.CreateLinkedTokenSource(ct, RefreshSoftwareDispatchToken()) : null;
+            var requestToken = login?.Token ?? ct;
             if (config.NeedsProvisioning)
-                await ProvisionAsync(config, ct).ConfigureAwait(false);
+                await ProvisionAsync(config, requestToken).ConfigureAwait(false);
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
             await SendAsync<Envelope<JsonElement>>(http, config, HttpMethod.Post,
                 "/client-api/kuaishou/settlement/auto-publish/daily-limit",
@@ -93,10 +140,14 @@ public sealed class YunfanXingeDispatchService
                     client_token = config.ClientToken,
                     account_profile_id = accountId,
                     detail = KuaishouDailyUploadLimit.Detail,
-                }, ct).ConfigureAwait(false);
+                }, requestToken).ConfigureAwait(false);
             _viewModel.LogKsSettleDispatch("已通知 XINGE：该账号今日短剧上传已达上限，停止当天分发。");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            // 原连接已经结束。
+        }
+        catch (Exception ex)
         {
             _viewModel.LogKsSettleDispatch($"通知 XINGE 停止当天分发失败：{ex.Message}");
         }
@@ -110,7 +161,7 @@ public sealed class YunfanXingeDispatchService
         StatusChanged?.Invoke(message);
     }
 
-    private async Task LoopAsync(CancellationToken ct)
+    private async Task LoopAsync(CancellationToken stop)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
         var handling = false;
@@ -119,8 +170,11 @@ public sealed class YunfanXingeDispatchService
         var lastSession = "";
         var nextUploadSync = DateTimeOffset.MinValue;
         RemoteMessage? replay = null;
-        while (!ct.IsCancellationRequested)
+        while (!stop.IsCancellationRequested)
         {
+            using var login = _followSoftwareLogin
+                ? CancellationTokenSource.CreateLinkedTokenSource(stop, RefreshSoftwareDispatchToken()) : null;
+            var ct = login?.Token ?? stop;
             var settings = YunfanClientSettingsRepository.Shared.Load();
             var config = ResolveConfig(settings);
             var delay = config.PollInterval;
@@ -135,13 +189,22 @@ public sealed class YunfanXingeDispatchService
                     replay = null;
                     _confirm = new DispatchConfirmCoordinator();
                     _heldConfirmMessages.Clear();
+                    _dispatchPauseDate = "";
                 }
                 if ((!_followSoftwareLogin && !settings.XingeRemoteEnabled) || !config.IsReady)
                 {
                     delay = TimeSpan.FromSeconds(15);
-                    Notify(_followSoftwareLogin ? "等待软件授权登录" : !settings.XingeRemoteEnabled
-                        ? "XINGE 未启用"
-                        : "XINGE 未配置用户名/密码、客户端 ID/Token 或服务地址");
+                    if (_followSoftwareLogin)
+                    {
+                        var license = LicenseStore.Load();
+                        Notify(license.IsActivated() && !license.IsExpired()
+                            ? "管理系统已登录 · 手动模式" : "等待软件授权登录");
+                    }
+                    else
+                    {
+                        Notify(settings.XingeRemoteEnabled
+                            ? "XINGE 未配置用户名/密码、客户端 ID/Token 或服务地址" : "XINGE 未启用");
+                    }
                 }
                 else
                 {
@@ -183,12 +246,12 @@ public sealed class YunfanXingeDispatchService
                     }
                     if (!handling)
                     {
-                        if (_followSoftwareLogin && XingeRuntimeConnection.ReadSoftwareSession()?.SessionKey != sessionKey) continue;
+                        config.RequireCurrentLogin(ct);
                         if (await ConsumeConfirmAsync(http, config, ct).ConfigureAwait(false))
                             continue;
                         var message = replay ?? await PollAsync(http, config, ct).ConfigureAwait(false);
                         replay = null;
-                        if (_followSoftwareLogin && XingeRuntimeConnection.ReadSoftwareSession()?.SessionKey != sessionKey) continue;
+                        config.RequireCurrentLogin(ct);
                         if (message is not null && string.Equals(message.MessageType, "command", StringComparison.OrdinalIgnoreCase))
                         {
                             if (TryReadConfirmItem(message, out var item))
@@ -224,7 +287,7 @@ public sealed class YunfanXingeDispatchService
                                     }
                                     else if (offer == DispatchConfirmOffer.Opened && session is not null)
                                     {
-                                        XingeDispatchConfirmPrompt.Show(session);
+                                        XingeDispatchConfirmPrompt.Show(session, ct);
                                     }
                                 }
                             }
@@ -247,12 +310,18 @@ public sealed class YunfanXingeDispatchService
                     }
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
                 break;
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested || !config.IsCurrentLogin)
+            {
+                continue;
+            }
             catch (Exception ex)
             {
+                if (ct.IsCancellationRequested || !config.IsCurrentLogin)
+                    continue;
                 delay = TimeSpan.FromSeconds(10);
                 Notify($"XINGE 快手分账连接失败：{ex.Message}");
                 _viewModel.LogKsSettleDispatch($"XINGE 快手分账连接失败：{ex.Message}");
@@ -267,9 +336,13 @@ public sealed class YunfanXingeDispatchService
                 else if (decision is null)
                     await Task.Delay(delay, ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
                 break;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                continue;
             }
         }
     }
@@ -456,7 +529,14 @@ public sealed class YunfanXingeDispatchService
             .ConfigureAwait(false);
         if (!envelope.Ok)
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(envelope.Message) ? "register failed" : envelope.Message);
-        if (_dispatchQuota.Replace(envelope.QuotaFullAccounts))
+        bool quotaChanged;
+        lock (_softwareLoginGate)
+        {
+            config.RequireCurrentLogin(ct);
+            _quotaDispatchIdentity = config.SoftwareSession?.DispatchIdentity;
+            quotaChanged = _dispatchQuota.Replace(envelope.QuotaFullAccounts);
+        }
+        if (quotaChanged)
             QuotaFullAccountsChanged?.Invoke();
         RememberDispatchPause(envelope);
         RememberDispatchMode(envelope.DispatchMode);
@@ -482,10 +562,13 @@ public sealed class YunfanXingeDispatchService
     }
 
     private bool IsAccountQuotaFull(string? accountId) =>
-        _dispatchQuota.IsFull(accountId, DateTimeOffset.UtcNow);
+        CanReadDispatchQuota() && _dispatchQuota.IsFull(accountId, DateTimeOffset.UtcNow);
 
     internal bool IsAccountQuotaFull(string accountId, PublishPlatform platform, DateTimeOffset now) =>
-        _dispatchQuota.IsFull(accountId, now, platform);
+        CanReadDispatchQuota() && _dispatchQuota.IsFull(accountId, now, platform);
+
+    private bool CanReadDispatchQuota() => !_followSoftwareLogin ||
+        _quotaDispatchIdentity is { } identity && XingeRuntimeConnection.ReadDispatchSession()?.DispatchIdentity == identity;
 
     private static async Task<RemoteMessage?> PollAsync(HttpClient http, RemoteConfig config, CancellationToken ct)
     {
@@ -731,11 +814,13 @@ public sealed class YunfanXingeDispatchService
 
     private static async Task ProvisionAsync(RemoteConfig config, CancellationToken ct)
     {
+        config.RequireCurrentLogin(ct);
         if (config.SoftwareSession is { } session)
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
             var automatic = await new XingeRemoteAccountService(http)
                 .ProvisionFromSoftwareSessionAsync(session, "云帆快手分账", ct, "kuaishou").ConfigureAwait(false);
+            config.RequireCurrentLogin(ct);
             config.ClientId = automatic.ClientId;
             config.ClientToken = automatic.ClientToken;
             return;
@@ -757,7 +842,7 @@ public sealed class YunfanXingeDispatchService
     private RemoteConfig ResolveConfig(ClientSettings settings)
     {
         if (!_followSoftwareLogin) return RemoteConfig.From(settings);
-        var session = XingeRuntimeConnection.ReadSoftwareSession();
+        var session = XingeRuntimeConnection.ReadDispatchSession();
         if (session is null)
         {
             _softwareConfig = null;
@@ -776,6 +861,7 @@ public sealed class YunfanXingeDispatchService
         object? body,
         CancellationToken ct)
     {
+        config.RequireCurrentLogin(ct);
         using var request = new HttpRequestMessage(method, config.BaseUrl + path);
         request.Headers.TryAddWithoutValidation("X-Remote-Client-ID", config.ClientId);
         request.Headers.TryAddWithoutValidation("X-Remote-Client-Token", config.ClientToken);
@@ -783,6 +869,7 @@ public sealed class YunfanXingeDispatchService
             request.Content = JsonContent.Create(body, options: JsonOptions);
         using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
         var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        config.RequireCurrentLogin(ct);
         if (!response.IsSuccessStatusCode)
             throw new InvalidOperationException($"HTTP {(int)response.StatusCode}: {Trim(text)}");
         return JsonSerializer.Deserialize<T>(text, JsonOptions) ?? throw new InvalidOperationException("empty response");
@@ -877,6 +964,15 @@ public sealed class YunfanXingeDispatchService
         public bool NeedsProvisioning => SoftwareSession is not null ? ClientId.Length == 0 || ClientToken.Length == 0 :
             XingeRemoteAccountService.NeedsProvisioning(Settings);
         public bool IsReady => BaseUrl.Length > 0 && (SoftwareSession is not null || ClientId.Length > 0 && ClientToken.Length > 0 || XingeRemoteAccountService.HasPasswordCredentials(Settings));
+        public bool IsCurrentLogin => SoftwareSession is null ||
+            XingeRuntimeConnection.ReadDispatchSession()?.DispatchIdentity == SoftwareSession.DispatchIdentity;
+
+        public void RequireCurrentLogin(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!IsCurrentLogin)
+                throw new OperationCanceledException("软件登录已变化");
+        }
 
         public static RemoteConfig FromSoftware(XingeSoftwareSession? session) => new() { SoftwareSession = session, BaseUrl = session?.BaseUrl ?? "" };
 

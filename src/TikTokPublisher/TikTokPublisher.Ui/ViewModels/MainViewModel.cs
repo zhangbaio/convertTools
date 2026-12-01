@@ -392,6 +392,7 @@ public sealed partial class MainViewModel : ViewModelBase
     private bool _observingXingeLogin;
     private string? _listeningXingeIdentity;
     private bool _xingeSoftwareSignedIn;
+    private int _dispatchGeneration;
 
     public void StartXingeRemoteCommandService()
     {
@@ -426,9 +427,22 @@ public sealed partial class MainViewModel : ViewModelBase
         if (!force && identity == _listeningXingeIdentity && signedIn == _xingeSoftwareSignedIn)
             return;
 
+        if (identity != _listeningXingeIdentity)
+        {
+            _dispatchGeneration++;
+            // 丢弃内存里的执行安排。已导入的项目和派单标记由原服务器的恢复流程接管。
+            foreach (var (workspace, _) in _dispatchScheduler.WaitingAccounts())
+                _dispatchScheduler.ClearPending(workspace);
+            _dispatchOptions.Clear();
+            _dispatchStartNotices.Clear();
+            _restartResumeScope = null;
+            lock (_checkedQueueFollowUpLock)
+                _checkedQueueFollowUps.Clear();
+        }
         _listeningXingeIdentity = identity;
         _xingeSoftwareSignedIn = signedIn;
         RestartXingeRemoteCommandService();
+        RefreshAccountQueueActivities();
     }
 
     public async Task StopQueuesForExitAsync()
@@ -462,19 +476,21 @@ public sealed partial class MainViewModel : ViewModelBase
             OnAutoPublishPollIdle);
     }
 
-    private void OnXingeRemoteStatusChanged(string message)
+    private void OnXingeRemoteStatusChanged(string _)
     {
         if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
-            ApplyXingeRemoteStatus(message);
+            ApplyXingeRemoteStatus();
             return;
         }
 
-        Avalonia.Threading.Dispatcher.UIThread.Post(() => ApplyXingeRemoteStatus(message));
+        Avalonia.Threading.Dispatcher.UIThread.Post(ApplyXingeRemoteStatus);
     }
 
-    private void ApplyXingeRemoteStatus(string message)
+    private void ApplyXingeRemoteStatus()
     {
+        var message = XingeRemoteCommandService.StatusWithoutDispatch(LicenseStore.Load()) ??
+            _xingeRemoteCommandService.CurrentStatus;
         SystemServices.XingeRemoteStatus = message;
         if (!string.IsNullOrWhiteSpace(message))
             StatusMessage = message;
@@ -1304,7 +1320,8 @@ public sealed partial class MainViewModel : ViewModelBase
                 byAccount[accountId] = run.Activity;
         }
 
-        var waiting = _dispatchScheduler.WaitingAccounts();
+        var dispatchIdentity = XingeRuntimeConnection.ReadDispatchSession()?.DispatchIdentity;
+        var waiting = dispatchIdentity is null ? [] : _dispatchScheduler.WaitingAccounts();
         var waitingIds = waiting.Where(item => item.AccountId.Length > 0)
             .Select(item => item.AccountId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var waitingRoots = waiting.Where(item => item.AccountId.Length == 0)
@@ -1322,7 +1339,7 @@ public sealed partial class MainViewModel : ViewModelBase
                 (waitingIds.Contains(account.Id) ||
                  (waitingRoots.Count > 0 && waitingRoots.Contains(NormalizeWorkspaceRootKey(account.Model.ResolveWorkspacePath())))))
                 activity = WorkspaceQueueActivity.WaitingForProjectSlot;
-            var remoteQuota = _xingeRemoteCommandService.QuotaReachedText(account.Id);
+            var remoteQuota = _xingeRemoteCommandService.QuotaReachedText(account.Id, dispatchIdentity);
             account.QuotaReachedText = remoteQuota.Length > 0
                 ? remoteQuota
                 : IsTikTokLocalDailyLimitReached(account.Id) ? "已达上限" : "";
@@ -3195,6 +3212,8 @@ public sealed partial class MainViewModel : ViewModelBase
     }
     public async Task<TikTokRemoteCommandResult> ExecuteRemoteCommandAsync(TikTokRemoteCommand command)
     {
+        if (!string.IsNullOrWhiteSpace(command.XingeConnectionScope) && !IsCurrentXingeScope(command.XingeConnectionScope))
+            return TikTokRemoteCommandResult.Accepted(command.Command, "连接已切换，派单保留在原服务器。");
         try
         {
             return command.Command switch
@@ -3812,9 +3831,9 @@ public sealed partial class MainViewModel : ViewModelBase
         }
     }
 
-    private async Task QueueLocalAutomaticRetriesAsync()
+    private async Task QueueLocalAutomaticRetriesAsync(string connectionScope, int generation)
     {
-        if (XingeRuntimeConnection.Resolve() is null)
+        if (!IsCurrentXingeScope(connectionScope, generation))
             return;
 
         var scopes = CaptureXingeAccountSeeds()
@@ -3825,6 +3844,8 @@ public sealed partial class MainViewModel : ViewModelBase
             .ToArray();
         var retries = await Task.Run(() => scopes.Select(account =>
             (account.Id, account.Root, Dirs: ReadEligibleLocalRetries(account.Root, account.Id))).ToArray());
+        if (!IsCurrentXingeScope(connectionScope, generation))
+            return;
         foreach (var (id, root, dirs) in retries)
         {
             if (dirs is null || IsWorkspaceQueueBusy(root) || _autoRetryStoppedWorkspaces.ContainsKey(root) ||
@@ -3919,6 +3940,10 @@ public sealed partial class MainViewModel : ViewModelBase
         FinalAction finalAction,
         IReadOnlyList<string> titles)
     {
+        var scope = XingeRuntimeConnection.Resolve()?.Scope;
+        if (scope is null)
+            return TikTokRemoteCommandResult.Accepted(command.Command, "连接已切换，派单保留在原服务器。");
+        var generation = _dispatchGeneration;
         ClientSettingsStore.RememberServerDispatchMode(command.DispatchMode);
         var root = Path.GetFullPath(workspace);
         var accountId = FirstNonEmptyText(command.AccountProfileId, account?.Id);
@@ -3957,6 +3982,8 @@ public sealed partial class MainViewModel : ViewModelBase
                 forcedSeriesId: ResolveAutoPublishImportSeriesId(command, autoPublish.Assignment, importChain),
                 useXingeProcessedHistory: command.UseXingeProcessedHistory,
                 preparedLookup: command.PreparedUploadLookup);
+            if (!IsCurrentXingeScope(scope, generation))
+                return TikTokRemoteCommandResult.Accepted(command.Command, "连接已切换，派单保留在原服务器。");
             var result = importOutcome.ImportResult;
             if (result.ProjectDirs.Count == 0)
             {
@@ -4094,27 +4121,36 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private async Task PumpAutoPublishQueuesAsync()
     {
-        if (_exiting || !await _dispatchPump.WaitAsync(0).ConfigureAwait(true))
+        if (_exiting || XingeRuntimeConnection.Resolve()?.Scope is not { } scope ||
+            !await _dispatchPump.WaitAsync(0).ConfigureAwait(true))
             return;
+        var generation = _dispatchGeneration;
         try
         {
-            await QueueLocalAutomaticRetriesAsync();
+            await QueueLocalAutomaticRetriesAsync(scope, generation);
             var settings = ClientSettingsStore.Load();
             var roundRobin = QueueProjectSlotCoordinator.ServerUsesRoundRobin(settings.ServerDispatchMode);
             var global = settings.TiktokGlobalProjectConcurrency;
-            while (!_exiting)
+            while (!_exiting && IsCurrentXingeScope(scope, generation))
             {
                 var coolingWorkspaces = _queueOrchestrator.Snapshot()
                     .Where(run => run.Activity is WorkspaceQueueActivity.WaitingForDownloadRateLimit or WorkspaceQueueActivity.WaitingForUploadSlot)
                     .Select(run => run.WorkspaceRoot)
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var readyDirs = await FindReadyDispatchProjectsAsync().ConfigureAwait(true);
+                if (!IsCurrentXingeScope(scope, generation))
+                    return;
                 var starts = _dispatchScheduler.Take(global, roundRobin, IsWorkspaceQueueBusy, coolingWorkspaces, readyDirs);
                 if (starts.Count == 0)
                     return;
                 var anyStartFailed = false;
                 foreach (var start in starts)
                 {
+                    if (!IsCurrentXingeScope(scope, generation))
+                    {
+                        _dispatchScheduler.Complete(start.Workspace);
+                        continue;
+                    }
                     try
                     {
                         if (!_exiting && await StartAutoPublishSliceAsync(start, settings, roundRobin).ConfigureAwait(true))
@@ -4125,7 +4161,10 @@ public sealed partial class MainViewModel : ViewModelBase
                         AppendLog($"按顺序执行勾选队列失败：{ex.Message}");
                     }
 
-                    _dispatchScheduler.Restore(start.Workspace, start.ProjectDirs);
+                    if (IsCurrentXingeScope(scope, generation))
+                        _dispatchScheduler.Restore(start.Workspace, start.ProjectDirs);
+                    else
+                        _dispatchScheduler.Complete(start.Workspace);
                     anyStartFailed = true;
                 }
                 if (anyStartFailed)
@@ -4137,6 +4176,11 @@ public sealed partial class MainViewModel : ViewModelBase
             _dispatchPump.Release();
         }
     }
+
+    private static bool IsCurrentXingeScope(string scope) => XingeRuntimeConnection.Resolve()?.Scope == scope;
+
+    private bool IsCurrentXingeScope(string scope, int generation) =>
+        generation == _dispatchGeneration && IsCurrentXingeScope(scope);
 
     private Task<HashSet<string>> FindReadyDispatchProjectsAsync()
     {
@@ -4405,6 +4449,9 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private async Task TryStartCheckedQueueFollowUpAsync(string workspace)
     {
+        if (XingeRuntimeConnection.Resolve()?.Scope is not { } scope)
+            return;
+        var generation = _dispatchGeneration;
         PendingCheckedQueue pending;
         int seen;
         int stopEpoch;
@@ -4437,6 +4484,8 @@ public sealed partial class MainViewModel : ViewModelBase
             ApplyTodayAutoPublishChecks(workspace, accountId, dirs);
             if (!IsActiveWorkspace(workspace))
                 await ShowAutoPublishWorkspaceAsync(workspace).ConfigureAwait(true);
+            if (!IsCurrentXingeScope(scope, generation))
+                return;
             if (serverOptions is not null)
                 ApplyAutoPublishServerSteps(FindAccountById(accountId)?.Model, workspace, serverOptions);
             lock (_checkedQueueFollowUpLock)

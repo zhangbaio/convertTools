@@ -38,6 +38,7 @@ public sealed record XingeLocalQueueSnapshot(IReadOnlyList<XingeLocalRunningDram
 
 public sealed class XingeRemoteCommandService
 {
+    internal const string ManualModeStatus = "管理系统已登录 · 手动模式";
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -63,8 +64,8 @@ public sealed class XingeRemoteCommandService
 
     private readonly SemaphoreSlim _registrationGate = new(1, 1);
     private readonly object _sync = new();
-    private readonly object _quotaFullLock = new();
-    private Dictionary<string, (DateTimeOffset Until, int? Uploaded, int? Limit)> _quotaFullUntil = new(StringComparer.OrdinalIgnoreCase);
+    private readonly XingeRemoteQuotaCache _quota = new();
+    private volatile string _status = "";
     private volatile bool _supportsLocalQueueSnapshots;
     public bool SupportsLocalQueueSnapshots => _supportsLocalQueueSnapshots;
     public event Action? QuotaFullAccountsChanged;
@@ -72,6 +73,7 @@ public sealed class XingeRemoteCommandService
     private Task? _worker;
 
     public event Action<string>? StatusChanged;
+    public string CurrentStatus => _status;
 
     // 这部剧的本地项目还在时，轮询到的命令直接续跑，不再弹出新派单确认。
     public Func<long, bool>? AssignmentAlreadyLocal { get; set; }
@@ -97,10 +99,7 @@ public sealed class XingeRemoteCommandService
         var config = XingeRemoteConfig.FromCurrentLogin();
         if (config is null)
         {
-            var state = LicenseStore.Load();
-            Notify(state.IsActivated() && !state.IsExpired()
-                ? "当前登录后台未启用 XINGE 监听"
-                : "请先登录软件，登录 XINGE 后会自动连接");
+            Notify(StatusWithoutDispatch(LicenseStore.Load()) ?? "XINGE 正在连接...");
             return;
         }
 
@@ -109,25 +108,34 @@ public sealed class XingeRemoteCommandService
         lock (_sync)
         {
             _cts = cts;
+            _quota.Reset(config.SoftwareSession.DispatchIdentity, cts.Token);
             _worker = Task.Run(() => RunAsync(config, executeAsync, presenceProvider, snapshotProvider, log, recoverAsync, onIdle, cts.Token));
         }
     }
 
+    internal static string? StatusWithoutDispatch(LicenseState state) =>
+        !state.IsActivated() || state.IsExpired() ? "请先登录软件" :
+        XingeRuntimeConnection.FromDispatchLicense(state) is null ? ManualModeStatus : null;
+
     public void ReportDailySeriesLimit(string? accountProfileId)
     {
         var accountId = accountProfileId?.Trim() ?? "";
-        if (accountId.Length == 0)
+        if (accountId.Length == 0 || XingeRemoteConfig.FromCurrentLogin() is not { HasClientCredentials: true } config)
             return;
-        _ = Task.Run(() => ReportDailySeriesLimitAsync(accountId));
+        CancellationToken ct;
+        lock (_sync)
+        {
+            if (_cts is null)
+                return;
+            ct = _cts.Token;
+        }
+        _ = ReportDailySeriesLimitAsync(config, accountId, ct);
     }
 
-    private async Task ReportDailySeriesLimitAsync(string accountId)
+    private async Task ReportDailySeriesLimitAsync(XingeRemoteConfig config, string accountId, CancellationToken ct)
     {
         try
         {
-            var config = XingeRemoteConfig.FromCurrentLogin();
-            if (config is null || !config.HasClientCredentials)
-                return;
             using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(20) };
             await SendAsync<XingeApiEnvelope<JsonElement>>(
                 http,
@@ -141,11 +149,15 @@ public sealed class XingeRemoteCommandService
                     account_profile_id = accountId,
                     detail = "TikTok 今日创建剧集已达上限",
                 },
-                CancellationToken.None).ConfigureAwait(false);
+                ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested || !config.IsCurrentLogin)
         {
-            Notify($"通知 XINGE 停止当天分发失败：{ex.Message}");
+            // 换服或退出时结束原连接的上报。
+        }
+        catch (Exception ex)
+        {
+            NotifyCurrent(config, ct, $"通知 XINGE 停止当天分发失败：{ex.Message}");
         }
     }
 
@@ -159,14 +171,14 @@ public sealed class XingeRemoteCommandService
             worker = _worker;
             _cts = null;
             _worker = null;
+            _quota.Reset(null);
+            _supportsLocalQueueSnapshots = false;
+            _status = "";
         }
 
         try { cts?.Cancel(); }
         catch { }
         XingeRuntimeConnection.ClearAutomatic();
-        lock (_quotaFullLock)
-            _quotaFullUntil.Clear();
-        _supportsLocalQueueSnapshots = false;
         QuotaFullAccountsChanged?.Invoke();
         if (cts is null)
             return;
@@ -228,7 +240,7 @@ public sealed class XingeRemoteCommandService
                         }, async (pending, token) =>
                         {
                             await RegisterAsync(http, config, pending, presenceProvider, token).ConfigureAwait(false);
-                            Notify($"XINGE 已在线：{pending.AccountProfiles.Count} 个账号，正在同步派单数据...");
+                            NotifyCurrent(config, ct, $"XINGE 已在线：{pending.AccountProfiles.Count} 个账号，正在同步派单数据...");
                         }, RegistrationInterval, ct).ConfigureAwait(false);
                     }
                     else
@@ -240,11 +252,12 @@ public sealed class XingeRemoteCommandService
                     ct.ThrowIfCancellationRequested();
                     var quotaFull = await RegisterAsync(http, config, snapshot, presenceProvider, ct).ConfigureAwait(false);
                     startupReady = true;
-                    ct.ThrowIfCancellationRequested();
-                    RememberQuotaFullAccounts(quotaFull);
+                    config.RequireCurrentLogin(ct);
+                    if (_quota.Replace(config.SoftwareSession.DispatchIdentity, ct, quotaFull))
+                        QuotaFullAccountsChanged?.Invoke();
                     lastRegisteredAt = DateTimeOffset.UtcNow;
                     registeredRevision = registrationRevision;
-                    Notify($"XINGE 已在线：{snapshot.AccountProfiles.Count} 个账号");
+                    NotifyCurrent(config, ct, $"XINGE 已在线：{snapshot.AccountProfiles.Count} 个账号");
                     await FlushAutoPublishProgressAsync(log, ct).ConfigureAwait(false);
                     if (recoverAsync is not null)
                     {
@@ -339,7 +352,7 @@ public sealed class XingeRemoteCommandService
                 catch (Exception ex)
                 {
                     var text = $"XINGE 重新登录失败：{ex.Message}";
-                    Notify(text);
+                    NotifyCurrent(config, ct, text);
                     log?.Invoke(text);
                     await Task.Delay(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
                 }
@@ -347,7 +360,7 @@ public sealed class XingeRemoteCommandService
             catch (Exception ex)
             {
                 var text = $"XINGE 远程错误：{ex.Message}";
-                Notify(text);
+                NotifyCurrent(config, ct, text);
                 log?.Invoke(text);
                 try
                 {
@@ -434,7 +447,7 @@ public sealed class XingeRemoteCommandService
             {
                 var dismissOnStop = ct.Register(() => session.Decision.TrySetResult(DispatchConfirmDecision.Dismissed));
                 _ = session.Decision.Task.ContinueWith(_ => dismissOnStop.Dispose(), TaskScheduler.Default);
-                XingeDispatchConfirmPrompt.Show(session);
+                XingeDispatchConfirmPrompt.Show(session, ct);
             }
         }
 
@@ -505,70 +518,21 @@ public sealed class XingeRemoteCommandService
             return false;
         if (IsLocalDailyLimitReached?.Invoke(accountId.Trim()) == true)
             return true;
-        var now = DateTimeOffset.UtcNow;
-        lock (_quotaFullLock)
-        {
-            return _quotaFullUntil.TryGetValue(accountId.Trim(), out var until)
-                   && XingeQuotaFull.IsHeld(until.Until, now);
-        }
+        return _quota.IsFull(accountId.Trim(), XingeRuntimeConnection.ReadDispatchSession()?.DispatchIdentity, DateTimeOffset.UtcNow);
     }
 
     public HashSet<string> QuotaFullAccountIds()
     {
-        var now = DateTimeOffset.UtcNow;
-        var full = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        lock (_quotaFullLock)
-        {
-            foreach (var pair in _quotaFullUntil)
-            {
-                if (XingeQuotaFull.IsHeld(pair.Value.Until, now))
-                    full.Add(pair.Key);
-            }
-        }
-
-        return full;
+        return _quota.GetFullAccountIds(XingeRuntimeConnection.ReadDispatchSession()?.DispatchIdentity, DateTimeOffset.UtcNow);
     }
 
-    public string QuotaReachedText(string accountId)
-    {
-        lock (_quotaFullLock)
-        {
-            if (!_quotaFullUntil.TryGetValue(accountId, out var quota) ||
-                !XingeQuotaFull.IsHeld(quota.Until, DateTimeOffset.UtcNow))
-                return "";
-            return quota.Uploaded is { } uploaded && quota.Limit is > 0
-                ? $"已达上限 {uploaded}/{quota.Limit}"
-                : "已达上限";
-        }
-    }
+    public string QuotaReachedText(string accountId) =>
+        QuotaReachedText(accountId, XingeRuntimeConnection.ReadDispatchSession()?.DispatchIdentity);
 
-    private void RememberQuotaFullAccounts(List<XingeQuotaFullAccount>? accounts)
-    {
-        if (accounts is null)
-            return;
-        var next = new Dictionary<string, (DateTimeOffset Until, int? Uploaded, int? Limit)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var account in accounts)
-        {
-            var id = account.Id?.Trim() ?? "";
-            if (id.Length == 0)
-                continue;
-            if (!DateTimeOffset.TryParse(account.Until, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var until))
-                continue;
-            next[id] = (until, account.Uploaded, account.Limit);
-        }
+    internal string QuotaReachedText(string accountId, string? dispatchIdentity) =>
+        _quota.GetText(accountId, dispatchIdentity, DateTimeOffset.UtcNow);
 
-        lock (_quotaFullLock)
-        {
-            var changed = _quotaFullUntil.Count != next.Count || next.Any(pair =>
-                !_quotaFullUntil.TryGetValue(pair.Key, out var previous) || previous != pair.Value);
-            if (!changed)
-                return;
-            _quotaFullUntil = next;
-        }
-        QuotaFullAccountsChanged?.Invoke();
-    }
-
-    private async Task<List<XingeQuotaFullAccount>?> RegisterAsync(
+    private async Task<List<XingeRemoteQuotaCache.Account>?> RegisterAsync(
         HttpClient http,
         XingeRemoteConfig config,
         XingeRemoteRegistrationSnapshot snapshot,
@@ -657,9 +621,16 @@ public sealed class XingeRemoteCommandService
 
             if (!envelope.Ok)
                 throw new InvalidOperationException(FirstNonEmpty(envelope.Message, "register failed"));
+            config.RequireCurrentLogin(ct);
             RememberDispatchPause(config, envelope);
-            ClientSettingsStore.RememberServerDispatchMode(envelope.DispatchMode);
-            _supportsLocalQueueSnapshots = envelope.TikTokLocalQueueSupported;
+            lock (_sync)
+            {
+                if (ct == _cts?.Token && !ct.IsCancellationRequested)
+                {
+                    ClientSettingsStore.RememberServerDispatchMode(envelope.DispatchMode);
+                    _supportsLocalQueueSnapshots = envelope.TikTokLocalQueueSupported;
+                }
+            }
             return envelope.QuotaFullAccounts;
             }
         finally
@@ -762,7 +733,7 @@ public sealed class XingeRemoteCommandService
                     var commands = messages.Select(ParseRemoteMessage).ToArray();
                     if (messages.Length > 1 && PrepareConfirmedUploadAsync is { } prepare)
                     {
-                        Notify($"已确认 {messages.Length} 部派单，正在匹配剧集…");
+                        NotifyCurrent(config, ct, $"已确认 {messages.Length} 部派单，正在匹配剧集…");
                         await Parallel.ForEachAsync(Enumerable.Range(0, messages.Length), new ParallelOptions
                         {
                             MaxDegreeOfParallelism = ConfirmedLookupConcurrency,
@@ -808,7 +779,7 @@ public sealed class XingeRemoteCommandService
                         var summary = $"本批派单入队 {queued}/{messages.Length} 部。";
                         if (queued < messages.Length)
                             summary += $" {messages.Length - queued} 部未入队，详见运行日志。";
-                        Notify(summary);
+                        NotifyCurrent(config, ct, summary);
                         log?.Invoke(summary);
                     }
                 }
@@ -1208,6 +1179,7 @@ public sealed class XingeRemoteCommandService
 
         using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
         var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        config.RequireCurrentLogin(ct);
         if (!response.IsSuccessStatusCode)
         {
             var preview = text.Length > 240 ? text[..240] : text;
@@ -1220,7 +1192,24 @@ public sealed class XingeRemoteCommandService
         return parsed ?? throw new InvalidOperationException("empty response");
     }
 
-    private void Notify(string message) => StatusChanged?.Invoke(message);
+    private void Notify(string message)
+    {
+        _status = message;
+        StatusChanged?.Invoke(message);
+    }
+
+    private void NotifyCurrent(XingeRemoteConfig config, CancellationToken ct, string message)
+    {
+        if (!config.IsCurrentLogin)
+            return;
+        lock (_sync)
+        {
+            if (_cts?.Token != ct || ct.IsCancellationRequested)
+                return;
+            _status = message;
+        }
+        StatusChanged?.Invoke(message);
+    }
 
     private static string FirstNonEmpty(params string?[] values) =>
         values.Select(value => value?.Trim() ?? "")
@@ -1373,7 +1362,7 @@ public sealed class XingeRemoteCommandService
         public bool TikTokLocalQueueSupported { get; set; }
 
         [JsonPropertyName("quota_full_accounts")]
-        public List<XingeQuotaFullAccount>? QuotaFullAccounts { get; set; }
+        public List<XingeRemoteQuotaCache.Account>? QuotaFullAccounts { get; set; }
 
         [JsonPropertyName("can_start")]
         public bool CanStart { get; set; }
@@ -1389,21 +1378,6 @@ public sealed class XingeRemoteCommandService
 
         [JsonPropertyName("dispatch_mode")]
         public string DispatchMode { get; set; } = "";
-    }
-
-    private sealed class XingeQuotaFullAccount
-    {
-        [JsonPropertyName("id")]
-        public string Id { get; set; } = "";
-
-        [JsonPropertyName("until")]
-        public string Until { get; set; } = "";
-
-        [JsonPropertyName("uploaded")]
-        public int? Uploaded { get; set; }
-
-        [JsonPropertyName("limit")]
-        public int? Limit { get; set; }
     }
 
     private sealed record XingeRemoteDelivery(string BatchId, IReadOnlyList<XingeRemoteMessage> Messages);

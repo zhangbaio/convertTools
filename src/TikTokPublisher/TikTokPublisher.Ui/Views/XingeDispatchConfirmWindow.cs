@@ -8,13 +8,13 @@ namespace TikTokPublisher.Ui.Views;
 
 public static class XingeDispatchConfirmPrompt
 {
-    public static void Show(DispatchConfirmSession session)
+    public static void Show(DispatchConfirmSession session, CancellationToken cancellationToken = default)
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (session.Decision.Task.IsCompleted)
+            if (cancellationToken.IsCancellationRequested || session.Decision.Task.IsCompleted)
                 return;
-            var window = new XingeDispatchConfirmWindow(session);
+            var window = new XingeDispatchConfirmWindow(session, cancellationToken);
             window.Show();
         });
     }
@@ -26,11 +26,13 @@ public sealed class XingeDispatchConfirmWindow : Window
     private readonly TextBlock _body;
     private readonly TextBlock _countdown;
     private readonly DispatcherTimer _timer;
+    private readonly CancellationToken _cancellationToken;
     private bool _decided;
 
-    public XingeDispatchConfirmWindow(DispatchConfirmSession session)
+    public XingeDispatchConfirmWindow(DispatchConfirmSession session, CancellationToken cancellationToken = default)
     {
         _session = session;
+        _cancellationToken = cancellationToken;
         Title = "XINGE 派单";
         Topmost = true;
         CanResize = false;
@@ -69,6 +71,12 @@ public sealed class XingeDispatchConfirmWindow : Window
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _timer.Tick += (_, _) =>
         {
+            if (_cancellationToken.IsCancellationRequested)
+            {
+                _decided = true;
+                Close();
+                return;
+            }
             Refresh();
             if (!_decided && _session.IsExpired(DateTimeOffset.Now))
                 Decide(DispatchConfirmDecision.Execute);
@@ -97,7 +105,8 @@ public sealed class XingeDispatchConfirmWindow : Window
         if (_decided)
             return;
         _decided = true;
-        _session.Decision.TrySetResult(decision);
+        if (!_cancellationToken.IsCancellationRequested)
+            _session.Decision.TrySetResult(decision);
         Close();
     }
 }
