@@ -4,7 +4,6 @@ public static class BusinessLicenseExporter
 {
     public static string ExportPdf(BusinessLicenseDraft draft)
     {
-        BusinessLicenseCreditCode.EnsureExportable(draft);
         var pdf = BusinessLicenseDocumentWriter.OutputPath(draft, ".pdf");
         var temporaryPdf = TemporaryPath(pdf);
         try
@@ -21,7 +20,6 @@ public static class BusinessLicenseExporter
 
     public static (string Word, string Pdf) ExportWordAndPdf(BusinessLicenseDraft draft)
     {
-        BusinessLicenseCreditCode.EnsureExportable(draft);
         var word = BusinessLicenseDocumentWriter.OutputPath(draft, ".docx", ".pdf");
         var pdf = Path.ChangeExtension(word, ".pdf");
         var temporaryWord = TemporaryPath(word);

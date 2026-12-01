@@ -42,9 +42,6 @@
           <StackPanel Spacing="6">
             <TextBlock Text="中文" FontWeight="SemiBold" />
             <TextBlock Text="统一社会信用代码" /><TextBox x:Name="CreditBox" TextChanging="CreditBox_TextChanging" />
-            <TextBlock x:Name="CreditReviewText" TextWrapping="Wrap" IsVisible="False" />
-            <Image x:Name="CreditPreview" MaxHeight="150" HorizontalAlignment="Left" Stretch="Uniform" IsVisible="False" />
-            <Button x:Name="OpenCreditOriginal" Content="打开原图核对" Click="OpenCreditOriginal_Click" IsVisible="False" />
             <TextBlock Text="名称" /><TextBox x:Name="NameBox" />
             <TextBlock Text="类型" /><TextBox x:Name="TypeBox" />
             <TextBlock x:Name="PersonLabel" Text="法定代表人" /><TextBox x:Name="PersonBox" />

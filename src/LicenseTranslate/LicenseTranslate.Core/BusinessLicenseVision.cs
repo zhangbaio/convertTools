@@ -38,7 +38,7 @@ public static class BusinessLicenseVision
         var data = await RequestAsync(client, options, Prompt, mediaType, bytes, cancellationToken);
         var draft = Parse(imagePath, data);
         draft.CreditReview = await ReviewCreditAsync(client, options, image, data, draft.CreditCode, cancellationToken);
-        if (draft.CreditReview.Pending) draft.CreditCode = "";
+        draft.CreditCode = draft.CreditReview.PreferredCode;
         return draft;
     }
 
@@ -46,7 +46,7 @@ public static class BusinessLicenseVision
         HttpClient client, BusinessLicenseTranslationOptions options, SKBitmap image, JsonObject data, string full,
         CancellationToken cancellationToken)
     {
-        var review = new BusinessLicenseCreditReview(full, "", null);
+        var review = new BusinessLicenseCreditReview(full, "");
         if (data["creditBounds"] is not JsonArray bounds || bounds.Count != 4 ||
             data["creditRotation"] is not JsonValue angle || !angle.TryGetValue<int>(out var rotation) ||
             rotation is not (0 or 90 or 180 or 270)) return review;
@@ -66,7 +66,6 @@ public static class BusinessLicenseVision
         using var crop = BusinessLicenseImage.Crop(image, SKRect.Create(left, top, width, height), rotation);
         var local = BusinessLicenseImage.Encode(crop, SKEncodedImageFormat.Png);
         if (local.Length > BusinessLicenseImage.MaxBytes) return review;
-        review = review with { Image = local };
         try
         {
             using var localTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

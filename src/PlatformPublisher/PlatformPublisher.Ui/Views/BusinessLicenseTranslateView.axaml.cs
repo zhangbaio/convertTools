@@ -108,7 +108,6 @@ public partial class BusinessLicenseTranslateView : UserControl
             var docx = BusinessLicenseDocumentWriter.OutputPath(draft, ".docx");
             try
             {
-                BusinessLicenseCreditCode.EnsureExportable(draft);
                 BusinessLicenseDocumentWriter.Write(docx, draft);
                 written.Add(docx);
                 var folder = Path.GetDirectoryName(docx)!;
@@ -153,38 +152,6 @@ public partial class BusinessLicenseTranslateView : UserControl
         _current.CreditCode = code;
         _current.CreditCodeEdited = true;
         EnglishCreditBox.Text = code;
-        UpdateCreditReviewText(_current);
-    }
-
-    private void UpdateCreditReviewText(BusinessLicenseDraft draft)
-    {
-        var review = draft.CreditReview;
-        CreditReviewText.IsVisible = review is not null;
-        CreditReviewText.Text = review?.Description(draft.CreditCode);
-    }
-
-    private void ShowCreditReview(BusinessLicenseDraft draft)
-    {
-        UpdateCreditReviewText(draft);
-        var previous = CreditPreview.Source as IDisposable;
-        CreditPreview.Source = draft.CreditReview?.Image is { Length: > 0 } image
-            ? new Avalonia.Media.Imaging.Bitmap(new MemoryStream(image, writable: false)) : null;
-        previous?.Dispose();
-        CreditPreview.IsVisible = CreditPreview.Source is not null;
-        OpenCreditOriginal.IsVisible = draft.CreditReview is not null && !CreditPreview.IsVisible && File.Exists(draft.SourcePath);
-    }
-
-    private void OpenCreditOriginal_Click(object? sender, RoutedEventArgs e)
-    {
-        if (_current is not { } draft || !File.Exists(draft.SourcePath)) return;
-        try
-        {
-            using var viewer = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(draft.SourcePath) { UseShellExecute = true });
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            StatusText.Text = "无法打开原图，请直接查看所选执照文件。";
-        }
     }
 
     private void Show(BusinessLicenseDraft draft)
@@ -193,7 +160,6 @@ public partial class BusinessLicenseTranslateView : UserControl
         _loading = true;
         CreditBox.Text = draft.CreditCode;
         EnglishCreditBox.Text = draft.CreditCode;
-        ShowCreditReview(draft);
         NameBox.Text = draft.Name;
         TypeBox.Text = draft.Type;
         PersonLabel.Text = draft.PersonRole;

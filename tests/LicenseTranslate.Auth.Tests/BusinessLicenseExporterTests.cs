@@ -8,6 +8,18 @@ public class BusinessLicenseExporterTests : IDisposable
     private readonly DirectoryInfo _output = Directory.CreateTempSubdirectory("license-export-");
 
     [Fact]
+    public void Local_credit_code_with_invalid_checksum_does_not_block_export()
+    {
+        var draft = CreateDraft();
+        draft.CreditCode = "91350100M000100Y48";
+        draft.CreditReview = new("91350100M000100Y43", draft.CreditCode);
+        Assert.False(BusinessLicenseCreditCode.IsValid(draft.CreditCode));
+        var (word, pdf) = BusinessLicenseExporter.ExportWordAndPdf(draft);
+        Assert.True(File.Exists(word));
+        Assert.True(File.ReadAllBytes(pdf).AsSpan().StartsWith("%PDF-"u8));
+    }
+
+    [Fact]
     public void Pdf_only_exports_preserve_each_other_and_a_later_batch_uses_a_free_pair()
     {
         var draft = CreateDraft();

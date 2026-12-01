@@ -15,14 +15,16 @@ namespace LicenseTranslate.Auth.Tests;
 public class BusinessLicenseCreditCodeTests
 {
     private const string Valid = "91350100M000100Y43";
+    private const string Invalid = "91350100M000100Y48";
 
     [Theory]
-    [InlineData(Valid, Valid, false)]
-    [InlineData("91350100M000100Y48", Valid, true)]
-    [InlineData("91350100M000100Y48", "91350100M000100Y48", true)]
-    [InlineData("91350100M000100Y433", "91350100M000100Y433", true)]
-    [InlineData("91350100O000100Y43", "91350100O000100Y43", true)]
-    public async Task ReadsRealJpegAndRequiresAgreeingValidatedCrop(string full, string detail, bool pending)
+    [InlineData(Valid, Valid, Valid)]
+    [InlineData(Invalid, Valid, Valid)]
+    [InlineData(Valid, Invalid, Invalid)]
+    [InlineData(Valid + "3", Invalid, Invalid)]
+    [InlineData(Valid, "", Valid)]
+    [InlineData(Invalid, "", "")]
+    public async Task ReadsRealJpegAndPrefersCropEvenWhenChecksumDiffers(string full, string detail, string expected)
     {
         var path = Path.Combine(Path.GetTempPath(), $"license-fixture-{Guid.NewGuid():N}.jpeg");
         try
@@ -40,17 +42,13 @@ public class BusinessLicenseCreditCodeTests
             });
             Assert.Equal(2, handler.Calls);
             var review = Assert.IsType<BusinessLicenseCreditReview>(draft.CreditReview);
-            Assert.Equal(pending, review.Pending);
             Assert.Equal(full, review.Full);
             Assert.Equal(detail, review.Detail);
-            Assert.Equal(pending ? "" : Valid, draft.CreditCode);
-            if (pending)
-                Assert.Throws<InvalidOperationException>(() => BusinessLicenseCreditCode.EnsureExportable(draft));
+            Assert.Equal(expected, draft.CreditCode);
             draft.CreditCode = Valid;
             draft.CreditCodeEdited = true;
-            draft.ApplyRecognizedCredit(new BusinessLicenseDraft { CreditReview = new(full, "", null) });
+            draft.ApplyRecognizedCredit(new BusinessLicenseDraft { CreditReview = new(full, "") });
             Assert.Equal(Valid, draft.CreditCode);
-            BusinessLicenseCreditCode.EnsureExportable(draft);
         }
         finally
         {
