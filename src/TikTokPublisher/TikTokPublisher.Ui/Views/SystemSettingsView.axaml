@@ -426,22 +426,35 @@
 
                         <StackPanel Spacing="14" IsVisible="{Binding ProjectConcurrencySettings.ShowsTikTok, FallbackValue=False}">
                             <TextBlock Text="TikTok 证明材料" FontWeight="Bold" />
-                            <TextBlock Text="所有账号共用这里的 Word 模板生成权利声明 PDF。留空时使用内置中文模板。PDF 默认由 WPS 渲染，公司和印章在各账号配置中填写。" Classes="pageSummary" TextWrapping="Wrap" />
-                            <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
-                                <TextBlock Grid.Row="0" Grid.Column="0" Text="Word 模板" VerticalAlignment="Center" />
-                                <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,Auto">
+                            <TextBlock Text="合作协议（核心）可由程序直接生成 PDF，也可用 WPS 渲染 Word 模板。内置 PDF 使用下面选择的中英文模板。" Classes="pageSummary" TextWrapping="Wrap" />
+                            <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
+                                <TextBlock Grid.Row="0" Text="合作协议生成方式" VerticalAlignment="Center" />
+                                <ComboBox x:Name="ProofAgreementRendererPicker" Grid.Row="0" Grid.Column="1" Classes="configurationInput"
+                                          SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding TiktokProofAgreementRenderer, Mode=TwoWay}">
+                                    <ComboBoxItem Tag="wps">WPS</ComboBoxItem>
+                                    <ComboBoxItem Tag="builtin">内置 PDF</ComboBoxItem>
+                                </ComboBox>
+                                <TextBlock Grid.Row="1" Text="内置模板语言" VerticalAlignment="Center" />
+                                <ComboBox x:Name="ProofAgreementLanguagePicker" Grid.Row="1" Grid.Column="1" Classes="configurationInput"
+                                          SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding TiktokProofTemplateLanguage, Mode=TwoWay}">
+                                    <ComboBoxItem Tag="zh">中文</ComboBoxItem>
+                                    <ComboBoxItem Tag="en">英文</ComboBoxItem>
+                                </ComboBox>
+
+                                <TextBlock Grid.Row="2" Grid.Column="0" Text="WPS Word 模板" VerticalAlignment="Center" />
+                                <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="*,Auto">
                                     <TextBox Classes="configurationInput" Grid.Column="0" Text="{Binding TiktokProofTemplateDocxPath}" Watermark="留空则使用内置中文模板" />
                                     <Button Grid.Column="1" Content="浏览…" Click="OnBrowseProofTemplateClick" Margin="8,0,0,0" />
                                 </Grid>
 
-                                <TextBlock Grid.Row="1" Grid.Column="0" Text="WPS 路径" VerticalAlignment="Center" />
-                                <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,Auto">
+                                <TextBlock Grid.Row="3" Grid.Column="0" Text="WPS 路径" VerticalAlignment="Center" />
+                                <Grid Grid.Row="3" Grid.Column="1" ColumnDefinitions="*,Auto">
                                     <TextBox Classes="configurationInput" Grid.Column="0" Text="{Binding TiktokProofWpsPath}" Watermark="留空自动检测 WPS 程序" />
                                     <Button Grid.Column="1" Content="浏览…" Click="OnBrowseProofWpsClick" Margin="8,0,0,0" />
                                 </Grid>
 
-                                <TextBlock Grid.Row="2" Grid.Column="0" Text="中间文件" VerticalAlignment="Center" />
-                                <ToggleSwitch Grid.Row="2" Grid.Column="1" IsChecked="{Binding TiktokProofKeepDocx}" OnContent="保留生成后的 DOCX" OffContent="保留生成后的 DOCX" />
+                                <TextBlock Grid.Row="4" Grid.Column="0" Text="中间文件" VerticalAlignment="Center" />
+                                <ToggleSwitch Grid.Row="4" Grid.Column="1" IsChecked="{Binding TiktokProofKeepDocx}" OnContent="保留生成后的 DOCX" OffContent="保留生成后的 DOCX" />
                             </Grid>
                             <StackPanel x:Name="MacWpsTestPanel" Orientation="Vertical" Spacing="4" IsVisible="False">
                                 <Button x:Name="TestWpsExportButton" Content="测试 WPS 导出" Click="OnTestWpsExportClick" />

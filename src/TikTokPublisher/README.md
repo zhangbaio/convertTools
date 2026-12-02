@@ -77,7 +77,9 @@ dotnet run --project src\TikTokPublisher\TikTokPublisher.Desktop
 
 ## 证明材料和时间戳
 
-权利声明等由 DOCX 转换的 PDF 优先使用 WPS。Windows 使用 WPS COM，失败时尝试 LibreOffice。macOS 使用本地 WPS Office 自带的 `Contents/MacOS/wpscli` 后台转换，需要该版本支持 `word2pdf` 且账号已获授权。在「系统设置 → 平台配置」可指定 WPS 的 .app 路径，留空时自动检测；点击「测试 WPS 导出」可验证当前安装。
+在「系统设置 → 平台配置 → TikTok 证明材料」可为「合作协议（核心）」选择 WPS 或内置 PDF。内置 PDF 可选中文或英文模板，程序直接生成 `证明材料.pdf`。使用自定义 Word 模板时选择 WPS。
+
+WPS 在 Windows 上使用 COM，失败时尝试 LibreOffice。macOS 使用本地 WPS Office 自带的 `Contents/MacOS/wpscli` 后台转换，需要该版本支持 `word2pdf` 且账号已获授权。WPS 路径留空时自动检测，macOS 可点击「测试 WPS 导出」验证当前安装。
 
 「证明材料」按剧集所属账号的备案／发行许可开关决定是否准备时间戳 PDF。开启时可复用已有有效文件，关闭后保留本地文件。仅上传时会检查账号所需的现有 PDF，缺失时提示先执行「证明材料」。旧队列配置中的「时间戳」会自动映射到「证明材料」。
 

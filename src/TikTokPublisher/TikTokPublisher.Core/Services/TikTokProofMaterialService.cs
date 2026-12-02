@@ -56,7 +56,8 @@ public sealed class TikTokProofMaterialService
         try
         {
             documentResult = _documentBuilder.CreateTemporaryDocx(request);
-            log?.Invoke("证明材料 Word 模板替换完成。");
+            log?.Invoke(request.PreferredPdfRenderer == TikTokProofMaterialPdfRendererPreference.BuiltIn
+                ? "内置合作协议模板填充完成。" : "证明材料 Word 模板替换完成。");
 
             var renderResult = await _pdfRenderService.RenderAsync(
                 documentResult.DocxPath,
@@ -902,11 +903,12 @@ public sealed class TikTokProofMaterialService
                 : string.IsNullOrWhiteSpace(request.SealImagePath)
                     ? "template-seal"
                     : ComputeFileSha256(request.SealImagePath, "证明材料印章图片"),
-            renderer = !request.GenerateProductionAgreement
-                ? "skipped"
-                : request.PreferredPdfRenderer == TikTokProofMaterialPdfRendererPreference.Wps
-                    ? "wps"
-                    : "libreoffice",
+            renderer = !request.GenerateProductionAgreement ? "skipped" : request.PreferredPdfRenderer switch
+            {
+                TikTokProofMaterialPdfRendererPreference.Wps => "wps",
+                TikTokProofMaterialPdfRendererPreference.BuiltIn => BuiltInProofMaterialPdfRenderer.LayoutVersion,
+                _ => "libreoffice",
+            },
             wps_executable_path = request.GenerateProductionAgreement
                 ? (request.WpsExecutablePath ?? string.Empty).Trim()
                 : "skipped",
@@ -953,7 +955,8 @@ public sealed class TikTokProofMaterialService
                     : string.IsNullOrWhiteSpace(request.SealImagePath)
                         ? "template-seal"
                         : ComputeFileSha256(request.SealImagePath, "证明材料印章图片"),
-                renderer = request.PreferredPdfRenderer.ToString(),
+                renderer = request.PreferredPdfRenderer == TikTokProofMaterialPdfRendererPreference.BuiltIn
+                    ? BuiltInProofMaterialPdfRenderer.LayoutVersion : request.PreferredPdfRenderer.ToString(),
                 wps_executable_path = (request.WpsExecutablePath ?? string.Empty).Trim(),
                 keep_docx = request.KeepIntermediateDocx,
             }),
@@ -1033,11 +1036,14 @@ public sealed class TikTokProofMaterialService
             StringComparer.Ordinal);
         if (generateProductionAgreement)
             sealPath = ResolveSealImagePath(sealPath);
+        var builtIn = string.Equals(settings.TiktokProofAgreementRenderer?.Trim(),
+            ClientSettingsDefaults.TiktokProofBuiltInAgreementRenderer, StringComparison.OrdinalIgnoreCase);
+        var templatePath = !generateProductionAgreement ? string.Empty : builtIn
+            ? TikTokProofMaterialTemplateProvider.EnsureBuiltInTemplate(null, settings.TiktokProofTemplateLanguage)
+            : TikTokProofMaterialTemplateProvider.ResolveTemplatePath(settings.TiktokProofTemplateDocxPath);
 
         return new TikTokProofMaterialRequest(
-            generateProductionAgreement
-                ? TikTokProofMaterialTemplateProvider.ResolveTemplatePath(settings.TiktokProofTemplateDocxPath)
-                : string.Empty,
+            templatePath,
             GetPdfPath(workflowProjectDirectory),
             account.TiktokProofCopyrightCompanyName ?? string.Empty,
             declarantCompanyName,
@@ -1045,8 +1051,9 @@ public sealed class TikTokProofMaterialService
             statementDate ?? ResolveStatementDate(item))
         {
             GenerateProductionAgreement = generateProductionAgreement,
+            PreferredPdfRenderer = builtIn ? TikTokProofMaterialPdfRendererPreference.BuiltIn : TikTokProofMaterialPdfRendererPreference.Wps,
             SealImagePath = sealPath,
-            WpsExecutablePath = settings.TiktokProofWpsPath,
+            WpsExecutablePath = builtIn ? null : settings.TiktokProofWpsPath,
             KeepIntermediateDocx = settings.TiktokProofKeepDocx,
             GenerateSourceFileScreenshots = materialTypes.Contains(
                 TikTokPublishConstants.SourceFileInformationMaterialType,

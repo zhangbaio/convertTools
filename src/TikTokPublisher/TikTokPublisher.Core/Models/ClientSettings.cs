@@ -163,6 +163,7 @@ public sealed class ClientSettings
     public string TiktokProjectImageSubtitleAiMode { get; set; } = ClientSettingsDefaults.TiktokProjectImageSubtitleAiMode;
     public string TiktokProofTemplateDocxPath { get; set; } = ClientSettingsDefaults.TiktokProofTemplateDocxPath;
     public string TiktokProofTemplateLanguage { get; set; } = ClientSettingsDefaults.TiktokProofTemplateLanguage;
+    public string TiktokProofAgreementRenderer { get; set; } = ClientSettingsDefaults.TiktokProofAgreementRenderer;
     public string TiktokProofWpsPath { get; set; } = ClientSettingsDefaults.TiktokProofWpsPath;
     // Legacy global values retained only for one-time/account-unmigrated compatibility.
     // New runtime configuration belongs to TikTokAccountProfile.
@@ -327,6 +328,7 @@ public sealed class ClientSettings
         TiktokProjectImageSubtitleAiMode = TiktokProjectImageSubtitleAiMode,
         TiktokProofTemplateDocxPath = TiktokProofTemplateDocxPath,
         TiktokProofTemplateLanguage = TiktokProofTemplateLanguage,
+        TiktokProofAgreementRenderer = TiktokProofAgreementRenderer,
         TiktokProofWpsPath = TiktokProofWpsPath,
         TiktokProofDeclarantCompanyName = TiktokProofDeclarantCompanyName,
         TiktokProofSealPath = TiktokProofSealPath,

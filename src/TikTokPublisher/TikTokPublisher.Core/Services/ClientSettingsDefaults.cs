@@ -89,6 +89,8 @@ public static class ClientSettingsDefaults
     public const bool TiktokDefaultAnchorPromotionEnabled = true;
     public const string TiktokProofTemplateDocxPath = "";
     public const string TiktokProofTemplateLanguage = "zh";
+    public const string TiktokProofAgreementRenderer = "wps";
+    public const string TiktokProofBuiltInAgreementRenderer = "builtin";
     public const string TiktokProofWpsPath = "";
     public const bool TiktokProofKeepDocx = false;
 

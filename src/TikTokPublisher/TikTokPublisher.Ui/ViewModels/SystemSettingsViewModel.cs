@@ -251,6 +251,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     private string _posterAgentErasePrompt = ClientSettingsDefaults.PosterAgentErasePrompt;
     [ObservableProperty] private string _tiktokProofTemplateDocxPath = ClientSettingsDefaults.TiktokProofTemplateDocxPath;
     [ObservableProperty] private string _tiktokProofTemplateLanguage = ClientSettingsDefaults.TiktokProofTemplateLanguage;
+    [ObservableProperty] private string _tiktokProofAgreementRenderer = ClientSettingsDefaults.TiktokProofAgreementRenderer;
     [ObservableProperty] private string _tiktokProofWpsPath = ClientSettingsDefaults.TiktokProofWpsPath;
     [ObservableProperty] private string _tiktokProofDeclarantCompanyName = "";
     [ObservableProperty] private string _tiktokProofSealPath = "";
@@ -452,6 +453,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
             ClientSettingsDefaults.PosterModeEraseFixedTitle);
         settings.TiktokProofTemplateDocxPath = TiktokProofTemplateDocxPath.Trim();
         settings.TiktokProofTemplateLanguage = TiktokProofTemplateLanguage.Trim();
+        settings.TiktokProofAgreementRenderer = TiktokProofAgreementRenderer;
         settings.TiktokProofWpsPath = TiktokProofWpsPath.Trim();
         settings.TiktokProofDeclarantCompanyName = TiktokProofDeclarantCompanyName.Trim();
         settings.TiktokProofSealPath = TiktokProofSealPath.Trim();
@@ -1266,6 +1268,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         ShowKuaishouPosterPromptsForCurrentMode();
         TiktokProofTemplateDocxPath = settings.TiktokProofTemplateDocxPath;
         TiktokProofTemplateLanguage = settings.TiktokProofTemplateLanguage;
+        TiktokProofAgreementRenderer = settings.TiktokProofAgreementRenderer;
         TiktokProofWpsPath = settings.TiktokProofWpsPath;
         TiktokProofDeclarantCompanyName = settings.TiktokProofDeclarantCompanyName;
         TiktokProofSealPath = settings.TiktokProofSealPath;

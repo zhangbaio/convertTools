@@ -454,6 +454,9 @@ public static class ClientSettingsPolicy
             settings.TiktokProofTemplateDocxPath = ClientSettingsDefaults.TiktokProofTemplateDocxPath;
         settings.TiktokProofTemplateLanguage = TikTokProofMaterialTemplateProvider.NormalizeSystemLanguage(
             settings.TiktokProofTemplateLanguage);
+        settings.TiktokProofAgreementRenderer = string.Equals(settings.TiktokProofAgreementRenderer?.Trim(),
+            ClientSettingsDefaults.TiktokProofBuiltInAgreementRenderer, StringComparison.OrdinalIgnoreCase)
+            ? ClientSettingsDefaults.TiktokProofBuiltInAgreementRenderer : ClientSettingsDefaults.TiktokProofAgreementRenderer;
         settings.TiktokProofDeclarantCompanyName = (settings.TiktokProofDeclarantCompanyName ?? "").Trim();
         settings.TiktokProofSealPath = (settings.TiktokProofSealPath ?? "").Trim();
         settings.TiktokProofWpsPath = (settings.TiktokProofWpsPath ?? "").Trim();

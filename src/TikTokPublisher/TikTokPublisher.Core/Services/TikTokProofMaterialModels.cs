@@ -4,6 +4,7 @@ public enum TikTokProofMaterialPdfRendererPreference
 {
     Wps = 0,
     LibreOffice = 1,
+    BuiltIn = 2,
 }
 
 public sealed record TikTokProofMaterialRequest(
