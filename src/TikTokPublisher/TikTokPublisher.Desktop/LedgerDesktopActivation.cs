@@ -62,23 +62,26 @@ internal sealed class LedgerDesktopActivation : IDisposable
 
     public static void RegisterForVelopack()
     {
-        if (Environment.ProcessPath is not { } executable)
-            return;
         try
         {
-            if (!new UpdateManager("https://xinge.dramaflow.vip").IsInstalled)
-                return;
-            using var scheme = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + Scheme);
-            scheme.SetValue("", "URL:XINGE TikTok 客户端");
-            scheme.SetValue("URL Protocol", "");
-            using var command = scheme.CreateSubKey(@"shell\open\command");
-            command.SetValue("", $"\"{executable}\" \"%1\"");
+            if (new UpdateManager("https://xinge.dramaflow.vip").IsInstalled)
+                RegisterProtocol();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
                                    System.Security.SecurityException)
         {
             // The browser still offers the existing independent-window launcher.
         }
+    }
+
+    internal static void RegisterProtocol()
+    {
+        var executable = Environment.ProcessPath ?? throw new InvalidOperationException("无法确定 TikTok 客户端程序路径。");
+        using var scheme = Registry.CurrentUser.CreateSubKey(@"Software\Classes\" + Scheme);
+        scheme.SetValue("", "URL:XINGE TikTok 客户端");
+        scheme.SetValue("URL Protocol", "");
+        using var command = scheme.CreateSubKey(@"shell\open\command");
+        command.SetValue("", $"\"{executable}\" \"%1\"");
     }
 
     private async Task ListenAsync(CancellationToken stop)

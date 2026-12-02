@@ -10,6 +10,7 @@ internal static class Program
     internal static System.Threading.Channels.ChannelReader<Guid>? LedgerOpenRequests { get; private set; }
     private const string ResetHgnewCredentialsArg = "--reset-hgnew-credentials";
     private const string ResetInstallerDataSecretsArg = "--reset-installer-data-secrets";
+    private const string RegisterLedgerProtocolArg = "--register-ledger-protocol";
 
     [STAThread]
     public static int Main(string[] args)
@@ -17,6 +18,11 @@ internal static class Program
         try
         {
             VelopackApp.Build().Run();
+            if (OperatingSystem.IsWindows() && args is [RegisterLedgerProtocolArg])
+            {
+                LedgerDesktopActivation.RegisterProtocol();
+                return 0;
+            }
             if (Array.Exists(args, IsResetInstallerDataSecretsArg))
             {
                 ClientSettingsStore.ResetInstallerDataSecrets();
