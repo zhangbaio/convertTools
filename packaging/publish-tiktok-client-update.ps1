@@ -123,7 +123,11 @@ function Show-UploadFile([string]$Name) {
     & $OnProgress $percent "正在处理 $($upload.Done + 1)/$($upload.Total)：$Name"
 }
 
-$setup = Get-ChildItem -LiteralPath $releaseRoot -Filter "*Setup.exe" -File | Select-Object -First 1
+$setupName = 'TikTok.ShortDramaAssistant-Setup.exe'
+$setup = Get-Item -LiteralPath (Join-Path $releaseRoot $setupName) -ErrorAction SilentlyContinue
+if ($null -eq $setup -or $setup.PSIsContainer) {
+    $setup = Get-ChildItem -LiteralPath $releaseRoot -Filter '*Setup.exe' -File | Select-Object -First 1
+}
 if ($null -eq $setup) { throw "缺少 Velopack Setup.exe。" }
 foreach ($asset in $feed.Assets) {
     $name = [string]$asset.FileName
@@ -145,7 +149,6 @@ foreach ($asset in $feed.Assets) {
     }
     Send-ReleaseFile -Path $file
 }
-$setupName = "TikTok.ShortDramaAssistant-Setup.exe"
 Show-UploadFile $setupName
 Send-ReleaseFile -Path $setup.FullName -Name $setupName
 Show-UploadFile $releaseIndexName

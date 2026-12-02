@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $publish = Join-Path (Split-Path -Parent $PSScriptRoot) 'publish-tiktok-client-update.ps1'
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('tiktok-release-auth-test-' + [guid]::NewGuid().ToString('N'))
 $feed = Join-Path $testRoot 'releases.win.json'
+$wizard = Join-Path $testRoot 'TikTok.ShortDramaAssistant-Setup.exe'
+$rawSetup = Join-Path $testRoot 'TikTok.ShortDramaAssistant-win-Setup.exe'
 $password = ConvertTo-SecureString 'fixture-value' -AsPlainText -Force
 $credential = [pscredential]::new('fixture-admin', $password)
 $fixture = @{
@@ -13,6 +15,8 @@ $fixture = @{
     SettingsFailure = 0
     SettingsConfigured = $true
     CurrentCalled = $false
+    TestInstallerUpload = $false
+    InstallerUploadPath = $null
 }
 
 function Send-FixtureStatus($Status) {
@@ -20,7 +24,10 @@ function Send-FixtureStatus($Status) {
     throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('Fixture HTTP failure', $response)
 }
 
-function Invoke-WebRequest {
+function Invoke-WebRequest($Uri, $Method, $ContentType, $Headers, $InFile) {
+    if ($fixture.TestInstallerUpload -and $Uri -eq 'https://release.test/put/setup' -and $Method -eq 'PUT') {
+        $fixture.InstallerUploadPath = $InFile
+    }
     throw 'Publication must stop before uploads in this test.'
 }
 
@@ -47,7 +54,19 @@ function Invoke-RestMethod($Uri, $Method, $WebSession, $ContentType, $Body, $Tim
         }
         'https://release.test/api/client-update/current' {
             $fixture.CurrentCalled = $true
-            @{ available = $true; version = '4.0.0' }
+            if ($fixture.TestInstallerUpload) { @{ available = $false } }
+            else { @{ available = $true; version = '4.0.0' } }
+        }
+        'https://release.test/api/client-update/upload-ticket' {
+            if (-not $fixture.TestInstallerUpload -or
+                ($Body | ConvertFrom-Json).fileName -ne 'TikTok.ShortDramaAssistant-Setup.exe') {
+                throw 'Unexpected installer upload ticket'
+            }
+            @{
+                url = 'https://release.test/put/setup'
+                contentType = 'application/octet-stream'
+                headers = [pscustomobject]@{}
+            }
         }
         default { throw 'Unexpected release request' }
     }
@@ -88,10 +107,21 @@ try {
     Assert-Preflight '尚未配置发布存储凭据' $true
     $fixture.SettingsConfigured = $true
     Assert-Preflight '必须高于当前发布版本' $true $true
-    Write-Output 'Client release authentication and preflight tests passed.'
+
+    $fixture.TestInstallerUpload = $true
+    Set-Content -LiteralPath $wizard -Value 'wizard'
+    Set-Content -LiteralPath $rawSetup -Value 'original Velopack installer'
+    Assert-Preflight '上传 TikTok.ShortDramaAssistant-Setup.exe 失败' $true $true
+    if ($fixture.InstallerUploadPath -ne $wizard) { throw 'Expected the wizard to take precedence.' }
+    Remove-Item -LiteralPath $wizard
+    Assert-Preflight '上传 TikTok.ShortDramaAssistant-Setup.exe 失败' $true $true
+    if ($fixture.InstallerUploadPath -ne $rawSetup) { throw 'Expected legacy Velopack installer fallback.' }
+    Write-Output 'Client release authentication, preflight and installer selection tests passed.'
 }
 finally {
     $password.Dispose()
-    if (Test-Path -LiteralPath $feed -PathType Leaf) { Remove-Item -LiteralPath $feed }
+    foreach ($file in @($feed, $wizard, $rawSetup)) {
+        if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file }
+    }
     if (Test-Path -LiteralPath $testRoot -PathType Container) { [IO.Directory]::Delete($testRoot) }
 }

@@ -23,6 +23,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'tiktok-windows-packaging.ps1')
 
 $Root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $ArtifactsRoot = Join-Path $Root "artifacts"
@@ -31,7 +32,7 @@ $InstallerDir = Join-Path $ArtifactsRoot "INSTALL"
 $DependenciesDir = Join-Path $Root "packaging\dependencies"
 $ProjectPath = Join-Path $Root "src\TikTokPublisher\TikTokPublisher.Desktop\TikTokPublisher.Desktop.csproj"
 $InnoScript = Join-Path $Root "packaging\tiktok-publisher.iss"
-$AppIconPath = Join-Path $Root "src\TikTokPublisher\TikTokPublisher.Desktop\Assets\tiktok-shortdrama-logo.ico"
+$AppIconPath = Get-TikTokInstallerIcon
 $DependencyCacheDir = Join-Path $DependenciesDir "cache"
 $ModelsDir = Join-Path $Root "models"
 $VersionFile = Join-Path $Root "packaging\tiktok-installer-version.txt"
@@ -512,39 +513,6 @@ function Resolve-DotNet {
     throw "dotnet was not found. Install the .NET SDK or restore the local .dotnet toolchain."
 }
 
-function Resolve-InnoSetupCompiler {
-    if (-not [string]::IsNullOrWhiteSpace($InnoSetupCompiler)) {
-        if (Test-Path -LiteralPath $InnoSetupCompiler) {
-            return [System.IO.Path]::GetFullPath($InnoSetupCompiler)
-        }
-
-        throw "ISCC.exe was not found at: $InnoSetupCompiler"
-    }
-
-    $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-    if ($command) {
-        return $command.Source
-    }
-
-    $candidates = @()
-    $programFiles = [Environment]::GetEnvironmentVariable("ProgramFiles")
-    $programFilesX86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
-    if ($programFiles) {
-        $candidates += Join-Path $programFiles "Inno Setup 6\ISCC.exe"
-    }
-    if ($programFilesX86) {
-        $candidates += Join-Path $programFilesX86 "Inno Setup 6\ISCC.exe"
-    }
-
-    foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath $candidate) {
-            return $candidate
-        }
-    }
-
-    return $null
-}
-
 function Test-AnyPath {
     param([string[]]$Candidates)
 
@@ -978,7 +946,7 @@ if ($SkipInstallerCompile) {
     exit 0
 }
 
-$iscc = Resolve-InnoSetupCompiler
+$iscc = Resolve-InnoSetupCompiler $InnoSetupCompiler
 if (-not $iscc) {
     throw "Inno Setup compiler (ISCC.exe) was not found. Install Inno Setup 6, or pass -InnoSetupCompiler <path>. Published app is ready at: $PublishDir"
 }

@@ -3,11 +3,13 @@ param(
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$ServerUrl,
     [switch]$NoBundleDependencies,
-    [scriptblock]$OnProgress = {}
+    [scriptblock]$OnProgress = {},
+    [string]$InnoSetupCompiler
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'tiktok-windows-packaging.ps1')
 if ($Version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {
     throw "请使用三段数字版本号，例如 3.24.0。"
 }
@@ -20,6 +22,10 @@ $root = Split-Path -Parent $PSScriptRoot
 $releaseRoot = Join-Path $root 'artifacts/client-updates'
 $release = Join-Path $releaseRoot $Version
 $vpk = (Get-Command vpk -ErrorAction Stop).Source
+$icon = Get-TikTokInstallerIcon
+if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { throw "找不到安装包图标：$icon" }
+$compiler = Resolve-InnoSetupCompiler $InnoSetupCompiler
+if (-not $compiler) { throw '找不到 Inno Setup 6，请安装后重新打包。' }
 New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
 try {
     $lock = [IO.File]::Open((Join-Path $releaseRoot '.build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -46,7 +52,7 @@ try {
     $publish = Join-Path $root "artifacts/publish/TikTokPublisher"
     $packArgs = @('pack', '--packId', 'TikTok.ShortDramaAssistant', '--packVersion', $Version,
         '--channel', 'win', '--runtime', 'win-x64', '--packDir', $publish,
-        '--mainExe', 'TikTokPublisher.Desktop.exe', '--outputDir', $staging)
+        '--mainExe', 'TikTokPublisher.Desktop.exe', '--icon', $icon, '--outputDir', $staging)
     & $OnProgress 64 '启动 Velopack'
     if ($PSBoundParameters.ContainsKey('OnProgress')) {
         $completed = 0
@@ -80,12 +86,14 @@ try {
         & $vpk @packArgs
     }
     if ($LASTEXITCODE) { throw "Velopack 打包失败。" }
-    & $OnProgress 96 '校验打包产物'
+    & $OnProgress 95 '校验 Velopack 产物'
     if (-not (Test-Path -LiteralPath (Join-Path $staging 'releases.win.json') -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $staging "TikTok.ShortDramaAssistant-$Version-full.nupkg") -PathType Leaf) -or
-        -not (Get-ChildItem -LiteralPath $staging -Filter '*Setup.exe' -File | Select-Object -First 1)) {
+        -not (Test-Path -LiteralPath (Join-Path $staging 'TikTok.ShortDramaAssistant-win-Setup.exe') -PathType Leaf)) {
         throw 'Velopack 产物不完整，请检查打包日志。'
     }
+    & $OnProgress 97 '生成中文安装向导'
+    & (Join-Path $PSScriptRoot 'package-tiktok-update-installer.ps1') -ReleaseDir $staging -Version $Version -InnoSetupCompiler $compiler
     [IO.Directory]::Move($staging, $release)
     Write-Host "升级包已生成 $release"
 } finally {
