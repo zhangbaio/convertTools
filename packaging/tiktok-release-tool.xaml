@@ -80,6 +80,7 @@
                 <StackPanel Orientation="Horizontal">
                     <Button x:Name="BuildRelease" Content="打包客户端" Margin="0,0,8,0" />
                     <Button x:Name="PublishRelease" Content="发布到 XINGE" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" />
+                    <Button x:Name="DraftRelease" Content="上传为待发布" Margin="0,0,8,0" />
                     <Button x:Name="OpenReleaseFolder" Content="打开产物目录" />
                 </StackPanel>
                 <TextBlock x:Name="LocalPackage" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="#526478" />

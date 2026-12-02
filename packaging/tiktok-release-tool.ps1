@@ -14,7 +14,7 @@ $window = Read-ToolWindow (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ti
 $ui = @{}
 foreach ($name in @(
     'ServerUrl', 'RefreshVersion', 'OnlineVersion', 'CopySetupUrl', 'ReleaseVersion', 'ReleaseNotes',
-    'BuildRelease', 'PublishRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
+    'BuildRelease', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
     'OperationStatus', 'OperationProgress', 'OperationPercent', 'PackedVersions', 'NoPackedVersions'
 )) {
     $ui[$name] = $window.FindName($name)
@@ -85,6 +85,7 @@ function Update-Controls {
     $ui.ServerUrl.IsEnabled = $ui.RefreshVersion.IsEnabled = $ui.ReleaseVersion.IsEnabled = $ui.ReleaseNotes.IsEnabled = -not $busy
     $ui.BuildRelease.IsEnabled = -not $busy -and $canRelease -and -not $exists
     $ui.PublishRelease.IsEnabled = -not $busy -and $canRelease -and $ready
+    $ui.DraftRelease.IsEnabled = $ui.PublishRelease.IsEnabled
     $ui.OpenReleaseFolder.IsEnabled = $exists -or (Test-Path -LiteralPath $releaseRoot -PathType Container)
     $ui.CopySetupUrl.IsEnabled = [bool]$script:setupUrl
     $ui.PackedVersions.IsEnabled = -not $busy
@@ -117,7 +118,7 @@ function Set-OnlineRelease($Release, [bool]$SuggestVersion = $false) {
     Update-Controls
 }
 
-function Read-AdminCredential([string]$ServerUrl, [string]$Version) {
+function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft) {
     $dialog = Read-ToolWindow @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="确认发布"
@@ -125,7 +126,7 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version) {
         WindowStartupLocation="CenterOwner" FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14">
     <StackPanel Margin="22">
         <TextBlock x:Name="Destination" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,10" />
-        <TextBlock Text="发布后，这个版本将提供给连接此服务器的客户端。" TextWrapping="Wrap" Margin="0,0,0,12" />
+        <TextBlock x:Name="PublishExplanation" Text="发布后，这个版本将提供给连接此服务器的客户端。" TextWrapping="Wrap" Margin="0,0,0,12" />
         <Label Content="XINGE 管理员账号" Target="{Binding ElementName=Account}" Padding="0,0,0,4" />
         <TextBox x:Name="Account" Height="32" Padding="6,4" Margin="0,0,0,10" />
         <Label Content="密码" Target="{Binding ElementName=Password}" Padding="0,0,0,4" />
@@ -139,7 +140,12 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version) {
 </Window>
 '@
     $dialog.Owner = $window
-    $dialog.FindName('Destination').Text = "将 $Version 发布到 $ServerUrl"
+    if ($Draft) {
+        $dialog.Title = '登记待发布版本'
+        $dialog.FindName('PublishExplanation').Text = '登记后，请到 XINGE 的「客户端版本」页面确认发布。'
+        $dialog.FindName('Confirm').Content = '确认登记'
+    }
+    $dialog.FindName('Destination').Text = if ($Draft) { "将 $Version 登记为待发布，需在后台确认后才推送。" } else { "将 $Version 发布到 $ServerUrl" }
     $account = $dialog.FindName('Account')
     $password = $dialog.FindName('Password')
     $dialog.FindName('Confirm').Add_Click({
@@ -208,12 +214,13 @@ $worker = {
                 Notes = $Notes
                 Credential = $Credential
                 OnProgress = $reportProgress
+                Draft = $Action -eq 'Draft'
             }
             & (Join-Path $PackageDir 'publish-tiktok-client-update.ps1') @publishArgs
         }
     } *>&1 | ForEach-Object { $Messages.Enqueue([string]$_) }
 
-    if ($Action -eq 'Publish') {
+    if ($Action -in @('Publish', 'Draft')) {
         & $reportProgress 98 '刷新线上版本'
         try { Read-OnlineRelease }
         catch { $Messages.Enqueue('发布已登记。读取线上版本失败，可点击「刷新线上版本」。') }
@@ -234,7 +241,7 @@ function Start-ReleaseOperation([string]$Action) {
     $notes = $ui.ReleaseNotes.Text.Trim()
     $folder = Get-ReleaseFolder
     $credential = $null
-    if ($Action -eq 'Publish') {
+    if ($Action -in @('Publish', 'Draft')) {
         if (-not (Test-LocalPackage $folder $version)) {
             Write-ReleaseLog "版本 $version 的产物不完整，请先完成打包。"
             Update-Controls
@@ -244,7 +251,7 @@ function Start-ReleaseOperation([string]$Action) {
             Write-ReleaseLog '更新说明超过 16,000 字节，请缩短后再发布。'
             return
         }
-        $credential = Read-AdminCredential $serverUrl $version
+        $credential = Read-AdminCredential $serverUrl $version ($Action -eq 'Draft')
         if ($null -eq $credential) { return }
     }
 
@@ -276,6 +283,7 @@ function Start-ReleaseOperation([string]$Action) {
         'Query' { '正在查询线上版本…' }
         'Build' { "正在打包 $version…" }
         'Publish' { "正在发布 $version…" }
+        'Draft' { "正在登记 $version…" }
     }
     Write-ReleaseLog "$($ui.OperationStatus.Text) $serverUrl"
     Update-Controls
@@ -304,7 +312,7 @@ function Complete-ReleaseOperation {
     if (-not $completed) { return }
     try {
         $result = $task.Pipeline.EndInvoke($task.Pending)
-        if ($task.Action -in @('Query', 'Publish') -and $result.Count -gt 0) {
+        if ($task.Action -in @('Query', 'Publish', 'Draft') -and $result.Count -gt 0) {
             Set-OnlineRelease $result[0] ($task.Action -eq 'Query')
         }
         elseif ($task.Action -eq 'Publish') {
@@ -317,6 +325,7 @@ function Complete-ReleaseOperation {
                 "已打包 $($task.Version)"
             }
             'Publish' { "已发布 $($task.Version)" }
+            'Draft' { "已登记 $($task.Version)，请在后台确认发布" }
         }
         if ($task.Action -ne 'Query') {
             $ui.OperationProgress.Value = 100
@@ -330,6 +339,7 @@ function Complete-ReleaseOperation {
             'Query' { '查询失败' }
             'Build' { '打包失败' }
             'Publish' { if ($registrationStarted) { '发布未确认' } else { '发布失败' } }
+            'Draft' { '登记未确认，请查看后台版本列表' }
         }
         Write-ReleaseLog $_.Exception.GetBaseException().Message
         if ($registrationStarted) {
@@ -360,6 +370,7 @@ $ui.PackedVersions.Add_SelectionChanged({
 $ui.RefreshVersion.Add_Click({ Start-ReleaseOperation Query })
 $ui.BuildRelease.Add_Click({ Start-ReleaseOperation Build })
 $ui.PublishRelease.Add_Click({ Start-ReleaseOperation Publish })
+$ui.DraftRelease.Add_Click({ Start-ReleaseOperation Draft })
 $ui.CopySetupUrl.Add_Click({
     try {
         [System.Windows.Clipboard]::SetText($script:setupUrl)

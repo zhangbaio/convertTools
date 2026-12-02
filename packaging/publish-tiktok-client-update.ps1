@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory = $true)][string]$ReleaseDir,
     [string]$Notes = "",
     [string]$Version = "",
-    [scriptblock]$OnProgress = {}
+    [scriptblock]$OnProgress = {},
+    [switch]$Draft
 )
 
 Set-StrictMode -Version Latest
@@ -83,6 +84,9 @@ if (-not $settings -or -not $settings.PSObject.Properties['configured'] -or $set
     throw 'XINGE 发布配置接口返回的数据无效，请检查服务版本。'
 }
 if (-not $settings.configured) { throw "XINGE 尚未配置发布存储凭据。" }
+if ($Draft -and (-not $settings.PSObject.Properties['supportsDraft'] -or -not $settings.supportsDraft)) {
+    throw '当前 XINGE 服务不支持登记待发布版本。'
+}
 $current = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/current"
 $feed = Get-Content -LiteralPath $feedFile -Raw | ConvertFrom-Json
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -153,11 +157,13 @@ Show-UploadFile $setupName
 Send-ReleaseFile -Path $setup.FullName -Name $setupName
 Show-UploadFile $releaseIndexName
 Send-ReleaseFile -Path $feedFile
-& $OnProgress 96 '登记线上版本'
+& $OnProgress 96 $(if ($Draft) { '登记待发布版本' } else { '登记线上版本' })
 $published = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/releases" -Method POST -WebSession $session -ContentType "application/json" -Body (@{
     releaseId = $releaseId
     version = $Version
     notes = $Notes
     setupFile = $setupName
+    draft = [bool]$Draft
 } | ConvertTo-Json)
-Write-Host "已发布 $($published.version)，客户端下载目录：$($published.feedUrl)"
+if ($Draft) { Write-Host "已登记 $($published.version)，请在 XINGE 客户端版本页确认发布。" }
+else { Write-Host "已发布 $($published.version)，客户端下载目录：$($published.feedUrl)" }
