@@ -30,6 +30,16 @@ artifacts\INSTALL\TikTokShortDramaUploader-Setup-<version>.exe
 
 XINGE 需要部署客户端发布接口。管理员在「阿里云配置」保存对应 Bucket 的凭据，发布对象位于 `client-releases/tiktok/` 下，该前缀需要能通过 HTTPS 下载。发布脚本使用短时上传地址。
 
+在 Windows 双击 `packaging\Launch-TikTok-Release-Tool.cmd` 打开「TikTok 短剧助手打包发布」。构建机需要 PowerShell 7.2 或更新版本，以及 `global.json` 指定的 .NET SDK。首次打包时，工具会在需要时安装 Velopack。
+
+1. 确认 XINGE 地址，填写高于线上版本的新版本号和更新说明。
+2. 点「打包客户端」。底部显示当前阶段和百分比，进度随依赖准备、编译、打包和校验阶段推进。完成后可点「打开产物目录」查看产物。
+3. 点「发布到 XINGE」，在确认窗口输入 XINGE 管理员账号和密码。上传进度随文件上传并校验完成而更新。发布成功后可刷新线上版本并复制安装链接。工具只在当次发布时使用凭据。
+
+已有产物时，点击窗口底部「已打包版本」中的版本号即可选中对应版本。列表按版本号从高到低排列，打开工具、打包结束或刷新线上版本时会重新扫描。产物保存在 `artifacts\client-updates\<版本号>`。客户端可在「设置 → 软件授权 → 检查更新」获取新版。
+
+也可在 PowerShell 中执行同样的流程：
+
 ```powershell
 dotnet tool install --global vpk --version 1.2.161
 $server = "https://xinge.dramaflow.vip"
@@ -38,7 +48,7 @@ $version = "3.24.0"
 .\packaging\publish-tiktok-client-update.ps1 -ServerUrl $server -ReleaseDir ".\artifacts\client-updates\$version" -Notes "版本说明"
 ```
 
-每次使用递增的三段版本号和固定包 ID `TikTok.ShortDramaAssistant`。构建脚本先获取上一版作为差分基线，首版只生成完整包。发布脚本校验文件并上传到独立目录，最后登记当前版本。客户端启动和手动检查都读取当前版本。Velopack 安装的客户端优先尝试差分，必要时下载完整包。原 Inno 安装的电脑需要先运行 Velopack Setup。
+每次使用递增的三段版本号和固定包 ID `TikTok.ShortDramaAssistant`。首版包含安装包和完整更新包。有上一版时，构建脚本拉取差分基线，Velopack 生成新版本的完整包和差分包。发布脚本把安装包、更新清单以及清单引用的包上传到独立目录，再登记当前版本。客户端启动和手动检查都读取当前版本，由 Velopack 根据已安装版本和包大小选择下载差分包或完整包。原 Inno 安装的电脑需要先运行 Velopack Setup。
 
 ## 安装体验
 

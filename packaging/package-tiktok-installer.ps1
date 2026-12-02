@@ -17,7 +17,8 @@ param(
     # network needed on the target). This is the x64 "accept-and-download" link from the official
     # WebView2 download page. NOTE: do NOT use the bootstrapper link (fwlink 2124703) here - it is a
     # tiny online installer that would force new machines to have network access during setup.
-    [string]$WebView2DownloadUrl = "https://go.microsoft.com/fwlink/?linkid=2124701"
+    [string]$WebView2DownloadUrl = "https://go.microsoft.com/fwlink/?linkid=2124701",
+    [scriptblock]$OnProgress = {}
 )
 
 Set-StrictMode -Version Latest
@@ -798,8 +799,11 @@ elseif ($NoBundleLocalAsrModels) {
 New-Item -ItemType Directory -Force -Path $ArtifactsRoot | Out-Null
 New-Item -ItemType Directory -Force -Path $DependenciesDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DependencyCacheDir | Out-Null
+& $OnProgress 22 '准备 WebView2 运行库'
 Ensure-WebView2RuntimeInstaller
+& $OnProgress 27 '准备 FFmpeg'
 Ensure-FfmpegDependency
+& $OnProgress 32 '准备 Python 运行库'
 Ensure-FridaPythonDependency
 Remove-DirectorySafe -Path $PublishDir
 New-Item -ItemType Directory -Force -Path $PublishDir | Out-Null
@@ -807,6 +811,7 @@ New-Item -ItemType Directory -Force -Path $PublishDir | Out-Null
 # successful package to coexist with earlier releases in artifacts\INSTALL.
 New-Item -ItemType Directory -Force -Path $InstallerDir | Out-Null
 
+& $OnProgress 38 '编译客户端'
 $dotnet = Resolve-DotNet
 Invoke-Checked -FilePath $dotnet -Arguments @(
     "publish",
@@ -819,6 +824,7 @@ Invoke-Checked -FilePath $dotnet -Arguments @(
     "/p:IncludeNativeLibrariesForSelfExtract=true"
 )
 
+& $OnProgress 50 '合并工具和模型'
 Assert-ProjectImageTemplatesPublished -PublishDirectory $PublishDir -TemplateNumbers @(10, 11, 13)
 Assert-ArticlesOfIncorporationPublished -PublishDirectory $PublishDir
 
@@ -846,6 +852,7 @@ else {
     Write-Warning "Local ASR models are not bundled. Place the local ASR model files in the installed app's models directory."
 }
 
+& $OnProgress 55 '准备浏览器运行库'
 $cachedPlaywright = Join-Path $DependenciesDir "ms-playwright"
 if ($BundleDependencies -or $InstallPlaywrightChromium) {
     Ensure-PlaywrightChromiumCached -CacheRoot $cachedPlaywright -AllowInstall:($BundleDependencies -or $InstallPlaywrightChromium)
@@ -854,6 +861,7 @@ if (Test-Path -LiteralPath $cachedPlaywright) {
     Copy-DirectoryContents -Source $cachedPlaywright -Destination (Join-Path $PublishDir "ms-playwright")
 }
 
+& $OnProgress 60 '校验运行依赖'
 $ffmpegCandidates = @(
     (Join-Path $PublishDir "tools\$Runtime\ffmpeg\ffmpeg.exe"),
     (Join-Path $PublishDir "tools\$Runtime\ffmpeg\bin\ffmpeg.exe"),

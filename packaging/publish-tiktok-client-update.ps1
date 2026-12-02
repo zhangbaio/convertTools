@@ -7,7 +7,8 @@ param(
     [PSCredential]$Credential,
     [Parameter(Mandatory = $true)][string]$ReleaseDir,
     [string]$Notes = "",
-    [string]$Version = ""
+    [string]$Version = "",
+    [scriptblock]$OnProgress = {}
 )
 
 Set-StrictMode -Version Latest
@@ -23,23 +24,63 @@ if (-not (Test-Path -LiteralPath $releaseRoot)) {
     throw "发布目录不存在：$releaseRoot"
 }
 
-$feedFile = Join-Path $releaseRoot "releases.win.json"
+$releaseIndexName = 'releases.win.json'
+$feedFile = Join-Path $releaseRoot $releaseIndexName
 if (-not (Test-Path -LiteralPath $feedFile)) {
     throw "发布目录里没有 releases.win.json。先用 vpk pack 生成升级包。"
 }
 
+function Get-XingeHttpStatus([Exception]$Exception) {
+    $response = $Exception.PSObject.Properties['Response']
+    if ($response -and $response.Value) { return [int]$response.Value.StatusCode }
+    return 0
+}
+
 if ($null -eq $Credential) { $Credential = Get-Credential -Message "登录 XINGE 发布客户端" }
 if ($null -eq $Credential) { throw "已取消发布" }
+& $OnProgress 5 '登录 XINGE 并检查发布配置'
 $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
-Invoke-WebRequest -Uri "$ServerUrl/login" -Method POST -WebSession $session -Body @{
-    username = $Credential.UserName
-    password = $Credential.GetNetworkCredential().Password
-} | Out-Null
+$loginArgs = @{
+    Uri = "$ServerUrl/api/login"
+    Method = 'POST'
+    WebSession = $session
+    ContentType = 'application/json; charset=utf-8'
+    MaximumRedirection = 0
+    TimeoutSec = 20
+    Body = (@{ username = $Credential.UserName; password = $Credential.GetNetworkCredential().Password } | ConvertTo-Json -Compress)
+}
 try {
-    $settings = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/settings" -WebSession $session
+    $login = Invoke-RestMethod @loginArgs
 }
 catch {
-    throw "读取 XINGE 发布配置失败，请确认已部署发布接口并使用管理员账号。"
+    $status = Get-XingeHttpStatus $_.Exception
+    switch ($status) {
+        401 { throw 'XINGE 登录失败，用户名或密码错误。' }
+        0 { throw '连接 XINGE 登录接口失败，请检查服务器地址和网络。' }
+        default { throw "XINGE 登录接口返回 HTTP $status，请检查服务器地址和服务状态。" }
+    }
+}
+finally {
+    $loginArgs.Remove('Body')
+}
+if (-not $login -or -not $login.PSObject.Properties['user'] -or -not $login.user) {
+    throw 'XINGE 登录接口返回的会话信息无效，请检查服务器地址。'
+}
+try {
+    $settings = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/settings" -WebSession $session -TimeoutSec 20
+}
+catch {
+    $status = Get-XingeHttpStatus $_.Exception
+    switch ($status) {
+        401 { throw 'XINGE 未识别登录会话，请检查服务器配置。' }
+        403 { throw '当前 XINGE 账号没有客户端发布权限，请使用管理员账号。' }
+        404 { throw 'XINGE 服务器未提供客户端发布配置接口。' }
+        0 { throw '连接 XINGE 发布配置接口失败，请检查网络。' }
+        default { throw "读取 XINGE 发布配置失败（HTTP $status）。" }
+    }
+}
+if (-not $settings -or -not $settings.PSObject.Properties['configured'] -or $settings.configured -isnot [bool]) {
+    throw 'XINGE 发布配置接口返回的数据无效，请检查服务版本。'
 }
 if (-not $settings.configured) { throw "XINGE 尚未配置发布存储凭据。" }
 $current = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/current"
@@ -54,6 +95,7 @@ if ($current.available -and [version]$Version -le [version]$current.version) {
     throw "新版本必须高于当前发布版本 $($current.version)。"
 }
 $releaseId = [guid]::NewGuid().ToString("N")
+$upload = @{ Done = 0; Total = @($feed.Assets).Count + 2 }
 
 function Send-ReleaseFile {
     param([Parameter(Mandatory = $true)][string]$Path, [string]$Name = [System.IO.Path]::GetFileName($Path))
@@ -72,6 +114,13 @@ function Send-ReleaseFile {
             throw "对象大小不符"
         }
     } catch { throw "无法从公网下载 $Name，请检查发布前缀的访问配置。" }
+    $upload.Done++
+    & $OnProgress (10 + [int][Math]::Floor(84 * $upload.Done / $upload.Total)) "已校验 $($upload.Done)/$($upload.Total) 个文件"
+}
+
+function Show-UploadFile([string]$Name) {
+    $percent = 10 + [int][Math]::Floor(84 * $upload.Done / $upload.Total)
+    & $OnProgress $percent "正在处理 $($upload.Done + 1)/$($upload.Total)：$Name"
 }
 
 $setup = Get-ChildItem -LiteralPath $releaseRoot -Filter "*Setup.exe" -File | Select-Object -First 1
@@ -81,6 +130,7 @@ foreach ($asset in $feed.Assets) {
     if ($name -cnotmatch '^TikTok\.ShortDramaAssistant-[0-9]+\.[0-9]+\.[0-9]+-(full|delta)\.nupkg$') {
         throw "升级清单包含无效文件名。"
     }
+    Show-UploadFile $name
     $file = Join-Path $releaseRoot $name
     if (!(Test-Path -LiteralPath $file)) {
         if (-not $current.available) { throw "缺少升级文件 $name" }
@@ -96,8 +146,11 @@ foreach ($asset in $feed.Assets) {
     Send-ReleaseFile -Path $file
 }
 $setupName = "TikTok.ShortDramaAssistant-Setup.exe"
+Show-UploadFile $setupName
 Send-ReleaseFile -Path $setup.FullName -Name $setupName
+Show-UploadFile $releaseIndexName
 Send-ReleaseFile -Path $feedFile
+& $OnProgress 96 '登记线上版本'
 $published = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/releases" -Method POST -WebSession $session -ContentType "application/json" -Body (@{
     releaseId = $releaseId
     version = $Version
