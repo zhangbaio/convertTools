@@ -56,7 +56,8 @@ public sealed class TikTokProofMaterialService
         try
         {
             documentResult = _documentBuilder.CreateTemporaryDocx(request);
-            log?.Invoke("证明材料 Word 模板替换完成。");
+            log?.Invoke(request.PreferredPdfRenderer == TikTokProofMaterialPdfRendererPreference.BuiltIn
+                ? "内置合作协议模板填充完成。" : "证明材料 Word 模板替换完成。");
 
             var renderResult = await _pdfRenderService.RenderAsync(
                 documentResult.DocxPath,
@@ -843,11 +844,12 @@ public sealed class TikTokProofMaterialService
                 : string.IsNullOrWhiteSpace(request.SealImagePath)
                     ? "template-seal"
                     : ComputeFileSha256(request.SealImagePath, "证明材料印章图片"),
-            renderer = !request.GenerateProductionAgreement
-                ? "skipped"
-                : request.PreferredPdfRenderer == TikTokProofMaterialPdfRendererPreference.Wps
-                    ? "wps"
-                    : "libreoffice",
+            renderer = !request.GenerateProductionAgreement ? "skipped" : request.PreferredPdfRenderer switch
+            {
+                TikTokProofMaterialPdfRendererPreference.Wps => "wps",
+                TikTokProofMaterialPdfRendererPreference.BuiltIn => BuiltInProofMaterialPdfRenderer.LayoutVersion,
+                _ => "libreoffice",
+            },
             wps_executable_path = request.GenerateProductionAgreement
                 ? (request.WpsExecutablePath ?? string.Empty).Trim()
                 : "skipped",
@@ -894,7 +896,8 @@ public sealed class TikTokProofMaterialService
                     : string.IsNullOrWhiteSpace(request.SealImagePath)
                         ? "template-seal"
                         : ComputeFileSha256(request.SealImagePath, "证明材料印章图片"),
-                renderer = request.PreferredPdfRenderer.ToString(),
+                renderer = request.PreferredPdfRenderer == TikTokProofMaterialPdfRendererPreference.BuiltIn
+                    ? BuiltInProofMaterialPdfRenderer.LayoutVersion : request.PreferredPdfRenderer.ToString(),
                 wps_executable_path = (request.WpsExecutablePath ?? string.Empty).Trim(),
                 keep_docx = request.KeepIntermediateDocx,
             }),
@@ -1005,13 +1008,19 @@ public sealed class TikTokProofMaterialService
         var generateProductionAgreement = materialTypes.Contains(
             TikTokPublishConstants.ProductionAgreementMaterialType,
             StringComparer.Ordinal);
+        var renderer = TikTokProofMaterialPdfRendererPreferenceExtensions.Parse(settings.TiktokProofPdfRenderer);
+        var builtIn = renderer == TikTokProofMaterialPdfRendererPreference.BuiltIn;
+        var templatePath = string.Empty;
         if (generateProductionAgreement)
+        {
             sealPath = ResolveSealImagePath(sealPath);
+            templatePath = builtIn
+                ? TikTokProofMaterialTemplateProvider.EnsureBuiltInTemplate(null, settings.TiktokProofTemplateLanguage)
+                : ResolveAccountTemplatePath(account, settings);
+        }
 
         return new TikTokProofMaterialRequest(
-            generateProductionAgreement
-                ? ResolveAccountTemplatePath(account, settings)
-                : string.Empty,
+            templatePath,
             GetPdfPath(workflowProjectDirectory),
             account.TiktokProofCopyrightCompanyName ?? string.Empty,
             declarantCompanyName,
@@ -1020,9 +1029,8 @@ public sealed class TikTokProofMaterialService
         {
             GenerateProductionAgreement = generateProductionAgreement,
             SealImagePath = sealPath,
-            PreferredPdfRenderer = TikTokProofMaterialPdfRendererPreferenceExtensions.Parse(
-                settings.TiktokProofPdfRenderer),
-            WpsExecutablePath = settings.TiktokProofWpsPath,
+            PreferredPdfRenderer = renderer,
+            WpsExecutablePath = builtIn ? null : settings.TiktokProofWpsPath,
             KeepIntermediateDocx = settings.TiktokProofKeepDocx,
             GenerateSourceFileScreenshots = materialTypes.Contains(
                 TikTokPublishConstants.SourceFileInformationMaterialType,

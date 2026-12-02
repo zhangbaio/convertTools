@@ -21,13 +21,16 @@ public sealed class TikTokProofMaterialPdfRenderService
     public const long MaxPlatformPdfBytes = 10L * 1024 * 1024;
     private readonly ITikTokProofMaterialPdfRenderer _wpsRenderer;
     private readonly ITikTokProofMaterialPdfRenderer _libreOfficeRenderer;
+    private readonly ITikTokProofMaterialPdfRenderer _builtInRenderer;
 
     public TikTokProofMaterialPdfRenderService(
         ITikTokProofMaterialPdfRenderer? wpsRenderer = null,
-        ITikTokProofMaterialPdfRenderer? libreOfficeRenderer = null)
+        ITikTokProofMaterialPdfRenderer? libreOfficeRenderer = null,
+        ITikTokProofMaterialPdfRenderer? builtInRenderer = null)
     {
         _wpsRenderer = wpsRenderer ?? new WpsProofMaterialPdfRenderer();
         _libreOfficeRenderer = libreOfficeRenderer ?? new LibreOfficeProofMaterialPdfRenderer();
+        _builtInRenderer = builtInRenderer ?? new BuiltInProofMaterialPdfRenderer();
     }
 
     public async Task<TikTokProofMaterialPdfRenderResult> RenderAsync(
@@ -45,9 +48,12 @@ public sealed class TikTokProofMaterialPdfRenderService
             ?? throw new InvalidOperationException("证明材料 PDF 输出目录无效。");
         Directory.CreateDirectory(outputDirectory);
 
-        var renderers = options.PreferredRenderer == TikTokProofMaterialPdfRendererPreference.Wps
-            ? new[] { _wpsRenderer, _libreOfficeRenderer }
-            : new[] { _libreOfficeRenderer };
+        ITikTokProofMaterialPdfRenderer[] renderers = options.PreferredRenderer switch
+        {
+            TikTokProofMaterialPdfRendererPreference.BuiltIn => [_builtInRenderer],
+            TikTokProofMaterialPdfRendererPreference.Wps => [_wpsRenderer, _libreOfficeRenderer],
+            _ => [_libreOfficeRenderer],
+        };
         var errors = new List<string>();
 
         foreach (var renderer in renderers)
@@ -67,6 +73,7 @@ public sealed class TikTokProofMaterialPdfRenderService
                     NormalizeOptions(options),
                     cancellationToken).ConfigureAwait(false);
                 ValidatePdf(temporaryPdfPath);
+                cancellationToken.ThrowIfCancellationRequested();
                 File.Move(temporaryPdfPath, fullOutputPath, overwrite: true);
                 return new TikTokProofMaterialPdfRenderResult(fullOutputPath, renderer.Name);
             }

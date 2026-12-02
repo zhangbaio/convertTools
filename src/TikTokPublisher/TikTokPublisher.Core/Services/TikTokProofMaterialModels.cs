@@ -1,17 +1,23 @@
+using TikTokPublisher.Core.Models;
+
 namespace TikTokPublisher.Core.Services;
 
 public enum TikTokProofMaterialPdfRendererPreference
 {
     Wps = 0,
     LibreOffice = 1,
+    BuiltIn = 2,
 }
 
 public static class TikTokProofMaterialPdfRendererPreferenceExtensions
 {
     public static TikTokProofMaterialPdfRendererPreference Parse(string? value) =>
-        string.Equals(value?.Trim(), "libreoffice", StringComparison.OrdinalIgnoreCase)
-            ? TikTokProofMaterialPdfRendererPreference.LibreOffice
-            : TikTokProofMaterialPdfRendererPreference.Wps;
+        value?.Trim().ToLowerInvariant() switch
+        {
+            "libreoffice" => TikTokProofMaterialPdfRendererPreference.LibreOffice,
+            ClientSettingsDefaults.TiktokProofBuiltInAgreementRenderer => TikTokProofMaterialPdfRendererPreference.BuiltIn,
+            _ => TikTokProofMaterialPdfRendererPreference.Wps,
+        };
 }
 
 public sealed record TikTokProofMaterialRequest(

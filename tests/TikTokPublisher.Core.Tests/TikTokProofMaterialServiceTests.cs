@@ -37,6 +37,102 @@ public sealed class TikTokProofMaterialServiceTests
             .Should().Be(TikTokProofMaterialPdfRendererPreference.LibreOffice);
     }
 
+    [Theory]
+    [InlineData("zh", "权利声明", false)]
+    [InlineData("en", "RIGHTS DECLARATION", true)]
+    public async Task Built_in_pdf_uses_saved_language_and_never_calls_office(
+        string language, string title, bool keepDocx)
+    {
+        using var fixture = new ProofTemplateFixture();
+        var settingsPath = Path.Combine(fixture.DirectoryPath, "settings.db");
+        var seal = Path.Combine(fixture.DirectoryPath, "seal.png");
+        await File.WriteAllBytesAsync(seal, ReplacementSealBytes);
+        ClientSettingsStore.Save(new ClientSettings
+        {
+            TiktokProofPdfRenderer = " BuiltIn ",
+            TiktokProofTemplateLanguage = language,
+            TiktokProofKeepDocx = keepDocx,
+            TiktokProofWpsPath = @"C:\missing\wps.exe",
+        }.Clone(), settingsPath);
+
+        var settings = ClientSettingsStore.Load(settingsPath);
+        settings.TiktokProofPdfRenderer.Should().Be("builtin");
+        settings.TiktokProofTemplateLanguage.Should().Be(language);
+        var item = new QueueProjectItem { NewTitle = "需要换行的剧名 " + new string('特', 70) };
+        var account = new TikTokAccountProfile
+        {
+            TiktokProofCopyrightCompanyName = "版权公司 Rights Holder",
+            TiktokProofDeclarantCompanyName = "声明人公司 Declarant",
+            TiktokProofSealPath = seal,
+            TiktokProofTemplateDocxPath = Path.Combine(fixture.DirectoryPath, "missing-account-template.docx"),
+        };
+
+        TikTokProofMaterialRequest request;
+        var existingDataRoot = AppPaths.DataRootOverride;
+        try
+        {
+            AppPaths.DataRootOverride = fixture.DirectoryPath;
+            request = TikTokProofMaterialService.CreateQueueRequest(
+                item, settings, account, fixture.DirectoryPath, new DateOnly(2026, 12, 2));
+        }
+        finally
+        {
+            AppPaths.DataRootOverride = existingDataRoot;
+        }
+
+        request.PreferredPdfRenderer.Should().Be(TikTokProofMaterialPdfRendererPreference.BuiltIn);
+        request.WpsExecutablePath.Should().BeNull();
+        var officeCalls = 0;
+        var office = new StubRenderer("外部组件", (_, _, _) =>
+        {
+            officeCalls++;
+            throw new InvalidOperationException("Office 不可用");
+        });
+        var service = new TikTokProofMaterialService(pdfRenderService:
+            new TikTokProofMaterialPdfRenderService(office, office));
+
+        var result = await service.GenerateAsync(request);
+
+        officeCalls.Should().Be(0);
+        result.PdfRenderer.Should().Be("内置 PDF");
+        result.Replacements.SealImages.Should().Be(1);
+        File.Exists(Path.Combine(fixture.DirectoryPath, TikTokProofMaterialService.ProofDocxFileName)).Should().Be(keepDocx);
+        TikTokProofMaterialPdfRenderService.ValidatePdf(result.PdfPath);
+        using var parsed = PdfSharp.Pdf.IO.PdfReader.Open(result.PdfPath, PdfSharp.Pdf.IO.PdfDocumentOpenMode.Import);
+        parsed.PageCount.Should().BeGreaterThan(0);
+        parsed.Info.Title.Should().Be(title);
+        TikTokProofMaterialService.ComputeFingerprint(request).Should().NotBe(
+            TikTokProofMaterialService.ComputeFingerprint(request with
+            {
+                PreferredPdfRenderer = TikTokProofMaterialPdfRendererPreference.Wps,
+            }));
+    }
+
+    [Fact]
+    public async Task Built_in_pdf_failure_keeps_the_previous_file_and_does_not_start_office()
+    {
+        using var fixture = new ProofTemplateFixture();
+        var docx = fixture.CreateTemplate();
+        var output = Path.Combine(fixture.DirectoryPath, TikTokProofMaterialService.ProofPdfFileName);
+        await File.WriteAllTextAsync(output, "%PDF-1.4\nprevious");
+        var officeCalls = 0;
+        var office = new StubRenderer("外部组件", (_, _, _) =>
+        {
+            officeCalls++;
+            return Task.CompletedTask;
+        });
+        var builtIn = new StubRenderer("内置 PDF", (_, _, _) => throw new InvalidDataException("模板错误"));
+        var renderer = new TikTokProofMaterialPdfRenderService(office, office, builtIn);
+        var action = () => renderer.RenderAsync(docx, output, new()
+        {
+            PreferredRenderer = TikTokProofMaterialPdfRendererPreference.BuiltIn,
+        });
+
+        await action.Should().ThrowAsync<InvalidOperationException>().WithMessage("*内置 PDF*模板错误*");
+        officeCalls.Should().Be(0);
+        (await File.ReadAllTextAsync(output)).Should().Be("%PDF-1.4\nprevious");
+    }
+
     [Fact]
     public void Proof_checkpoint_falls_back_to_workflow_sidecar_when_legacy_database_cannot_migrate()
     {

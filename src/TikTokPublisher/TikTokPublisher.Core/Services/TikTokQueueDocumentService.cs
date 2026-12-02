@@ -510,9 +510,11 @@ internal static class TikTokQueueDocumentWriter
         CancellationToken ct)
     {
         var renderer = new TikTokProofMaterialPdfRenderService();
+        var preference = TikTokProofMaterialPdfRendererPreferenceExtensions.Parse(settings.TiktokProofPdfRenderer);
         await renderer.RenderAsync(docx, pdf, new TikTokProofMaterialPdfRenderOptions
         {
-            PreferredRenderer = TikTokProofMaterialPdfRendererPreferenceExtensions.Parse(settings.TiktokProofPdfRenderer),
+            PreferredRenderer = preference == TikTokProofMaterialPdfRendererPreference.BuiltIn
+                ? TikTokProofMaterialPdfRendererPreference.Wps : preference,
             WpsExecutablePath = settings.TiktokProofWpsPath,
         }, cancellationToken: ct).ConfigureAwait(false);
     }

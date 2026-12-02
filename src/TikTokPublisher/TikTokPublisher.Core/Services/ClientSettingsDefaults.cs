@@ -93,6 +93,7 @@ public static class ClientSettingsDefaults
     public const string TiktokProofTemplateLanguage = "zh";
     public const string TiktokProofWpsPath = "";
     public const string TiktokProofPdfRenderer = "wps";
+    public const string TiktokProofBuiltInAgreementRenderer = "builtin";
     public const bool TiktokProofKeepDocx = false;
 
     public const string RemoteCommandHelpText = """

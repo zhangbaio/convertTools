@@ -600,25 +600,36 @@
                 <ScrollViewer>
                     <StackPanel Spacing="14" Margin="4" MaxWidth="1080">
                         <TextBlock Text="TikTok 证明材料" FontWeight="Bold" />
-                        <TextBlock Text="以 Word 模板生成权利声明 PDF；PDF 渲染器默认使用 WPS。Word 模板留空时使用内置中文模板。公司、印章和账号自己的模板在账号配置里设置。" Classes="pageSummary" TextWrapping="Wrap" />
-                        <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
-                            <TextBlock Grid.Row="0" Grid.Column="0" Text="Word 模板" VerticalAlignment="Center" />
-                            <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,Auto">
+                        <TextBlock Text="合作协议（核心）可由程序直接生成 PDF，也可用 WPS 或 LibreOffice 渲染 Word 模板。内置 PDF 使用下面选择的中英文模板。" Classes="pageSummary" TextWrapping="Wrap" />
+                        <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
+                            <TextBlock Grid.Row="0" Text="合作协议生成方式" VerticalAlignment="Center" />
+                            <ComboBox Grid.Row="0" Grid.Column="1" Classes="configurationInput"
+                                      SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding TiktokProofPdfRenderer, Mode=TwoWay}">
+                                <ComboBoxItem Tag="wps">WPS（默认）</ComboBoxItem>
+                                <ComboBoxItem Tag="builtin">内置 PDF</ComboBoxItem>
+                                <ComboBoxItem Tag="libreoffice">LibreOffice</ComboBoxItem>
+                            </ComboBox>
+                            <TextBlock Grid.Row="1" Text="内置模板语言" VerticalAlignment="Center" />
+                            <ComboBox Grid.Row="1" Grid.Column="1" Classes="configurationInput"
+                                      SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding TiktokProofTemplateLanguage, Mode=TwoWay}">
+                                <ComboBoxItem Tag="zh">中文</ComboBoxItem>
+                                <ComboBoxItem Tag="en">英文</ComboBoxItem>
+                            </ComboBox>
+
+                            <TextBlock Grid.Row="2" Text="Word 模板" VerticalAlignment="Center" />
+                            <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="*,Auto">
                                 <TextBox Classes="configurationInput" Grid.Column="0" Text="{Binding TiktokProofTemplateDocxPath}" Watermark="账号未单独指定时使用，留空则使用内置中文模板" />
                                 <Button Grid.Column="1" Content="浏览…" Click="OnBrowseProofTemplateClick" Margin="8,0,0,0" />
                             </Grid>
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="WPS 路径" VerticalAlignment="Center" />
-                            <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,Auto">
+                            <TextBlock Grid.Row="3" Text="WPS 路径" VerticalAlignment="Center" />
+                            <Grid Grid.Row="3" Grid.Column="1" ColumnDefinitions="*,Auto">
                                 <TextBox Classes="configurationInput" Grid.Column="0" Text="{Binding TiktokProofWpsPath}" Watermark="留空自动检测 WPS 程序" />
                                 <Button Grid.Column="1" Content="浏览…" Click="OnBrowseProofWpsClick" Margin="8,0,0,0" />
                             </Grid>
 
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="PDF 渲染器" VerticalAlignment="Center" />
-                            <ComboBox Classes="configurationInput" Grid.Row="2" Grid.Column="1" x:Name="ProofPdfRendererCombo" Width="220" HorizontalAlignment="Left" />
-
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="中间文件" VerticalAlignment="Center" />
-                            <ToggleSwitch Grid.Row="3" Grid.Column="1" IsChecked="{Binding TiktokProofKeepDocx}" OnContent="保留生成后的 DOCX" OffContent="保留生成后的 DOCX" />
+                            <TextBlock Grid.Row="4" Text="中间文件" VerticalAlignment="Center" />
+                            <ToggleSwitch Grid.Row="4" Grid.Column="1" IsChecked="{Binding TiktokProofKeepDocx}" OnContent="保留生成后的 DOCX" OffContent="保留生成后的 DOCX" />
                         </Grid>
                         <TextBlock Text="本公司/声明人、印章图片和致贵方名称请在账号管理的“证明材料”页签配置；改写后剧名和当天日期由队列自动填入。"
                                    Classes="pageSummary" TextWrapping="Wrap" />

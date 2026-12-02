@@ -53,3 +53,7 @@ dotnet run --project src\TikTokPublisher\TikTokPublisher.Desktop
 - 队列 Worker（预处理 + upload_series）
 - 短剧下载 / AI 改写 / 海报（ShortDrama C#）
 - 红果 APP 下载的协议、两条取流链路和解密记录见 `src/ShortDrama/docs/hongguo/README.md`
+
+## 证明材料
+
+在「系统设置 → 证明材料」选择合作协议的生成方式。内置 PDF 根据所选的中文或英文模板直接生成，支持账号印章和保留中间 DOCX。使用账号或系统自定义的 Word 模板时，选择 WPS 或 LibreOffice。

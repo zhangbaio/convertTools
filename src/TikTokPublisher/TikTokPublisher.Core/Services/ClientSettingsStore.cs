@@ -822,6 +822,7 @@ public static class ClientSettingsStore
         {
             "wps" => "wps",
             "libreoffice" => "libreoffice",
+            ClientSettingsDefaults.TiktokProofBuiltInAgreementRenderer => ClientSettingsDefaults.TiktokProofBuiltInAgreementRenderer,
             _ => ClientSettingsDefaults.TiktokProofPdfRenderer,
         };
 
