@@ -2464,6 +2464,9 @@ public static partial class TikTokApiUploadService
             return new PartnerSession(cookie, options, allowAutoRedirect, "/series/draft");
         }
 
+        public static PartnerSession OpenForLedgerVerification(string cookie, TikTokPublishOptions options) =>
+            new(cookie, options, allowAutoRedirect: false, "/series/list");
+
         public static PartnerSession? TryOpenForPublishing(string storageStatePath, TikTokPublishOptions options)
         {
             string cookie;

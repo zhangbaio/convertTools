@@ -153,6 +153,24 @@ public sealed class AccountStore
         NotifyAccountsChanged();
     }
 
+    public IReadOnlyList<TikTokAccountProfile> FindLedgerAccounts(string email) =>
+        _accounts.Where(account =>
+            string.Equals(account.ResolveTikTokAccountName(), email.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+
+    public TikTokAccountProfile ImportLedgerAccount(TikTokLedgerOpenAccount source)
+    {
+        var email = source.Email.Trim();
+        if (email.Length == 0 || FindLedgerAccounts(email).Count != 0)
+            throw new InvalidOperationException("注册邮箱为空或已存在，请重新选择台账账号。");
+
+        var nickname = string.IsNullOrWhiteSpace(source.CompanyNameZh) ? email : source.CompanyNameZh.Trim();
+        var profile = CreateProfileSkeleton(CreateAccountId(), nickname);
+        profile.TiktokAccountNickname = nickname;
+        profile.TiktokLoginEmail = email;
+        AppendImportedAccounts([profile]);
+        return profile;
+    }
+
     public int? MoveRelativeTo(string accountId, string targetId, bool after)
     {
         var source = _accounts.FindIndex(account => account.Id == accountId);

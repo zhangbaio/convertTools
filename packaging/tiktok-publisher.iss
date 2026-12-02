@@ -46,6 +46,11 @@ Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "{#WebView2Installer}"; DestDir: "{tmp}"; DestName: "MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Flags: deleteafterinstall
 #endif
 
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\xinge-tiktok-client"; ValueType: string; ValueData: "URL:XINGE TikTok 客户端"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\xinge-tiktok-client"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\xinge-tiktok-client\shell\open\command"; ValueType: string; ValueData: """{app}\TikTokPublisher.Desktop.exe"" ""%1"""
+
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\TikTokPublisher.Desktop.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\TikTokPublisher.Desktop.exe"; WorkingDir: "{app}"; Tasks: desktopicon

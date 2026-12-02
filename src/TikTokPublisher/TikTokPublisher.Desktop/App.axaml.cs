@@ -62,8 +62,31 @@ public partial class App : Application
             mainWindow.RequestExit();
         };
         mainWindow.Show();
+        if (Program.LedgerOpenRequests is { } requests)
+        {
+            var stop = new CancellationTokenSource();
+            mainWindow.Closed += (_, _) => stop.Cancel();
+            _ = HandleLedgerOpenRequestsAsync(mainWindow, requests, stop);
+        }
         mainWindow.StartLicenseVerifyTimer();
         _ = mainWindow.CheckClientUpdateOnStartupAsync();
+    }
+
+    private static async Task HandleLedgerOpenRequestsAsync(MainWindow window,
+        System.Threading.Channels.ChannelReader<Guid> requests, CancellationTokenSource stop)
+    {
+        try
+        {
+            await foreach (var ticket in requests.ReadAllAsync(stop.Token))
+                await window.OpenFromLedgerAsync(ticket, stop.Token);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            stop.Dispose();
+        }
     }
 
     private static async Task<bool> EnsureLicenseBeforeMainWindowAsync()

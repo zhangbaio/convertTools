@@ -5,6 +5,7 @@ using Avalonia.Threading;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.Controls;
+using TikTokPublisher.Ui.Services.TikTok;
 using TikTokPublisher.Ui.ViewModels;
 
 namespace TikTokPublisher.Ui.Services;
@@ -26,6 +27,7 @@ public sealed class BrowserSessionHost
     private readonly ConcurrentDictionary<string, WebView2Host> _hosts = new();
     private readonly Dictionary<string, LoginAutofillState> _autofillStates = new();
     private readonly Dictionary<string, bool> _wasOnLoginPage = new();
+    private LedgerBrowserOpen? _ledgerOpen;
     private readonly int[] _autofillDelaysMs = [1200, 2200, 3500, 5000, 6500, 8000];
     private Panel? _container;
     private TextBlock? _emptyHint;
@@ -927,8 +929,58 @@ public sealed class BrowserSessionHost
         }
     }
 
+    public void OpenLedgerEnterprise(AccountItemViewModel account, TikTokLedgerOpenAccount expected, CancellationToken stop)
+    {
+        _ledgerOpen = new LedgerBrowserOpen(account.Id, expected, stop);
+        AuthStatusChanged?.Invoke($"正在核对 TikTok 登录账号（{expected.Email}）");
+        GetOrCreateHost(account).Navigate(EmbeddedBrowserLoginHelper.ResolveHomeUrl(account.Model));
+    }
+
+    private async Task<bool> VerifyLedgerNavigationAsync(AccountItemViewModel account, string url)
+    {
+        if (_ledgerOpen is not { } pending || pending.AccountId != account.Id ||
+            _activeAccountId != account.Id || !_presentationVisible || pending.Stop.IsCancellationRequested)
+            return true;
+        var attempt = ++pending.Attempt;
+        if (EmbeddedBrowserLoginHelper.IsLoginUrl(url))
+        {
+            AuthStatusChanged?.Invoke($"请用 {pending.Expected.Email} 登录 TikTok，核对通过后将打开企业认证");
+            return true;
+        }
+        var origin = TikTokApiSites.Origin(account.Model.TiktokApiSite);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var page) ||
+            !string.Equals(page.GetLeftPart(UriPartial.Authority), origin, StringComparison.OrdinalIgnoreCase) ||
+            TryGetHost(account.Id) is not { } host)
+            return false;
+
+        var cookies = await host.GetCookiesAsync(origin + TikTokApiUploadService.LedgerProfilePath);
+        var verified = await TikTokApiUploadService.VerifyLedgerBrowserAccountAsync(account.Model, pending.Expected, cookies, pending.Stop);
+        if (!ReferenceEquals(_ledgerOpen, pending) || pending.Attempt != attempt || pending.Stop.IsCancellationRequested ||
+            _activeAccountId != account.Id || !_presentationVisible || !ReferenceEquals(TryGetHost(account.Id), host) ||
+            !string.Equals(host.CurrentUrl, url, StringComparison.Ordinal))
+            return false;
+        if (!verified)
+        {
+            AuthStatusChanged?.Invoke($"未能核对当前登录。请在 TikTok 账号菜单确认邮箱，必要时退出并用 {pending.Expected.Email} 登录");
+            return false;
+        }
+
+        _ledgerOpen = null;
+        AuthStatusChanged?.Invoke($"已核对 TikTok 登录账号（{pending.Expected.Email}）");
+        host.Navigate(origin + "/cooperation/enterprise?tab=enterprise");
+        return true;
+    }
+
+    private sealed record LedgerBrowserOpen(string AccountId, TikTokLedgerOpenAccount Expected, CancellationToken Stop)
+    {
+        public int Attempt { get; set; }
+    }
+
     private async Task OnNavigationCompletedAsync(AccountItemViewModel account, string url)
     {
+        if (!await VerifyLedgerNavigationAsync(account, url).ConfigureAwait(true))
+            return;
+
         if (EmbeddedBrowserLoginHelper.IsLoginUrl(url))
         {
             _wasOnLoginPage[account.Id] = true;

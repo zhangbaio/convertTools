@@ -348,7 +348,7 @@ public sealed class WebView2Host : NativeControlHost, IEmbeddedBrowser
         }
     }
 
-    public async Task<IReadOnlyList<EmbeddedBrowserCookie>> GetCookiesAsync()
+    public async Task<IReadOnlyList<EmbeddedBrowserCookie>> GetCookiesAsync(string? targetUrl = null)
     {
         if (_controller?.CoreWebView2 is null)
             return [];
@@ -356,7 +356,7 @@ public sealed class WebView2Host : NativeControlHost, IEmbeddedBrowser
         WakeForCall();
         var manager = _controller.CoreWebView2.CookieManager;
         var byKey = new Dictionary<string, EmbeddedBrowserCookie>(StringComparer.Ordinal);
-        foreach (var source in CookieSources)
+        foreach (var source in targetUrl is null ? CookieSources : new[] { targetUrl })
         {
             try
             {

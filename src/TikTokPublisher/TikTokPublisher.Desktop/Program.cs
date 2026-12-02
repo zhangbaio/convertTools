@@ -7,6 +7,7 @@ namespace TikTokPublisher.Desktop;
 
 internal static class Program
 {
+    internal static System.Threading.Channels.ChannelReader<Guid>? LedgerOpenRequests { get; private set; }
     private const string ResetHgnewCredentialsArg = "--reset-hgnew-credentials";
     private const string ResetInstallerDataSecretsArg = "--reset-installer-data-secrets";
 
@@ -34,6 +35,22 @@ internal static class Program
             };
 
             LicenseStore.UseStateDirectory(AppPaths.DataRoot);
+            if (OperatingSystem.IsWindows())
+            {
+                if (!LedgerDesktopActivation.TryParse(args, out var ticket))
+                    return 1;
+                using var activation = new LedgerDesktopActivation(ticket);
+                if (!activation.IsPrimary)
+                {
+                    if (activation.DeliveryFailed)
+                        StartupFailureReporter.Report(new IOException("无法联系正在运行的 TikTok 客户端，请关闭后重试。"),
+                            "TikTok 客户端唤起", showMessage: true);
+                    return activation.DeliveryFailed ? 1 : 0;
+                }
+                LedgerOpenRequests = activation.Requests;
+                LedgerDesktopActivation.RegisterForVelopack();
+                return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+            }
             return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
         catch (Exception ex)

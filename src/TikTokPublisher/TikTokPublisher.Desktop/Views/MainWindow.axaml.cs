@@ -915,7 +915,7 @@ public partial class MainWindow : Window
     private static bool IsTikTokConfigurationPage(string page) =>
         page is "accounts" or "basics";
 
-    private async Task NavigateAsync(string tag, string? tikTokSubPage = null)
+    private async Task NavigateAsync(string tag, string? tikTokSubPage = null, Action? beforeShow = null)
     {
         if (_navigationPending)
             return;
@@ -940,6 +940,7 @@ public partial class MainWindow : Window
                 return;
             if (tag == "analytics" && !IsModuleAllowed(tag))
                 return;
+            beforeShow?.Invoke();
             if (tikTokSubPage is not null)
                 _tikTokSubPage = tikTokSubPage;
             if (tag == "analytics" && _activeNavTag is "queue" or "kuaishou")
