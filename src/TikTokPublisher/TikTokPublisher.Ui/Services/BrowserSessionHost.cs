@@ -942,17 +942,27 @@ public sealed class BrowserSessionHost
             _activeAccountId != account.Id || !_presentationVisible || pending.Stop.IsCancellationRequested)
             return true;
         var attempt = ++pending.Attempt;
-        if (EmbeddedBrowserLoginHelper.IsLoginUrl(url))
-        {
-            AuthStatusChanged?.Invoke($"请用 {pending.Expected.Email} 登录 TikTok，核对通过后将打开企业认证");
-            return true;
-        }
         var origin = TikTokApiSites.Origin(account.Model.TiktokApiSite);
         if (!Uri.TryCreate(url, UriKind.Absolute, out var page) ||
             !string.Equals(page.GetLeftPart(UriPartial.Authority), origin, StringComparison.OrdinalIgnoreCase) ||
             TryGetHost(account.Id) is not { } host)
             return false;
 
+        if (EmbeddedBrowserLoginHelper.IsLoginUrl(url))
+        {
+            var password = account.Model.TiktokLoginPassword;
+            if (!pending.AutoLoginStarted && !string.IsNullOrEmpty(password))
+            {
+                pending.AutoLoginStarted = true;
+                _autofillStates[account.Id] = new LoginAutofillState(pending.Expected.Email, password, 0, SingleAttempt: true);
+                AuthStatusChanged?.Invoke("正在使用账号密码登录 TikTok");
+            }
+            else
+            {
+                AuthStatusChanged?.Invoke($"请用 {pending.Expected.Email} 完成 TikTok 登录或平台验证，核对通过后将打开企业认证");
+            }
+            return true;
+        }
         var cookies = await host.GetCookiesAsync(origin + TikTokApiUploadService.LedgerProfilePath);
         var verified = await TikTokApiUploadService.VerifyLedgerBrowserAccountAsync(account.Model, pending.Expected, cookies, pending.Stop);
         if (!ReferenceEquals(_ledgerOpen, pending) || pending.Attempt != attempt || pending.Stop.IsCancellationRequested ||
@@ -974,6 +984,7 @@ public sealed class BrowserSessionHost
     private sealed record LedgerBrowserOpen(string AccountId, TikTokLedgerOpenAccount Expected, CancellationToken Stop)
     {
         public int Attempt { get; set; }
+        public bool AutoLoginStarted { get; set; }
     }
 
     private async Task OnNavigationCompletedAsync(AccountItemViewModel account, string url)
@@ -1010,16 +1021,23 @@ public sealed class BrowserSessionHost
 
         var delay = _autofillDelaysMs[Math.Min(state.Attempts, _autofillDelaysMs.Length - 1)];
         await Task.Delay(delay).ConfigureAwait(true);
-        if (!_autofillStates.ContainsKey(account.Id))
+        if (!_autofillStates.TryGetValue(account.Id, out var current) || !ReferenceEquals(current, state) ||
+            !EmbeddedBrowserLoginHelper.IsLoginUrl(host.CurrentUrl))
             return;
+        if (state.SingleAttempt && (_ledgerOpen is not { } pending || pending.AccountId != account.Id ||
+            pending.Stop.IsCancellationRequested || _activeAccountId != account.Id || !_presentationVisible))
+        {
+            _autofillStates.Remove(account.Id);
+            return;
+        }
 
         state = state with { Attempts = state.Attempts + 1 };
         _autofillStates[account.Id] = state;
 
-        var script = EmbeddedBrowserScripts.BuildLoginAutofillScript(state.Email, state.Password);
+        var script = EmbeddedBrowserScripts.BuildLoginAutofillScript(state.Email, state.Password, state.SingleAttempt);
         await host.ExecuteScriptAsync(script).ConfigureAwait(true);
 
-        if (state.Attempts < LoginAutofillMaxAttempts
+        if (!state.SingleAttempt && state.Attempts < LoginAutofillMaxAttempts
             && _autofillStates.ContainsKey(account.Id)
             && EmbeddedBrowserLoginHelper.IsLoginUrl(host.CurrentUrl))
         {
@@ -1089,5 +1107,5 @@ public sealed class BrowserSessionHost
             : $"清理账号浏览器会话失败：{fullPath}";
     }
 
-    private sealed record LoginAutofillState(string Email, string Password, int Attempts);
+    private sealed record LoginAutofillState(string Email, string Password, int Attempts, bool SingleAttempt = false);
 }

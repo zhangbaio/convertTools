@@ -14,11 +14,12 @@ internal static class EmbeddedBrowserScripts
 }))();
 """;
 
-  public static string BuildLoginAutofillScript(string email, string password)
+  public static string BuildLoginAutofillScript(string email, string password, bool singleAttempt = false)
   {
     var emailJson = JsonSerializer.Serialize(email ?? "");
     var passwordJson = JsonSerializer.Serialize(password ?? "");
     return LoginAutofillTemplate
+      .Replace("__ALLOW_RETRY__", singleAttempt ? "false" : "true", StringComparison.Ordinal)
       .Replace("__EMAIL__", emailJson, StringComparison.Ordinal)
       .Replace("__PASSWORD__", passwordJson, StringComparison.Ordinal);
   }
@@ -151,7 +152,7 @@ internal static class EmbeddedBrowserScripts
   runPipeline(false);
   window.setTimeout(() => runPipeline(false), 700);
   window.setTimeout(() => runPipeline(true), 1400);
-  window.setTimeout(() => runPipeline(true), 2600);
+  if (__ALLOW_RETRY__) window.setTimeout(() => runPipeline(true), 2600);
 })();
 """;
 }

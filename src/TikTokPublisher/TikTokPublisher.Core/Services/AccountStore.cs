@@ -155,6 +155,7 @@ public sealed class AccountStore
 
     public IReadOnlyList<TikTokAccountProfile> FindLedgerAccounts(string email) =>
         _accounts.Where(account =>
+            TikTokApiSites.Origin(account.TiktokApiSite) == TikTokApiSites.DomesticOrigin &&
             string.Equals(account.ResolveTikTokAccountName(), email.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
 
     public TikTokAccountProfile ImportLedgerAccount(TikTokLedgerOpenAccount source)
@@ -169,6 +170,17 @@ public sealed class AccountStore
         profile.TiktokLoginEmail = email;
         AppendImportedAccounts([profile]);
         return profile;
+    }
+
+    public void FillLedgerLoginPassword(TikTokAccountProfile profile, TikTokLedgerOpenAccount source)
+    {
+        if (OperatingSystem.IsWindows() && string.IsNullOrEmpty(profile.TiktokLoginPassword) &&
+            !string.IsNullOrEmpty(source.Password) &&
+            string.Equals(profile.ResolveTikTokAccountName(), source.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            profile.SetProtectedLoginPassword(source.Password);
+            Update(profile);
+        }
     }
 
     public int? MoveRelativeTo(string accountId, string targetId, bool after)

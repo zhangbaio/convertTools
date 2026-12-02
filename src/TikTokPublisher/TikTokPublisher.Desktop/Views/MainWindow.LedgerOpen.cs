@@ -41,12 +41,13 @@ public partial class MainWindow
                     (account is null && latestMatches.Count > 1))
                     throw new InvalidOperationException("本地 TikTok 账号列表已变化，请从台账重新打开。");
                 account ??= latestMatches.SingleOrDefault() ?? _viewModel.ImportLedgerAccount(source);
+                _viewModel.FillLedgerLoginPassword(account, source);
                 _viewModel.SelectedAccount = account;
                 opened = true;
             });
             if (opened && account is not null)
             {
-                _browserHost.OpenLedgerEnterprise(account, source, stop);
+                _browserHost.OpenLedgerEnterprise(account, source with { Password = null }, stop);
                 _viewModel.StatusMessage = $"已打开「{account.DisplayName}」的账号浏览器";
             }
             else
