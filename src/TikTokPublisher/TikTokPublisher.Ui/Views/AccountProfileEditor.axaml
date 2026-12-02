@@ -78,7 +78,8 @@
             <TabItem x:Name="PublishConfigTab" Header="发布配置">
                 <ScrollViewer HorizontalScrollBarVisibility="Disabled">
                     <Grid Margin="2,4,2,8" SizeChanged="OnPublishFormSizeChanged">
-                        <StackPanel x:Name="PublishForm" MaxWidth="1080" HorizontalAlignment="Left" Spacing="10">
+                        <StackPanel x:Name="PublishForm" MaxWidth="1080" HorizontalAlignment="Left" Spacing="10"
+                                    Background="{StaticResource PythonPanelBgBrush}">
                             <StackPanel.Styles>
                                 <StyleInclude Source="avares://TikTokPublisher.Ui/Themes/ConfigurationFormStyles.axaml" />
                                 <Style Selector="StackPanel.publishField">
