@@ -364,105 +364,114 @@
 
             <TabItem x:Name="PlatformSettingsTab" Header="平台配置">
                 <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel Spacing="24" Margin="4" MaxWidth="1080">
+                    <StackPanel Spacing="24" Margin="4">
                         <views:PlatformAiDefaultKeyEditor x:Name="PlatformAiKeys" />
-                        <StackPanel Spacing="10">
-                            <TextBlock Text="剧集集数限制" FontWeight="Bold" />
-                            <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="10">
-                                <StackPanel Spacing="5">
-                                    <TextBlock Text="剧集最小集数" />
-                                    <NumericUpDown Classes="configurationInput"
-                                                   Value="{Binding PublishMinimumEpisodeCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                   Minimum="1" Maximum="9999" ParsingNumberStyle="Integer" FormatString="0" Width="120"
-                                                   HorizontalAlignment="Left" AutomationProperties.Name="剧集最小集数" />
+                        <Grid x:Name="PlatformSettingsColumns" ColumnDefinitions="*,0" RowDefinitions="Auto,Auto"
+                              RowSpacing="20" SizeChanged="OnPlatformSettingsWidthChanged">
+                            <StackPanel Spacing="16">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="剧集集数限制" FontWeight="Bold" />
+                                    <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="10">
+                                        <StackPanel Spacing="5">
+                                            <TextBlock Text="剧集最小集数" />
+                                            <NumericUpDown Classes="configurationInput"
+                                                           Value="{Binding PublishMinimumEpisodeCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                           Minimum="1" Maximum="9999" ParsingNumberStyle="Integer" FormatString="0" Width="120"
+                                                           HorizontalAlignment="Left" AutomationProperties.Name="剧集最小集数" />
+                                        </StackPanel>
+                                        <StackPanel Spacing="5">
+                                            <TextBlock Text="剧集最大集数" />
+                                            <NumericUpDown Classes="configurationInput"
+                                                           Value="{Binding PublishMaximumEpisodeCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                           Minimum="1" Maximum="9999" ParsingNumberStyle="Integer" FormatString="0" Width="120"
+                                                           HorizontalAlignment="Left" AutomationProperties.Name="剧集最大集数" />
+                                        </StackPanel>
+                                    </WrapPanel>
                                 </StackPanel>
-                                <StackPanel Spacing="5">
-                                    <TextBlock Text="剧集最大集数" />
-                                    <NumericUpDown Classes="configurationInput"
-                                                   Value="{Binding PublishMaximumEpisodeCount, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                   Minimum="1" Maximum="9999" ParsingNumberStyle="Integer" FormatString="0" Width="120"
-                                                   HorizontalAlignment="Left" AutomationProperties.Name="剧集最大集数" />
+                                <StackPanel Spacing="14">
+                                    <TextBlock Text="并发管理" FontWeight="Bold" />
+                                    <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="10">
+                                        <StackPanel Spacing="5"
+                                              IsVisible="{Binding ProjectConcurrencySettings.ShowsKuaishou, FallbackValue=False}">
+                                            <TextBlock Text="快手项目并发数量" VerticalAlignment="Center" />
+                                            <NumericUpDown HorizontalAlignment="Left" Classes="configurationInput"
+                                                           Value="{Binding ProjectConcurrencySettings.KuaishouProjectConcurrency, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                           Minimum="1" Maximum="{Binding ProjectConcurrencySettings.Maximum}"
+                                                           ParsingNumberStyle="Integer" FormatString="0" Width="120"
+                                                           AutomationProperties.Name="快手项目并发数量" />
+                                        </StackPanel>
+                                        <StackPanel Spacing="5"
+                                              IsVisible="{Binding ProjectConcurrencySettings.ShowsTikTok, FallbackValue=False}">
+                                            <TextBlock Text="TikTok 项目并发数量" VerticalAlignment="Center" />
+                                            <NumericUpDown HorizontalAlignment="Left" Classes="configurationInput"
+                                                           Value="{Binding ProjectConcurrencySettings.TikTokProjectConcurrency, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                           Minimum="1" Maximum="{Binding ProjectConcurrencySettings.Maximum}"
+                                                           ParsingNumberStyle="Integer" FormatString="0" Width="120"
+                                                           AutomationProperties.Name="TikTok 项目并发数量" />
+                                        </StackPanel>
+                                    </WrapPanel>
+                                    <ContentControl Content="{Binding ProjectConcurrencySettings}"
+                                                    ContentTemplate="{StaticResource SharedVideoProcessingSettings}" />
                                 </StackPanel>
-                            </WrapPanel>
-                        </StackPanel>
-                        <StackPanel Spacing="14">
-                            <TextBlock Text="并发管理" FontWeight="Bold" />
-                            <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="10">
-                                <Grid ColumnDefinitions="150,Auto" ColumnSpacing="10"
-                                      IsVisible="{Binding ProjectConcurrencySettings.ShowsKuaishou, FallbackValue=False}">
-                                    <TextBlock Text="快手项目并发数量" VerticalAlignment="Center" />
-                                    <NumericUpDown Grid.Column="1" Classes="configurationInput"
-                                                   Value="{Binding ProjectConcurrencySettings.KuaishouProjectConcurrency, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                   Minimum="1" Maximum="{Binding ProjectConcurrencySettings.Maximum}"
-                                                   ParsingNumberStyle="Integer" FormatString="0" Width="120"
-                                                   AutomationProperties.Name="快手项目并发数量" />
-                                </Grid>
-                                <Grid ColumnDefinitions="150,Auto" ColumnSpacing="10"
-                                      IsVisible="{Binding ProjectConcurrencySettings.ShowsTikTok, FallbackValue=False}">
-                                    <TextBlock Text="TikTok 项目并发数量" VerticalAlignment="Center" />
-                                    <NumericUpDown Grid.Column="1" Classes="configurationInput"
-                                                   Value="{Binding ProjectConcurrencySettings.TikTokProjectConcurrency, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                                   Minimum="1" Maximum="{Binding ProjectConcurrencySettings.Maximum}"
-                                                   ParsingNumberStyle="Integer" FormatString="0" Width="120"
-                                                   AutomationProperties.Name="TikTok 项目并发数量" />
-                                </Grid>
-                            </WrapPanel>
-                            <ContentControl Content="{Binding ProjectConcurrencySettings}"
-                                            ContentTemplate="{StaticResource SharedVideoProcessingSettings}" />
-                        </StackPanel>
 
-                        <StackPanel Spacing="6" IsVisible="{Binding ProjectConcurrencySettings.ShowsMacHybrid, FallbackValue=False}">
-                            <CheckBox Content="Mac 混合转码加速（仅本机）"
-                                      IsChecked="{Binding ProjectConcurrencySettings.MacHybridEnabled, Mode=TwoWay}" />
-                            <TextBlock Classes="pageSummary" TextWrapping="Wrap"
-                                       Text="仅用于 TikTok 去重。共享上限为 4 路且满载时，1080p H.264 可变码率、硬件优先模式的第 4 路使用 CPU 编码。保存后对后续分集生效，不随账号同步。" />
-                        </StackPanel>
-                        <StackPanel Spacing="6" IsVisible="{Binding ProjectConcurrencySettings.ShowsMacMetal, FallbackValue=False}">
-                            <CheckBox Content="Metal 4 左滑 / 淡化转场（仅本机）"
-                                      IsChecked="{Binding ProjectConcurrencySettings.MacMetalEnabled, Mode=TwoWay}" />
-                            <TextBlock Classes="pageSummary" TextWrapping="Wrap"
-                                       Text="共享上限为 4 路时，符合条件的 TikTok 分集优先使用 Metal 4（2 路硬编 + 2 路软编）。其他分集沿用原方式，不随账号同步。" />
-                        </StackPanel>
-
-                        <StackPanel Spacing="14" IsVisible="{Binding ProjectConcurrencySettings.ShowsTikTok, FallbackValue=False}">
-                            <TextBlock Text="TikTok 证明材料" FontWeight="Bold" />
-                            <TextBlock Text="合作协议（核心）可由程序直接生成 PDF，也可用 WPS 渲染 Word 模板。内置 PDF 使用下面选择的中英文模板。" Classes="pageSummary" TextWrapping="Wrap" />
-                            <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
-                                <TextBlock Grid.Row="0" Text="合作协议生成方式" VerticalAlignment="Center" />
-                                <ComboBox x:Name="ProofAgreementRendererPicker" Grid.Row="0" Grid.Column="1" Classes="configurationInput"
-                                          SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding TiktokProofAgreementRenderer, Mode=TwoWay}">
-                                    <ComboBoxItem Tag="wps">WPS</ComboBoxItem>
-                                    <ComboBoxItem Tag="builtin">内置 PDF</ComboBoxItem>
-                                </ComboBox>
-                                <TextBlock Grid.Row="1" Text="内置模板语言" VerticalAlignment="Center" />
-                                <ComboBox x:Name="ProofAgreementLanguagePicker" Grid.Row="1" Grid.Column="1" Classes="configurationInput"
-                                          SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding TiktokProofTemplateLanguage, Mode=TwoWay}">
-                                    <ComboBoxItem Tag="zh">中文</ComboBoxItem>
-                                    <ComboBoxItem Tag="en">英文</ComboBoxItem>
-                                </ComboBox>
-
-                                <TextBlock Grid.Row="2" Grid.Column="0" Text="WPS Word 模板" VerticalAlignment="Center" />
-                                <Grid Grid.Row="2" Grid.Column="1" ColumnDefinitions="*,Auto">
-                                    <TextBox Classes="configurationInput" Grid.Column="0" Text="{Binding TiktokProofTemplateDocxPath}" Watermark="留空则使用内置中文模板" />
-                                    <Button Grid.Column="1" Content="浏览…" Click="OnBrowseProofTemplateClick" Margin="8,0,0,0" />
-                                </Grid>
-
-                                <TextBlock Grid.Row="3" Grid.Column="0" Text="WPS 路径" VerticalAlignment="Center" />
-                                <Grid Grid.Row="3" Grid.Column="1" ColumnDefinitions="*,Auto">
-                                    <TextBox Classes="configurationInput" Grid.Column="0" Text="{Binding TiktokProofWpsPath}" Watermark="留空自动检测 WPS 程序" />
-                                    <Button Grid.Column="1" Content="浏览…" Click="OnBrowseProofWpsClick" Margin="8,0,0,0" />
-                                </Grid>
-
-                                <TextBlock Grid.Row="4" Grid.Column="0" Text="中间文件" VerticalAlignment="Center" />
-                                <ToggleSwitch Grid.Row="4" Grid.Column="1" IsChecked="{Binding TiktokProofKeepDocx}" OnContent="保留生成后的 DOCX" OffContent="保留生成后的 DOCX" />
-                            </Grid>
-                            <StackPanel x:Name="MacWpsTestPanel" Orientation="Vertical" Spacing="4" IsVisible="False">
-                                <Button x:Name="TestWpsExportButton" Content="测试 WPS 导出" Click="OnTestWpsExportClick" />
-                                <TextBlock x:Name="WpsExportStatus" Classes="pageSummary" TextWrapping="Wrap" />
+                                <StackPanel Spacing="6" IsVisible="{Binding ProjectConcurrencySettings.ShowsMacHybrid, FallbackValue=False}">
+                                    <CheckBox Content="Mac 混合转码加速（仅本机）"
+                                              IsChecked="{Binding ProjectConcurrencySettings.MacHybridEnabled, Mode=TwoWay}" />
+                                    <TextBlock Classes="pageSummary" TextWrapping="Wrap"
+                                               Text="仅用于 TikTok 去重。共享上限为 4 路且满载时，1080p H.264 可变码率、硬件优先模式的第 4 路使用 CPU 编码。保存后对后续分集生效，不随账号同步。" />
+                                </StackPanel>
+                                <StackPanel Spacing="6" IsVisible="{Binding ProjectConcurrencySettings.ShowsMacMetal, FallbackValue=False}">
+                                    <CheckBox Content="Metal 4 左滑 / 淡化转场（仅本机）"
+                                              IsChecked="{Binding ProjectConcurrencySettings.MacMetalEnabled, Mode=TwoWay}" />
+                                    <TextBlock Classes="pageSummary" TextWrapping="Wrap"
+                                               Text="共享上限为 4 路时，符合条件的 TikTok 分集优先使用 Metal 4（2 路硬编 + 2 路软编）。其他分集沿用原方式，不随账号同步。" />
+                                </StackPanel>
                             </StackPanel>
-                            <TextBlock Text="本公司/声明人、印章图片和致贵方名称请在账号管理的“证明材料”页签配置；改写后剧名和当天日期由队列自动填入。"
-                                       Classes="pageSummary" TextWrapping="Wrap" />
-                        </StackPanel>
+                            <StackPanel x:Name="PlatformProofSettings" Grid.Row="1" Spacing="14" IsVisible="{Binding ProjectConcurrencySettings.ShowsTikTok, FallbackValue=False}">
+                                <TextBlock Text="TikTok 证明材料" FontWeight="Bold" />
+                                <TextBlock Text="合作协议（核心）可由程序直接生成 PDF，也可用 WPS 渲染 Word 模板。内置 PDF 使用下面选择的中英文模板。" Classes="pageSummary" TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="140,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="10" ColumnSpacing="10">
+                                    <TextBlock Grid.Row="0" Text="合作协议生成方式" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="ProofAgreementRendererPicker" Grid.Row="0" Grid.Column="1" Classes="configurationInput"
+                                              SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding TiktokProofAgreementRenderer, Mode=TwoWay}">
+                                        <ComboBoxItem Tag="wps">WPS</ComboBoxItem>
+                                        <ComboBoxItem Tag="builtin">内置 PDF</ComboBoxItem>
+                                    </ComboBox>
+                                    <TextBlock Grid.Row="1" Text="内置模板语言" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="ProofAgreementLanguagePicker" Grid.Row="1" Grid.Column="1" Classes="configurationInput"
+                                              SelectedValueBinding="{Binding Tag}" SelectedValue="{Binding TiktokProofTemplateLanguage, Mode=TwoWay}">
+                                        <ComboBoxItem Tag="zh">中文</ComboBoxItem>
+                                        <ComboBoxItem Tag="en">英文</ComboBoxItem>
+                                    </ComboBox>
+
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="中间文件" VerticalAlignment="Center" />
+                                    <ToggleSwitch Grid.Row="2" Grid.Column="1" IsChecked="{Binding TiktokProofKeepDocx}" OnContent="保留生成后的 DOCX" OffContent="保留生成后的 DOCX" />
+                                </Grid>
+                                <Expander Header="WPS 设置" HorizontalAlignment="Stretch">
+                                    <StackPanel Spacing="10">
+                                        <Grid ColumnDefinitions="110,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="10">
+                                            <TextBlock Grid.Row="0" Grid.Column="0" Text="WPS Word 模板" VerticalAlignment="Center" />
+                                            <Grid Grid.Row="0" Grid.Column="1" ColumnDefinitions="*,Auto">
+                                                <TextBox Classes="configurationInput" Grid.Column="0" Text="{Binding TiktokProofTemplateDocxPath}" Watermark="留空则使用内置中文模板" />
+                                                <Button Grid.Column="1" Content="浏览…" Click="OnBrowseProofTemplateClick" Margin="8,0,0,0" />
+                                            </Grid>
+
+                                            <TextBlock Grid.Row="1" Grid.Column="0" Text="WPS 路径" VerticalAlignment="Center" />
+                                            <Grid Grid.Row="1" Grid.Column="1" ColumnDefinitions="*,Auto">
+                                                <TextBox Classes="configurationInput" Grid.Column="0" Text="{Binding TiktokProofWpsPath}" Watermark="留空自动检测 WPS 程序" />
+                                                <Button Grid.Column="1" Content="浏览…" Click="OnBrowseProofWpsClick" Margin="8,0,0,0" />
+                                            </Grid>
+                                        </Grid>
+                                        <StackPanel x:Name="MacWpsTestPanel" Orientation="Vertical" Spacing="4" IsVisible="False">
+                                            <Button x:Name="TestWpsExportButton" Content="测试 WPS 导出" Click="OnTestWpsExportClick" />
+                                            <TextBlock x:Name="WpsExportStatus" Classes="pageSummary" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Expander>
+                                <TextBlock Text="本公司/声明人、印章图片和致贵方名称请在账号管理的“证明材料”页签配置；改写后剧名和当天日期由队列自动填入。"
+                                           Classes="pageSummary" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Grid>
 
                         <StackPanel Spacing="14">
                             <TextBlock Text="主数据库" FontWeight="Bold" />

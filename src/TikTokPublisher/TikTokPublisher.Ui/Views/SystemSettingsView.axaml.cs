@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -18,6 +19,11 @@ public partial class SystemSettingsView : UserControl
     public SystemSettingsView()
     {
         InitializeComponent();
+        PlatformProofSettings.PropertyChanged += (_, change) =>
+        {
+            if (change.Property == Visual.IsVisibleProperty)
+                UpdatePlatformSettingsColumns();
+        };
         MacWpsTestPanel.IsVisible = OperatingSystem.IsMacOS();
         _concurrencyUsageTimer.Tick += (_, _) =>
         {
@@ -25,6 +31,22 @@ public partial class SystemSettingsView : UserControl
                 _vm?.ProjectConcurrencySettings.RefreshVideoProcessingUsage();
         };
         DetachedFromVisualTree += (_, _) => _concurrencyUsageTimer.Stop();
+    }
+
+    private void OnPlatformSettingsWidthChanged(object? sender, SizeChangedEventArgs e) =>
+        UpdatePlatformSettingsColumns();
+
+    private void UpdatePlatformSettingsColumns()
+    {
+        if (PlatformSettingsColumns is not { } columns || PlatformProofSettings is not { } proof)
+            return;
+
+        var twoColumns = columns.Bounds.Width >= 960 && proof.IsVisible;
+        columns.ColumnDefinitions[1].Width = twoColumns ? GridLength.Star : new GridLength(0);
+        columns.ColumnSpacing = twoColumns ? 24 : 0;
+        columns.RowSpacing = !twoColumns && proof.IsVisible ? 20 : 0;
+        Grid.SetRow(proof, twoColumns ? 0 : 1);
+        Grid.SetColumn(proof, twoColumns ? 1 : 0);
     }
 
     public void BindServices(SystemServicesViewModel vm)
