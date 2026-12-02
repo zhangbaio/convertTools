@@ -316,6 +316,17 @@
                                         ToolTip.Tip="按快手分账规则归档勾选项目：移动 source/workflow，并删除原视频、转码视频和素材视频。" />
                             </WrapPanel>
                         </Border>
+                        <Border Classes="kuaishouButtonGroup">
+                            <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4">
+                                <Button x:Name="KuaishouResubmitButton" Content="重新提交" Click="OnResubmitKuaishouCommitmentClick" Classes="repairAction compactAction"
+                                        ToolTip.Tip="筛选当前账号已上架、发布成功，且承诺函提示未加盖机构主体公章的短剧，按原内容重新提交审核。" />
+                                <Button x:Name="KuaishouAuditTimeoutButton" Content="审核超时重提" Click="OnResubmitKuaishouAuditTimeoutClick"
+                                        Classes="repairAction compactAction"
+                                        ToolTip.Tip="查询当前账号的审核超时剧集，勾选后按原资料重新提审。" />
+                                <Button x:Name="KuaishouReplaceDraftButton" Content="新剧替换草稿" Click="OnReplaceKuaishouDraftClick" Classes="repairAction compactAction"
+                                        ToolTip.Tip="勾选一部本地新剧，填入已有短剧 ID。用这部新剧的标题、封面和视频替换该草稿，不新建，不占用今日 10 部。" />
+                            </WrapPanel>
+                        </Border>
                     </WrapPanel>
                     <Border Grid.Row="1" Classes="kuaishouButtonGroup recordGroup">
                         <WrapPanel Orientation="Horizontal">
@@ -334,13 +345,6 @@
                             <Button x:Name="KuaishouSubmitDraftButton" Content="仅提交审核" Tag="submit" Click="OnKuaishouDraftActionClick"
                                     Classes="repairAction compactAction" Margin="6,0,0,0"
                                     ToolTip.Tip="线上分集全部处理完成时，可直接提审原草稿。" />
-                            <Button x:Name="KuaishouResubmitButton" Content="重新提交" Click="OnResubmitKuaishouCommitmentClick" Classes="repairAction compactAction" Margin="6,0,0,0"
-                                    ToolTip.Tip="筛选当前账号已上架、发布成功，且承诺函提示未加盖机构主体公章的短剧，按原内容重新提交审核。" />
-                            <Button x:Name="KuaishouAuditTimeoutButton" Content="审核超时重提" Click="OnResubmitKuaishouAuditTimeoutClick"
-                                    Classes="repairAction compactAction" Margin="6,0,0,0"
-                                    ToolTip.Tip="查询当前账号的审核超时剧集，勾选后按原资料重新提审。" />
-                            <Button x:Name="KuaishouReplaceDraftButton" Content="新剧替换草稿" Click="OnReplaceKuaishouDraftClick" Classes="repairAction compactAction" Margin="6,0,0,0"
-                                    ToolTip.Tip="勾选一部本地新剧，填入已有短剧 ID。用这部新剧的标题、封面和视频替换该草稿，不新建，不占用今日 10 部。" />
                         </WrapPanel>
                     </Border>
                     <Border Grid.Row="1" Grid.Column="1" VerticalAlignment="Top" Classes="kuaishouButtonGroup executionGroup">
