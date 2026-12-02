@@ -15,7 +15,7 @@ namespace ShortDrama.Infrastructure.Automation;
 /// 没有模拟器设备时，播放用单集接口。连续空包就更换本机 audit 设备号并马上重试，仍失败再按勾选走链路 1 和链路 2。
 /// 模拟器设备在时，播放空包只在 preload 上退避重试，仍失败再试一次单集接口，不再注册新设备。
 /// 取流链路和 SDPwh 一致：至少一条，多选时先链路 1 再链路 2。
-/// 链路 1 是无签名播放。链路 2 是 SDPwh 2.1.4 的 GET /reading/bookapi/video_tab/multi_video_model/v1/，版本 7.3.9.32。
+/// 链路 1 是播放接口。链路 2 是已安装 SDPwh 的 GET /reading/bookapi/video_tab/multi_video_model/v1/，版本 7.4.5.32，签名头与该程序一致。
 /// </summary>
 internal sealed class HongguoAppDirectClient
 {
@@ -50,7 +50,7 @@ internal sealed class HongguoAppDirectClient
         "com.phoenix.read/74232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
 
     private const string DesktopModelUserAgent =
-        "com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
+        "com.phoenix.read/74532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
 
     private static readonly (string Key, string Value)[] DesktopQuery =
     [
@@ -955,7 +955,7 @@ internal sealed class HongguoAppDirectClient
             "iid=" + Uri.EscapeDataString(installId),
             "is_android_pad_screen=0",
             "language=zh",
-            "manifest_version_code=73932",
+            "manifest_version_code=74532",
             "need_all_video_definition=1",
             "need_mp4_align=0",
             "need_personal_recommend=1",
@@ -963,15 +963,15 @@ internal sealed class HongguoAppDirectClient
             "os_api=36",
             "os_version=16",
             "player_so_load=1",
-            "pv_player=73932",
+            "pv_player=74532",
             "resolution=" + Uri.EscapeDataString("1280*2772"),
             "source=0",
             "ssmix=a",
             "ts=" + ts,
-            "update_version_code=73932",
+            "update_version_code=74532",
             "use_os_player=0",
-            "version_code=73932",
-            "version_name=7.3.9.32",
+            "version_code=74532",
+            "version_name=7.4.5.32",
             "video_id=" + Uri.EscapeDataString(videoId),
             "video_id_type=0",
             "video_platform=1024",
@@ -1077,10 +1077,7 @@ internal sealed class HongguoAppDirectClient
             request.Headers.TryAddWithoutValidation("x-tt-request-tag", "t=0;n=0");
             request.Headers.TryAddWithoutValidation("x-ss-req-ticket", rticket.ToString());
             foreach (var header in HongguoPureSign.Sign(url, null, khronos))
-            {
-                if (header.Key is "x-khronos" or "x-ladon" or "x-argus")
-                    request.Headers.TryAddWithoutValidation(header.Key, header.Value);
-            }
+                request.Headers.TryAddWithoutValidation(header.Key, header.Value);
             try
             {
                 using var response = await _httpClient.SendAsync(request, cancellationToken);

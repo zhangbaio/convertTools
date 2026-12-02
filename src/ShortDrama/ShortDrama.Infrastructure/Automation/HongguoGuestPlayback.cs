@@ -9,7 +9,7 @@ using System.Text.Json.Nodes;
 namespace ShortDrama.Infrastructure.Automation;
 
 /// <summary>
-/// 匿名设备注册后，向 multi_video_model/v1 取播放地址。这条链路不带签名头。
+/// 匿名设备注册后，向 multi_video_model/v1 取播放地址。版本和签名头与已安装 SDPwh 的 7.4.5.32 一致。
 /// 注册包格式来自 tsukiyo-zero/hongguoTV DeviceRegister.kt（GPL-3.0）。
 /// </summary>
 internal sealed class HongguoGuestPlayback
@@ -20,7 +20,7 @@ internal sealed class HongguoGuestPlayback
     private const string RegisterUserAgent =
         "com.phoenix.read/74332 (Linux; U; Android 13; zh_CN; Pixel 6; Build/TE1A.240213.009)";
     private const string PlaybackUserAgent =
-        "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)";
+        "com.phoenix.read/74532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
 
     private static readonly byte[] KdfSalt = Convert.FromHexString(
         "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524" +
@@ -31,8 +31,8 @@ internal sealed class HongguoGuestPlayback
         ("channel", "update_64"),
         ("aid", "8662"),
         ("app_name", "novelread"),
-        ("version_code", "71332"),
-        ("version_name", "7.1.3.32"),
+        ("version_code", "74532"),
+        ("version_name", "7.4.5.32"),
         ("device_platform", "android"),
         ("os", "android"),
         ("ssmix", "a"),
@@ -41,13 +41,13 @@ internal sealed class HongguoGuestPlayback
         ("language", "zh"),
         ("os_api", "36"),
         ("os_version", "16"),
-        ("manifest_version_code", "71332"),
+        ("manifest_version_code", "74532"),
         ("resolution", "1280*2772"),
         ("dpi", "520"),
-        ("update_version_code", "71332"),
+        ("update_version_code", "74532"),
         ("host_abi", "arm64-v8a"),
         ("dragon_device_type", "phone"),
-        ("pv_player", "71332"),
+        ("pv_player", "74532"),
         ("compliance_status", "0"),
         ("need_personal_recommend", "1"),
         ("player_so_load", "1"),
@@ -183,7 +183,7 @@ internal sealed class HongguoGuestPlayback
         pairs.Add("device_id=" + Uri.EscapeDataString(identity.DeviceId));
         pairs.Add("iid=" + Uri.EscapeDataString(identity.InstallId));
         pairs.Add("_rticket=" + ticket);
-        var body = new JsonObject
+        var bodyBytes = Encoding.UTF8.GetBytes(new JsonObject
         {
             ["biz_param"] = new JsonObject
             {
@@ -200,14 +200,19 @@ internal sealed class HongguoGuestPlayback
             {
                 ["1004"] = new JsonArray(videoId)
             }
-        };
-        using var request = new HttpRequestMessage(HttpMethod.Post, VideoApi + "?" + string.Join("&", pairs))
+        }.ToJsonString(CompactJson));
+        var url = VideoApi + "?" + string.Join("&", pairs);
+        var khronos = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
         {
-            Content = new ByteArrayContent(Encoding.UTF8.GetBytes(body.ToJsonString(CompactJson)))
+            Content = new ByteArrayContent(bodyBytes)
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "UTF-8" };
         request.Headers.TryAddWithoutValidation("User-Agent", PlaybackUserAgent);
         request.Headers.TryAddWithoutValidation("Accept", "application/json; charset=utf-8,application/x-protobuf");
+        request.Headers.TryAddWithoutValidation("x-ss-stub", Convert.ToHexString(MD5.HashData(bodyBytes)));
+        foreach (var header in HongguoPureSign.Sign(url, bodyBytes, khronos))
+            request.Headers.TryAddWithoutValidation(header.Key, header.Value);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         using var response = await _httpClient.SendAsync(request, timeout.Token);

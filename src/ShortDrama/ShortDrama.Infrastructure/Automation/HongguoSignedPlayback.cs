@@ -17,9 +17,7 @@ internal sealed class HongguoSignedPlayback
 {
     private const string VideoApi = "https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/v1/";
     private const string UserAgent =
-        "com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; "
-        + "Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 "
-        + "QuicVersion:c67e9834 2025-09-08)";
+        "com.phoenix.read/74532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
 
     internal static readonly string[] ApiDomains = ["fqnovel.com", "snssdk.com"];
     internal static readonly string[] VodDomains = ["qznovelvod.com", "fqnovelvod.com", "douyinvod.com"];
@@ -30,8 +28,8 @@ internal sealed class HongguoSignedPlayback
         ("channel", "update_64"),
         ("aid", "8662"),
         ("app_name", "novelread"),
-        ("version_code", "71332"),
-        ("version_name", "7.1.3.32"),
+        ("version_code", "74532"),
+        ("version_name", "7.4.5.32"),
         ("device_platform", "android"),
         ("os", "android"),
         ("ssmix", "a"),
@@ -40,13 +38,13 @@ internal sealed class HongguoSignedPlayback
         ("language", "zh"),
         ("os_api", "36"),
         ("os_version", "16"),
-        ("manifest_version_code", "71332"),
+        ("manifest_version_code", "74532"),
         ("resolution", "1280*2772"),
         ("dpi", "520"),
-        ("update_version_code", "71332"),
+        ("update_version_code", "74532"),
         ("host_abi", "arm64-v8a"),
         ("dragon_device_type", "phone"),
-        ("pv_player", "71332"),
+        ("pv_player", "74532"),
         ("compliance_status", "0"),
         ("need_personal_recommend", "1"),
         ("player_so_load", "1"),

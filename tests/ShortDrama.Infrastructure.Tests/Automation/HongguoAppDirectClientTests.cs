@@ -321,15 +321,17 @@ public sealed class HongguoAppDirectClientTests
 
         Assert.StartsWith("https://v.fqnovelvod.com/a", playback.Url, StringComparison.Ordinal);
         Assert.Contains(urls, url => url.Contains("https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/?", StringComparison.Ordinal));
-        Assert.Contains(urls, url => url.Contains("version_name=7.3.9.32", StringComparison.Ordinal));
-        Assert.Contains(urls, url => url.Contains("version_code=73932", StringComparison.Ordinal));
+        Assert.Contains(urls, url => url.Contains("version_name=7.4.5.32", StringComparison.Ordinal));
+        Assert.Contains(urls, url => url.Contains("version_code=74532", StringComparison.Ordinal));
         Assert.Contains(urls, url => url.Contains("device_level=1", StringComparison.Ordinal));
         Assert.Contains(urls, url => url.Contains("video_id_type=0", StringComparison.Ordinal));
         Assert.Contains(urls, url => url.Contains("video_id=" + videoId, StringComparison.Ordinal));
         Assert.Contains(headers, name => name == "x-khronos");
         Assert.Contains(headers, name => name == "x-ladon");
         Assert.Contains(headers, name => name == "x-argus");
-        Assert.DoesNotContain(headers, name => name is "x-gorgon" or "x-helios" or "x-medusa");
+        Assert.Contains(headers, name => name == "x-gorgon");
+        Assert.Contains(headers, name => name == "x-helios");
+        Assert.Contains(headers, name => name == "x-medusa");
     }
 
     [Theory]
