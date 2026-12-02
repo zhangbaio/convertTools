@@ -16,6 +16,7 @@ namespace TikTokPublisher.Core.Queue;
 public sealed class QueueWorkerProgress
 {
     public required string WorkspaceRoot { get; init; }
+    public string BatchId { get; init; } = "";
     public QueueProjectItem? Item { get; init; }
     public string Message { get; init; } = "";
     public string? StepKey { get; init; }

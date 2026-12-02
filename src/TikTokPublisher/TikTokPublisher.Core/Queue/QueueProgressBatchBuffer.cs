@@ -2,7 +2,7 @@ namespace TikTokPublisher.Core.Queue;
 
 /// <summary>
 /// 暂存队列进度，供 UI 批量刷新。下载步骤逐条保留；其余高频步骤仍按
-/// “工作目录 + 项目 + 步骤”只保留批次内的最新一条。
+/// “队列批次 + 工作目录 + 项目 + 步骤”只保留最新一条。
 /// </summary>
 public sealed class QueueProgressBatchBuffer
 {
@@ -59,7 +59,7 @@ public sealed class QueueProgressBatchBuffer
         var workspace = progress.WorkspaceRoot ?? "";
         var project = progress.Item?.ProjectDir ?? "";
         var step = progress.StepKey ?? "";
-        return $"{workspace}|{project}|{step}";
+        return $"{progress.BatchId}|{workspace}|{project}|{step}";
     }
 
     private static bool IsCriticalUiNotification(string? message)

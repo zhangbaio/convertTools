@@ -10,6 +10,90 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class QueueRunLogResetTests
 {
     [Fact]
+    public void Queue_detail_disappears_at_idle_and_late_progress_does_not_restore_it()
+    {
+        var progress = new QueueWorkerProgress
+        {
+            WorkspaceRoot = @"E:\queue",
+            Item = new QueueProjectItem(),
+            StepKey = QueueStepKeys.VideoDedup,
+            Message = "第 33/76 集去重完成",
+        };
+
+        var running = MainViewModel.ResolveQueueDetailStatus("", workspaceRunning: true, progress);
+        running.Should().Be(progress.Message);
+        MainViewModel.ResolveQueueDetailStatus(running, workspaceRunning: true, progress: null).Should().Be(running);
+        var stopped = MainViewModel.ResolveQueueDetailStatus(running, workspaceRunning: false, progress: null);
+        stopped.Should().BeEmpty();
+        MainViewModel.ResolveQueueDetailStatus(stopped, workspaceRunning: false, progress).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Queue_detail_and_upload_can_share_the_footer_until_the_queue_summary_arrives()
+    {
+        const string detail = "正在去重";
+        var upload = new QueueWorkerProgress
+        {
+            WorkspaceRoot = @"E:\queue",
+            Item = new QueueProjectItem(),
+            StepKey = QueueStepKeys.UploadSeries,
+            Message = "正在上传",
+        };
+        var summary = new QueueWorkerProgress { WorkspaceRoot = upload.WorkspaceRoot, Message = "队列完成" };
+
+        MainViewModel.ResolveQueueDetailStatus(detail, workspaceRunning: true, upload).Should().Be(detail);
+        MainViewModel.ResolveQueueDetailStatus(detail, workspaceRunning: true, summary).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Starting_another_run_in_the_same_workspace_rejects_late_detail_and_summary_from_the_previous_batch()
+    {
+        const string workspace = @"E:\queue";
+        var item = new QueueProjectItem { ProjectDir = Path.Combine(workspace, "project") };
+        var current = new QueueWorkerProgress
+        {
+            WorkspaceRoot = workspace,
+            BatchId = "current-run",
+            Item = item,
+            StepKey = QueueStepKeys.VideoDedup,
+            Message = "本轮正在去重",
+        };
+        var previous = new QueueWorkerProgress
+        {
+            WorkspaceRoot = workspace,
+            BatchId = "previous-run",
+            Item = item,
+            StepKey = QueueStepKeys.VideoDedup,
+            Message = "上一轮去重完成",
+        };
+        var previousSummary = new QueueWorkerProgress
+        {
+            WorkspaceRoot = workspace,
+            BatchId = previous.BatchId,
+            Message = "上一轮队列已停止",
+        };
+        var buffer = new QueueProgressBatchBuffer();
+        buffer.Enqueue(current);
+        buffer.Enqueue(previous);
+        buffer.Enqueue(previousSummary);
+
+        var pending = buffer.Drain();
+        pending.Should().Equal(current, previous, previousSummary);
+        MainViewModel.ProgressForQueueBatch(current, current.BatchId).Should().BeSameAs(current);
+        MainViewModel.ProgressForQueueBatch(previous, current.BatchId).Should().BeNull();
+        MainViewModel.ProgressForQueueBatch(previousSummary, current.BatchId).Should().BeNull();
+        MainViewModel.ProgressForQueueBatch(previous, batchId: null).Should().BeNull();
+
+        var detail = "";
+        foreach (var progress in pending)
+        {
+            detail = MainViewModel.ResolveQueueDetailStatus(detail, workspaceRunning: true,
+                MainViewModel.ProgressForQueueBatch(progress, current.BatchId));
+        }
+        detail.Should().Be(current.Message);
+    }
+
+    [Fact]
     public void Account_scope_and_project_reset_keep_other_accounts_with_the_same_project_title()
     {
         var logs = new LogService();

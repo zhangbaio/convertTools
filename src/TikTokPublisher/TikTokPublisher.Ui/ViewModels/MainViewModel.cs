@@ -1347,13 +1347,16 @@ public sealed partial class MainViewModel : ViewModelBase
         }
     }
 
-    private void RefreshRunningWorkspacesSummary()
+    private bool RefreshRunningWorkspacesSummary(QueueWorkerProgress? activeProgress = null)
     {
         var running = _queueOrchestrator.Snapshot().Where(item => item.IsRunning).ToList();
         RunningWorkspacesSummary = running.Count == 0
             ? ""
             : $"并行队列：{string.Join(" | ", running.Select(item => item.DisplayLabel))}";
         IsQueueRunning = _activeQueueRunCount > 0 || _queueOrchestrator.AnyRunning;
+        var workspaceRunning = running.Any(run => IsActiveWorkspace(run.WorkspaceRoot));
+        OtherRunningStatusMessage = ResolveQueueDetailStatus(OtherRunningStatusMessage, workspaceRunning, activeProgress);
+        return workspaceRunning;
     }
 
     private readonly AsyncLocal<string?> _queueLogAccount = new();
@@ -1483,6 +1486,14 @@ public sealed partial class MainViewModel : ViewModelBase
             RefreshWorkspaceFromActiveAccount();
             AccountSwitchRequested?.Invoke(current);
         }, Avalonia.Threading.DispatcherPriority.Background);
+    }
+
+    partial void OnWorkspacePathChanged(string value) => ResetQueueDetailStatus();
+
+    private void ResetQueueDetailStatus()
+    {
+        OtherRunningStatusMessage = "";
+        _uploadStatusPriorityActive = false;
     }
 
     private string GetQueueSearchAccountKey()
@@ -2402,7 +2413,19 @@ public sealed partial class MainViewModel : ViewModelBase
                 batchId,
                 account,
                 uploadEntryMode);
+        if (IsActiveWorkspace(root))
+            ResetQueueDetailStatus();
     }
+
+    private static Action<QueueWorkerProgress> AttachQueueBatch(Action<QueueWorkerProgress> onProgress, string batchId) =>
+        progress => onProgress(new QueueWorkerProgress
+        {
+            WorkspaceRoot = progress.WorkspaceRoot,
+            BatchId = batchId,
+            Item = progress.Item,
+            Message = progress.Message,
+            StepKey = progress.StepKey,
+        });
 
     private WorkspaceQueueExecutionContext? GetWorkspaceQueueExecutionContext(string workspaceRoot)
     {
@@ -2950,7 +2973,7 @@ public sealed partial class MainViewModel : ViewModelBase
                 _store,
                 host,
                 fallbackFinalAction: null,
-                onProgress,
+                AttachQueueBatch(onProgress, batchId),
                 (workspaceRoot, items) =>
                 {
                     if (string.Equals(Path.GetFullPath(workspaceRoot), Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase))
@@ -3100,7 +3123,7 @@ public sealed partial class MainViewModel : ViewModelBase
             try
             {
                 return await _queueExecution.StartPreparedAsync(prepared, _store, host, fallbackFinalAction: null,
-                    onProgress, onPersist, ct).ConfigureAwait(true);
+                    AttachQueueBatch(onProgress, batchId), onPersist, ct).ConfigureAwait(true);
             }
             catch (OperationCanceledException)
             {
@@ -5212,8 +5235,12 @@ public sealed partial class MainViewModel : ViewModelBase
     public void HandleQueueWorkerProgress(QueueWorkerProgress progress)
     {
         // QueueUiProgressSink delivers the batched progress on the UI thread.
-        RefreshRunningWorkspacesSummary();
-        NotifyDailyLimitIfPresent(progress);
+        var isActiveWorkspace = IsActiveWorkspace(progress.WorkspaceRoot);
+        var executionContext = GetWorkspaceQueueExecutionContext(progress.WorkspaceRoot);
+        var batchProgress = ProgressForQueueBatch(progress, executionContext?.BatchId);
+        var activeProgress = isActiveWorkspace ? batchProgress : null;
+        var workspaceRunning = RefreshRunningWorkspacesSummary(activeProgress);
+        NotifyDailyLimitIfPresent(progress, showInFooter: batchProgress is not null);
         if (progress.Item is { StatusText: QueueStepStatus.Failed })
             _xingeRemoteCommandService.RequestAccountRosterSync();
         if (progress.StepKey == QueueStepRegistry.UploadSeries &&
@@ -5224,8 +5251,6 @@ public sealed partial class MainViewModel : ViewModelBase
             RefreshSidebarTodayUploadCounts();
         }
 
-        var executionContext = GetWorkspaceQueueExecutionContext(progress.WorkspaceRoot);
-        var isActiveWorkspace = IsActiveWorkspace(progress.WorkspaceRoot);
         var itemAccountId = progress.Item?.AccountProfileId;
         var logAccountId = !string.IsNullOrWhiteSpace(itemAccountId)
             ? itemAccountId
@@ -5242,7 +5267,6 @@ public sealed partial class MainViewModel : ViewModelBase
                 var inactivePrefix = string.IsNullOrWhiteSpace(inactiveProject) ? "" : $"[{inactiveProject}] ";
                 AppendLog($"{inactivePrefix}{progress.Message}", logAccountId, progress.Item?.ProjectDir);
 
-                var batchId = executionContext?.BatchId ?? "";
                 _ = Task.Run(() => TikTokExecutionHistoryService.AppendEvent(
                     "queue_progress",
                     progress.Item?.StatusText ?? "info",
@@ -5251,7 +5275,7 @@ public sealed partial class MainViewModel : ViewModelBase
                     progress.StepKey ?? "",
                     progress.Message,
                     progress.Item?.LastError ?? "",
-                    batchId,
+                    progress.BatchId,
                     metadata: new Dictionary<string, object?>
                     {
                         ["upload_entry_mode"] = executionContext?.UploadEntryMode ?? "",
@@ -5270,7 +5294,8 @@ public sealed partial class MainViewModel : ViewModelBase
                 RefreshQueueRowFor(progress.Item);
         }
 
-        UpdateStatusMessageFromQueueProgress(progress);
+        if (activeProgress is not null && (workspaceRunning || activeProgress.Item is null))
+            UpdateStatusMessageFromQueueProgress(activeProgress);
 
         if (!ShouldAppendProgressLog(progress))
             return;
@@ -5280,7 +5305,6 @@ public sealed partial class MainViewModel : ViewModelBase
         AppendLog($"{prefix}{progress.Message}", logAccountId, progress.Item?.ProjectDir);
         RefreshLogSnapshot();
 
-        var activeBatchId = executionContext?.BatchId ?? "";
         var account = executionContext?.Account;
         _ = Task.Run(() => TikTokExecutionHistoryService.AppendEvent(
             "queue_progress",
@@ -5290,7 +5314,7 @@ public sealed partial class MainViewModel : ViewModelBase
             progress.StepKey ?? "",
             progress.Message,
             progress.Item?.LastError ?? "",
-            activeBatchId,
+            progress.BatchId,
             metadata: new Dictionary<string, object?>
             {
                 ["upload_entry_mode"] = executionContext?.UploadEntryMode ?? "",
@@ -5325,7 +5349,7 @@ public sealed partial class MainViewModel : ViewModelBase
             StringComparison.OrdinalIgnoreCase);
     }
 
-    private void NotifyDailyLimitIfPresent(QueueWorkerProgress progress)
+    private void NotifyDailyLimitIfPresent(QueueWorkerProgress progress, bool showInFooter)
     {
         var text = progress.Message ?? "";
         if (!text.Contains("单日创建剧集上限", StringComparison.Ordinal) ||
@@ -5350,7 +5374,8 @@ public sealed partial class MainViewModel : ViewModelBase
             return;
 
         _dailyLimitNotified = true;
-        StatusMessage = "已达单日创建剧集上限，队列已停止";
+        if (showInFooter)
+            StatusMessage = "已达单日创建剧集上限，队列已停止";
         DailyLimitReached?.Invoke(text);
     }
 
@@ -5395,6 +5420,19 @@ public sealed partial class MainViewModel : ViewModelBase
         return true;
     }
 
+    internal static QueueWorkerProgress? ProgressForQueueBatch(QueueWorkerProgress progress, string? batchId) =>
+        !string.IsNullOrEmpty(batchId) && string.Equals(progress.BatchId, batchId, StringComparison.Ordinal)
+            ? progress : null;
+
+    internal static string ResolveQueueDetailStatus(string previous, bool workspaceRunning, QueueWorkerProgress? progress)
+    {
+        if (!workspaceRunning)
+            return "";
+        if (progress is null || IsUploadSeriesProgress(progress))
+            return previous;
+        return progress.Item is null ? "" : progress.Message;
+    }
+
     private void UpdateStatusMessageFromQueueProgress(QueueWorkerProgress progress)
     {
         if (IsUploadSeriesProgress(progress))
@@ -5409,11 +5447,9 @@ public sealed partial class MainViewModel : ViewModelBase
         {
             _uploadStatusPriorityActive = false;
             StatusMessage = progress.Message;
-            OtherRunningStatusMessage = "";
             return;
         }
 
-        OtherRunningStatusMessage = progress.Message;
         if (_uploadStatusPriorityActive &&
             (HasRunningUploadInCurrentWorkspace() || DateTime.UtcNow - _lastUploadStatusUtc < UploadStatusPriorityGrace))
         {
