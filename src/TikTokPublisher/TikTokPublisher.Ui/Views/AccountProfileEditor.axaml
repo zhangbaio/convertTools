@@ -89,14 +89,6 @@
                                     <Setter Property="HorizontalAlignment" Value="Stretch" />
                                 </Style>
                             </StackPanel.Styles>
-                            <TextBlock Classes="configurationHeading" Text="内容生成" />
-
-                            <WrapPanel Orientation="Horizontal">
-                                <ToggleSwitch x:Name="AiRewriteSynopsisBox" OnContent="AI 改写简介" OffContent="AI 改写简介" AutomationProperties.Name="AI 改写简介" Margin="0,0,24,4" />
-                            </WrapPanel>
-
-                            <Border Height="1" Background="#E4E9F0" Margin="0,8,12,0" />
-
                             <TextBlock Classes="configurationHeading" Text="工作目录" />
 
                             <UniformGrid x:Name="DirectoryPathsRow" Classes="publishRow" Columns="2" ColumnSpacing="12" RowSpacing="10">
@@ -227,10 +219,14 @@
                                 </StackPanel>
                             </controls:PublishFormGrid>
 
-                            <ToggleSwitch x:Name="LocalDramaEnglishPublishTextBox"
-                                          OnContent="新剧名和简介使用英文"
-                                          OffContent="新剧名和简介使用英文"
-                                          AutomationProperties.Name="新剧名和简介使用英文" />
+                            <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="4">
+                                <ToggleSwitch x:Name="LocalDramaEnglishPublishTextBox"
+                                              OnContent="翻译剧名简介"
+                                              OffContent="翻译剧名简介"
+                                              AutomationProperties.Name="翻译剧名简介" />
+                                <ToggleSwitch x:Name="AiRewriteSynopsisBox" OnContent="AI 改写简介" OffContent="AI 改写简介"
+                                              AutomationProperties.Name="AI 改写简介" />
+                            </WrapPanel>
                             <ToggleSwitch x:Name="OriginalRightsHolderBox" OnContent="原始权利人" OffContent="原始权利人"
                                           AutomationProperties.Name="原始权利人" IsChecked="True" />
                             <views:PublishAccountSelector x:Name="PublishAccounts" />
