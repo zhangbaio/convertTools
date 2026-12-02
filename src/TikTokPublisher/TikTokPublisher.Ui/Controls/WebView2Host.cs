@@ -65,6 +65,8 @@ public sealed class WebView2Host : NativeControlHost, IEmbeddedBrowser
     public string ProxyServer { get; set; } = "";
     public string ProxyUsername { get; set; } = "";
     public string ProxyPassword { get; set; } = "";
+    public Uri? RestrictedOrigin { get; init; }
+    public event Action<Uri, string>? PageMessage;
 
     public string? CurrentUrl
     {
@@ -625,6 +627,23 @@ public sealed class WebView2Host : NativeControlHost, IEmbeddedBrowser
                 WebView2ProcessRecovery.SaveMarker(UserDataFolder, createdController.CoreWebView2.BrowserProcessId);
                 createdController.CoreWebView2.Settings.AreDefaultScriptDialogsEnabled = false;
                 createdController.CoreWebView2.ScriptDialogOpening += OnScriptDialogOpening;
+                if (RestrictedOrigin is { } restricted)
+                {
+                    var webView = createdController.CoreWebView2;
+                    bool SameOrigin(string url) => Uri.TryCreate(url, UriKind.Absolute, out var target) &&
+                        Uri.Compare(restricted, target, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped,
+                            StringComparison.OrdinalIgnoreCase) == 0;
+                    webView.NavigationStarting += (_, args) => args.Cancel = !SameOrigin(args.Uri);
+                    webView.NewWindowRequested += (_, args) => args.Handled = true;
+                    webView.WebMessageReceived += (_, args) =>
+                    {
+                        if (SameOrigin(args.Source) && args.Source == webView.Source)
+                        {
+                            try { PageMessage?.Invoke(new Uri(args.Source), args.TryGetWebMessageAsString()); }
+                            catch (ArgumentException) { }
+                        }
+                    };
+                }
 
                 if (!string.IsNullOrWhiteSpace(ProxyUsername) || !string.IsNullOrWhiteSpace(ProxyPassword))
                 {

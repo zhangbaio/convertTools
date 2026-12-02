@@ -164,6 +164,7 @@ public partial class MainWindow : Window
         _browserHost.AuthSaved += args => _viewModel.HandleEmbeddedAuthSaved(args.Account, args.Result);
         _browserHost.AuthSaveFailed += _viewModel.HandleEmbeddedAuthSaveFailed;
         _browserHost.AuthStatusChanged += _viewModel.HandleEmbeddedAuthStatusChanged;
+        _browserHost.LedgerEnterpriseVerified += ShowLedgerEnterpriseReview;
         LogView.ReturnRequested += (_, _) => _ = NavigateAsync("queue", "queue");
         _viewModel.NavigatePageRequested += NavigateTo;
         _viewModel.RemoteQueueRunRequested += QueueView.StartQueueRunFromRemoteAsync;

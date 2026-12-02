@@ -4,11 +4,59 @@ using Avalonia.Layout;
 using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.ViewModels;
 using TikTokPublisher.Ui.Views;
+using TikTokPublisher.Ui.Controls;
 
 namespace TikTokPublisher.Desktop.Views;
 
 public partial class MainWindow
 {
+    private Window? _ledgerEnterpriseReview;
+
+    private void ShowLedgerEnterpriseReview(TikTokLedgerOpenAccount account)
+    {
+        if (_exitPending || _ledgerEnterpriseReview is not null || account.EnterpriseAccountId is not { } id ||
+            string.IsNullOrWhiteSpace(account.EnterpriseOperatorId) || string.IsNullOrWhiteSpace(account.PlatformAccountId) ||
+            !Uri.TryCreate(XingeRuntimeConnection.ReadSoftwareSession()?.BaseUrl, UriKind.Absolute, out var origin) ||
+            origin.Scheme != Uri.UriSchemeHttps)
+            return;
+
+        var reviewUri = new Uri(origin, $"/short/tiktok?desktopEnterprise={id:D}" +
+            $"&operator={Uri.EscapeDataString(account.EnterpriseOperatorId)}" +
+            $"&platformAccount={Uri.EscapeDataString(account.PlatformAccountId)}");
+        var browser = new WebView2Host
+        {
+            UserDataFolder = Path.Combine(AppPaths.DataRoot, "xinge-enterprise-review"),
+            RestrictedOrigin = origin,
+        };
+        browser.SetRenderedVisible(true);
+        var status = new TextBlock { Margin = new Avalonia.Thickness(12, 6), TextWrapping = Avalonia.Media.TextWrapping.Wrap };
+        var layout = new DockPanel { Children = { status, browser } };
+        DockPanel.SetDock(status, Dock.Top);
+        var dialog = new Window
+        {
+            Title = "TikTok 企业认证",
+            Width = 1080,
+            Height = 820,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = layout,
+        };
+        _ledgerEnterpriseReview = dialog;
+        dialog.Opened += (_, _) => browser.Navigate(reviewUri.AbsoluteUri);
+        dialog.Closed += (_, _) =>
+        {
+            browser.CloseBrowser();
+            _ledgerEnterpriseReview = null;
+        };
+        browser.RuntimeMissing += () => status.Text = "请安装 Edge WebView2 Runtime 后重新打开认证。";
+        browser.ProcessFailed += _ => status.Text = "认证窗口已中断，请关闭后从台账重新打开。";
+        browser.PageMessage += (source, message) =>
+        {
+            if (source.Equals(reviewUri) && message == "open-official-enterprise")
+                dialog.Close();
+        };
+        _ = dialog.ShowDialog(this);
+    }
+
     internal async Task OpenFromLedgerAsync(Guid ticket, CancellationToken stop)
     {
         if (_exitPending)

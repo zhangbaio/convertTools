@@ -13,6 +13,12 @@ public sealed record TikTokLedgerOpenAccount(
     [JsonPropertyName("password")]
     public string? Password { get; init; }
 
+    [JsonPropertyName("enterprise_account_id")]
+    public Guid? EnterpriseAccountId { get; init; }
+
+    [JsonPropertyName("enterprise_operator_id")]
+    public string? EnterpriseOperatorId { get; init; }
+
     public override string ToString() => nameof(TikTokLedgerOpenAccount);
 }
 
@@ -34,7 +40,7 @@ public static class TikTokLedgerOpenClient
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Token);
         request.Headers.Add("X-Xinge-Account", session.Account);
         request.Headers.Add("X-Xinge-Machine-ID", session.MachineId);
-        request.Content = JsonContent.Create(new { ticket = ticket.ToString("D"), with_password = true });
+        request.Content = JsonContent.Create(new { ticket = ticket.ToString("D"), with_password = true, enterprise_review = true });
         using var response = await Http.SendAsync(request, cancellationToken);
         if (XingeRuntimeConnection.ReadSoftwareSession()?.SessionKey != session.SessionKey)
             throw new InvalidOperationException("客户端的 XINGE 账号已切换，请从台账重新打开。");

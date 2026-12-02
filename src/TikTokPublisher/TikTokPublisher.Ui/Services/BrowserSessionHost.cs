@@ -929,6 +929,8 @@ public sealed class BrowserSessionHost
         }
     }
 
+    public event Action<TikTokLedgerOpenAccount>? LedgerEnterpriseVerified;
+
     public void OpenLedgerEnterprise(AccountItemViewModel account, TikTokLedgerOpenAccount expected, CancellationToken stop)
     {
         _ledgerOpen = new LedgerBrowserOpen(account.Id, expected, stop);
@@ -978,6 +980,8 @@ public sealed class BrowserSessionHost
         _ledgerOpen = null;
         AuthStatusChanged?.Invoke($"已核对 TikTok 登录账号（{pending.Expected.Email}）");
         host.Navigate(origin + "/cooperation/enterprise?tab=enterprise");
+        if (pending.Expected.EnterpriseAccountId.HasValue)
+            LedgerEnterpriseVerified?.Invoke(pending.Expected);
         return true;
     }
 
