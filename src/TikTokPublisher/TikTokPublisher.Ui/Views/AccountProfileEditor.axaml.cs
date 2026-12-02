@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using Avalonia.Media;
@@ -14,6 +15,7 @@ using PublisherShared.Licensing;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
 using TikTokPublisher.Core.Services;
+using TikTokPublisher.Ui.Services;
 using TikTokPublisher.Ui.ViewModels;
 
 namespace TikTokPublisher.Ui.Views;
@@ -604,6 +606,42 @@ public partial class AccountProfileEditor : UserControl
 
         var owner = TopLevel.GetTopLevel(this) as Window;
         await InfoDialog.ShowSaveSuccessAsync(owner, "账号配置已保存成功。");
+    }
+
+    private async void OnCopyPublishConfigClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is not Button button || _vm is not { } vm)
+            return;
+        if (vm.SelectedAccount is null)
+        {
+            vm.StatusMessage = "请先在左侧选择一个账号";
+            return;
+        }
+
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel?.Clipboard is not { } clipboard)
+        {
+            vm.StatusMessage = "剪贴板不可用，请稍后重试";
+            return;
+        }
+
+        button.IsEnabled = false;
+        try
+        {
+            using var screenshot = PublishFormScreenshot.Capture(PublishForm, topLevel.RenderScaling);
+            await clipboard.SetBitmapAsync(screenshot);
+            await clipboard.FlushAsync();
+            vm.StatusMessage = "已复制发布配置长图，可以直接粘贴";
+        }
+        catch (Exception ex)
+        {
+            vm.StatusMessage = $"复制配置截图失败：{ex.Message}";
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
     }
 
     private void OnLoginClick(object? sender, RoutedEventArgs e)

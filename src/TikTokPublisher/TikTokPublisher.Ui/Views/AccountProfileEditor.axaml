@@ -58,20 +58,24 @@
 
     <DockPanel Classes="pageRoot">
         <Border DockPanel.Dock="Bottom" Classes="accountActionBar" Margin="0,12,0,0">
-            <Grid ColumnDefinitions="*,Auto">
-                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <WrapPanel Grid.Column="0" Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
                     <Button Content="同步账号配置" Click="OnSyncAccountsClick" Classes="secondaryAction" />
                     <Button Content="登录账号" Click="OnLoginClick" Classes="secondaryAction" />
                     <Button Content="重新登录账号" Click="OnReloginClick" Classes="secondaryAction" />
                     <Button Content="退出登录" Click="OnLogoutClick" Classes="dangerAction" />
+                </WrapPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
+                    <Button Content="复制配置截图" Click="OnCopyPublishConfigClick" Classes="secondaryAction"
+                            IsVisible="{Binding IsSelected, ElementName=PublishConfigTab, FallbackValue=False}" />
+                    <Button Content="保存账号配置" Click="OnSaveClick" Classes="primaryAction" MinWidth="140" />
                 </StackPanel>
-                <Button Grid.Column="1" Content="保存账号配置" Click="OnSaveClick" Classes="primaryAction" MinWidth="140" />
             </Grid>
         </Border>
 
         <Border Classes="configurationPanel">
             <TabControl x:Name="AccountTabs" Classes="accountTabs">
-            <TabItem Header="发布配置">
+            <TabItem x:Name="PublishConfigTab" Header="发布配置">
                 <ScrollViewer HorizontalScrollBarVisibility="Disabled">
                     <Grid Margin="2,4,2,8" SizeChanged="OnPublishFormSizeChanged">
                         <StackPanel x:Name="PublishForm" MaxWidth="1080" HorizontalAlignment="Left" Spacing="10">
