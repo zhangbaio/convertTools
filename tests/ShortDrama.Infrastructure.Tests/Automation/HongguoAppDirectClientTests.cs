@@ -334,6 +334,29 @@ public sealed class HongguoAppDirectClientTests
         Assert.Contains(headers, name => name == "x-medusa");
     }
 
+    [Fact]
+    public async Task DesktopPlanPlaybackReadsVideoModelDataKeyedByVideoId()
+    {
+        const string videoId = "7600111222333444555";
+        var model = """
+            {"code":0,"message":"SUCCESS","data":{"video_model_data":{"VID":{"video_model":"{\"video_list\":[{\"main_url\":\"https://v.fqnovelvod.com/a\",\"codec_type\":\"bytevc1\",\"video_meta\":{\"definition\":\"1080p\",\"size\":12}}]}","expire_time":1}}}}
+            """.Replace("VID", videoId, StringComparison.Ordinal);
+        using var http = new HttpClient(Script([], _ => Json(model)));
+        var client = new HongguoAppDirectClient(http);
+
+        var playback = await client.GetVideoPlaybackAsync(
+            HongguoHighCrypto.EncodeEpisodeId("1234567890123456", 1, videoId),
+            "1080",
+            CancellationToken.None,
+            "2855907370751180",
+            "2855907370755276",
+            streamLink1: false,
+            streamLink2: true,
+            plan: "1");
+
+        Assert.Equal("https://v.fqnovelvod.com/a", playback.Url);
+    }
+
     [Theory]
     [InlineData("1", true)]
     [InlineData("2", false)]

@@ -15,7 +15,7 @@ namespace ShortDrama.Infrastructure.Automation;
 /// 没有模拟器设备时，播放用单集接口。连续空包就更换本机 audit 设备号并马上重试，仍失败再按勾选走链路 1 和链路 2。
 /// 模拟器设备在时，播放空包只在 preload 上退避重试，仍失败再试一次单集接口，不再注册新设备。
 /// 取流链路和 SDPwh 一致：至少一条，多选时先链路 1 再链路 2。
-/// 链路 1 是播放接口。链路 2 是已安装 SDPwh 的 GET /reading/bookapi/video_tab/multi_video_model/v1/，版本 7.4.5.32，签名头与该程序一致。
+/// 链路 1 是播放接口。链路 2 是已安装 SDPwh 的 GET /reading/bookapi/video_tab/multi_video_model/v1/，版本 7.4.5.32，x-medusa 用 v5 前缀，模型在 data.video_model_data 下。
 /// </summary>
 internal sealed class HongguoAppDirectClient
 {
@@ -1076,13 +1076,13 @@ internal sealed class HongguoAppDirectClient
             request.Headers.TryAddWithoutValidation("x-tt-store-region-src", "did");
             request.Headers.TryAddWithoutValidation("x-tt-request-tag", "t=0;n=0");
             request.Headers.TryAddWithoutValidation("x-ss-req-ticket", rticket.ToString());
-            foreach (var header in HongguoPureSign.Sign(url, null, khronos))
+            foreach (var header in HongguoPureSign.Sign(url, null, khronos, medusaVersion: HongguoPureSign.MedusaVersionV5))
                 request.Headers.TryAddWithoutValidation(header.Key, header.Value);
             try
             {
                 using var response = await _httpClient.SendAsync(request, cancellationToken);
                 var root = await HongguoGuestPlayback.ReadPlaybackResponseAsync(response, cancellationToken);
-                return HongguoGuestPlayback.ModelOf((root["data"] as JsonObject)?["video_model"])
+                return DesktopModel(root, videoId)
                     ?? throw new HongguoHighException(HongguoGuestPlayback.MissingPlaybackModelMessage);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1099,6 +1099,26 @@ internal sealed class HongguoAppDirectClient
         }
 
         throw last ?? new HongguoHighException("播放地址为空");
+    }
+
+    internal static JsonObject? DesktopModel(JsonObject root, string videoId)
+    {
+        if (root["data"] is not JsonObject data)
+            return null;
+        if (data["video_model_data"] is JsonObject models)
+        {
+            var model = HongguoGuestPlayback.ModelOf(models[videoId]?["video_model"]);
+            if (model is not null)
+                return model;
+            foreach (var pair in models)
+            {
+                model = HongguoGuestPlayback.ModelOf(pair.Value?["video_model"]);
+                if (model is not null)
+                    return model;
+            }
+        }
+
+        return HongguoGuestPlayback.ModelOf(data["video_model"]);
     }
 
     internal static string BuildDesktopUrl(

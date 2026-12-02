@@ -30,6 +30,8 @@ TikTok 助手里的「红果APP下载」（链路 id `hongguoapp`）按本目录
 
 榜单仍走红果短剧助手账号，入口是 `DramaSourceRouter.ForHongguoApp` 和 `GetRankPageAsync`，背后是 `_hghighApiService`。漫剧上新和 AI短剧上新走 `HongguoAppDirectClient.GetNewReleaseAsync`，不按本地日期再滤掉没有上线时间的剧。`hghigh` 的 `/video/batch-parse` 也不属于这条客户端直连。
 
+方案 1/2 的链路 2 是 `GetDesktopModelAsync`：GET `/reading/bookapi/video_tab/multi_video_model/v1/`，`x-medusa` 版本前缀必须是 `HongguoPureSign.MedusaVersionV5`（与已安装 SDPwh 2.2.1 一致），用 v3 时返回 HTTP 200 空包。模型在 `data.video_model_data.<video_id>.video_model`，值是 JSON 字符串。2026-12-02 实测链路 1（POST `/novel/player/multi_video_model/v1/`）无论无签名、v3 或 v5 均返回空包。
+
 播放身份和搜索设备号是两套数字。播放请求把 `device_id` 和 `iid` 配错会得到空包。搜索可以只带自己的 `device_id`。
 
 链路 1 的播放 query 版本是 `71332` / `7.1.3.32`，注册包版本是 `73932` / `7.3.9.32`。这个差异是故意的。`resolution` 里的 `*` 必须转成 `%2A`。PureSign 的 `Enc` 会把 `%2A` 变回 `*`，播放 query 不要用它。

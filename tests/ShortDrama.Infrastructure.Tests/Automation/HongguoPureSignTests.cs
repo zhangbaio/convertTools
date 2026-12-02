@@ -36,4 +36,28 @@ public sealed class HongguoPureSignTests
         Assert.Equal("8404030040012e92d504d9180ec7c20bbee62310b829b712be8b", get["x-gorgon"]);
         Assert.Equal("A/FTZfcZDJ/XJo9e1tubFVc+Mn0EAwAB/TVEAxIBAfcMGPctRb0kzkzHDH9babdWOBqHvqV71FHm9vlD/7XgSIE1C5yb5Xsg5rwmkJjhudsCjTu0L0zcZoyMlwbcAtuvWKprOG9G3tvv3xq+R+iQzsFiozSmq2khdctpBaM84cs08ugRAiTeg3zjcS60wzx5erE6tVYnXDi0/yoLF0ACWcD8i4tGHC1PVkizErzM7AqQIO+Z4DR7PwvYAhanat7FJuMCrt8e7/iTFL3351Lc7yIWqeP8OubOvIY6CD01MuxSmTNu1IyY+awupSIxKVnFkse2rH44Yu0IPNt1hx1ERnjQiN6tfQ9CfpfVepXql411A1Yd9N1r5XsOKhASJKuzsy7Hqbbc4V8viCjxKQpnYeIW8pvRSFQKj2ji8GW/2ZTu/NvMqrupmuQky1BVwwxIJG2eDqWoNDbEHW5PZOfs3unUx0SMMv8pwBva/7PMx4yFvYixb73JqTdRgQcjJTo6naM7td2CFAGDyiTm9bTefBUPVN4ckn9Q+n30agV2PKvU5VFH199Uzx7HknP8MQE3ttK15R4Dpsyt9/Jw99++sFx0HmYKFOKXbrAYNivZvNfASXH62mqYacHXjIMCMwLcwlSLLnYjJsUmdGYpx3YPLS8wY1jG1WaLVMrRBNppL7AhdtlzEUDhFR0Ca3E40C0WehJ/a4WTRv0PKOA0Ygy2afqCp6kZyJvLBFlbbwfqoFTbJlPiEP9K0hY4hRRxLPD/FVfflhQ+rNrpmAYZpoVloN2+E5laO+Qb3wzHPyYbXqxR+eDARZv+O9BE5O7dhePfffsz6wjCeU7A8hGMLgA4lcaH4v+cVpOJnFGSphsVnPIvL60/Sk4/kB81jlp1bPCjTU5V69ZOg2X1xm9wW/nBgLZBqhqFNZLQC2uDiFUjILOWvBFQWInv8XsgMcXv/P//7/z+vwIB", get["x-medusa"]);
     }
+
+    [Fact]
+    public void MedusaVersionPrefixIsMaskedWithKhronos()
+    {
+        const int khronos = 1700000000;
+        var v3 = Convert.FromBase64String(HongguoPureSign.Sign(Url, null, khronos, 3, 0x01020304, Entropy)["x-medusa"]);
+        var v5 = Convert.FromBase64String(HongguoPureSign.Sign(Url, null, khronos, 3, 0x01020304, Entropy,
+            HongguoPureSign.MedusaVersionV5)["x-medusa"]);
+
+        Assert.Equal(HongguoPureSign.MedusaVersionV3, Unmask(v3));
+        Assert.Equal(HongguoPureSign.MedusaVersionV5, Unmask(v5));
+        Assert.Equal(v3[20..], v5[20..]);
+
+        static byte[] Unmask(byte[] medusa)
+        {
+            var prefix = medusa[..20];
+            for (var i = 0; i < 20; i += 4)
+            {
+                var word = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(prefix.AsSpan(i)) ^ khronos;
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(prefix.AsSpan(i), word);
+            }
+            return prefix;
+        }
+    }
 }

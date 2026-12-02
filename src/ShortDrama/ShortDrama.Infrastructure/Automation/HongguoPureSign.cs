@@ -125,7 +125,7 @@ internal static class HongguoPureSign
         return low - ((low * 171) >> 9) * 3;
     }
 
-    internal static Dictionary<string, string> Sign(string url, byte[]? body, int? khronos = null, int? gorgonRandom = null, int? heliosRandom = null, MedusaEntropy? entropy = null)
+    internal static Dictionary<string, string> Sign(string url, byte[]? body, int? khronos = null, int? gorgonRandom = null, int? heliosRandom = null, MedusaEntropy? entropy = null, byte[]? medusaVersion = null)
     {
         var ts = khronos ?? (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var query = QueryOf(url);
@@ -138,7 +138,7 @@ internal static class HongguoPureSign
             ["x-ladon"] = Convert.ToBase64String(Be32(ts)),
             ["x-argus"] = Convert.ToBase64String(Le32(ts)),
             ["x-helios"] = HeliosWith(ts, helios),
-            ["x-medusa"] = BuildMedusa(url, body, ts, ParamOf(query, "device_id", "0"), ParamOf(query, "version_name", "7.1.3.32"), entropy),
+            ["x-medusa"] = BuildMedusa(url, body, ts, ParamOf(query, "device_id", "0"), ParamOf(query, "version_name", "7.1.3.32"), entropy, medusaVersion ?? MedusaVersionV3),
         };
     }
 
@@ -364,7 +364,7 @@ internal static class HongguoPureSign
         return unchecked(b + Rotl(unchecked(a + f + m + constant), shift));
     }
 
-    private static string BuildMedusa(string url, byte[]? body, int khronos, string deviceId, string version, MedusaEntropy? entropy)
+    private static string BuildMedusa(string url, byte[]? body, int khronos, string deviceId, string version, MedusaEntropy? entropy, byte[] versionBytes)
     {
         var bodyMd5 = body is { Length: > 0 } ? Md5(body) : new byte[16];
         var query = QueryOf(url);
@@ -425,7 +425,6 @@ internal static class HongguoPureSign
         var check = ((querySm3[0] & 63) << 14) | 0x18000001 | ((queryBodyTs[0] & 63) << 8);
         var packed = Cat(new byte[] { 0x35 }, Le32(xmRand), Le32(check), transformed, new[] { (byte)((random >> 16) & 255), (byte)((random >> 24) & 255) });
         var encrypted = new AesV3(MedusaAesKey, khronos).Encrypt(packed, MedusaAesIv);
-        var versionBytes = Convert.FromHexString("03000000f7e85ffad7d7dc3bd62ac87057cf6118");
         var prefix = new byte[20];
         for (var i = 0; i < 20; i += 4)
             BinaryPrimitives.WriteInt32LittleEndian(prefix.AsSpan(i), BinaryPrimitives.ReadInt32LittleEndian(versionBytes.AsSpan(i)) ^ khronos);
@@ -719,6 +718,9 @@ internal static class HongguoPureSign
     private static readonly byte[] MedusaSignKey = Convert.FromHexString("8ebdfa3806ecc5cee79423e6029ed82540bc2218bb7eaef71cb691f7aa8aa2f5");
     private static readonly byte[] MedusaAesKey = Convert.FromHexString("f1593376766ea98d34f31b057a9d5be4");
     private static readonly byte[] MedusaAesIv = Convert.FromHexString("1fe109a4125283f418de9e051a969e12");
+    internal static readonly byte[] MedusaVersionV3 = Convert.FromHexString("03000000f7e85ffad7d7dc3bd62ac87057cf6118");
+    /// <summary>video_tab/multi_video_model 只接受这个前缀，用 v3 时返回 HTTP 200 空包。</summary>
+    internal static readonly byte[] MedusaVersionV5 = Convert.FromHexString("050000002d4b4fca49750d433fb5ae2c226dcc56");
     private static readonly byte[] MedusaMagic16 = Convert.FromHexString("f7e85ffad7d7dc3bd62ac87057cf6118");
     private static readonly byte[] MedusaMagic8 = Convert.FromHexString("4001000000000000");
 
