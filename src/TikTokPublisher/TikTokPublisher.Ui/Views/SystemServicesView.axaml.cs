@@ -47,7 +47,7 @@ public partial class SystemServicesView : UserControl
             vm.AuthServerUrl,
             vm.LoginAccount,
             vm.LoginPassword,
-            "请输入软件授权账号。登录成功后会保存到 C# 客户端独立的 license_state.bin，并用于启动和定时联网校验。");
+            "登录后将在本机保存授权状态。");
         if (result is null)
             return;
 

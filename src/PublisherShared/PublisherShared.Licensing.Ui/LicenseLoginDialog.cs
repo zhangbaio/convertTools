@@ -1,7 +1,10 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Automation;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using PublisherShared.Licensing;
 
 namespace PublisherShared.Licensing.Ui;
@@ -22,6 +25,10 @@ public sealed class LicenseLoginDialog : Window
     private readonly TextBlock _statusText;
     private readonly Button _loginButton;
     private readonly Button _cancelButton;
+    private readonly Expander _serverSettings;
+    private readonly Button _revealPasswordButton;
+    private readonly Dictionary<TextBox, TextBlock> _fieldErrors = new();
+    private bool _busy;
     private LicenseLoginDialogResult? _result;
 
     private LicenseLoginDialog(
@@ -33,116 +40,109 @@ public sealed class LicenseLoginDialog : Window
         string licenseCode = "")
     {
         Title = "软件授权登录";
-        Width = 560;
-        Height = requireLicenseCode ? 390 : 330;
-        MinWidth = 520;
+        Width = 460;
+        MaxHeight = 620;
+        SizeToContent = SizeToContent.Height;
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Background = new SolidColorBrush(Color.Parse("#F1F5F9"));
+        RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Light;
 
-        var root = new StackPanel
+        var card = new StackPanel { Spacing = 14 };
+        card.Children.Add(new TextBlock
         {
-            Margin = new Thickness(18),
-            Spacing = 12,
-        };
-
-        root.Children.Add(new TextBlock
+            Text = Title,
+            FontSize = 25,
+            FontWeight = FontWeight.SemiBold,
+        });
+        card.Children.Add(new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(message)
-                ? "请输入授权账号，登录成功后会保存到 C# 客户端独立的 license_state.bin。"
-                : message,
+            Text = string.IsNullOrWhiteSpace(message) ? "登录后将在本机保存授权状态。" : message,
+            Foreground = Brushes.SlateGray,
             TextWrapping = TextWrapping.Wrap,
         });
 
-        var form = new Grid
+        _accountBox = new TextBox { Text = account, Watermark = "用户名 / 邮箱" };
+        card.Children.Add(BuildField("账号", _accountBox));
+        _passwordBox = new TextBox { Text = password, PasswordChar = '●', Watermark = "请输入密码" };
+        _revealPasswordButton = new Button
         {
-            ColumnDefinitions =
-            {
-                new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Star),
-            },
-            RowDefinitions =
-            {
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto),
-            },
-            RowSpacing = 10,
-            ColumnSpacing = 12,
+            Content = "显示",
+            Background = new SolidColorBrush(Color.Parse("#EDF3F9")),
+            Foreground = new SolidColorBrush(Color.Parse("#23415D")),
+            VerticalAlignment = VerticalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Center,
         };
-
-        form.Children.Add(BuildLabel("服务器地址", 0));
-        _serverUrlBox = new TextBox
+        AutomationProperties.SetName(_revealPasswordButton, "显示密码");
+        _revealPasswordButton.Click += (_, _) =>
         {
-            Text = serverUrl,
-            MinWidth = 360,
+            _passwordBox.RevealPassword = !_passwordBox.RevealPassword;
+            _revealPasswordButton.Content = _passwordBox.RevealPassword ? "隐藏" : "显示";
+            AutomationProperties.SetName(_revealPasswordButton, _passwordBox.RevealPassword ? "隐藏密码" : "显示密码");
         };
-        Grid.SetRow(_serverUrlBox, 0);
-        Grid.SetColumn(_serverUrlBox, 1);
-        form.Children.Add(_serverUrlBox);
-
-        form.Children.Add(BuildLabel("账号", 1));
-        _accountBox = new TextBox
-        {
-            Text = account,
-            Watermark = "用户名 / 邮箱",
-        };
-        Grid.SetRow(_accountBox, 1);
-        Grid.SetColumn(_accountBox, 1);
-        form.Children.Add(_accountBox);
-
-        form.Children.Add(BuildLabel("密码", 2));
-        _passwordBox = new TextBox
-        {
-            Text = password,
-            PasswordChar = '*',
-            RevealPassword = false,
-        };
-        Grid.SetRow(_passwordBox, 2);
-        Grid.SetColumn(_passwordBox, 1);
-        form.Children.Add(_passwordBox);
+        var passwordRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
+        passwordRow.Children.Add(_passwordBox);
+        Grid.SetColumn(_revealPasswordButton, 1);
+        passwordRow.Children.Add(_revealPasswordButton);
+        card.Children.Add(BuildField("密码", _passwordBox, passwordRow));
 
         if (requireLicenseCode)
         {
-            form.Children.Add(BuildLabel("授权码", 3));
-            _licenseCodeBox = new TextBox
-            {
-                Text = licenseCode,
-                Watermark = "请输入授权码",
-            };
-            Grid.SetRow(_licenseCodeBox, 3);
-            Grid.SetColumn(_licenseCodeBox, 1);
-            form.Children.Add(_licenseCodeBox);
+            _licenseCodeBox = new TextBox { Text = licenseCode, Watermark = "请输入授权码" };
+            card.Children.Add(BuildField("授权码", _licenseCodeBox));
         }
-        else
+        _serverUrlBox = new TextBox { Text = serverUrl, Watermark = "https://服务器地址" };
+        _serverSettings = new Expander
         {
-            _licenseCodeBox = null;
-        }
-
-        root.Children.Add(form);
-
-        _statusText = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 38,
+            Header = "服务器设置",
+            Content = BuildField("服务器地址", _serverUrlBox),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
-        root.Children.Add(_statusText);
+        card.Children.Add(_serverSettings);
 
-        var buttons = new StackPanel
+        _statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, IsVisible = false };
+        card.Children.Add(_statusText);
+        _loginButton = new Button
         {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Spacing = 8,
+            Content = "登录",
+            Classes = { "primaryAction" },
+            Background = new SolidColorBrush(Color.Parse("#0873C5")),
+            Foreground = Brushes.White,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            MinHeight = 42,
+            IsDefault = true,
         };
-        _loginButton = new Button { Content = "登录", MinWidth = 96, Classes = { "primaryAction" } };
-        _cancelButton = new Button { Content = "取消", MinWidth = 96 };
+        _cancelButton = new Button
+        {
+            Content = "取消",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = Brushes.SlateGray,
+        };
         _loginButton.Click += async (_, _) => await LoginAsync();
-        _cancelButton.Click += (_, _) => Close(null);
-        buttons.Children.Add(_loginButton);
-        buttons.Children.Add(_cancelButton);
-        root.Children.Add(buttons);
+        _cancelButton.Click += (_, _) => CancelLogin();
+        card.Children.Add(_loginButton);
+        card.Children.Add(_cancelButton);
 
-        Content = root;
+        Content = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            Content = new Border
+            {
+                Margin = new Thickness(24),
+                MaxWidth = 400,
+                VerticalAlignment = VerticalAlignment.Center,
+                Padding = new Thickness(24),
+                Background = Brushes.White,
+                BorderBrush = new SolidColorBrush(Color.Parse("#DDE5EF")),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Child = card,
+            },
+        };
 
         Opened += (_, _) =>
         {
@@ -167,7 +167,7 @@ public sealed class LicenseLoginDialog : Window
         if (owner is null)
             return ShowStandaloneAsync(serverUrl, account, password, message);
 
-        var dialog = new LicenseLoginDialog(serverUrl, account, password, message);
+        var dialog = new LicenseLoginDialog(serverUrl, account, password, message) { Icon = owner.Icon };
         return dialog.ShowDialog<LicenseLoginDialogResult?>(owner);
     }
 
@@ -192,13 +192,34 @@ public sealed class LicenseLoginDialog : Window
 
     private async Task LoginAsync()
     {
-        SetBusy(true);
-        _statusText.Text = "正在登录并校验授权...";
+        if (_busy)
+            return;
+        foreach (var error in _fieldErrors.Values)
+            error.IsVisible = false;
+        _statusText.IsVisible = false;
         var serverUrl = (_serverUrlBox.Text ?? "").Trim().TrimEnd('/');
         var account = (_accountBox.Text ?? "").Trim();
         var password = _passwordBox.Text ?? "";
         var licenseCode = (_licenseCodeBox?.Text ?? "").Trim();
 
+        if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
+        {
+            _serverSettings.IsExpanded = true;
+            ShowFieldError(_serverUrlBox, "请输入有效的 HTTP 或 HTTPS 服务器地址。");
+            return;
+        }
+        if (account.Length == 0) { ShowFieldError(_accountBox, "请输入账号。"); return; }
+        if (password.Length == 0) { ShowFieldError(_passwordBox, "请输入密码。"); return; }
+        if (_licenseCodeBox is not null && licenseCode.Length == 0)
+        {
+            ShowFieldError(_licenseCodeBox, "请输入授权码。");
+            return;
+        }
+
+        SetBusy(true);
+        _statusText.Foreground = Brushes.SlateGray;
+        _statusText.Text = "正在登录并校验授权…";
+        _statusText.IsVisible = true;
         try
         {
             var state = _licenseCodeBox is null
@@ -209,6 +230,7 @@ public sealed class LicenseLoginDialog : Window
         }
         catch (Exception ex)
         {
+            _statusText.Foreground = Brushes.Firebrick;
             _statusText.Text = ex.Message;
             SetBusy(false);
         }
@@ -216,7 +238,10 @@ public sealed class LicenseLoginDialog : Window
 
     private void SetBusy(bool busy)
     {
+        _busy = busy;
+        _loginButton.Content = busy ? "正在登录…" : "登录";
         _loginButton.IsEnabled = !busy;
+        _revealPasswordButton.IsEnabled = !busy;
         _cancelButton.IsEnabled = !busy;
         _serverUrlBox.IsEnabled = !busy;
         _accountBox.IsEnabled = !busy;
@@ -225,15 +250,61 @@ public sealed class LicenseLoginDialog : Window
             _licenseCodeBox.IsEnabled = !busy;
     }
 
-    private static TextBlock BuildLabel(string text, int row)
+    protected override void OnKeyDown(KeyEventArgs e)
     {
-        var label = new TextBlock
+        if (e.Key == Key.Escape && !_busy)
         {
-            Text = text,
-            VerticalAlignment = VerticalAlignment.Center,
+            e.Handled = true;
+            CancelLogin();
+            return;
+        }
+        base.OnKeyDown(e);
+    }
+
+    private void CancelLogin()
+    {
+        if (!_busy)
+            Close(null);
+    }
+
+    private StackPanel BuildField(string title, TextBox box, Control? input = null)
+    {
+        AutomationProperties.SetName(box, title);
+        box.MinHeight = 40;
+        var error = new TextBlock
+        {
+            Foreground = Brushes.Firebrick,
+            TextWrapping = TextWrapping.Wrap,
+            IsVisible = false,
         };
-        Grid.SetRow(label, row);
-        Grid.SetColumn(label, 0);
-        return label;
+        _fieldErrors.Add(box, error);
+        box.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.TextProperty)
+                error.IsVisible = false;
+        };
+        return new StackPanel
+        {
+            Spacing = 5,
+            Children =
+            {
+                new TextBlock { Text = title, FontWeight = FontWeight.SemiBold },
+                input ?? box,
+                error,
+            },
+        };
+    }
+
+    private void ShowFieldError(TextBox box, string message)
+    {
+        var error = _fieldErrors[box];
+        error.Text = message;
+        error.IsVisible = true;
+        if (!box.Focus())
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (error.IsEffectivelyVisible)
+                    box.Focus();
+            }, DispatcherPriority.Loaded);
     }
 }
