@@ -5,41 +5,33 @@ namespace TikTokPublisher.Desktop;
 
 internal static class ClientUpdateCoordinator
 {
-    private static UpdateManager? _manager;
-    private static UpdateInfo? _pending;
-
-    public static void Bind(Func<bool> queueRunning)
+    public static void Bind(Func<bool> hasActiveTasks, Action saveBeforeRestart)
     {
-        ClientUpdateRuntime.IsQueueRunning = queueRunning;
-        ClientUpdateRuntime.DownloadAsync = DownloadAsync;
-        ClientUpdateRuntime.Restart = Restart;
-    }
-
-    private static async Task<ClientUpdateDownloadResult> DownloadAsync(string feedUrl, CancellationToken cancellationToken)
-    {
-        var manager = new UpdateManager(feedUrl);
-        if (!manager.IsInstalled)
+        ClientUpdateRuntime.CheckAsync = async (feedUrl, cancellationToken) =>
         {
-            return new ClientUpdateDownloadResult(false, false, true, "", "当前不是自动升级安装，不能直接替换程序。");
-        }
+            var manager = new UpdateManager(feedUrl);
+            var currentVersion = manager.CurrentVersion?.ToString() ?? "";
+            if (!manager.IsInstalled)
+                return new ClientUpdateCheckResult(currentVersion, true, null);
 
-        var update = await manager.CheckForUpdatesAsync().ConfigureAwait(false);
-        if (update is null)
-            return new ClientUpdateDownloadResult(false, false, false, manager.CurrentVersion?.ToString() ?? "", "已是最新版本。");
+            var update = await manager.CheckForUpdatesAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (update is null)
+                return new ClientUpdateCheckResult(currentVersion, false, null);
 
-        await manager.DownloadUpdatesAsync(update, cancelToken: cancellationToken).ConfigureAwait(false);
-        _manager = manager;
-        _pending = update;
-        var version = update.TargetFullRelease.Version.ToString();
-        return new ClientUpdateDownloadResult(true, true, false, version, $"已下载 {version}。");
-    }
+            var target = update.TargetFullRelease;
+            return new ClientUpdateCheckResult(currentVersion, false, new ClientUpdatePlan(
+                target.Version.ToString(),
+                manager.UpdatePendingRestart?.FileName == target.FileName,
+                (progress, token) => manager.DownloadUpdatesAsync(update, progress, token),
+                () =>
+                {
+                    if (hasActiveTasks())
+                        return false;
 
-    private static void Restart()
-    {
-        if (_manager is null || _pending is null)
-            return;
-        if (ClientUpdateRuntime.IsQueueRunning?.Invoke() == true)
-            return;
-        _manager.ApplyUpdatesAndRestart(_pending.TargetFullRelease);
+                    saveBeforeRestart();
+                    manager.ApplyUpdatesAndRestart(target);
+                    return true;
+                }));
+        };
     }
 }

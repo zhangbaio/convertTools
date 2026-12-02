@@ -17,7 +17,7 @@ internal static class Program
     {
         try
         {
-            VelopackApp.Build().Run();
+            VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
             if (OperatingSystem.IsWindows() && args is [RegisterLedgerProtocolArg])
             {
                 LedgerDesktopActivation.RegisterProtocol();

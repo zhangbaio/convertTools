@@ -36,6 +36,15 @@ public partial class SystemServicesView : UserControl
         await InfoDialog.ShowSaveSuccessAsync(owner, "授权配置已保存成功。");
     }
 
+    private async void OnCheckClientUpdateClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not SystemServicesViewModel model || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+
+        var dialog = new ClientUpdateDialog { DataContext = new ClientUpdateViewModel(model.AuthServerUrl) };
+        await dialog.ShowDialog(owner);
+    }
+
     private async void OnLicenseLoginClick(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not SystemServicesViewModel vm)

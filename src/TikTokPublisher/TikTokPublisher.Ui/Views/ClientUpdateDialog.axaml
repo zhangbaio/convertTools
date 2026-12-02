@@ -1,0 +1,30 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:converters="using:Avalonia.Data.Converters"
+        xmlns:vm="using:TikTokPublisher.Ui.ViewModels"
+        x:Class="TikTokPublisher.Ui.Views.ClientUpdateDialog"
+        x:DataType="vm:ClientUpdateViewModel"
+        Title="软件更新" Width="460" MinHeight="165" SizeToContent="Height" CanResize="False"
+        WindowStartupLocation="CenterOwner">
+    <Grid RowDefinitions="*,Auto" Margin="20">
+        <ScrollViewer MaxHeight="320" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="10">
+                <TextBlock Text="{Binding Message}" FontSize="15" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding VersionSummary}" FontSize="13" TextWrapping="Wrap"
+                           IsVisible="{Binding VersionSummary, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+                <SelectableTextBlock Text="{Binding Notes}" FontSize="13" TextWrapping="Wrap"
+                                     IsVisible="{Binding Notes, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" IsVisible="{Binding ShowDownloadProgress}">
+                    <ProgressBar Minimum="0" Maximum="100" Value="{Binding DownloadProgress, Mode=OneWay}"
+                                 VerticalAlignment="Center" AutomationProperties.Name="更新进度" />
+                    <TextBlock Grid.Column="1" Text="{Binding DownloadProgressText}" />
+                </Grid>
+            </StackPanel>
+        </ScrollViewer>
+        <StackPanel Grid.Row="1" Margin="0,16,0,0" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="{Binding DismissLabel}" IsEnabled="{Binding CanDismiss}" Click="OnDismissClick" MinWidth="84" />
+            <Button Content="{Binding PrimaryActionLabel}" IsVisible="{Binding ShowPrimaryAction}"
+                    Click="OnPrimaryActionClick" Classes="primaryAction" MinWidth="92" />
+        </StackPanel>
+    </Grid>
+</Window>

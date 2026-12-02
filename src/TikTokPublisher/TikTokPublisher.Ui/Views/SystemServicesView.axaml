@@ -1,6 +1,5 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:converters="using:Avalonia.Data.Converters"
              xmlns:vm="using:TikTokPublisher.Ui.ViewModels"
              xmlns:views="using:TikTokPublisher.Ui.Views"
              x:Class="TikTokPublisher.Ui.Views.SystemServicesView"
@@ -58,21 +57,7 @@
 
             <Separator />
             <TextBlock Text="客户端更新" Classes="configurationHeading" />
-            <TextBlock Text="{Binding ClientUpdateStatus}" Classes="pageSummary" TextWrapping="Wrap" />
-            <SelectableTextBlock Text="{Binding ClientUpdateDetail}" FontSize="13" TextWrapping="Wrap"
-                                 IsVisible="{Binding ClientUpdateDetail, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
-            <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="检查更新"
-                        Command="{Binding CheckClientUpdateCommand}"
-                        Classes="primaryAction"
-                        IsEnabled="{Binding !ClientUpdateBusy}" />
-                <Button Content="升级并重启"
-                        Command="{Binding RestartClientUpdateCommand}"
-                        IsEnabled="{Binding ClientUpdateCanRestart}" />
-                <Button Content="下载安装包"
-                        Command="{Binding DownloadClientUpdateInstallerCommand}"
-                        IsVisible="{Binding ClientUpdateInstallerUri, Converter={x:Static converters:ObjectConverters.IsNotNull}}" />
-            </StackPanel>
+            <Button Content="检查更新" Click="OnCheckClientUpdateClick" Classes="primaryAction" HorizontalAlignment="Left" />
         </StackPanel>
     </ScrollViewer>
 </UserControl>

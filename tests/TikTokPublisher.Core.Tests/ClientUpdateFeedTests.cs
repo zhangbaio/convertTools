@@ -23,14 +23,6 @@ public sealed class ClientUpdateFeedTests
     }
 
     [Fact]
-    public void Restart_waits_until_the_queue_is_idle()
-    {
-        ClientUpdateRuntime.ShouldPromptRestart(downloaded: true, queueRunning: true).Should().BeFalse();
-        ClientUpdateRuntime.ShouldPromptRestart(downloaded: true, queueRunning: false).Should().BeTrue();
-        ClientUpdateRuntime.ShouldPromptRestart(downloaded: false, queueRunning: false).Should().BeFalse();
-    }
-
-    [Fact]
     public void Missing_release_does_not_become_an_offer()
     {
         ClientUpdateFeed.Parse("""{"available":false}""").Should().BeNull();

@@ -119,10 +119,10 @@ public partial class MainWindow : Window
         SettingsView.BindServices(_viewModel.SystemServices);
         AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices);
         KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync);
-        ClientUpdateCoordinator.Bind(() => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
-            WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning || _viewModel.DramaDownload.IsDownloading);
-        _viewModel.SystemServices.ConfirmClientUpdate = message =>
-            ConfirmDialog.ShowAsync(this, "客户端升级", message);
+        ClientUpdateCoordinator.Bind(
+            () => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
+                  WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning || _viewModel.DramaDownload.IsDownloading,
+            _viewModel.FlushActiveAccountSelection);
         _viewModel.SystemServices.ConfigImported += () =>
         {
             _viewModel.ReloadAccountsFromDisk();

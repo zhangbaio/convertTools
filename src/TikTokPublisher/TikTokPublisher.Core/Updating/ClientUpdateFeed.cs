@@ -5,22 +5,17 @@ namespace TikTokPublisher.Core.Updating;
 
 public sealed record ClientUpdateOffer(string FeedUrl, string Version, string Notes, string SetupUrl);
 
-public sealed record ClientUpdateDownloadResult(
-    bool Found,
-    bool Downloaded,
-    bool NeedsInstaller,
+public sealed record ClientUpdateCheckResult(string CurrentVersion, bool NeedsInstaller, ClientUpdatePlan? Update);
+
+public sealed record ClientUpdatePlan(
     string Version,
-    string Message);
+    bool IsDownloaded,
+    Func<Action<int>, CancellationToken, Task> DownloadAsync,
+    Func<bool> TryApply);
 
 public static class ClientUpdateRuntime
 {
-    public static Func<bool>? IsQueueRunning { get; set; }
-
-    public static Func<string, CancellationToken, Task<ClientUpdateDownloadResult>>? DownloadAsync { get; set; }
-
-    public static Action? Restart { get; set; }
-
-    public static bool ShouldPromptRestart(bool downloaded, bool queueRunning) => downloaded && !queueRunning;
+    public static Func<string, CancellationToken, Task<ClientUpdateCheckResult>>? CheckAsync { get; set; }
 }
 
 public static class ClientUpdateFeed
