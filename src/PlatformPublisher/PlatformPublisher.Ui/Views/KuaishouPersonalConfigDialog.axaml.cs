@@ -2,6 +2,7 @@ using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
+using Avalonia.Input.Platform;
 using Avalonia.LogicalTree;
 using Avalonia.Platform.Storage;
 using ChannelsAccount = ChannelsPublisher.Core.Models.PublishAccount;
@@ -9,6 +10,7 @@ using PlatformPublisher.Common.Models;
 using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Kuaishou.Publishing;
 using TikTokPublisher.Core.Services;
+using TikTokPublisher.Ui.Services;
 using TikTokPublisher.Ui.Views;
 using AccountStore = ChannelsPublisher.Core.Services.AccountStore;
 
@@ -61,6 +63,37 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     }
 
     public void SelectWorkspacePage(bool shelf) => ConfigurationTabs.SelectedIndex = shelf ? 1 : 0;
+
+    private async void CopyPublishConfig_Click(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is not Button button)
+            return;
+        button.IsEnabled = false;
+        try
+        {
+            if (_account is null)
+                throw new InvalidOperationException("请先选择快手账号。");
+            var topLevel = TopLevel.GetTopLevel(this);
+            if (topLevel?.Clipboard is not { } clipboard)
+                throw new InvalidOperationException("剪贴板不可用，请稍后重试。");
+
+            using var screenshot = PublishFormScreenshot.Capture(PublishForm, topLevel.RenderScaling, expandMultilineFields: true);
+            await clipboard.SetBitmapAsync(screenshot);
+            await clipboard.FlushAsync();
+            ValidationText.Foreground = Avalonia.Media.Brushes.ForestGreen;
+            ValidationText.Text = "已复制发布配置长图，可以直接粘贴。";
+        }
+        catch (Exception ex)
+        {
+            ValidationText.Foreground = Avalonia.Media.Brushes.Red;
+            ValidationText.Text = $"复制配置截图失败：{ex.Message}";
+        }
+        finally
+        {
+            button.IsEnabled = true;
+        }
+    }
 
     public async Task<bool> TryLeaveAsync(Window owner)
     {

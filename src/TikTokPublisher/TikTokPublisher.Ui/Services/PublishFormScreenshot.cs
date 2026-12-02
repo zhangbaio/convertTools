@@ -1,6 +1,7 @@
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.VisualTree;
@@ -9,7 +10,46 @@ namespace TikTokPublisher.Ui.Services;
 
 internal static class PublishFormScreenshot
 {
-    internal static RenderTargetBitmap Capture(Control form, double scale)
+    internal static RenderTargetBitmap Capture(Control form, double scale, bool expandMultilineFields = false)
+    {
+        if (!expandMultilineFields)
+            return CaptureForm(form, scale);
+
+        var fields = form.GetVisualDescendants().OfType<TextBox>()
+            .Where(box => box.IsEffectivelyVisible && box.AcceptsReturn && !string.IsNullOrEmpty(box.Text))
+            .Select(box => (Box: box, box.MaxHeight, box.Height)).ToArray();
+        var fieldScrollers = fields.SelectMany(field => field.Box.GetVisualDescendants().OfType<ScrollViewer>()).ToArray();
+        var offsets = form.GetVisualAncestors().OfType<ScrollViewer>()
+            .Concat(fieldScrollers).Select(scroll => (Scroll: scroll, scroll.Offset)).ToArray();
+
+        try
+        {
+            foreach (var (box, _, _) in fields)
+            {
+                box.SetCurrentValue(Layoutable.MaxHeightProperty, double.PositiveInfinity);
+                box.SetCurrentValue(Layoutable.HeightProperty, double.NaN);
+            }
+            form.UpdateLayout();
+            foreach (var scroll in fieldScrollers)
+                scroll.Offset = default;
+            form.UpdateLayout();
+            return CaptureForm(form, scale);
+        }
+        finally
+        {
+            foreach (var (box, maxHeight, height) in fields)
+            {
+                box.SetCurrentValue(Layoutable.MaxHeightProperty, maxHeight);
+                box.SetCurrentValue(Layoutable.HeightProperty, height);
+            }
+            form.UpdateLayout();
+            foreach (var (scroll, offset) in offsets)
+                scroll.Offset = offset;
+            form.UpdateLayout();
+        }
+    }
+
+    private static RenderTargetBitmap CaptureForm(Control form, double scale)
     {
         var size = form.Bounds.Size;
         if (!form.IsEffectivelyVisible || size.Width <= 0 || size.Height <= 0)

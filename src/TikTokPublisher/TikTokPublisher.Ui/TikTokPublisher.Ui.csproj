@@ -22,6 +22,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="TikTokPublisher.Core.Tests" />
     <InternalsVisibleTo Include="TikTokPublisher.Desktop" />
+    <InternalsVisibleTo Include="PlatformPublisher.Ui" />
   </ItemGroup>
   <ItemGroup>
     <AvaloniaResource Include="Themes\**" />
