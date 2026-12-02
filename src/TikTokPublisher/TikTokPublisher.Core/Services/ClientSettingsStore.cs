@@ -208,8 +208,6 @@ public static class ClientSettingsStore
         return WorkspaceQueuePaths.QueueDatabasePath(workspacePath);
     }
 
-    private static void MigrateSharedAsrSettings(JsonObject settings)
-    {
     internal static void MigrateRemoteUploadSettings(JsonObject settings)
     {
         const string legacyUploadPrefix = "feishu_tiktok_upload_";
@@ -226,6 +224,8 @@ public static class ClientSettingsStore
         }
     }
 
+    private static void MigrateSharedAsrSettings(JsonObject settings)
+    {
         CopyLegacyValue("tiktok_silence_local_model_dir", "tiktok_asr_local_model_dir");
         CopyLegacyValue("tiktok_silence_local_vad_path", "tiktok_asr_local_vad_path");
         CopyLegacyValue("tiktok_silence_asr_app_id", "tiktok_asr_app_id");
