@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
 using PdfSharp.Drawing;
@@ -12,7 +14,7 @@ namespace TikTokPublisher.Core.Services;
 
 internal sealed class BuiltInProofMaterialPdfRenderer : ITikTokProofMaterialPdfRenderer
 {
-    internal const string LayoutVersion = "builtin-pdf-v1";
+    internal const string LayoutVersion = "builtin-pdf-v2";
     private const string FontFamily = "TimestampNotoSerif";
     private const double Margin = 66;
     private const double BodyLineHeight = 20;
@@ -48,6 +50,11 @@ internal sealed class BuiltInProofMaterialPdfRenderer : ITikTokProofMaterialPdfR
         using var sealStream = NormalizeSeal(sealPart);
         using var seal = XImage.FromStream(sealStream);
         TikTokTimestampCertificateService.EnsureSharedFontResolver();
+        if (text[titleIndex] == "权利声明")
+        {
+            RenderChinese(outputPdfPath, text, titleIndex, sealIndex, seal, ct);
+            return;
+        }
         using var output = new PdfDocument();
         output.Info.Title = text[titleIndex];
         var normal = new XFont(FontFamily, 12);
@@ -145,6 +152,133 @@ internal sealed class BuiltInProofMaterialPdfRenderer : ITikTokProofMaterialPdfR
         }
     }
 
+    private static void RenderChinese(string outputPath, string[] text, int titleIndex, int sealIndex,
+        XImage seal, CancellationToken ct)
+    {
+        const double pageWidth = 595.3, pageHeight = 841.9;
+        const double left = 90, right = 505.3, lineHeight = 31.2, lastBaseline = 746;
+        const double fontSize = 14.05, firstLineIndent = 42;
+        using var output = new PdfDocument();
+        output.Info.Title = text[titleIndex];
+        XFont font;
+        try
+        {
+            font = new XFont("SimSun", fontSize);
+        }
+        catch (Exception ex) when (ex.GetBaseException() is FileNotFoundException)
+        {
+            font = new XFont(FontFamily, fontSize);
+        }
+        XGraphics? graphics = null;
+        double baseline = 0;
+        try
+        {
+            AddPage(92.69);
+            graphics!.DrawString(text[titleIndex], font, XBrushes.Black, new XPoint(272.04, baseline));
+            baseline = 141.89;
+            foreach (var paragraph in text[(titleIndex + 1)..sealIndex].Where(value => value.Length > 0))
+            {
+                var indented = !paragraph.StartsWith("致：", StringComparison.Ordinal) && paragraph != "本公司郑重承诺：";
+                var indent = indented ? firstLineIndent : 0;
+                DrawLines(NormalizeChineseSpacing(paragraph), left + indent, left, right);
+            }
+
+            var signature = text[sealIndex];
+            var signingLines = Wrap(signature, graphics!, font, right - 221.28).ToArray();
+            if (baseline + (signingLines.Length + 3) * lineHeight > lastBaseline)
+                AddPage(92.69);
+            DrawLines(signature, 221.28, 221.28, right);
+            var signatureBaseline = baseline - lineHeight;
+            const double sealSize = 121.8;
+            var scale = sealSize / Math.Max(seal.PixelWidth, seal.PixelHeight);
+            graphics!.DrawImage(seal, 424.2, signatureBaseline + 10.27, seal.PixelWidth * scale, seal.PixelHeight * scale);
+            baseline += lineHeight;
+            foreach (var closing in text[(sealIndex + 1)..].Where(value => value.Length > 0))
+            {
+                var x = closing.StartsWith('(') ? 328.92 : 258;
+                DrawLines(closing, x, x, right);
+                baseline += lineHeight;
+            }
+        }
+        finally
+        {
+            graphics?.Dispose();
+        }
+
+        // WPS synthesizes bold for this template by filling and stroking the same SimSun glyphs.
+        foreach (var page in output.Pages)
+        {
+            for (var index = 0; index < page.Contents.Elements.Count; index++)
+            {
+                if (page.Contents.Elements.GetObject(index) is not PdfDictionary { Stream: { } stream })
+                    continue;
+                stream.TryUnfilter();
+                var operators = Encoding.Latin1.GetString(stream.Value);
+                stream.Value = Encoding.Latin1.GetBytes(Regex.Replace(operators, @"(?m)^BT\s*$", "0.4 w\nBT\n2 Tr"));
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+        output.Save(outputPath);
+
+        void AddPage(double firstBaseline)
+        {
+            ct.ThrowIfCancellationRequested();
+            graphics?.Dispose();
+            graphics = null;
+            var page = output.AddPage();
+            page.Width = XUnit.FromPoint(pageWidth);
+            page.Height = XUnit.FromPoint(pageHeight);
+            graphics = XGraphics.FromPdfPage(page);
+            baseline = firstBaseline;
+        }
+
+        void DrawLines(string value, double firstX, double nextX, double rightEdge)
+        {
+            var x = firstX;
+            foreach (var line in Wrap(value, graphics!, font, rightEdge - nextX, rightEdge - firstX, compressPunctuation: true))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (baseline > lastBaseline)
+                    AddPage(92.69);
+                DrawChineseLine(line, x, rightEdge);
+                baseline += lineHeight;
+                x = nextX;
+            }
+        }
+
+        void DrawChineseLine(string line, double x, double rightEdge)
+        {
+            var available = rightEdge - x;
+            var overrun = graphics!.MeasureString(line, font).Width - available;
+            var marks = line.Count(IsCompressiblePunctuation);
+            if (overrun <= 0 || marks == 0)
+            {
+                graphics.DrawString(line, font, XBrushes.Black, new XPoint(x, baseline));
+                return;
+            }
+
+            var reduction = Math.Min(font.Size / 2, overrun / marks);
+            var start = 0;
+            for (var index = 0; index < line.Length; index++)
+            {
+                if (!IsCompressiblePunctuation(line[index]))
+                    continue;
+                var run = line[start..(index + 1)];
+                graphics.DrawString(run, font, XBrushes.Black, new XPoint(x, baseline));
+                x += graphics.MeasureString(run, font).Width - reduction;
+                start = index + 1;
+            }
+            if (start < line.Length)
+                graphics.DrawString(line[start..], font, XBrushes.Black, new XPoint(x, baseline));
+        }
+    }
+
+    private static string NormalizeChineseSpacing(string value) =>
+        value.Replace("下称 “", "下称“", StringComparison.Ordinal)
+            .Replace("处置 (包括", "处置(包括", StringComparison.Ordinal)
+            .Replace("方式) 短剧", "方式)短剧", StringComparison.Ordinal)
+            .Replace("著作权 (全部", "著作权(全部", StringComparison.Ordinal);
+
     private static IReadOnlyList<string> BodyParagraphs(IEnumerable<string> rows)
     {
         var paragraphs = rows.Where(value => value.Length > 0).ToList();
@@ -159,7 +293,8 @@ internal sealed class BuiltInProofMaterialPdfRenderer : ITikTokProofMaterialPdfR
         return paragraphs;
     }
 
-    private static IEnumerable<string> Wrap(string value, XGraphics graphics, XFont font, double width)
+    private static IEnumerable<string> Wrap(string value, XGraphics graphics, XFont font, double width,
+        double? firstWidth = null, bool compressPunctuation = false)
     {
         var offsets = StringInfo.ParseCombiningCharacters(value);
         for (var start = 0; start < offsets.Length;)
@@ -169,7 +304,9 @@ internal sealed class BuiltInProofMaterialPdfRenderer : ITikTokProofMaterialPdfR
             for (var next = fit; next <= offsets.Length; next++)
             {
                 var end = next == offsets.Length ? value.Length : offsets[next];
-                if (graphics.MeasureString(value[offsets[start]..end], font).Width > width)
+                var candidate = value[offsets[start]..end];
+                var spacing = compressPunctuation ? candidate.Count(IsCompressiblePunctuation) * font.Size / 2 : 0;
+                if (graphics.MeasureString(candidate, font).Width - spacing > (start == 0 ? firstWidth ?? width : width))
                     break;
                 fit = next;
                 if (next < offsets.Length && char.IsWhiteSpace(value[offsets[next]]))
@@ -192,6 +329,8 @@ internal sealed class BuiltInProofMaterialPdfRenderer : ITikTokProofMaterialPdfR
     }
 
     private static bool IsClosingPunctuation(char value) => "，。！？；：、）】》」』”’.,!?;:)]}".Contains(value);
+
+    private static bool IsCompressiblePunctuation(char value) => value is '，' or '、';
 
     private static MemoryStream NormalizeSeal(ImagePart seal)
     {
