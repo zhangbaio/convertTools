@@ -4,12 +4,11 @@ using PlatformPublisher.Common.Models;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
-public sealed class KuaishouSeriesDraftClient
+public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAiSettings>? readAiSettings = null)
 {
     private const string Origin = "https://kdj.kuaishou.com";
     private const string CreateUrl = Origin + "/rest/ad/miniSeries/product/pc/create";
     private const string UpdateUrl = Origin + "/rest/ad/miniSeries/product/pc/update";
-    private const string TagListUrl = Origin + "/rest/ad/miniSeries/product/pc/tagList";
     private const string QueryListUrl = Origin + "/rest/ad/miniSeries/product/pc/queryList";
     private const string EpisodeDetailUrl = Origin + "/rest/ad/miniSeries/product/pc/episode/videoUpload/detail";
     private const string UploadImgUrl = Origin + "/rest/ad/miniSeries/product/pc/uploadImg";
@@ -62,12 +61,10 @@ public sealed class KuaishouSeriesDraftClient
         cancellationToken.ThrowIfCancellationRequested();
         var enterprise = config.StoragePlatform == PublishPlatform.KuaishouEnterpriseRevenue;
         progress?.Report($"{label}：正在通过接口读取分类并上传封面、工程图和承诺函。");
-        var catalog = KuaishouSeriesCatalog.Parse(await gateway.PostJsonAsync(TagListUrl, "{}", cancellationToken));
-        var tags = ReadLabels(data.WorkflowDirectory, "tag_label_list", enterprise);
-        if (tags.Count == 0) throw new InvalidOperationException("项目没有可用的短剧分类。");
-        var tagIds = tags.Take(3).Select(catalog.RequireTag).ToArray();
-        var plots = ReadLabels(data.WorkflowDirectory, "plot_label_list", enterprise);
-        var plotIds = plots.Take(3).Select(catalog.RequirePlot).ToArray();
+        var catalog = await KuaishouClassificationCatalog.LoadAsync(gateway, cancellationToken);
+        var autoFillPath = Path.Combine(data.WorkflowDirectory, enterprise ? "kuaishou-enterprise-auto-fill.json" : "kuaishou-auto-fill.json");
+        var (tagIds, plotIds) = await KuaishouClassificationRepair.ResolveAsync(autoFillPath, data.Title, description, catalog,
+            KuaishouClassificationRepair.ForAccount(readAiSettings, AccountKey(config)), progress, cancellationToken);
         var audience = ReadAudienceGender(data.WorkflowDirectory, enterprise);
         if (audience is null && (enterprise || plotIds.Length > 0))
             throw new InvalidOperationException("请选择男女频道。");
@@ -165,8 +162,8 @@ public sealed class KuaishouSeriesDraftClient
             episodeYuan,
             form.BroadcastDate,
             form.ProductionYear,
-            tags.Take(3).ToArray(),
-            plots.Take(3).ToArray(),
+            tagIds.Select(id => catalog.Tags.First(option => option.Value == id).Label).ToArray(),
+            plotIds.Select(id => catalog.Plots.First(option => option.Value == id).Label).ToArray(),
             data.HorizontalCoverPath,
             data.VerticalCoverPath,
             data.ProjectImagePaths,
@@ -302,19 +299,6 @@ public sealed class KuaishouSeriesDraftClient
             return null;
         var text = label.GetString()?.Trim() ?? string.Empty;
         return text.Length == 0 ? null : KuaishouSeriesDraft.AudienceGenderCode(text);
-    }
-
-    private static IReadOnlyList<string> ReadLabels(string workflowDirectory, string property, bool enterprise)
-    {
-        if (!TryRead(workflowDirectory, enterprise, out var root) ||
-            !root.TryGetProperty(property, out var labels) ||
-            labels.ValueKind != JsonValueKind.Array)
-            return [];
-        return labels.EnumerateArray()
-            .Select(item => item.GetString()?.Trim() ?? string.Empty)
-            .Where(item => item.Length > 0)
-            .Take(3)
-            .ToArray();
     }
 
     private static string ReadLabel(string workflowDirectory, string property, bool enterprise)

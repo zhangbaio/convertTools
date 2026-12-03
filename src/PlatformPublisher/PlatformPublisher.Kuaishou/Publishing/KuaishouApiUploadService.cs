@@ -9,17 +9,20 @@ public sealed class KuaishouApiUploadService
     private readonly KuaishouCommitmentService _commitmentService;
     private readonly KuaishouOnlineQueueStore _onlineQueueStore;
     private readonly KuaishouApiVideoUploader _videos = new();
+    private readonly KuaishouSeriesDraftClient _drafts;
 
     public KuaishouApiUploadService(
         KuaishouPersonalProjectDataService projectDataService,
         KuaishouPersonalUploadStateStore stateStore,
         KuaishouCommitmentService commitmentService,
-        KuaishouOnlineQueueStore onlineQueueStore)
+        KuaishouOnlineQueueStore onlineQueueStore,
+        Func<string, KuaishouPublishInfoAiSettings>? readAiSettings = null)
     {
         _projectDataService = projectDataService;
         _stateStore = stateStore;
         _commitmentService = commitmentService;
         _onlineQueueStore = onlineQueueStore;
+        _drafts = new KuaishouSeriesDraftClient(readAiSettings);
     }
 
     public async Task RunAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken)
@@ -104,7 +107,7 @@ public sealed class KuaishouApiUploadService
                 if (!state.FirstPageCompleted)
                 {
                     await KuaishouDraftReplace.EnsureEpisodeCountAsync(session, seriesId, data.VideoPaths.Count, cancellationToken);
-                    seriesId = await new KuaishouSeriesDraftClient().SaveAsync(
+                    seriesId = await _drafts.SaveAsync(
                         session, data, config, form, seriesId, progress, cancellationToken);
                     state.MiniSeriesId = seriesId;
                     state.EpisodeInfoCompleted = true;
@@ -120,7 +123,7 @@ public sealed class KuaishouApiUploadService
             else
             {
                 KuaishouDailyUploadLimit.ThrowIfNoted(job.AccountId);
-                seriesId = await new KuaishouSeriesDraftClient().SaveAsync(
+                seriesId = await _drafts.SaveAsync(
                     session, data, config, form, state.MiniSeriesId, progress, cancellationToken);
                 state.MiniSeriesId = seriesId;
                 state.EpisodeInfoCompleted = true;

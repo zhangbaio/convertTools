@@ -157,6 +157,12 @@ internal static class PlatformPublisherServices
                 return UploadTitleImportService.ResolveEpisodeLimitError(count, minimum, maximum);
             }));
         services.AddSingleton<KuaishouPersonalPreparationService>();
+        services.AddSingleton<Func<string, KuaishouPublishInfoAiSettings>>(provider => accountId =>
+        {
+            var settings = KuaishouAccountAiSettings.Load(accountId, provider.GetRequiredService<KuaishouAccountAiStore>());
+            return new KuaishouPublishInfoAiSettings(settings.AiTextEndpoint, settings.AiTextApiKey,
+                settings.AiTextModel, settings.AiTextTimeoutSeconds, "");
+        });
         services.AddSingleton<KuaishouPersonalFirstPageService>();
         services.AddSingleton<KuaishouPersonalEpisodeUploadService>();
         services.AddSingleton<KuaishouPersonalUploadStateStore>();

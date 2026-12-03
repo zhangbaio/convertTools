@@ -87,6 +87,9 @@ public sealed class KuaishouPublishInfoService
 
         var existingTitle = First(info, "新剧名");
         var compliance = BuildCompliance(config);
+        var catalog = autoFill ? await KuaishouClassificationCatalog.LoadForPreparationAsync(config, cancellationToken) : null;
+        var categories = catalog?.Tags ?? KuaishouFormCatalog.Categories;
+        var plots = catalog?.Plots ?? KuaishouFormCatalog.Plots;
         string? retry = null;
         JsonElement? accepted = null;
         IReadOnlyList<string> issues = [];
@@ -98,8 +101,8 @@ public sealed class KuaishouPublishInfoService
                 ? "快手发布信息：一次请求生成剧名、简介、标签、观众、分类和情节"
                 : $"快手发布信息：第 {attempt} 次重试，{retry}");
             var payload = await RequestAsync(ai, BuildUserPrompt(
-                originalTitle, sourceSynopsis, First(info, "集数"), rewrite, existingTitle, compliance, retry), cancellationToken);
-            issues = Validate(payload, config, originalTitle, sourceSynopsis, rewrite, autoFill, existingTitle);
+                originalTitle, sourceSynopsis, First(info, "集数"), rewrite, existingTitle, compliance, retry, categories, plots), cancellationToken);
+            issues = Validate(payload, config, originalTitle, sourceSynopsis, rewrite, autoFill, existingTitle, catalog);
             var hits = PolicyHits(payload, config, rewrite);
             if (issues.Count == 0)
             {
@@ -125,7 +128,7 @@ public sealed class KuaishouPublishInfoService
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var draft = ReadDraft(accepted.Value);
+        var draft = ReadDraft(accepted.Value, categories, plots);
         if (rewrite)
         {
             WriteInfo(infoPath, WithOriginalSynopsis(new Dictionary<string, string>(StringComparer.Ordinal)
@@ -162,7 +165,8 @@ public sealed class KuaishouPublishInfoService
         string sourceSynopsis,
         bool rewrite,
         bool autoFill,
-        string existingTitle)
+        string existingTitle,
+        KuaishouSeriesCatalog? catalog = null)
     {
         var issues = new List<string>();
         var title = Text(payload, "title", trim: false);
@@ -205,8 +209,8 @@ public sealed class KuaishouPublishInfoService
         {
             if (!KuaishouFormCatalog.Audience.Any(option => option.Label == Text(payload, "audience", trim: false)))
                 issues.Add("目标观众必须是「男频」或「女频」");
-            issues.AddRange(OptionIssues(payload, "categories", KuaishouFormCatalog.Categories, 1, 3, "短剧分类"));
-            issues.AddRange(OptionIssues(payload, "plots", KuaishouFormCatalog.Plots, 1, 3, "情节"));
+            issues.AddRange(OptionIssues(payload, "categories", catalog?.Tags ?? KuaishouFormCatalog.Categories, 1, 3, "短剧分类"));
+            issues.AddRange(OptionIssues(payload, "plots", catalog?.Plots ?? KuaishouFormCatalog.Plots, 1, 3, "情节"));
         }
         return issues;
     }
@@ -292,7 +296,7 @@ public sealed class KuaishouPublishInfoService
         File.WriteAllText(path, payload.ToJsonString(new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, WriteIndented = true }), new UTF8Encoding(false));
     }
 
-    private static async Task<JsonElement> RequestAsync(
+    internal static async Task<JsonElement> RequestAsync(
         KuaishouPublishInfoAiSettings ai,
         string userPrompt,
         CancellationToken cancellationToken)
@@ -350,7 +354,9 @@ public sealed class KuaishouPublishInfoService
         bool rewrite,
         string existingTitle,
         JsonObject compliance,
-        string? retry)
+        string? retry,
+        IReadOnlyList<KuaishouFormOption> categories,
+        IReadOnlyList<KuaishouFormOption> plots)
     {
         var payload = new JsonObject
         {
@@ -361,8 +367,8 @@ public sealed class KuaishouPublishInfoService
             ["title_max_length"] = TitleMaxLength,
             ["keep_existing_title"] = rewrite ? "" : existingTitle,
             ["audience_options"] = new JsonArray(KuaishouFormCatalog.Audience.Select(item => JsonValue.Create(item.Label)).ToArray()),
-            ["category_options"] = new JsonArray(KuaishouFormCatalog.Categories.Select(item => JsonValue.Create(item.Label)).ToArray()),
-            ["plot_options"] = new JsonArray(KuaishouFormCatalog.Plots.Select(item => JsonValue.Create(item.Label)).ToArray()),
+            ["category_options"] = new JsonArray(categories.Select(item => JsonValue.Create(item.Label)).ToArray()),
+            ["plot_options"] = new JsonArray(plots.Select(item => JsonValue.Create(item.Label)).ToArray()),
         };
         if (!string.IsNullOrWhiteSpace(retry))
             payload["retry"] = new JsonObject { ["reason"] = retry };
@@ -387,7 +393,7 @@ public sealed class KuaishouPublishInfoService
         return document.RootElement.Clone();
     }
 
-    private static Draft ReadDraft(JsonElement payload)
+    private static Draft ReadDraft(JsonElement payload, IReadOnlyList<KuaishouFormOption> categories, IReadOnlyList<KuaishouFormOption> plots)
     {
         KuaishouFormCatalog.TryMatch(KuaishouFormCatalog.Audience, AudienceText(Text(payload, "audience")), out var audience);
         return new Draft(
@@ -396,8 +402,8 @@ public sealed class KuaishouPublishInfoService
             Collapse(Text(payload, "description")),
             Texts(payload, "tags"),
             audience ?? new KuaishouFormOption("男频", 1),
-            MatchAll(payload, "categories", KuaishouFormCatalog.Categories),
-            MatchAll(payload, "plots", KuaishouFormCatalog.Plots));
+            MatchAll(payload, "categories", categories),
+            MatchAll(payload, "plots", plots));
     }
 
     private static IReadOnlyList<string> OptionIssues(

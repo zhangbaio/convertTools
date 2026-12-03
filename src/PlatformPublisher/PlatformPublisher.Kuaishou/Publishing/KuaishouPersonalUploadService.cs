@@ -14,6 +14,7 @@ public sealed class KuaishouPersonalUploadService
     private readonly KuaishouPersonalUploadStateStore _stateStore;
     private readonly KuaishouCommitmentService _commitmentService;
     private readonly KuaishouOnlineQueueStore _onlineQueueStore;
+    private readonly Func<string, KuaishouPublishInfoAiSettings>? _readAiSettings;
 
     public KuaishouPersonalUploadService(
         KuaishouPersonalSessionService sessionService,
@@ -22,7 +23,8 @@ public sealed class KuaishouPersonalUploadService
         KuaishouPersonalEpisodeUploadService episodeUploadService,
         KuaishouPersonalUploadStateStore stateStore,
         KuaishouCommitmentService commitmentService,
-        KuaishouOnlineQueueStore onlineQueueStore)
+        KuaishouOnlineQueueStore onlineQueueStore,
+        Func<string, KuaishouPublishInfoAiSettings>? readAiSettings = null)
     {
         _sessionService = sessionService;
         _projectDataService = projectDataService;
@@ -31,6 +33,7 @@ public sealed class KuaishouPersonalUploadService
         _stateStore = stateStore;
         _commitmentService = commitmentService;
         _onlineQueueStore = onlineQueueStore;
+        _readAiSettings = readAiSettings;
     }
 
     public async Task<KuaishouBoundDraftCheck> CheckBoundDraftAsync(PublishJob job, CancellationToken cancellationToken)
@@ -293,7 +296,7 @@ public sealed class KuaishouPersonalUploadService
         ApiUpload().ReplaceDraftAsync(job, seriesId, platformTitle, progress, cancellationToken);
 
     private KuaishouApiUploadService ApiUpload() =>
-        new(_projectDataService, _stateStore, _commitmentService, _onlineQueueStore);
+        new(_projectDataService, _stateStore, _commitmentService, _onlineQueueStore, _readAiSettings);
 
     private bool TryBoundReplaceSeries(PublishJob job, out string seriesId)
     {

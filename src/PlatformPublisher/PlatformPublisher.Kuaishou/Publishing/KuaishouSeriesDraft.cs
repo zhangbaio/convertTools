@@ -81,6 +81,8 @@ public sealed class KuaishouSeriesCatalog
 
     public IReadOnlyCollection<string> TagNames => _tags.Keys;
     public IReadOnlyCollection<string> PlotNames => _plots.Keys;
+    public IReadOnlyList<KuaishouFormOption> Tags => _tags.Select(pair => new KuaishouFormOption(pair.Key, pair.Value)).ToArray();
+    public IReadOnlyList<KuaishouFormOption> Plots => _plots.Select(pair => new KuaishouFormOption(pair.Key, pair.Value)).ToArray();
 
     public static KuaishouSeriesCatalog Parse(string json)
     {

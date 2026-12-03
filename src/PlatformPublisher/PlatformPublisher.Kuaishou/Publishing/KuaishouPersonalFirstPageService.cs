@@ -4,7 +4,7 @@ using PlatformPublisher.Common.Models;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
-public sealed class KuaishouPersonalFirstPageService
+public sealed class KuaishouPersonalFirstPageService(Func<string, KuaishouPublishInfoAiSettings>? readAiSettings = null)
 {
     public async Task<string> FillAndSaveDraftAsync(
         IPage page,
@@ -37,7 +37,7 @@ public sealed class KuaishouPersonalFirstPageService
 
         if (await KuaishouDailyUploadLimit.IsVisibleAsync(page))
             throw new KuaishouDailyUploadLimitException();
-        var seriesId = await new KuaishouSeriesDraftClient().SaveAsync(
+        var seriesId = await new KuaishouSeriesDraftClient(readAiSettings).SaveAsync(
             page, data, config, form, existingMiniSeriesId, progress, cancellationToken);
         progress?.Report($"{config.StoragePlatform.DisplayName()}：基础信息和单集封面已通过接口保存。制作形式 {form.ProductionForm}，播出 {form.BroadcastDate}，售卖 {form.SaleTypeLabel}，短剧 ID：{seriesId}。");
         return seriesId;
