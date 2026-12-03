@@ -161,14 +161,7 @@ public partial class AccountSettingsDialog : Window
             !string.IsNullOrWhiteSpace(_profile.TiktokContractId))
             return;
         if (result.Status != TikTokLicenseContractLookupStatus.Single)
-        {
-            if (result.Status is TikTokLicenseContractLookupStatus.NotLoggedIn
-                or TikTokLicenseContractLookupStatus.AlreadyConfigured)
-                return;
-            if (!string.IsNullOrWhiteSpace(result.Message))
-                await InfoDialog.ShowAsync(this, result.Message, "授权合同", 520, 200);
             return;
-        }
 
         if (!TikTokLicenseContractLookup.TryApply(_profile, result.LicenseId))
             return;

@@ -46,7 +46,7 @@ public static class TikTokLicenseContractLookup
                 TikTokLicenseContractLookupStatus.None,
                 "",
                 ids,
-                "该账号没有授权合同，请在「账号管理 → 发布配置」填写合同 ID。");
+                "未读取到可用的授权合同。请确认平台审核状态，或在「发布配置 → 剧集与版权」填写合同 ID。");
         }
 
         return new(

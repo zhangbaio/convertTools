@@ -1022,9 +1022,7 @@ public sealed class TikTokProofMaterialService
         }
 
         var accountConfigMigrated = account.TiktokProofAccountConfigMigrated;
-        var declarantCompanyName = FirstNonEmpty(
-            account.TiktokProofDeclarantCompanyName,
-            accountConfigMigrated ? null : settings.TiktokProofDeclarantCompanyName);
+        var declarantCompanyName = ResolveDeclarantCompanyName(account, settings);
         var sealPath = accountConfigMigrated
             ? (account.TiktokProofSealPath ?? string.Empty).Trim()
             : FirstNonEmpty(account.TiktokProofSealPath, settings.TiktokProofSealPath);
@@ -1630,6 +1628,11 @@ public sealed class TikTokProofMaterialService
             // A stale optional DOCX must not block PDF generation.
         }
     }
+
+    internal static string ResolveDeclarantCompanyName(TikTokAccountProfile account, ClientSettings settings) =>
+        FirstNonEmpty(
+            account.TiktokProofDeclarantCompanyName,
+            account.TiktokProofAccountConfigMigrated ? null : settings.TiktokProofDeclarantCompanyName);
 
     private static string FirstNonEmpty(params string?[] values)
     {

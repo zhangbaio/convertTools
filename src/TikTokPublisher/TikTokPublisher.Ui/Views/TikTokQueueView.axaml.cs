@@ -3683,14 +3683,26 @@ public partial class TikTokQueueView : UserControl
     {
         var vm = _vm;
         if (vm is null) return false;
+        var interactiveCheckedQueue = localCheckedQueue && confirmForceRerun;
+        var configurationDialogOwner = interactiveCheckedQueue ? TopLevel.GetTopLevel(this) as Window : null;
         var runTarget = targetOverride ?? vm.CaptureCurrentWorkspaceQueueTarget();
         if (runTarget is null || string.IsNullOrWhiteSpace(runTarget.WorkspaceRoot))
         {
             vm.StatusMessage = "请先在「账号管理 → 发布配置」设置上传工作目录";
+            if (configurationDialogOwner is not null)
+                await ShowMessageAsync(configurationDialogOwner, "队列配置不完整", vm.StatusMessage, warning: true);
             return false;
         }
 
         var runWorkspaceRoot = NormalizeQueueWorkspaceRoot(runTarget.WorkspaceRoot);
+        if (interactiveCheckedQueue && !Directory.Exists(runWorkspaceRoot))
+        {
+            vm.StatusMessage = $"上传工作目录不可用，请检查「发布配置 → 工作目录」。\n{runWorkspaceRoot}";
+            if (configurationDialogOwner is not null)
+                await ShowMessageAsync(configurationDialogOwner, "队列配置不完整", vm.StatusMessage, warning: true);
+            return false;
+        }
+
         if (vm.IsWorkspaceQueueBusy(runWorkspaceRoot))
         {
             vm.StatusMessage = "目标工作目录队列正在启动、运行或安全收尾，本次启动未生效；请等待结束后再执行";
@@ -3753,6 +3765,7 @@ public partial class TikTokQueueView : UserControl
         var notedLocalCheckedQueue = false;
         var workerReturnedSummary = false;
         var selectedStepsCompleted = false;
+        var configurationRejected = false;
         var displayOptions = optionsOverride ?? vm.CreateCurrentQueueRunOptionsSnapshot();
         var isEditRun = string.Equals(displayOptions.UploadEntryMode, "edit", StringComparison.OrdinalIgnoreCase);
         var isReplaceDraftRun = displayOptions.IsReplaceDraftRun();
@@ -3812,7 +3825,8 @@ public partial class TikTokQueueView : UserControl
                 OnQueueWorkerStarted,
                 runTarget,
                 preserveProjectLogsSince,
-                onPrepared: OnQueuePrepared);
+                onPrepared: OnQueuePrepared,
+                checkContract: interactiveCheckedQueue ? (account, ct) => EnsureLicenseContractAsync(account, vm.AppendLog, ct) : null);
             RefreshQueueRunButtons();
             var summary = await runTask;
             workerReturnedSummary = summary is not null;
@@ -3832,6 +3846,14 @@ public partial class TikTokQueueView : UserControl
             selectedStepsCompleted = true;
             vm.StatusMessage = "所选步骤均已完成，无需执行";
         }
+        catch (CheckedQueueConfigurationException ex)
+        {
+            configurationRejected = true;
+            vm.StatusMessage = "队列配置不完整，未执行。";
+            vm.AppendLog(ex.Message);
+            if (configurationDialogOwner is not null)
+                await ShowMessageAsync(configurationDialogOwner, "队列配置不完整", ex.Message, warning: true);
+        }
         catch (Exception ex)
         {
             vm.StatusMessage = $"队列出错：{ex.Message}";
@@ -3844,7 +3866,7 @@ public partial class TikTokQueueView : UserControl
             if (queueRunStarted)
                 vm.EndQueueRun();
             RefreshQueueRunButtons();
-            if (!selectedStepsCompleted)
+            if (!selectedStepsCompleted && !configurationRejected)
                 vm.NotifyCheckedQueueRunFinished(runWorkspaceRoot);
         }
 

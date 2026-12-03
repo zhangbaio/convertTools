@@ -2864,7 +2864,8 @@ public sealed partial class MainViewModel : ViewModelBase
         Action? onStarted = null,
         WorkspaceQueueTarget? targetOverride = null,
         DateTime? preserveProjectLogsSince = null,
-        Action? onPrepared = null)
+        Action? onPrepared = null,
+        Func<TikTokAccountProfile, CancellationToken, Task<string?>>? checkContract = null)
     {
         var target = targetOverride ?? CaptureCurrentWorkspaceQueueTarget();
         if (target is null || string.IsNullOrWhiteSpace(target.WorkspaceRoot))
@@ -2874,7 +2875,7 @@ public sealed partial class MainViewModel : ViewModelBase
         return await _queueExecution.InSessionAsync([target], _store,
             (executions, token) => RunQueueWorkerCoreAsync(
                 host, onProgress, onPersist, token, optionsOverride,
-                onStarted, executions[0], preserveProjectLogsSince, onPrepared), ct).ConfigureAwait(true);
+                onStarted, executions[0], preserveProjectLogsSince, onPrepared, checkContract), ct).ConfigureAwait(true);
     }
     private async Task<QueueWorkerSummary?> RunQueueWorkerCoreAsync(
         IQueuePublishHost host,
@@ -2885,7 +2886,8 @@ public sealed partial class MainViewModel : ViewModelBase
         Action? onStarted,
         QueueExecutionTarget execution,
         DateTime? preserveProjectLogsSince,
-        Action? onPrepared)
+        Action? onPrepared,
+        Func<TikTokAccountProfile, CancellationToken, Task<string?>>? checkContract)
     {
         var target = execution.Target;
         var root = target.WorkspaceRoot;
@@ -2936,7 +2938,11 @@ public sealed partial class MainViewModel : ViewModelBase
 
         var validationError = preparation.ValidationError;
         if (validationError is null)
+        {
+            if (checkContract is not null)
+                await CheckedQueueConfiguration.ValidateAsync(preparation, _store, checkContract, ct).ConfigureAwait(true);
             onPrepared?.Invoke();
+        }
         if (repairedAccountBindingCount > 0 && validationError?.SourceException is not QueueSelectedStepsCompletedException)
             AppendLog($"检测到账号删除、重建或重命名，已校正 {repairedAccountBindingCount} 个队列项目的账号绑定。");
 

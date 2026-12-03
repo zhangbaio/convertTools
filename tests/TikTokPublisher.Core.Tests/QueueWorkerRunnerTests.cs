@@ -442,6 +442,96 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    public async Task Checked_queue_requires_contract_only_for_pending_upload(
+        bool selectUpload, bool uploadCompleted, bool contractAvailable)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var account = CreateCommandAccount(directory.FullName);
+            account.TiktokUploadStrategy = TikTokUploadChannels.Api;
+            account.TiktokStorageStatePath = Path.Combine(directory.FullName, "auth.json");
+            File.WriteAllText(account.TiktokStorageStatePath, "{}");
+            var store = CreateAccountStore(account);
+            var item = CreateCommandProject(directory.FullName, account);
+            item.StepStates[QueueStepRegistry.UploadSeries] = uploadCompleted
+                ? QueueStepStatus.Completed
+                : QueueStepStatus.Pending;
+            var options = new QueueRunOptions
+            {
+                EnabledSteps = selectUpload
+                    ? [QueueStepRegistry.Download, QueueStepRegistry.UploadSeries]
+                    : [QueueStepRegistry.Download],
+            };
+            var target = new WorkspaceQueueTarget(directory.FullName, "test", account.Id);
+            var preparation = new PreparedQueueExecution(new QueueExecutionTarget(target, account),
+                options, [item], [item], [], 1, null);
+            var lookups = 0;
+            Func<Task> validate = () => CheckedQueueConfiguration.ValidateAsync(preparation, store, (profile, _) =>
+            {
+                profile.Should().BeSameAs(account);
+                lookups++;
+                if (contractAvailable)
+                    TikTokLicenseContractLookup.TryApply(profile, "CT123");
+                return Task.FromResult(contractAvailable ? null : "缺少合同 ID");
+            }, CancellationToken.None);
+
+            if (selectUpload && !uploadCompleted && !contractAvailable)
+                (await validate.Should().ThrowAsync<CheckedQueueConfigurationException>())
+                    .WithMessage("*缺少合同 ID*");
+            else
+                await validate.Should().NotThrowAsync();
+
+            lookups.Should().Be(selectUpload && !uploadCompleted ? 1 : 0);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Checked_queue_reports_missing_configuration_for_the_project_account()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var workspaceAccount = CreateCommandAccount(directory.FullName);
+            var projectAccount = new TikTokAccountProfile
+            {
+                Id = "project-account",
+                Name = "项目账号",
+                TiktokUploadStrategy = TikTokUploadChannels.Api,
+                TiktokStorageStatePath = Path.Combine(directory.FullName, "missing-auth.json"),
+                TiktokCustomPublishAccountsEnabled = true,
+            };
+            var store = CreateAccountStore([workspaceAccount, projectAccount], workspaceAccount.Id);
+            var item = CreateCommandProject(directory.FullName, projectAccount);
+            item.StepStates[QueueStepRegistry.UploadSeries] = QueueStepStatus.Pending;
+            var options = new QueueRunOptions { EnabledSteps = [QueueStepRegistry.UploadSeries] };
+            var target = new WorkspaceQueueTarget(directory.FullName, "test", workspaceAccount.Id);
+            var preparation = new PreparedQueueExecution(new QueueExecutionTarget(target, workspaceAccount),
+                options, [item], [item], [], 1, null);
+
+            Func<Task> validate = () => CheckedQueueConfiguration.ValidateAsync(preparation, store,
+                (_, _) => throw new InvalidOperationException("No contract request is expected without login."), CancellationToken.None);
+
+            var exception = (await validate.Should().ThrowAsync<CheckedQueueConfigurationException>()).Which;
+            exception.Message.Should().Contain("项目账号").And.Contain("登录状态")
+                .And.Contain("合同 ID").And.Contain("获取已创建账号");
+            item.StepStates[QueueStepRegistry.UploadSeries].Should().Be(QueueStepStatus.Pending);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private static TikTokAccountProfile CreateCommandAccount(string root) => new()
     {
         Id = "command-test", Name = "test", TiktokUploadProfilePath = root,
