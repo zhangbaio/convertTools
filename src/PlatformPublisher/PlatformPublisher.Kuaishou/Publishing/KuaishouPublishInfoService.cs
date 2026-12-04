@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -47,7 +46,13 @@ public sealed class KuaishouPublishInfoService
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    private static readonly HttpClient Http = new();
+    private static readonly KuaishouPublishInfoClient DefaultClient =
+        new(new HttpClient { Timeout = Timeout.InfiniteTimeSpan });
+    private readonly KuaishouPublishInfoClient _client;
+
+    public KuaishouPublishInfoService() => _client = DefaultClient;
+
+    internal KuaishouPublishInfoService(HttpClient http) => _client = new(http);
 
     public async Task PrepareAsync(
         string projectDirectory,
@@ -86,35 +91,72 @@ public sealed class KuaishouPublishInfoService
             throw new InvalidOperationException("缺少有效的原始简介，不能只凭剧名生成快手发布信息。");
 
         var existingTitle = First(info, "新剧名");
-        var compliance = BuildCompliance(config);
+        var compliance = BuildCompliance();
         var catalog = autoFill ? await KuaishouClassificationCatalog.LoadForPreparationAsync(config, cancellationToken) : null;
         var categories = catalog?.Tags ?? KuaishouFormCatalog.Categories;
         var plots = catalog?.Plots ?? KuaishouFormCatalog.Plots;
         string? retry = null;
+        KuaishouTextRequestOptions options = default;
+        string? lastFailure = null;
         JsonElement? accepted = null;
-        IReadOnlyList<string> issues = [];
         IReadOnlyList<string> policyHits = [];
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            progress?.Report(attempt == 1
-                ? "快手发布信息：一次请求生成剧名、简介、标签、观众、分类和情节"
-                : $"快手发布信息：第 {attempt} 次重试，{retry}");
-            var payload = await RequestAsync(ai, BuildUserPrompt(
-                originalTitle, sourceSynopsis, First(info, "集数"), rewrite, existingTitle, compliance, retry, categories, plots), cancellationToken);
-            issues = Validate(payload, config, originalTitle, sourceSynopsis, rewrite, autoFill, existingTitle, catalog);
+            if (attempt == 1)
+                progress?.Report("快手发布信息：开始请求模型生成剧名、简介和发布字段");
+            JsonElement payload;
+            string diagnostic;
+            try
+            {
+                (payload, diagnostic) = await _client.SendAsync(ai, BuildUserPrompt(
+                    originalTitle, sourceSynopsis, First(info, "集数"), rewrite, existingTitle, compliance, retry, categories, plots),
+                    options, cancellationToken);
+            }
+            catch (KuaishouTextRequestException ex)
+            {
+                lastFailure = $"{ex.Message} · 第 {attempt}/{MaxAttempts} 次请求";
+                if (ex.Kind == KuaishouTextFailure.Terminal)
+                    throw new InvalidOperationException(lastFailure, ex);
+                if (attempt == MaxAttempts)
+                    break;
+
+                retry = ex.Reason + " 请重新生成完整的 JSON 对象。";
+                options = ex.Kind switch
+                {
+                    KuaishouTextFailure.Truncated when options.OutputLimit is { } limit =>
+                        options with { OutputLimit = Math.Min(limit * 2, 16384) },
+                    KuaishouTextFailure.UnsupportedJsonMode => options with { JsonMode = false },
+                    KuaishouTextFailure.UnsupportedOutputLimit => options with { OutputLimit = null },
+                    _ => options,
+                };
+                progress?.Report($"快手发布信息将重试 · {lastFailure}");
+                await Task.Delay(TimeSpan.FromMilliseconds(300 * attempt), cancellationToken);
+                continue;
+            }
+
+            var issues = Validate(payload, config, originalTitle, sourceSynopsis, rewrite, autoFill, existingTitle, catalog);
             var hits = PolicyHits(payload, config, rewrite);
             if (issues.Count == 0)
             {
                 accepted = payload;
                 policyHits = hits;
                 if (hits.Count == 0)
+                {
+                    progress?.Report($"快手发布信息字段已通过校验 · {diagnostic} · 第 {attempt}/{MaxAttempts} 次请求");
                     break;
+                }
             }
-            retry = string.Join("；", issues.Concat(hits));
+            var retryParts = new List<string>(issues);
+            if (hits.Count > 0)
+                retryParts.Add("请把相关表述改成中性说法");
+            retry = string.Join("；", retryParts);
+            lastFailure = $"快手发布信息字段校验不通过：{string.Join("；", issues)} · {diagnostic} · 第 {attempt}/{MaxAttempts} 次请求";
+            if (attempt < MaxAttempts)
+                progress?.Report($"快手发布信息将重试 · {(issues.Count > 0 ? lastFailure : $"发布规则待核对 · {diagnostic} · 第 {attempt}/{MaxAttempts} 次请求")}");
         }
         if (accepted is null)
-            throw new InvalidOperationException("快手发布信息不合格：" + string.Join("；", issues));
+            throw new InvalidOperationException(lastFailure ?? "未取得可用的快手发布信息。");
         if (policyHits.Count > 0)
             progress?.Report("快手发布信息仍" + string.Join("；", policyHits) + "，已照常写入，请人工确认");
 
@@ -175,11 +217,11 @@ public sealed class KuaishouPublishInfoService
         if (rewrite)
         {
             if (!IsHanTitle(title, TitleMinLength, TitleMaxLength))
-                issues.Add($"新剧名必须是 {TitleMinLength}-{TitleMaxLength} 个汉字，当前「{title}」");
+                issues.Add($"新剧名必须是 {TitleMinLength}-{TitleMaxLength} 个汉字");
             else if (SameText(title, originalTitle))
                 issues.Add("新剧名不能与原剧名相同");
             if (!IsHanTitle(shortTitle, ShortTitleMinLength, ShortTitleMaxLength))
-                issues.Add($"短标题必须是 {ShortTitleMinLength}-{ShortTitleMaxLength} 个汉字，当前「{shortTitle}」");
+                issues.Add($"短标题必须是 {ShortTitleMinLength}-{ShortTitleMaxLength} 个汉字");
             else if (SameText(shortTitle, title) || SameText(shortTitle, originalTitle))
                 issues.Add("短标题不能与新剧名或原剧名相同");
             if (!TryReadOutputStrings(payload, "tags", out var tags) || tags.Count != 3)
@@ -193,7 +235,7 @@ public sealed class KuaishouPublishInfoService
         }
         else if (existingTitle.Length > 0 && title != existingTitle)
         {
-            issues.Add("这次只补齐字段，新剧名必须保持「" + existingTitle + "」");
+            issues.Add("这次只补齐字段，新剧名必须保持原值");
         }
 
         if (description.Length < SynopsisMinLength || description.Length > SynopsisMaxLength)
@@ -301,42 +343,8 @@ public sealed class KuaishouPublishInfoService
         string userPrompt,
         CancellationToken cancellationToken)
     {
-        var seconds = Math.Clamp(ai.TimeoutSeconds, 10, 600);
-        var body = JsonSerializer.Serialize(new
-        {
-            model = ai.Model.Trim(),
-            temperature = 0.4,
-            thinking = new { type = "disabled" },
-            messages = new object[]
-            {
-                new { role = "system", content = ai.Prompt },
-                new { role = "user", content = userPrompt },
-            },
-        }, PromptJsonOptions);
-        using var request = new HttpRequestMessage(HttpMethod.Post, ai.Endpoint.TrimEnd('/') + "/chat/completions")
-        {
-            Content = new StringContent(body, Encoding.UTF8, "application/json"),
-        };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ai.ApiKey.Trim());
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
-        try
-        {
-            using var response = await Http.SendAsync(request, timeout.Token);
-            var raw = await response.Content.ReadAsStringAsync(timeout.Token);
-            if (!response.IsSuccessStatusCode)
-                throw new InvalidOperationException($"快手发布信息请求失败：HTTP {(int)response.StatusCode} {Trim(raw)}");
-            using var document = JsonDocument.Parse(raw);
-            var content = document.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
-            return ParseContent(content);
-        }
-        catch (OperationCanceledException ex)
-        {
-            var failure = RequestFailure(ex, cancellationToken, seconds);
-            if (ReferenceEquals(failure, ex))
-                throw;
-            throw failure;
-        }
+        var (payload, _) = await DefaultClient.SendAsync(ai, userPrompt, default, cancellationToken);
+        return payload;
     }
 
     public static Exception RequestFailure(OperationCanceledException exception, CancellationToken callerToken, int timeoutSeconds)
@@ -375,24 +383,6 @@ public sealed class KuaishouPublishInfoService
         return payload.ToJsonString(PromptJsonOptions);
     }
 
-    private static JsonElement ParseContent(string content)
-    {
-        var text = content.Trim();
-        if (text.StartsWith("```", StringComparison.Ordinal))
-        {
-            var firstLine = text.IndexOf('\n');
-            var last = text.LastIndexOf("```", StringComparison.Ordinal);
-            if (firstLine >= 0 && last > firstLine)
-                text = text[(firstLine + 1)..last].Trim();
-        }
-        var start = text.IndexOf('{');
-        var end = text.LastIndexOf('}');
-        if (start < 0 || end <= start)
-            throw new InvalidOperationException("快手发布信息没有返回 JSON。");
-        using var document = JsonDocument.Parse(text[start..(end + 1)]);
-        return document.RootElement.Clone();
-    }
-
     private static Draft ReadDraft(JsonElement payload, IReadOnlyList<KuaishouFormOption> categories, IReadOnlyList<KuaishouFormOption> plots)
     {
         KuaishouFormCatalog.TryMatch(KuaishouFormCatalog.Audience, AudienceText(Text(payload, "audience")), out var audience);
@@ -413,7 +403,7 @@ public sealed class KuaishouPublishInfoService
             return [$"{label}必须是包含 {min}-{max} 个非空字符串的数组"];
         var unknown = values.Where(value => !options.Any(option => option.Label == value)).ToArray();
         if (unknown.Length > 0)
-            return [$"{label}不在选项中：{string.Join('、', unknown)}"];
+            return [$"{label}含有不在选项中的值"];
         return values.Distinct(StringComparer.Ordinal).Count() == values.Count ? [] : [$"{label}不能重复"];
     }
 
@@ -426,28 +416,10 @@ public sealed class KuaishouPublishInfoService
             .DistinctBy(option => option.Value)
             .ToArray();
 
-    public static JsonObject BuildCompliance(KuaishouPersonalConfig config)
+    public static JsonObject BuildCompliance() => new()
     {
-        var combinations = new JsonArray();
-        foreach (var (category, groups) in SynopsisCombinations(config))
-        {
-            var groupJson = new JsonObject();
-            foreach (var (group, terms) in groups)
-                groupJson[group] = new JsonArray(terms.Select(term => (JsonNode?)JsonValue.Create(term)).ToArray());
-            combinations.Add(new JsonObject { ["category"] = category, ["groups"] = groupJson });
-        }
-        return new JsonObject
-        {
-            ["rule"] = "title、short_title、tags 不得出现 title_forbidden 中的任何词；description 不得出现 synopsis_forbidden 中的任何词；" +
-                       "词语作为更长词语的一部分出现也算违规。description 不得同时出现 synopsis_forbidden_combinations 同一条规则里每个概念组的说法。" +
-                       "涉及相关剧情时改用平实、中性的说法，不要用近义词规避。输出前逐条自查，命中就重写。",
-            ["title_forbidden"] = CategoryJson(KuaishouContentPolicyText.EffectiveCategoryMap(
-                config.DramaTitlePolicyJson, KuaishouContentPolicyDefaults.TitlePolicyJson, "categories", "disabled")),
-            ["synopsis_forbidden"] = CategoryJson(KuaishouContentPolicyText.EffectiveCategoryMap(
-                config.SynopsisPolicyJson, KuaishouContentPolicyDefaults.SynopsisPolicyJson, "categories", "disabled")),
-            ["synopsis_forbidden_combinations"] = combinations,
-        };
-    }
+        ["rule"] = "用平实书面语。不要把炫富、羞辱、极端报复、低俗、违法或血腥写成看点。涉及这些情节时保留因果，改成中性说法。",
+    };
 
     public static IReadOnlyList<string> PolicyHits(JsonElement payload, KuaishouPersonalConfig config, bool rewrite)
     {
@@ -480,14 +452,6 @@ public sealed class KuaishouPublishInfoService
 
     private static IEnumerable<string> Matches(string text, IEnumerable<string> terms) =>
         terms.Where(term => term.Length > 0 && text.Contains(term, StringComparison.OrdinalIgnoreCase));
-
-    private static JsonObject CategoryJson(IReadOnlyDictionary<string, List<string>> categories)
-    {
-        var result = new JsonObject();
-        foreach (var (category, terms) in categories)
-            result[category] = new JsonArray(terms.Select(term => (JsonNode?)JsonValue.Create(term)).ToArray());
-        return result;
-    }
 
     private static bool HasRepeatedContent(string value)
     {
@@ -565,7 +529,6 @@ public sealed class KuaishouPublishInfoService
     private static string Collapse(string value) =>
         string.Join(' ', value.Replace('\r', ' ').Replace('\n', ' ').Split(' ', StringSplitOptions.RemoveEmptyEntries));
 
-    private static string Trim(string value) => value.Length <= 300 ? value : value[..300];
 
     private static double ParseDouble(string? value, double fallback) =>
         double.TryParse(value, out var parsed) ? parsed : fallback;

@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text;
 using System.Text.Json;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Kuaishou.Publishing;
@@ -7,6 +9,180 @@ namespace PlatformPublisher.Kuaishou.Tests;
 
 public sealed class KuaishouPublishInfoServiceTests
 {
+    private const string SyntheticInfo = "原剧名：原来的剧名\n简介：原来的简介。\n集数：55\n";
+
+    [Fact]
+    public async Task Known_model_retries_truncation_and_plain_text_then_writes_valid_fields()
+    {
+        using var handler = new Replies(
+            Completion("{\"title\":\"", "length"), Completion("下面是回复，无 JSON", "stop"), Completion(ValidCompletion()));
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
+        try
+        {
+            var path = CreateInfo(directory.FullName);
+            var progress = new CapturedProgress();
+            await PrepareAsync(directory.FullName, http, progress);
+
+            Assert.Equal(3, handler.Bodies.Count);
+            Assert.All(handler.Bodies, body =>
+            {
+                Assert.False(body.TryGetProperty("response_format", out _));
+                Assert.False(body.TryGetProperty("max_completion_tokens", out _));
+                Assert.Equal("只生成合法 JSON。", body.GetProperty("messages")[0].GetProperty("content").GetString());
+            });
+            Assert.Contains("被截断", UserPrompt(handler.Bodies[1]));
+            Assert.Contains("有效的 JSON 对象", UserPrompt(handler.Bodies[2]));
+            Assert.Contains(progress.Messages, message => message.Contains("finish_reason=length") && message.Contains("HTTP 200"));
+            Assert.Contains(progress.Messages, message => message.Contains("第 3/3 次请求") && message.Contains("已通过校验"));
+            Assert.Contains("新剧名：归途灯火", File.ReadAllText(path));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Seed_model_request_stays_a_plain_chat_completion()
+    {
+        using var handler = new Replies(Completion(ValidCompletion()));
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
+        try
+        {
+            CreateInfo(directory.FullName);
+            await PrepareAsync(directory.FullName, http);
+
+            var body = Assert.Single(handler.Bodies);
+            Assert.Equal("doubao-seed-2-1-lite-260915", body.GetProperty("model").GetString());
+            Assert.Equal(0.4, body.GetProperty("temperature").GetDouble());
+            Assert.Equal("disabled", body.GetProperty("thinking").GetProperty("type").GetString());
+            Assert.False(body.TryGetProperty("response_format", out _));
+            Assert.False(body.TryGetProperty("max_completion_tokens", out _));
+            Assert.Equal("只生成合法 JSON。", body.GetProperty("messages")[0].GetProperty("content").GetString());
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("format", 3, "JSON 对象")]
+    [InlineData("invalid-fields", 3, "字段校验")]
+    [InlineData("auth", 1, "鉴权失败")]
+    [InlineData("refusal", 1, "明确拒绝")]
+    public async Task Terminal_or_exhausted_failures_preserve_source_and_never_log_response_text(
+        string scenario, int attempts, string expected)
+    {
+        var reply = scenario switch
+        {
+            "format" => Completion("raw-sensitive-text"),
+            "invalid-fields" => Completion("""{"title":"raw-sensitive-text"}"""),
+            "auth" => (HttpStatusCode.Unauthorized, """{"error":{"message":"raw-sensitive-text"}}"""),
+            _ => Completion("raw-sensitive-text", "content_filter"),
+        };
+        using var handler = new Replies(reply, reply, reply);
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
+        try
+        {
+            var path = CreateInfo(directory.FullName);
+            var progress = new CapturedProgress();
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                PrepareAsync(directory.FullName, http, progress, endpoint: "https://example.test/v1"));
+            Assert.Equal(attempts, handler.Bodies.Count);
+            Assert.All(handler.Bodies, body =>
+            {
+                Assert.False(body.TryGetProperty("response_format", out _));
+                Assert.False(body.TryGetProperty("max_completion_tokens", out _));
+            });
+            Assert.Contains(expected, failure.Message);
+            Assert.DoesNotContain("raw-sensitive-text", failure.Message + string.Join("", progress.Messages));
+            Assert.Equal(SyntheticInfo, File.ReadAllText(path));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Cancellation_after_a_bad_reply_does_not_consume_another_request_or_write_fields()
+    {
+        using var handler = new Replies(Completion("请重试"));
+        using var http = new HttpClient(handler);
+        using var cancel = new CancellationTokenSource();
+        var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
+        try
+        {
+            var path = CreateInfo(directory.FullName);
+            var progress = new CapturedProgress(message =>
+            {
+                if (message.Contains("将重试"))
+                    cancel.Cancel();
+            });
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                PrepareAsync(directory.FullName, http, progress, ct: cancel.Token));
+            Assert.Single(handler.Bodies);
+            Assert.Equal(SyntheticInfo, File.ReadAllText(path));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static Task PrepareAsync(string directory, HttpClient http, CapturedProgress? progress = null,
+        string endpoint = "https://ark.cn-beijing.volces.com/api/v3", CancellationToken ct = default) =>
+        new KuaishouPublishInfoService(http).PrepareAsync(directory, new KuaishouPersonalConfig(),
+            new(endpoint, "test-key", "doubao-seed-2-1-lite-260915", 10, "只生成合法 JSON。"),
+            rewrite: true, autoFill: false, enterprise: true, progress, ct);
+
+    private static string CreateInfo(string directory)
+    {
+        var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(directory).WorkflowDirectory;
+        Directory.CreateDirectory(workflow);
+        var path = Path.Combine(workflow, "短剧信息.txt");
+        File.WriteAllText(path, SyntheticInfo);
+        return path;
+    }
+
+    private static string ValidCompletion() => JsonSerializer.Serialize(new
+    {
+        title = "归途灯火", short_title = "灯火再亮起来", description = Synopsis(), tags = new[] { "家庭", "误会", "团圆" },
+    });
+
+    private static string UserPrompt(JsonElement body) =>
+        body.GetProperty("messages")[1].GetProperty("content").GetString()!;
+
+    private static (HttpStatusCode, string) Completion(string text, string finish = "stop") =>
+        (HttpStatusCode.OK, JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = finish, message = new { content = text } } } }));
+
+    private sealed class CapturedProgress(Action<string>? onMessage = null) : IProgress<string>
+    {
+        internal List<string> Messages { get; } = [];
+        public void Report(string value)
+        {
+            Messages.Add(value);
+            onMessage?.Invoke(value);
+        }
+    }
+
+    private sealed class Replies(params (HttpStatusCode Status, string Body)[] responses) : HttpMessageHandler
+    {
+        internal List<JsonElement> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var payload = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var reply = responses[Bodies.Count];
+            Bodies.Add(payload.RootElement.Clone());
+            return new HttpResponseMessage(reply.Status) { Content = new StringContent(reply.Body, Encoding.UTF8, "application/json") };
+        }
+    }
+
     [Fact]
     public void Catalog_contains_official_audience_category_and_plot()
     {
@@ -105,24 +281,51 @@ public sealed class KuaishouPublishInfoServiceTests
             """.Replace("DESCRIPTION", Synopsis()))!.AsObject();
 
     [Fact]
-    public void Compliance_prompt_carries_the_configured_terms_and_combinations()
+    public void Compliance_prompt_keeps_a_short_rule_and_omits_the_lexicon()
     {
-        var config = new KuaishouPersonalConfig
-        {
-            DramaTitlePolicyJson = """{"categories":{"自定义":["剧名禁词"]}}""",
-            SynopsisPolicyJson = """
-                {"categories":{"自定义":["简介禁词"]},"concept_groups":{"甲":["阿一"],"乙":["阿二"]},
-                 "combination_rules":[{"category":"甲乙组合","required_groups":["甲","乙"]}]}
-                """,
-        };
-
-        var json = KuaishouPublishInfoService.BuildCompliance(config).ToJsonString(
+        var json = KuaishouPublishInfoService.BuildCompliance().ToJsonString(
             new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
 
-        Assert.Contains("剧名禁词", json);
-        Assert.Contains("简介禁词", json);
-        Assert.Contains("甲乙组合", json);
-        Assert.Contains("阿二", json);
+        Assert.Contains("改成中性说法", json);
+        Assert.DoesNotContain("title_forbidden", json);
+        Assert.DoesNotContain("synopsis_forbidden", json);
+    }
+
+    [Fact]
+    public async Task Policy_hit_retry_does_not_send_the_matched_term_back_to_the_model()
+    {
+        const string forbidden = "锆石禁词";
+        var config = new KuaishouPersonalConfig
+        {
+            DramaTitlePolicyJson = "{\"categories\":{\"自定义\":[\"" + forbidden + "\"]}}",
+        };
+        var hit = JsonSerializer.Serialize(new
+        {
+            title = forbidden,
+            short_title = "灯火再亮起来",
+            description = Synopsis(),
+            tags = new[] { "家庭", "误会", "团圆" },
+        });
+        using var handler = new Replies(Completion(hit), Completion(ValidCompletion()));
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
+        try
+        {
+            CreateInfo(directory.FullName);
+            await new KuaishouPublishInfoService(http).PrepareAsync(directory.FullName, config,
+                new("https://ark.cn-beijing.volces.com/api/v3", "test-key", "doubao-seed-2-1-lite-260915", 10, "只生成合法 JSON。"),
+                rewrite: true, autoFill: false, enterprise: true, progress: null, CancellationToken.None);
+
+            Assert.Equal(2, handler.Bodies.Count);
+            Assert.DoesNotContain(forbidden, UserPrompt(handler.Bodies[0]));
+            Assert.DoesNotContain("title_forbidden", UserPrompt(handler.Bodies[0]));
+            Assert.Contains("中性说法", UserPrompt(handler.Bodies[1]));
+            Assert.DoesNotContain(forbidden, UserPrompt(handler.Bodies[1]));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     [Fact]
