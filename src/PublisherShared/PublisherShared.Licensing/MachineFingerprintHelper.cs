@@ -7,6 +7,9 @@ namespace PublisherShared.Licensing;
 
 public static class MachineFingerprintHelper
 {
+    private const string WindowsFingerprintKey = @"Software\ConvertTools\DeviceIdentity";
+    private static readonly object FingerprintLock = new();
+
     public static string GetMachineFingerprint()
     {
         var sources = new List<string>();
@@ -30,7 +33,28 @@ public static class MachineFingerprintHelper
         var joined = string.Join("|", sources.Where(s => !string.IsNullOrWhiteSpace(s)));
         if (joined.Length == 0)
             joined = "UNKNOWN-MACHINE";
-        return Sha256Hex(joined);
+        var fingerprint = Sha256Hex(joined);
+        if (!OperatingSystem.IsWindows())
+            return fingerprint;
+
+        // Preserve the current server identity while removing the OS version from future lookups.
+        var hardwareKey = GetMachineFingerprintLegacy();
+        lock (FingerprintLock)
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.CreateSubKey(WindowsFingerprintKey);
+                if (key.GetValue(hardwareKey) is string saved && saved.Length == 64 && saved.All(Uri.IsHexDigit))
+                    return saved;
+
+                key.SetValue(hardwareKey, fingerprint, RegistryValueKind.String);
+                return fingerprint;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            {
+                return hardwareKey;
+            }
+        }
     }
 
     public static string GetMachineFingerprintLegacy()
