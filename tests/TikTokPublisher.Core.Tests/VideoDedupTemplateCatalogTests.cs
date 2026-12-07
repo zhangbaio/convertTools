@@ -143,6 +143,25 @@ public sealed class VideoDedupTemplateCatalogTests
         Assert.Equal(4, fixture.Catalog.Load().Templates.Count);
     }
 
+    [Fact]
+    public void RestoreMergesUnboundTemplatesAndKeepsAccountSelectionAcrossRepeatedImports()
+    {
+        using var source = new Fixture();
+        using var target = new Fixture();
+        var profile = Profile("synced");
+        var selected = source.Catalog.Save(null, "共享模板", Preset(4));
+        var unused = source.Catalog.Save(null, "备用模板", Preset(5));
+        var local = target.Catalog.Save(null, "共享模板", Preset(1));
+        var selections = new Dictionary<string, VideoDedupTemplateEntry> { [profile.Id] = selected };
+        target.Catalog.ImportAccountSelections(selections, [profile], [selected, unused]);
+        target.Catalog.ImportAccountSelections(selections, [profile], [selected, unused]);
+        var snapshot = target.Catalog.Load();
+        Assert.Equal(5, snapshot.Templates.Count);
+        Assert.Contains(snapshot.Templates, entry => entry.Id == local.Id && entry.Preset.TrimStartSeconds == 1);
+        Assert.Contains(snapshot.Templates, entry => entry.Id == unused.Id && entry.Preset.TrimStartSeconds == 5);
+        Assert.Equal(4, snapshot.DefaultFor(VideoDedupTemplateAccount.ForTikTok(profile)).Preset.TrimStartSeconds);
+    }
+
     private static VideoDedupPreset Preset(double trim) => new() { TrimStartSeconds = trim };
 
     private static TikTokAccountProfile Profile(string id, bool overseas = false) =>

@@ -176,46 +176,72 @@ public sealed class VideoDedupTemplateCatalog(string dataRoot)
     internal static VideoDedupPreset BuiltInFor(VideoDedupTemplateAccount account) =>
         BuiltInTemplates.Value.First(item => item.Id == account.DefaultTemplateId).Preset.Clone();
 
-    internal Dictionary<string, VideoDedupTemplateEntry> CaptureAccountSelections(IEnumerable<TikTokAccountProfile> accounts)
+    internal static bool NeedsBackup(VideoDedupTemplateEntry template)
     {
-        var snapshot = Load();
+        var seed = BuiltInTemplates.Value.FirstOrDefault(entry => entry.Id == template.Id);
+        return seed is null || seed.Preset.Fingerprint() != template.Preset.Fingerprint();
+    }
+
+    internal Dictionary<string, VideoDedupTemplateEntry> CaptureAccountSelections(
+        IEnumerable<TikTokAccountProfile> accounts, VideoDedupTemplateSnapshot? snapshot = null)
+    {
+        snapshot ??= Load();
         var selections = new Dictionary<string, VideoDedupTemplateEntry>(StringComparer.OrdinalIgnoreCase);
         foreach (var profile in accounts)
         {
             var account = VideoDedupTemplateAccount.ForTikTok(profile);
-            if (snapshot.SelectedTemplateId(account) is not null)
-                selections[account.Id] = snapshot.DefaultFor(account);
+            var entry = snapshot.DefaultFor(account);
+            if (snapshot.SelectedTemplateId(account) is not null || NeedsBackup(entry))
+                selections[account.Id] = entry;
         }
         return selections;
     }
 
     internal void ImportAccountSelections(
-        IReadOnlyDictionary<string, VideoDedupTemplateEntry> selections, IEnumerable<TikTokAccountProfile> accounts) =>
+        IReadOnlyDictionary<string, VideoDedupTemplateEntry>? selections, IEnumerable<TikTokAccountProfile> accounts,
+        IEnumerable<VideoDedupTemplateEntry>? templates = null) =>
         Edit(state =>
         {
             var imported = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var profile in accounts)
+            string Resolve(VideoDedupTemplateEntry entry)
             {
-                var account = VideoDedupTemplateAccount.ForTikTok(profile);
-                if (!selections.TryGetValue(account.Id, out var entry))
-                {
-                    state.AccountDefaults.Remove(account.BindingKey);
-                    continue;
-                }
-
-                if (entry is null || string.IsNullOrWhiteSpace(entry.Id) || entry.Preset is null)
+                if (entry is null || string.IsNullOrWhiteSpace(entry.Id) || entry.Id == FollowDefaultId || entry.Preset is null)
                     throw new JsonException("导入的去重模板缺少参数或标识。");
                 if (!imported.TryGetValue(entry.Id, out var id))
                 {
                     var fingerprint = entry.Preset.Fingerprint();
+                    var importedId = Convert.ToHexString(SHA256.HashData(
+                        Encoding.UTF8.GetBytes(entry.Id + ":" + fingerprint))).ToLowerInvariant();
                     var existing = state.Templates.FirstOrDefault(template =>
-                        (template.Id == entry.Id || template.Name == entry.Name) &&
+                        (template.Id == entry.Id || template.Id == importedId ||
+                         template.Name.Equals(entry.Name, StringComparison.OrdinalIgnoreCase)) &&
                         template.Preset.Fingerprint() == fingerprint);
                     var name = string.IsNullOrWhiteSpace(entry.Name) ? "导入模板" : entry.Name.Trim();
-                    id = existing?.Id ?? SaveTemplate(state, null, UniqueName(state, name), entry.Preset).Id;
+                    if (existing is null)
+                    {
+                        id = IsBuiltIn(entry.Id) || state.Templates.Any(template => template.Id == entry.Id)
+                            ? importedId : entry.Id;
+                        if (state.Templates.Any(template => template.Id == id))
+                            throw new JsonException("导入的去重模板标识冲突。");
+                        state.Templates.Add(CreateEntry(id, UniqueName(state, name), entry.Preset));
+                    }
+                    else id = existing.Id;
                     imported[entry.Id] = id;
                 }
-                state.AccountDefaults[account.BindingKey] = id;
+                return id;
+            }
+            foreach (var template in templates ?? [])
+                Resolve(template);
+            if (selections is not null)
+            {
+                foreach (var profile in accounts)
+                {
+                    var account = VideoDedupTemplateAccount.ForTikTok(profile);
+                    if (selections.TryGetValue(account.Id, out var entry))
+                        state.AccountDefaults[account.BindingKey] = Resolve(entry);
+                    else
+                        state.AccountDefaults.Remove(account.BindingKey);
+                }
             }
             return (0, true);
         });

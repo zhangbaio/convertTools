@@ -35,10 +35,13 @@ public static class PublisherConfigTransfer
         Directory.CreateDirectory(tempRoot);
         try
         {
+            var dedupCatalog = VideoDedupTemplateCatalog.OpenDefault();
+            var dedup = dedupCatalog.Load();
+            manifest.DedupTemplates = dedup.Templates.Where(VideoDedupTemplateCatalog.NeedsBackup).ToArray();
             if (File.Exists(AppPaths.AccountsFile))
             {
                 var destination = Path.Combine(tempRoot, "accounts.json");
-                manifest.DedupTemplateSelections = VideoDedupTemplateCatalog.OpenDefault().CaptureAccountSelections(accounts);
+                manifest.DedupTemplateSelections = dedupCatalog.CaptureAccountSelections(accounts, dedup);
                 if (accounts.Any(account => !string.IsNullOrWhiteSpace(account.VideoDedupTemplateId) || account.VideoDedupPreset is not null))
                 {
                     var accountJson = JsonNode.Parse(File.ReadAllText(AppPaths.AccountsFile))!.AsArray();
@@ -255,15 +258,16 @@ public static class PublisherConfigTransfer
             }
 
             AccountStore.SaveAccounts(current);
-            if (manifest.DedupTemplateSelections is { } selections)
+            if (manifest.DedupTemplateSelections is not null || manifest.DedupTemplates is not null)
             {
                 try
                 {
-                    VideoDedupTemplateCatalog.OpenDefault().ImportAccountSelections(selections, importedAccounts);
+                    VideoDedupTemplateCatalog.OpenDefault().ImportAccountSelections(
+                        manifest.DedupTemplateSelections, importedAccounts, manifest.DedupTemplates);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
                 {
-                    notes.Add($"账号已导入，已有去重模板选择未更新：{ex.Message}");
+                    notes.Add($"账号已导入，视频去重配置未更新：{ex.Message}");
                 }
             }
             var activeId = manifest.ActiveAccountId;
@@ -858,6 +862,7 @@ public static class PublisherConfigTransfer
         public bool HasAppSettings { get; set; }
         public bool HasSharedExcel { get; set; }
         public Dictionary<string, VideoDedupTemplateEntry>? DedupTemplateSelections { get; set; }
+        public VideoDedupTemplateEntry[]? DedupTemplates { get; set; }
 
         [JsonIgnore]
         public bool IncludesRunData =>
