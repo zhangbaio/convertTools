@@ -5,6 +5,7 @@ using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
 using PdfSharp.Drawing;
 using PdfSharp.Pdf;
+using PublisherShared.Certificates;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using SixLabors.ImageSharp.Processing;
@@ -160,15 +161,7 @@ internal sealed class BuiltInProofMaterialPdfRenderer : ITikTokProofMaterialPdfR
         const double fontSize = 14.05, firstLineIndent = 42;
         using var output = new PdfDocument();
         output.Info.Title = text[titleIndex];
-        XFont font;
-        try
-        {
-            font = new XFont("SimSun", fontSize);
-        }
-        catch (Exception ex) when (ex.GetBaseException() is FileNotFoundException)
-        {
-            font = new XFont(FontFamily, fontSize);
-        }
+        var font = new XFont(TimestampCertificateService.ResolveChineseSerifFamily(), fontSize);
         XGraphics? graphics = null;
         double baseline = 0;
         try

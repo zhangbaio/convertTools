@@ -56,6 +56,7 @@ public sealed class TikTokProofMaterialPdfRenderService
             _ => [_libreOfficeRenderer],
         };
         var errors = new List<string>();
+        Exception? lastError = null;
 
         foreach (var renderer in renderers)
         {
@@ -85,6 +86,7 @@ public sealed class TikTokProofMaterialPdfRenderService
             }
             catch (Exception exception)
             {
+                lastError = exception;
                 TryDelete(temporaryPdfPath);
                 errors.Add($"{renderer.Name}: {ShortMessage(exception)}");
                 if (!ReferenceEquals(renderer, renderers[^1]))
@@ -95,7 +97,7 @@ public sealed class TikTokProofMaterialPdfRenderService
         }
 
         throw new InvalidOperationException(
-            $"证明材料 PDF 生成失败：{string.Join("；", errors)}");
+            $"证明材料 PDF 生成失败：{string.Join("；", errors)}", lastError);
     }
 
     public static void ValidatePdf(string pdfPath)
