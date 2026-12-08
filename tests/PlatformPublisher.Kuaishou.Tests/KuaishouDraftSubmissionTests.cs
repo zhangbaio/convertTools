@@ -1,4 +1,5 @@
 using System.Text.Json;
+using PlatformPublisher.Common.Models;
 using PlatformPublisher.Kuaishou.Publishing;
 using Xunit;
 
@@ -7,6 +8,36 @@ namespace PlatformPublisher.Kuaishou.Tests;
 public sealed class KuaishouDraftSubmissionTests
 {
     private const string SeriesId = "12345678";
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public async Task ReconnectingOnlyQueriesAPreviouslyPendingSubmission(int auditStatus, bool confirmed)
+    {
+        var root = Directory.CreateTempSubdirectory("kuaishou-resume-review-");
+        try
+        {
+            var gateway = new DraftGateway([auditStatus], """[{"episodeId":101,"orderNo":0,"videoStatus":1}]""");
+            var store = new KuaishouPersonalUploadStateStore();
+            var platform = PublishPlatform.KuaishouPersonalRevenue;
+            var state = new KuaishouPersonalUploadState { MiniSeriesId = SeriesId, CurrentStage = "submission_pending" };
+            await store.SaveAsync(root.FullName, state, CancellationToken.None, platform);
+            var run = () => KuaishouDraftSubmission.ReconcilePendingAsync(
+                gateway, state, store, root.FullName, platform, 1, CancellationToken.None);
+            if (confirmed)
+                await run();
+            else
+                await Assert.ThrowsAsync<InvalidOperationException>(run);
+            Assert.Equal(0, gateway.SubmitCalls);
+            var saved = store.Load(root.FullName, platform);
+            Assert.Equal(confirmed, saved.ReviewSubmitted);
+            Assert.Equal(!confirmed, saved.IsReviewResultPending);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
 
     [Theory]
     [InlineData("\"PROCESSING\"")]

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using PlatformPublisher.Common.Models;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
@@ -46,6 +47,18 @@ public sealed record KuaishouDraftInspection(
 public static class KuaishouDraftSubmission
 {
     private enum EpisodeState { Ready, Processing, Unavailable }
+
+    internal static async Task ReconcilePendingAsync(IKuaishouKdjGateway gateway,
+        KuaishouPersonalUploadState state, KuaishouPersonalUploadStateStore store, string workflow,
+        PublishPlatform platform, int currentEpisodeCount, CancellationToken ct)
+    {
+        var expected = state.VideoBatchEpisodeCount > 0 ? state.VideoBatchEpisodeCount : currentEpisodeCount;
+        var inspection = await InspectAsync(gateway, state.MiniSeriesId, expected, ct);
+        if (!inspection.AlreadySubmitted)
+            throw new InvalidOperationException("上次提审结果尚未确认，已保留原草稿。请先使用「检查草稿」核对平台状态。");
+        state.MarkAlreadyOnPlatform(inspection.SeriesId);
+        await store.SaveAsync(workflow, state, ct, platform);
+    }
 
     public static async Task<KuaishouDraftInspection> InspectAsync(
         IKuaishouKdjGateway gateway, string seriesId, int expectedEpisodes, CancellationToken cancellationToken)

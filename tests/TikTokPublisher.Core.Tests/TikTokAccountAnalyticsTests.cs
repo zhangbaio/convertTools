@@ -192,22 +192,43 @@ public class TikTokAccountAnalyticsTests
     }
 
     [Fact]
-    public void Revenue_parser_reads_total_and_completed_amounts()
+    public void Revenue_parser_reads_pending_amount_directly_from_account_summary()
     {
         const string json = """
             {"code":0,"data":{
-              "enterprises":[{"name":"湖北元通和科技有限公司"}],
+              "enterprises":[{"name":"示例公司"}],
               "totalBalance":{
-                "totalAmount":{"amount":"9575.34","currency":"USD"},
-                "pendingSettlementAmount":{"amount":"0.00","currency":"USD"},
-                "paymentProcessingAmount":{"amount":"0.00","currency":"USD"},
-                "paidAmount":{"amount":"9575.34","currency":"USD"}
+                "totalAmount":{"amount":"4047.74","currency":"USD"},
+                "pendingSettlementAmount":{"amount":"416.56","currency":"USD"},
+                "paymentProcessingAmount":{"amount":0,"currency":"USD"},
+                "paidAmount":{"amount":"3631.18","currency":"USD"}
               }}}
             """;
         var revenue = TikTokAccountAnalyticsLogic.ParseRevenue(json);
-        Assert.Equal("9575.34", revenue.TotalAmount);
-        Assert.Equal("9575.34", revenue.CompletedAmount);
-        Assert.Equal("湖北元通和科技有限公司", revenue.CompanyName);
+        Assert.Equal("4047.74", revenue.TotalAmount);
+        Assert.Equal("416.56", revenue.PendingAmount);
+        Assert.Equal("0", revenue.PayingAmount);
+        Assert.Equal("3631.18", revenue.CompletedAmount);
+        Assert.Equal("示例公司", revenue.CompanyName);
+    }
+
+    [Theory]
+    [InlineData("", null)]
+    [InlineData(",\"pendingSettlementAmount\":null", null)]
+    [InlineData(",\"pendingSettlementAmount\":{\"amount\":\"N/A\"}", null)]
+    [InlineData(",\"pendingSettlementAmount\":{\"amount\":\"0.00\"}", "0.00")]
+    public void Revenue_parser_distinguishes_missing_or_invalid_pending_amount_from_reported_zero(
+        string pending, string? expected)
+    {
+        var response = $$"""
+            {"code":0,"data":{"totalBalance":{"totalAmount":10,"paymentProcessingAmount":0,"paidAmount":10{{pending}} } } }
+            """;
+
+        if (expected is null)
+            Assert.Contains("pendingSettlementAmount",
+                Assert.Throws<InvalidOperationException>(() => TikTokAccountAnalyticsLogic.ParseRevenue(response)).Message);
+        else
+            Assert.Equal(expected, TikTokAccountAnalyticsLogic.ParseRevenue(response).PendingAmount);
     }
 
     [Fact]

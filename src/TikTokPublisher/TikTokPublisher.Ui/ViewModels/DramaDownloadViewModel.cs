@@ -1057,7 +1057,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             return;
         }
 
-        selected = FilterAuthorExcludedItems(selected, $"{platformLabel} 队列");
+        selected = await FilterAuthorExcludedItemsAsync(selected, $"{platformLabel} 队列");
         if (selected.Count == 0) return;
 
         var target = CaptureTikTokQueueTarget();
@@ -1140,7 +1140,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             return;
         }
 
-        selected = FilterAuthorExcludedItems(selected, queueLabel);
+        selected = await FilterAuthorExcludedItemsAsync(selected, queueLabel);
         if (selected.Count == 0) return;
 
         var episodes = ResolveEpisodeSelection();
@@ -2301,31 +2301,38 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         public void Report(T value) => report(value);
     }
 
-    private List<DramaSearchItem> FilterAuthorExcludedItems(List<DramaSearchItem> selectedItems, string queueLabel)
+    private async Task<List<DramaSearchItem>> FilterAuthorExcludedItemsAsync(List<DramaSearchItem> selectedItems, string queueLabel)
     {
         var excluded = SplitKeywords(AuthorExclude);
         if (excluded.Count == 0) return selectedItems;
 
         var kept = new List<DramaSearchItem>();
-        var skipped = new List<DramaSearchItem>();
+        var skipped = new List<string>();
         foreach (var item in selectedItems)
         {
-            if (UploadTitleImportService.ShouldApplyAuthorExclusion(item.BookId)
-                && excluded.Any(token => ContainsToken(item.Author, token)))
-                skipped.Add(item);
+            var matched = UploadTitleImportService.ShouldApplyAuthorExclusion(item.BookId)
+                ? excluded.FirstOrDefault(token => ContainsToken(item.Author, token))
+                : null;
+            if (matched is not null)
+                skipped.Add($"《{item.Title}》 · 作者「{item.Author}」 · 命中排除词「{matched}」");
             else
                 kept.Add(item);
         }
 
         if (skipped.Count > 0)
         {
-            var preview = string.Join("、", skipped.Take(5).Select(item => $"{item.Title}({item.Author})"));
+            var preview = string.Join("、", skipped.Take(5));
             var suffix = skipped.Count > 5 ? $" 等共 {skipped.Count} 个" : "";
             LogRequested?.Invoke($"已按作者排除跳过：{preview}{suffix}");
         }
 
         if (kept.Count == 0)
-            LogRequested?.Invoke($"所选剧集均命中作者排除，未加入{queueLabel}");
+        {
+            var summary = $"所选剧集均命中作者排除，未加入{queueLabel}。";
+            ReportQueueBatchStatus(summary);
+            if (ShowQueueBatchFailureAsync is { } showFailure)
+                await showFailure(summary, skipped, false);
+        }
         return kept;
     }
 

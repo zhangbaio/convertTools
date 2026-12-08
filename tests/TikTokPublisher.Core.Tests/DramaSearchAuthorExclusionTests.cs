@@ -12,7 +12,7 @@ public sealed class DramaSearchAuthorExclusionTests : IDisposable
         "drama-search-author-exclusion-" + Guid.NewGuid().ToString("N") + ".db");
 
     [Fact]
-    public void Author_exclusion_keeps_result_visible_but_blocks_queue_import()
+    public async Task Author_exclusion_keeps_result_visible_but_blocks_queue_import()
     {
         var viewModel = new DramaDownloadViewModel(_databasePath)
         {
@@ -24,21 +24,29 @@ public sealed class DramaSearchAuthorExclusionTests : IDisposable
             BookId = "hghigh:target",
             Title = "我有六个黄毛爹",
             Author = "河马剧场",
-            EpisodeTotal = 72
+            EpisodeTotal = 72,
+            Selected = true,
         };
 
         var visible = Invoke<IReadOnlyList<DramaSearchItem>>(
             viewModel,
             "ApplySearchFilters",
             (object)new[] { item });
-        var queued = Invoke<List<DramaSearchItem>>(
-            viewModel,
-            "FilterAuthorExcludedItems",
-            new List<DramaSearchItem> { item },
-            "TikTok 队列");
-
         Assert.Same(item, Assert.Single(visible));
-        Assert.Empty(queued);
+        var row = new DramaSearchRowViewModel(item);
+        viewModel.SearchResults.Add(row);
+        viewModel.TikTokQueueTargetRequested += () => throw new InvalidOperationException("Excluded items must not reach target selection");
+        var exclusionShown = false;
+        viewModel.ShowQueueBatchFailureAsync = (_, _, _) =>
+        {
+            exclusionShown = true;
+            return Task.FromResult(false);
+        };
+
+        await viewModel.AddSelectedToTikTokQueueCommand.ExecuteAsync(null);
+
+        Assert.True(exclusionShown);
+        Assert.Same(row, Assert.Single(viewModel.SearchResults));
     }
 
     private static T Invoke<T>(object target, string methodName, params object[] arguments)

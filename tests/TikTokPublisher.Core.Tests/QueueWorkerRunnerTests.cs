@@ -2260,6 +2260,31 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task LicenseRejectionStopsTheQueueWithoutOpeningManualIntervention()
+    {
+        var root = Directory.CreateTempSubdirectory("queue-rejected-license-");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            var account = CreateCommandAccount(root.FullName);
+            var item = CreateReadyToUploadItem(1, account, root.FullName);
+            var host = new ImmediatePublishHost(_ => throw new PublisherShared.Licensing.LicenseRejectedException("设备授权已撤销"));
+            var runner = new QueueWorkerRunner();
+            var summary = await runner.RunAsync(root.FullName, [item], new() { EnabledSteps = [QueueStepKeys.UploadSeries] }, host,
+                CreateAccountStore(account), FinalAction.Publish, null, null, timeout.Token);
+            summary.Stopped.Should().BeTrue();
+            runner.ManualIntervention.HasPending.Should().BeFalse();
+            item.UploadSeriesStatus.Should().Be(QueueStepStatus.Stopped);
+            item.UploadConfirmationPending.Should().BeTrue();
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Unconfirmed_upload_remains_pending_and_the_next_attempt_requests_platform_verification()
     {
         var root = Directory.CreateTempSubdirectory("queue-verify-upload-");

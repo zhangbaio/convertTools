@@ -20,7 +20,7 @@ public partial class YunfanLicenseSettingsView : UserControl
     {
         var defaults = YunfanLicenseGate.GetLoginDefaults();
         ServerUrlBox.Text = defaults.ServerUrl;
-        VerifyIntervalText.Text = $"启动时 + 每 {LicenseAuthService.VerifyIntervalHours} 小时（系统固定）";
+        VerifyIntervalText.Text = $"启动时 + 每 {LicenseAuthService.VerifyIntervalMinutes} 分钟（系统固定）";
         var state = LicenseStore.Load();
         if (!state.IsActivated())
         {
@@ -80,8 +80,13 @@ public partial class YunfanLicenseSettingsView : UserControl
 
     private void OnSaveServerClick(object? sender, RoutedEventArgs e)
     {
+        if (!LicenseServerTrust.IsTrustedOrigin(ServerUrlBox.Text))
+        {
+            LicenseStatusText.Text = LicenseServerTrust.InvalidServerMessage;
+            return;
+        }
         var settings = YunfanClientSettingsRepository.Shared.Load();
-        settings.AuthServerUrl = (ServerUrlBox.Text ?? "").Trim().TrimEnd('/');
+        settings.AuthServerUrl = LicenseServerTrust.ProductionOrigin;
         YunfanClientSettingsRepository.Shared.Save(settings);
         LicenseStatusText.Text = "服务器地址已保存";
         Refresh();

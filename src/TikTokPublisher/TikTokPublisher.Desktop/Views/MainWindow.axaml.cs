@@ -436,10 +436,11 @@ public partial class MainWindow : Window
 
     public void StartLicenseVerifyTimer()
     {
+        LicenseQueueAccess.Enable();
         _licenseVerifyTimer?.Stop();
         _licenseVerifyTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromHours(LicenseAuthService.VerifyIntervalHours),
+            Interval = LicenseAuthService.OnlineVerificationInterval,
         };
         _licenseVerifyTimer.Tick += OnLicenseVerifyTimerTick;
         _licenseVerifyTimer.Start();
@@ -454,7 +455,24 @@ public partial class MainWindow : Window
         try
         {
             var previousToken = LicenseStore.Load().Token;
-            var state = await LicenseGate.VerifyAsync(forceVerify: true);
+            LicenseState? state;
+            try
+            {
+                state = await LicenseQueueAccess.VerifyOnlineAsync(force: true);
+                if (_licenseVerifyTimer is { } activeTimer)
+                    activeTimer.Interval = LicenseAuthService.OnlineVerificationInterval;
+            }
+            catch (LicenseNetworkException)
+            {
+                if (_licenseVerifyTimer is { } recoveryTimer)
+                    recoveryTimer.Interval = LicenseQueueAccess.RecoveryInterval;
+                _viewModel.StatusMessage = "授权服务暂时无法连接，等待联网复验后继续上传。";
+                return;
+            }
+            catch (LicenseServiceException)
+            {
+                state = null;
+            }
             var current = LicenseStore.Load();
             if (state is not null)
             {

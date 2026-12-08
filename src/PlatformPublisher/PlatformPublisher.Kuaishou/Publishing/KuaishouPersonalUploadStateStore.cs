@@ -15,6 +15,8 @@ public sealed class KuaishouPersonalUploadState
     public bool EpisodeInfoCompleted { get; set; }
     public bool VideosUploaded { get; set; }
     public bool ReviewSubmitted { get; set; }
+    public bool IsReviewResultPending =>
+        !ReviewSubmitted && string.Equals(CurrentStage, "submission_pending", StringComparison.Ordinal);
 
     public bool WasStoppedBeforeReview() => !ReviewSubmitted &&
         (Status is "draft_saved" or "manual_hold" or "final_hold" ||

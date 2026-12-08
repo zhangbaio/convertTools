@@ -8,6 +8,10 @@ public sealed class LicenseState
     public string Email { get; set; } = "";
     public string MachineId { get; set; } = "";
     public string Token { get; set; } = "";
+    public string RefreshToken { get; set; } = "";
+    public string RefreshRequestId { get; set; } = "";
+    public string RefreshAppVersion { get; set; } = "";
+    public long AccessExpiresAt { get; set; }
     public string AuthorizationTicket { get; set; } = "";
     public string ActivatedAt { get; set; } = "";
     public string LastVerifiedAt { get; set; } = "";

@@ -64,7 +64,8 @@ public static class LicenseStore
         lock (StateLock)
         {
             var current = ReadState();
-            if (current.Token != previous.Token || !LicenseAuthService.IsSameLoginScope(current, previous))
+            if (current.Token != previous.Token || current.RefreshToken != previous.RefreshToken ||
+                !LicenseAuthService.IsSameLoginScope(current, previous))
                 return false;
 
             if (updated is null)
@@ -77,6 +78,24 @@ public static class LicenseStore
         return true;
     }
 
+    internal static LicenseState PrepareRefresh(LicenseState previous, string appVersion)
+    {
+        lock (StateLock)
+        {
+            var current = ReadState();
+            if (current.Token != previous.Token || current.RefreshToken != previous.RefreshToken ||
+                !LicenseAuthService.IsSameLoginScope(current, previous))
+                throw new LicenseServiceException("软件登录已变化，请重新校验");
+            if (string.IsNullOrWhiteSpace(current.RefreshRequestId))
+            {
+                current.RefreshRequestId = Guid.NewGuid().ToString("N");
+                current.RefreshAppVersion = appVersion;
+                WriteState(current);
+            }
+            return current;
+        }
+    }
+
     private static void WriteState(LicenseState state)
     {
         Directory.CreateDirectory(StateDirectory);
@@ -86,7 +105,16 @@ public static class LicenseStore
         using var stream = new MemoryStream();
         stream.Write(StateMagic);
         stream.Write(protectedBytes);
-        File.WriteAllBytes(StatePath, stream.ToArray());
+        var temporary = StatePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllBytes(temporary, stream.ToArray());
+            File.Move(temporary, StatePath, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
     }
 
     public static void Clear()

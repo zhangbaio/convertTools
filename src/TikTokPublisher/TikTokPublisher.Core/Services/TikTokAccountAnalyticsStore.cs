@@ -457,8 +457,9 @@ public sealed class TikTokAccountAnalyticsStore
         return ReadSeries(cmd);
     }
 
-    public void UpsertRevenue(string accountId, TikTokAccountRevenue revenue)
+    public void UpsertRevenue(string accountId, TikTokAccountRevenue revenue, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
@@ -482,6 +483,7 @@ public sealed class TikTokAccountAnalyticsStore
         cmd.Parameters.AddWithValue("$currency", revenue.Currency);
         cmd.Parameters.AddWithValue("$company", revenue.CompanyName);
         cmd.Parameters.AddWithValue("$at", DateTimeOffset.Now.ToString("O"));
+        ct.ThrowIfCancellationRequested();
         cmd.ExecuteNonQuery();
     }
 
@@ -490,7 +492,7 @@ public sealed class TikTokAccountAnalyticsStore
         using var conn = Open();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT total_amount, pending_amount, paying_amount, completed_amount, currency, company_name
+            SELECT total_amount, pending_amount, paying_amount, completed_amount, currency, company_name, fetched_at
             FROM account_revenue WHERE account_id = $id
             """;
         cmd.Parameters.AddWithValue("$id", accountId);
@@ -502,7 +504,10 @@ public sealed class TikTokAccountAnalyticsStore
             reader.GetString(2),
             reader.GetString(3),
             reader.GetString(4),
-            reader.GetString(5));
+            reader.GetString(5))
+        {
+            FetchedAt = DateTimeOffset.TryParse(reader.GetString(6), out var time) ? time : null,
+        };
     }
 
     private static List<TikTokSeriesSnapshot> ReadSeries(SqliteCommand cmd)

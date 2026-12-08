@@ -60,6 +60,7 @@ public sealed class KuaishouPersonalEpisodeUploadService
 
         if (config.SubmitPreCheckWaitSeconds > 0)
             await Task.Delay(TimeSpan.FromSeconds(Math.Clamp(config.SubmitPreCheckWaitSeconds, 0, 120)), cancellationToken);
+        await PublisherShared.Licensing.LicenseQueueAccess.WaitBeforeUploadAsync(message => progress?.Report(message), cancellationToken);
         if (stageChanged is not null) await stageChanged("submission_pending");
         if (!await ClickVisibleEnabledButtonAsync(page, "提交审核", 120_000, cancellationToken))
         {
@@ -1831,13 +1832,18 @@ public sealed class KuaishouPersonalEpisodeUploadService
         while (DateTimeOffset.UtcNow < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (await ClickSubmitReviewConfirmAsync(page))
+            if (!confirmClicked)
             {
-                if (!confirmClicked)
+                var startedVerification = DateTimeOffset.UtcNow;
+                await PublisherShared.Licensing.LicenseQueueAccess.WaitBeforeUploadAsync(message => progress?.Report(message), cancellationToken);
+                deadline += DateTimeOffset.UtcNow - startedVerification;
+                if (await ClickSubmitReviewConfirmAsync(page))
+                {
                     progress?.Report("快手分账个人版：已点击提交审核确认弹窗。");
-                confirmClicked = true;
-                await page.WaitForTimeoutAsync(800);
-                continue;
+                    confirmClicked = true;
+                    await page.WaitForTimeoutAsync(800);
+                    continue;
+                }
             }
 
             var body = (await ReadAllBodyTextAsync(page)).Replace("为避免上传失败", string.Empty, StringComparison.Ordinal);

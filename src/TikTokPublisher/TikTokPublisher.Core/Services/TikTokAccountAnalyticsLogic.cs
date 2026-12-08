@@ -131,10 +131,12 @@ public static class TikTokAccountAnalyticsLogic
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
         EnsureSuccess(root);
-        var data = root.GetProperty("data");
-        var balance = data.TryGetProperty("totalBalance", out var total) ? total : default;
+        if (!TryReadLong(root, "code", out var code) || code != 0 ||
+            !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object ||
+            !data.TryGetProperty("totalBalance", out var balance) || balance.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("收益接口未返回有效的账户收益汇总。");
         var companies = new List<string>();
-        if (data.TryGetProperty("enterprises", out var enterprises))
+        if (data.TryGetProperty("enterprises", out var enterprises) && enterprises.ValueKind == JsonValueKind.Array)
         {
             foreach (var enterprise in enterprises.EnumerateArray())
             {
@@ -200,18 +202,23 @@ public static class TikTokAccountAnalyticsLogic
 
     private static string ReadMoney(JsonElement balance, string name)
     {
-        if (balance.ValueKind != JsonValueKind.Object || !balance.TryGetProperty(name, out var money))
-            return "0.00";
+        balance.TryGetProperty(name, out var money);
         if (money.ValueKind == JsonValueKind.Object && money.TryGetProperty("amount", out var amount))
-            return amount.GetString() ?? "0.00";
-        return money.ToString();
+            money = amount;
+        var text = money.ValueKind is JsonValueKind.String or JsonValueKind.Number ? money.ToString() : "";
+        if (decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out _))
+            return text;
+        throw new InvalidOperationException($"收益接口字段 {name} 缺失或金额无效，已保留上次金额。");
     }
 
     private static string ReadCurrency(JsonElement balance)
     {
         if (balance.ValueKind == JsonValueKind.Object &&
             balance.TryGetProperty("totalAmount", out var money) &&
-            money.TryGetProperty("currency", out var currency))
+            money.ValueKind == JsonValueKind.Object &&
+            money.TryGetProperty("currency", out var currency) &&
+            currency.ValueKind == JsonValueKind.String)
             return currency.GetString() ?? "USD";
         return "USD";
     }

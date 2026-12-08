@@ -85,6 +85,37 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
     }
 
     [Fact]
+    public async Task KuaishouQueueShowsAuthorExclusionBeforeOpeningAccountPicker()
+    {
+        var viewModel = new DramaDownloadViewModel(_databasePath) { AuthorExclude = "示例" };
+        viewModel.ConfigurePlatformQueues([(DramaQueuePlatforms.Kuaishou, "快手")]);
+        var selected = new DramaSearchRowViewModel(new DramaSearchItem
+        {
+            Title = "测试剧名", Author = "某示例文化", BookId = "playlet:123", Selected = true,
+        });
+        viewModel.SearchResults.Add(selected);
+        viewModel.TikTokQueueTargetsRequested += () => throw new InvalidOperationException("Unexpected account lookup");
+        var dialogs = 0;
+        viewModel.ShowQueueBatchFailureAsync = (summary, details, canRetry) =>
+        {
+            dialogs++;
+            Assert.Contains("作者排除", summary);
+            Assert.Contains("快手", summary);
+            var detail = Assert.Single(details);
+            Assert.Contains("测试剧名", detail);
+            Assert.Contains("某示例文化", detail);
+            Assert.Contains("命中排除词「示例」", detail);
+            Assert.False(canRetry);
+            return Task.FromResult(false);
+        };
+
+        await viewModel.PlatformQueueActions.Single().AddCommand.ExecuteAsync(DramaQueuePlatforms.Kuaishou);
+
+        Assert.Equal(1, dialogs);
+        Assert.True(selected.Selected);
+    }
+
+    [Fact]
     public async Task BatchImportPreviewsAndAssignsFiveDramasAcrossOneHundredAccounts()
     {
         using var batch = new BatchFixture(_databasePath, accountCount: 100, dramaCount: 5);

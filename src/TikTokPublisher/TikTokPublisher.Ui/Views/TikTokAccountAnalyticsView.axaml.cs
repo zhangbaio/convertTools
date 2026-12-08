@@ -222,14 +222,33 @@ public partial class TikTokAccountAnalyticsView : UserControl
         var failures = new List<string>();
         try
         {
+            var revenueFailures = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var account in pending)
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                StatusText.Text = $"正在通过接口更新 {account.DisplayName} 的账户收益";
+                try
+                {
+                    await TikTokAccountAnalyticsSyncService.SyncRevenueAsync(account.Model, _store, cts.Token);
+                    BuildRevenueCards();
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    var message = $"[{account.DisplayName}] 账户收益更新失败，已保留原缓存：{ex.Message}";
+                    revenueFailures[account.Id] = message;
+                    _log?.Invoke(message);
+                }
+            }
+
             foreach (var account in pending)
             {
                 cts.Token.ThrowIfCancellationRequested();
                 var displayName = account.DisplayName;
                 await Dispatcher.UIThread.InvokeAsync(() => StatusText.Text = $"正在更新 {displayName}");
+                revenueFailures.TryGetValue(account.Id, out var revenueFailure);
                 try
                 {
-                    await TikTokAccountAnalyticsSyncService.SyncAsync(
+                    await TikTokAccountAnalyticsSyncService.SyncPlaybackAndCatalogAsync(
                         account.Model,
                         _store,
                         message => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
@@ -239,6 +258,8 @@ public partial class TikTokAccountAnalyticsView : UserControl
                         }),
                         cts.Token,
                         () => Dispatcher.UIThread.Post(RefreshOverview));
+                    if (revenueFailure is not null)
+                        failures.Add(revenueFailure);
                 }
                 catch (OperationCanceledException)
                 {
@@ -246,7 +267,7 @@ public partial class TikTokAccountAnalyticsView : UserControl
                 }
                 catch (Exception ex)
                 {
-                    failures.Add(ex.Message);
+                    failures.Add(revenueFailure is null ? ex.Message : $"{revenueFailure}\n{ex.Message}");
                     var message = ex.Message;
                     await Dispatcher.UIThread.InvokeAsync(() => _log?.Invoke(message));
                 }
@@ -321,6 +342,14 @@ public partial class TikTokAccountAnalyticsView : UserControl
                 FormatCount(listing.Listed),
                 listing.AddedToday is { } added ? FormatCount(added) : "—",
             ]);
+            var revenueFetched = revenue?.FetchedAt is { } time
+                ? $"收益接口最近拉取 {time.ToOffset(TikTokSeriesCatalogSyncService.BeijingOffset):yyyy-MM-dd HH:mm}（北京时间）"
+                : "尚无收益接口数据";
+            for (var column = 1; column <= 3; column++)
+            {
+                var cell = (TextBlock)row.Children[column];
+                ToolTip.SetTip(cell, $"{cell.Text}\n{revenueFetched}");
+            }
             ToolTip.SetTip(row.Children[5], FormatListingFetchedAt(listing.FetchedAt));
             var update = new Button { Content = "更新", VerticalAlignment = VerticalAlignment.Center };
             update.Click += (_, _) => _ = SyncAccountsAsync([account]);

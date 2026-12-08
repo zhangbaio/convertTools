@@ -84,6 +84,36 @@ public sealed class KuaishouAccountAiSettingsTests
     }
 
     [Fact]
+    public void Retrying_failed_publish_info_preserves_completed_download_with_episodes()
+    {
+        var root = Directory.CreateTempSubdirectory("kuaishou-resume-");
+        try
+        {
+            var project = root.CreateSubdirectory("source");
+            File.WriteAllText(Path.Combine(project.FullName, ".weixin-channel-download-state.json"),
+                """{"ok":true,"episode_mappings":[{"episode":1}]}""");
+            var video = Path.Combine(project.FullName, "1.mp4");
+            File.WriteAllBytes(video, [1, 2, 3]);
+            var job = new PublishJob();
+            job.StepStates["download"] = new() { Status = PublishJobStepStatus.Succeeded };
+            job.StepStates["rewrite"] = new() { Status = PublishJobStepStatus.Failed };
+            job.StepStates["auto-fill-info"] = new() { Status = PublishJobStepStatus.Failed };
+            var artifacts = KuaishouArtifactColumnStatusReader.Read(project.FullName, enterprise: true);
+
+            Assert.True(MainWindowViewModel.IsPreparedKuaishouStep(job, artifacts, "download", "download"));
+            Assert.False(MainWindowViewModel.IsPreparedKuaishouStep(job, artifacts, "rewrite", "rewrite_info"));
+            Assert.False(MainWindowViewModel.IsPreparedKuaishouStep(job, artifacts, "auto-fill-info", "auto_fill_info"));
+            File.Delete(video);
+            Assert.False(MainWindowViewModel.IsPreparedKuaishouStep(job,
+                KuaishouArtifactColumnStatusReader.Read(project.FullName, enterprise: true), "download", "download"));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void ExistingAccountsInheritModelParametersAndPromptsWithoutKeys()
     {
         var defaults = MakeDefaults();

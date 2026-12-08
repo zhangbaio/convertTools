@@ -204,6 +204,7 @@ public static partial class TikTokApiUploadService
             return PublishResult.Success("接口上传已保存草稿");
         }
 
+        await PublisherShared.Licensing.LicenseQueueAccess.WaitBeforeUploadAsync(log, ct).ConfigureAwait(false);
         log?.Invoke("接口上传：提交剧集。");
         try
         {

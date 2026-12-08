@@ -1,4 +1,5 @@
 using PublisherShared.Scheduling;
+using PublisherShared.Licensing;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using ShortDrama.Core.Interfaces;
@@ -2141,6 +2142,7 @@ public sealed class QueueWorkerRunner
             }
             else
             {
+                await PublisherShared.Licensing.LicenseQueueAccess.WaitBeforeUploadAsync(uploadLog, ct).ConfigureAwait(false);
                 Report(
                     onProgress,
                     workspace,
@@ -2233,6 +2235,12 @@ public sealed class QueueWorkerRunner
             }
 
             failureMessage = BuildNonQueueCancellationMessage(QueueStepRegistry.LabelOf(QueueStepRegistry.UploadSeries), ex);
+        }
+        catch (LicenseServiceException ex)
+        {
+            mutate(() => MarkStopped(item, QueueStepRegistry.UploadSeries));
+            Report(onProgress, workspace, item, $"软件授权复验失败，已停止上传：{ex.Message}", QueueStepRegistry.UploadSeries);
+            throw new QueueStopRequestedException(ex.Message);
         }
         catch (Exception ex)
         {

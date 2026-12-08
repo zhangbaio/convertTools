@@ -68,6 +68,19 @@ public sealed class KuaishouLogProjectTests
     }
 
     [Fact]
+    public void Shared_publish_info_failure_is_displayed_once_with_both_steps()
+    {
+        const string reason = "快手发布信息模型返回空正文。";
+        var job = new PublishJob { ProjectName = "测试短剧", Status = PublishJobStatus.Failed, StatusMessage = reason };
+        job.StepStates["rewrite"] = new() { Label = "改写信息", Status = PublishJobStepStatus.Failed, Message = reason };
+        job.StepStates["auto-fill-info"] = new() { Label = "补齐字段", Status = PublishJobStepStatus.Failed, Message = reason };
+        var line = Assert.Single(KuaishouQueueLogView.WithSavedFailures(job,
+            [($"[16:35:55] 共享项目流水线失败：{reason}", job.ProjectName)]));
+
+        Assert.EndsWith($"改写信息、补齐字段失败：{reason}", line.Text);
+    }
+
+    [Fact]
     public void Saved_job_error_appears_when_no_step_error_or_progress_log_exists()
     {
         var job = new PublishJob

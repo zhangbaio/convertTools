@@ -1,0 +1,69 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="TikTokPublisher.Ui.Views.DelistedProofExportDialog"
+        Title="批量导出下架证明"
+        Width="980" Height="680" MinWidth="760" MinHeight="540"
+        WindowStartupLocation="CenterOwner">
+    <Grid Margin="18" RowDefinitions="*,Auto,Auto" RowSpacing="12">
+        <Grid x:Name="ExportControls" RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="10">
+            <DockPanel LastChildFill="True">
+                <Button DockPanel.Dock="Right" Content="获取已下架剧集" Click="OnFetch"/>
+                <TextBlock x:Name="AccountLabel" VerticalAlignment="Center" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            </DockPanel>
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBox x:Name="PasteBox" AcceptsReturn="True" Height="78"
+                         Watermark="一行一个剧名，可从 Excel 单列或聊天记录粘贴" TextWrapping="Wrap"/>
+                <StackPanel Grid.Column="1" Spacing="6">
+                    <Button Content="加入清单" Click="OnPaste"/>
+                    <CheckBox x:Name="AutoLookup" Content="自动查询接口" IsChecked="True"/>
+                </StackPanel>
+            </Grid>
+            <WrapPanel Grid.Row="2" ItemSpacing="8" LineSpacing="6">
+                <Button Content="全选" Click="OnSelectAll"/>
+                <Button Content="取消全选" Click="OnDeselectAll"/>
+                <Button Content="编辑手工剧名" Click="OnEdit"/>
+                <Button Content="移除当前项" Click="OnRemove"/>
+                <Button x:Name="PreviewButton" Content="预览当前项" Click="OnPreview"/>
+            </WrapPanel>
+            <ListBox x:Name="SeriesList" Grid.Row="3"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.Styles>
+                    <Style Selector="ListBoxItem">
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                    </Style>
+                </ListBox.Styles>
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Grid ColumnDefinitions="Auto,*,220" Margin="2,3" ColumnSpacing="8">
+                            <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                                      AutomationProperties.Name="{Binding Title}" VerticalAlignment="Center"/>
+                            <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding Source}" Opacity=".66" FontSize="12" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" Text="{Binding Status}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <Grid Grid.Row="4" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                <TextBox x:Name="OutputDirectory" Watermark="导出文件夹"/>
+                <Button Grid.Column="1" Content="浏览…" Click="OnBrowse"/>
+                <ComboBox x:Name="OutputFormat" Grid.Column="2" SelectedIndex="0"
+                          AutomationProperties.Name="导出格式" MinWidth="134">
+                    <ComboBoxItem Content="PDF"/>
+                    <ComboBoxItem x:Name="PngOption" Content="PNG 图片"/>
+                </ComboBox>
+            </Grid>
+        </Grid>
+        <TextBlock x:Name="StatusLabel" Grid.Row="1" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        <DockPanel Grid.Row="2" LastChildFill="False">
+            <Button x:Name="OpenOutputButton" DockPanel.Dock="Left" Content="打开导出目录" Click="OnOpenOutput"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+                <Button x:Name="CancelButton" Content="关闭" Click="OnCancel"/>
+                <Button x:Name="RetryButton" Content="仅重试失败项" Click="OnRetry"/>
+                <Button x:Name="ExportButton" Content="导出勾选项" Classes="primaryAction" Click="OnExport"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

@@ -57,7 +57,7 @@ public sealed class XingeRemoteAccountService(HttpClient http)
         ClientSettings settings,
         CancellationToken ct = default)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
+        using var http = LicenseServerTrust.CreateHttpClient(TimeSpan.FromSeconds(25));
         return await new XingeRemoteAccountService(http).ProvisionWithHttpAsync(settings, ct).ConfigureAwait(false);
     }
 

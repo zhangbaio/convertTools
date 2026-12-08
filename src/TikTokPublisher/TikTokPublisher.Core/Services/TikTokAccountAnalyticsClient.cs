@@ -87,22 +87,27 @@ public sealed class TikTokAccountAnalyticsClient
             TikTokApiSeriesDocument.LicenseListRequestBody,
             ct).ConfigureAwait(false);
 
-    public async Task<string> GetRevenueAsync(
+    public Task<string> GetRevenueAsync(
+        string? site,
         string cookieHeader,
         TikTokProxyHelper.ProxyConfig? proxy,
-        CancellationToken ct) =>
-        await SendAsync(
+        CancellationToken ct)
+    {
+        var origin = TikTokApiSites.Origin(site);
+        return SendAsync(
             HttpMethod.Get,
-            Origin + "/api/content-partner/enterprise/batch-get-amount",
-            Origin + "/settlement/confirmed",
+            origin + "/api/content-partner/enterprise/batch-get-amount",
+            origin + "/settlement/confirmed",
             cookieHeader,
             proxy,
             null,
-            ct).ConfigureAwait(false);
+            ct,
+            allowAutoRedirect: false);
+    }
 
     public static string ReadCookieHeader(string storageStatePath) => ReadCookieHeader(storageStatePath, null);
 
-    internal static string ReadCookieHeader(string storageStatePath, string? host)
+    public static string ReadCookieHeader(string storageStatePath, string? host)
     {
         using var document = JsonDocument.Parse(File.ReadAllText(storageStatePath));
         if (!document.RootElement.TryGetProperty("cookies", out var cookies))

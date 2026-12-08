@@ -34,13 +34,13 @@
                 <TextBlock Grid.Row="2" Grid.Column="0" Text="联网校验间隔" VerticalAlignment="Center" />
                 <NumericUpDown Classes="configurationInput" Grid.Row="2"
                                Grid.Column="1"
-                               Value="{Binding LicenseVerifyIntervalHours, Mode=OneWay}"
+                               Value="{Binding LicenseVerifyIntervalMinutes, Mode=OneWay}"
                                Minimum="1"
-                               Maximum="1"
+                               Maximum="60"
                                IsEnabled="False"
                                Width="170"
                                HorizontalAlignment="Left"
-                               FormatString="0 小时（系统固定）" />
+                               FormatString="0 分钟（系统固定）" />
                 <TextBlock Grid.Row="3" Text="本机电脑名称" VerticalAlignment="Center" />
                 <TextBox Classes="configurationInput" Grid.Row="3" Grid.Column="1"
                          Text="{Binding ComputerAlias}" MaxLength="40" Watermark="留空使用系统电脑名" />

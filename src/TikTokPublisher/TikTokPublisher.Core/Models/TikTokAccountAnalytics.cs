@@ -35,7 +35,10 @@ public sealed record TikTokAccountRevenue(
     string PayingAmount,
     string CompletedAmount,
     string Currency,
-    string CompanyName);
+    string CompanyName)
+{
+    public DateTimeOffset? FetchedAt { get; init; }
+}
 
 public sealed record TikTokSeriesGrowthPoint(
     DateOnly FromDate,

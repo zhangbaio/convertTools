@@ -46,7 +46,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     {
         var settings = ClientSettingsStore.Load();
         var state = LicenseStore.Load();
-        AuthServerUrl = FirstNonEmpty(settings.AuthServerUrl, state.ServerUrl);
+        AuthServerUrl = FirstNonEmpty(settings.AuthServerUrl, state.ServerUrl, LicenseServerTrust.ProductionOrigin);
         ComputerAlias = XingeRuntimeConnection.ReadComputerAlias();
         LoginAccount = settings.AuthAccount ?? "";
         LoginPassword = settings.AuthPassword ?? "";
@@ -94,11 +94,16 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
         LoginStatus = "登录中...";
         try
         {
+            if (!LicenseServerTrust.IsTrustedOrigin(AuthServerUrl))
+                throw new LicenseServiceException(LicenseServerTrust.InvalidServerMessage);
+
+            var state = await LicenseAuthService.LoginAsync(LicenseServerTrust.ProductionOrigin, LoginAccount, LoginPassword);
+            if (!string.IsNullOrWhiteSpace(state.RefreshToken))
+                LoginPassword = "";
             var settings = ClientSettingsStore.Load();
             ApplyAuthorizationSettings(settings);
             ClientSettingsStore.Save(settings);
 
-            await LicenseAuthService.LoginAsync(settings.AuthServerUrl, LoginAccount, LoginPassword);
             LoginStatus = "登录成功";
             RefreshLicenseSummary();
             StatusRequested?.Invoke("授权登录成功");
@@ -120,6 +125,11 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     [RelayCommand]
     private void SaveAuthServerUrl()
     {
+        if (!LicenseServerTrust.IsTrustedOrigin(AuthServerUrl))
+        {
+            StatusRequested?.Invoke(LicenseServerTrust.InvalidServerMessage);
+            return;
+        }
         try { XingeRuntimeConnection.SaveComputerAlias(ComputerAlias); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -135,7 +145,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
 
     private void ApplyAuthorizationSettings(ClientSettings settings)
     {
-        settings.AuthServerUrl = AuthServerUrl.Trim();
+        settings.AuthServerUrl = LicenseServerTrust.ProductionOrigin;
         settings.AuthAccount = LoginAccount.Trim();
         settings.AuthPassword = LoginPassword;
     }

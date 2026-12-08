@@ -2244,6 +2244,21 @@ public partial class TikTokQueueView : UserControl
             Directory.Exists(workspace) ? workspace : null);
     }
 
+    private async void OnDelistedProofExportClick(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (TopLevel.GetTopLevel(this) is not Window owner || _vm is not { } vm)
+            return;
+
+        if (vm.SelectedAccount?.Model is not { } account)
+        {
+            await ShowMessageAsync(owner, "批量导出下架证明", "请先在左侧选择 TikTok 账号。", warning: true);
+            return;
+        }
+
+        await new DelistedProofExportDialog(account).ShowDialog(owner);
+    }
+
     private async void OnManualDeletedCopyrightProofClick(object? sender, RoutedEventArgs e)
     {
         e.Handled = true;

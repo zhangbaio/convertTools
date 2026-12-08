@@ -21,15 +21,9 @@ internal static class LicenseGate
         if (!forceVerify && !LicenseAuthService.ShouldVerify(state))
             return state;
 
-        var settings = ClientSettingsStore.Load();
-        var sameServer = string.Equals(settings.AuthServerUrl.Trim().TrimEnd('/'), state.ServerUrl.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
-        var sameAccount = new[] { state.AccountUsername, state.Email, state.LicenseKey }
-            .Any(value => string.Equals(value, settings.AuthAccount.Trim(), StringComparison.OrdinalIgnoreCase));
         try
         {
-            return LicenseAuthService.VerifyStateWithCredentials(state, state.ServerUrl,
-                sameServer && sameAccount ? settings.AuthAccount : null,
-                sameServer && sameAccount ? settings.AuthPassword : null);
+            return LicenseAuthService.VerifyState(state, state.ServerUrl);
         }
         catch (LicenseServiceException)
         {

@@ -80,12 +80,11 @@ public static class XingeRuntimeConnection
 
     internal static XingeSoftwareSession? FromLicense(LicenseState state)
     {
-        var baseUrl = NormalizeBaseUrl(state.ServerUrl);
-        if (!state.IsActivated() || state.IsExpired() || baseUrl.Length == 0)
+        if (!state.IsActivated() || state.IsExpired() || !LicenseServerTrust.IsTrustedOrigin(state.ServerUrl))
             return null;
 
         // The validated token and machine ID identify the account on XINGE even after a rename.
-        return new XingeSoftwareSession(baseUrl, FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKey),
+        return new XingeSoftwareSession(LicenseServerTrust.ProductionOrigin, FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKey),
             state.MachineId.Trim(), state.Token.Trim());
     }
 

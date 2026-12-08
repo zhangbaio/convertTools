@@ -17,6 +17,7 @@
     <EmbeddedResource Include="Policies\series_form_options.json" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\PublisherShared\PublisherShared.Licensing\PublisherShared.Licensing.csproj" />
     <ProjectReference Include="..\PlatformPublisher.Common\PlatformPublisher.Common.csproj" />
     <ProjectReference Include="..\PlatformPublisher.Adx\PlatformPublisher.Adx.csproj" />
     <ProjectReference Include="..\PlatformPublisher.Analytics\PlatformPublisher.Analytics.csproj" />

@@ -466,6 +466,7 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
 
             async Task EnsureApiSeriesReadyToSubmitAsync()
             {
+                await PublisherShared.Licensing.LicenseQueueAccess.WaitBeforeUploadAsync(L, ct).ConfigureAwait(false);
                 if (!options.UseApiUpload)
                     return;
 
@@ -604,6 +605,10 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
         catch (TikTokApiUploadService.PreviousUploadReviewException ex)
         {
             return PublishResult.AwaitingUploadConfirmation(ex.Message);
+        }
+        catch (PublisherShared.Licensing.LicenseServiceException)
+        {
+            throw;
         }
         catch (Exception ex)
         {

@@ -6,7 +6,7 @@ namespace TikTokPublisher.Ui.ViewModels;
 
 public sealed partial class SystemServicesViewModel
 {
-    public int LicenseVerifyIntervalHours => LicenseAuthService.VerifyIntervalHours;
+    public int LicenseVerifyIntervalMinutes => LicenseAuthService.VerifyIntervalMinutes;
 
     public string ServiceSummaryText
     {
@@ -14,7 +14,7 @@ public sealed partial class SystemServicesViewModel
         {
             var state = LicenseStore.Load();
             var licenseStatus = state.IsActivated() ? "已登录" : "未登录";
-            return $"授权：{licenseStatus} | {XingeRemoteStatus} | 联网校验：启动时 + 每 {LicenseAuthService.VerifyIntervalHours} 小时";
+            return $"授权：{licenseStatus} | {XingeRemoteStatus} | 联网校验：启动时 + 每 {LicenseAuthService.VerifyIntervalMinutes} 分钟";
         }
     }
 
@@ -43,7 +43,7 @@ public sealed partial class SystemServicesViewModel
     {
         AuthServerUrl = serverUrl.Trim().TrimEnd('/');
         LoginAccount = FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKey, account);
-        LoginPassword = password;
+        LoginPassword = string.IsNullOrWhiteSpace(state.RefreshToken) ? password : "";
 
         var settings = ClientSettingsStore.Load();
         ApplyAuthorizationSettings(settings);

@@ -1332,7 +1332,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
             account.Name,
             account.ProfileDir,
             platform,
-            ResolveGlobalConfigPath(account, platform));
+            ResolveGlobalConfigPath(account, platform),
+            checkNewJobs: platform is PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue);
         StatusMessage = $"已加入「{account.Name}」的{platformLabel}队列：新增 {added} 个任务，工作目录 {request.Target.WorkspaceRoot}";
         AppendActivityLog(StatusMessage);
         return added;
@@ -1415,7 +1416,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         string? targetSessionDirectory = null,
         PublishPlatform? platform = null,
         string? configPath = null,
-        List<PublishJob>? batchJobs = null)
+        List<PublishJob>? batchJobs = null,
+        bool checkNewJobs = false)
     {
         var effectivePlatform = platform ?? PublishPlatform.WeixinChannel;
         var effectiveAccountId = string.IsNullOrWhiteSpace(targetAccountId) ? _activeWeixinAccountId : targetAccountId;
@@ -1448,6 +1450,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     ? string.IsNullOrWhiteSpace(targetSessionDirectory) ? _activeWeixinAccountSessionDirectory : targetSessionDirectory
                     : string.Empty,
                 Status = PublishJobStatus.Pending,
+                IsChecked = checkNewJobs,
                 StatusMessage = batchJobs is null ? "本地导入，等待执行" : "按剧名入队，等待执行",
             };
             EnsureStepStates(job);
@@ -3176,6 +3179,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
             uploadStepSucceeded && WasKuaishouUploadStoppedBeforeReview(projectDirectory, request.Platform);
         var uploadAlreadyDone = uploadStepSucceeded && !rerunUploadStep;
 
+        if (!uploadAlreadyDone)
+            await PublisherShared.Licensing.LicenseQueueAccess.WaitBeforeUploadAsync(
+                message => AppendActivityLog(message, projectName), cancellationToken);
+
         IDisposable? machineUploadLease = null;
         var announcedUploadWait = false;
         var browserUpload = !uploadAlreadyDone
@@ -3222,6 +3229,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 var adapter = _coordinator.GetAdapter(trackedJob.Platform);
                 if (!adapter.IsAvailable)
                     throw new InvalidOperationException(adapter.AvailabilityMessage);
+                await PublisherShared.Licensing.LicenseQueueAccess.WaitBeforeUploadAsync(
+                    message => AppendActivityLog(message, projectName), cancellationToken);
                 trackedJob.AttemptCount++;
                 trackedJob.LastStartedAt = DateTimeOffset.Now;
                 trackedJob.Status = PublishJobStatus.Running;

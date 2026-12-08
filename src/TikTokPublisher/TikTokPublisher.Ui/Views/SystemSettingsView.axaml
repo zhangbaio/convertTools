@@ -472,12 +472,6 @@
                                            Classes="pageSummary" TextWrapping="Wrap" />
                             </StackPanel>
                         </Grid>
-
-                        <StackPanel Spacing="14">
-                            <TextBlock Text="主数据库" FontWeight="Bold" />
-                            <TextBox Classes="configurationInput" Text="{Binding MainDatabasePath, Mode=OneWay}" IsReadOnly="True"
-                                     AutomationProperties.Name="主数据库路径" />
-                        </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

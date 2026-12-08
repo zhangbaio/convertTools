@@ -56,9 +56,7 @@ public partial class App : Application
             {
                 await Task.Run(() => LicenseAuthService.VerifyRegistrationLicense(
                     state,
-                    login.ServerUrl,
-                    login.Account,
-                    login.Password));
+                    login.ServerUrl));
                 return true;
             }
             catch (Exception ex)
@@ -83,7 +81,8 @@ public partial class App : Application
         if (result is null)
             return false;
 
-        RegistrationPdfLoginStore.Save(result.ServerUrl, result.Account, result.Password, result.LicenseCode);
+        RegistrationPdfLoginStore.Save(result.ServerUrl, result.Account,
+            string.IsNullOrWhiteSpace(result.State.RefreshToken) ? result.Password : "", result.LicenseCode);
         return true;
     }
 }

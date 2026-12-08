@@ -25,7 +25,7 @@ public static class TikTokManagementUploadRecordSyncService
     private static readonly object PendingFileLock = new();
     private static readonly SemaphoreSlim PendingSyncGate = new(1, 1);
     private static int _retryStarted;
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private static readonly HttpClient Http = LicenseServerTrust.CreateHttpClient(TimeSpan.FromSeconds(20));
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,

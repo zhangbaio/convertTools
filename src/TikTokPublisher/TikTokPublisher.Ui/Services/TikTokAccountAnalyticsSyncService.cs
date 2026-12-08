@@ -8,7 +8,29 @@ namespace TikTokPublisher.Ui.Services;
 
 public static class TikTokAccountAnalyticsSyncService
 {
-    public static async Task SyncAsync(
+    public static async Task SyncRevenueAsync(
+        TikTokAccountProfile account,
+        TikTokAccountAnalyticsStore store,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var site = TikTokApiSites.Normalize(account.TiktokApiSite);
+        var host = new Uri(TikTokApiSites.Origin(site)).Host;
+        var (cookie, proxy) = ReadConnection(account, account.DisplayName, host);
+        var client = new TikTokAccountAnalyticsClient();
+        try
+        {
+            var json = await client.GetRevenueAsync(site, cookie, proxy, ct).ConfigureAwait(false);
+            var revenue = TikTokAccountAnalyticsLogic.ParseRevenue(json);
+            store.UpsertRevenue(account.Id, revenue, ct);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("收益接口请求超时。", ex);
+        }
+    }
+
+    public static async Task SyncPlaybackAndCatalogAsync(
         TikTokAccountProfile account,
         TikTokAccountAnalyticsStore store,
         Action<string>? log,
@@ -91,29 +113,20 @@ public static class TikTokAccountAnalyticsSyncService
             failures.Add($"剧集明细更新不完整：{DescribeFailure(ex)}");
         }
 
-        log?.Invoke($"{prefix} 正在拉取账户收益");
-        try
-        {
-            var revenueJson = await client.GetRevenueAsync(cookie, proxy, ct).ConfigureAwait(false);
-            store.UpsertRevenue(account.Id, TikTokAccountAnalyticsLogic.ParseRevenue(revenueJson));
-        }
-        catch (Exception ex) when (IsRequestFailure(ex, ct))
-        {
-            failures.Add($"账户收益：{DescribeFailure(ex)}");
-        }
-
         if (failures.Count > 0)
             throw new InvalidOperationException($"[{name}] " + string.Join("；", failures));
     }
 
     internal static (string Cookie, TikTokProxyHelper.ProxyConfig? Proxy) ReadConnection(
-        TikTokAccountProfile account, string name)
+        TikTokAccountProfile account, string name, string? host = null)
     {
-        var authPath = Environment.ExpandEnvironmentVariables((account.TiktokStorageStatePath ?? "").Trim());
+        var authPath = host is null
+            ? Environment.ExpandEnvironmentVariables((account.TiktokStorageStatePath ?? "").Trim())
+            : EmbeddedBrowserLoginHelper.ResolveAuthPath(account);
         if (string.IsNullOrWhiteSpace(authPath) || !File.Exists(authPath))
             throw new InvalidOperationException($"[{name}] 还没有登录态，请先在浏览器页登录这个账号。");
 
-        var cookie = TikTokAccountAnalyticsClient.ReadCookieHeader(authPath);
+        var cookie = TikTokAccountAnalyticsClient.ReadCookieHeader(authPath, host);
         if (string.IsNullOrWhiteSpace(cookie))
             throw new InvalidOperationException($"[{name}] 登录态里没有可用的 Cookie，请重新登录。");
 

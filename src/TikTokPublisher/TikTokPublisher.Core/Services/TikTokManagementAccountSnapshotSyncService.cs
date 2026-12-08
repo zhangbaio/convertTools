@@ -30,7 +30,7 @@ public sealed record TikTokAccountSnapshotSyncResult(
 /// <summary>把当前客户端的 TikTok 账号用户名快照同步到管理系统。</summary>
 public sealed class TikTokManagementAccountSnapshotSyncService
 {
-    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private static readonly HttpClient SharedHttp = LicenseServerTrust.CreateHttpClient(TimeSpan.FromSeconds(20));
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,

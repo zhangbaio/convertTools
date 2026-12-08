@@ -44,6 +44,15 @@ public sealed class KuaishouApiUploadService
             throw new InvalidOperationException($"{label}项目没有可上传的剧集视频。");
         var state = _stateStore.Load(data.WorkflowDirectory, job.Platform);
         var replacing = state.ReplaceExistingVideos && !string.IsNullOrWhiteSpace(state.MiniSeriesId);
+        if (state.IsReviewResultPending)
+        {
+            using var pendingSession = KuaishouApiSession.Open(config.SessionAuthStatePath);
+            await KuaishouDraftSubmission.ReconcilePendingAsync(
+                pendingSession, state, _stateStore, data.WorkflowDirectory, job.Platform, data.VideoPaths.Count, cancellationToken);
+            _onlineQueueStore.Register(job, data, state, config);
+            progress?.Report($"{label}：平台确认上次已提审，已恢复完成状态。");
+            return;
+        }
         if (config.ForceRerun && !replacing)
         {
             state.BindVideoBatch(videoBatch);
@@ -150,6 +159,7 @@ public sealed class KuaishouApiUploadService
                 await _stateStore.SaveAsync(data.WorkflowDirectory, state, cancellationToken, job.Platform);
             }
 
+            await PublisherShared.Licensing.LicenseQueueAccess.WaitBeforeUploadAsync(message => progress?.Report(message), cancellationToken);
             state.CurrentStage = "submission_pending";
             await _stateStore.SaveAsync(data.WorkflowDirectory, state, cancellationToken, job.Platform);
             progress?.Report($"{label}：正在提交快手审核。");

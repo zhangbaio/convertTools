@@ -6,6 +6,7 @@ using PlatformPublisher.Common.Services;
 using PlatformPublisher.Desktop.ViewModels;
 using PlatformPublisher.Kuaishou.Publishing;
 using PlatformPublisher.Persistence;
+using TikTokPublisher.Ui.ViewModels;
 using Xunit;
 using AccountStore = ChannelsPublisher.Core.Services.AccountStore;
 
@@ -13,6 +14,64 @@ namespace PlatformPublisher.Desktop.Tests;
 
 public sealed class KuaishouCheckedQueueLoginTests
 {
+    [Theory]
+    [InlineData(KuaishouAccountEdition.Personal, PublishPlatform.KuaishouPersonalRevenue)]
+    [InlineData(KuaishouAccountEdition.Enterprise, PublishPlatform.KuaishouEnterpriseRevenue)]
+    public async Task DownloadImportChecksOnlyNewJobsAndPersistsTheSelection(string edition, PublishPlatform platform)
+    {
+        var root = Directory.CreateTempSubdirectory("kuaishou-import-selection-");
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var database = new PlatformDatabase(Path.Combine(root.FullName, "app.db"));
+            var jobs = new PublishJobStore(database, Path.Combine(root.FullName, "jobs.json"));
+            var accounts = new AccountStore(database, Path.Combine(root.FullName, "accounts.json"));
+            var account = new ChannelsPublisher.Core.Models.PublishAccount
+            {
+                Id = "test-account", Name = "测试账号", KuaishouAccountEdition = edition,
+            };
+            var existingPath = root.CreateSubdirectory("已有剧集").FullName;
+            var newPath = root.CreateSubdirectory("新剧集").FullName;
+            await jobs.SaveAsync([new PublishJob
+            {
+                Platform = platform, Kind = PublishJobKind.Series, AccountId = account.Id,
+                ProjectDirectory = existingPath, ProjectName = "已有剧集", IsChecked = false,
+                CreatedAt = DateTimeOffset.Now.AddDays(-1),
+            }], PublishJobScope.Kuaishou, timeout.Token);
+
+            using var shared = new ServiceCollection().AddSingleton(database).AddSingleton(accounts)
+                .AddSingleton(jobs).BuildServiceProvider();
+            var servicesType = typeof(MainWindowViewModel).Assembly.GetType("PlatformPublisher.Desktop.Services.PlatformPublisherServices")!;
+            using var services = (ServiceProvider)servicesType.GetMethod("Build", BindingFlags.Static | BindingFlags.NonPublic)!
+                .Invoke(null, [true, shared])!;
+            var vm = ActivatorUtilities.CreateInstance<MainWindowViewModel>(services,
+                new PlatformPublishCoordinator([]), PublishJobScope.Kuaishou);
+            try
+            {
+                await vm.Initialization.WaitAsync(timeout.Token);
+                vm.UseGlobalAccounts([account], null);
+                var request = new TikTokQueueImportRequest(
+                    new(account.Id, account.Name, root.FullName, DramaQueuePlatforms.Kuaishou, "快手"),
+                    [existingPath, newPath]);
+
+                Assert.Equal(1, await vm.ImportDownloadedProjectsAsync(request).WaitAsync(timeout.Token));
+                var saved = await jobs.LoadAsync(PublishJobScope.Kuaishou, timeout.Token);
+                Assert.Equal(2, saved.Count);
+                Assert.True(saved.Single(job => job.ProjectDirectory == newPath).IsChecked);
+                Assert.False(saved.Single(job => job.ProjectDirectory == existingPath).IsChecked);
+            }
+            finally
+            {
+                vm.Shutdown();
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(false)]

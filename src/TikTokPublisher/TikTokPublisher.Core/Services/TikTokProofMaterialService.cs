@@ -1021,38 +1021,14 @@ public sealed class TikTokProofMaterialService
                 $"未找到队列项目绑定账号：{binding}。该账号可能已删除或重新创建，请选择该工作目录对应账号后重新执行。");
         }
 
-        var accountConfigMigrated = account.TiktokProofAccountConfigMigrated;
-        var declarantCompanyName = ResolveDeclarantCompanyName(account, settings);
-        var sealPath = accountConfigMigrated
-            ? (account.TiktokProofSealPath ?? string.Empty).Trim()
-            : FirstNonEmpty(account.TiktokProofSealPath, settings.TiktokProofSealPath);
-
         var materialTypes = TikTokPublishConstants.NormalizeCopyrightMaterialTypes(
             account.TiktokCopyrightMaterialTypes);
         var generateProductionAgreement = materialTypes.Contains(
             TikTokPublishConstants.ProductionAgreementMaterialType,
             StringComparer.Ordinal);
-        if (generateProductionAgreement)
-            sealPath = ResolveSealImagePath(sealPath);
-        var builtIn = string.Equals(settings.TiktokProofAgreementRenderer?.Trim(),
-            ClientSettingsDefaults.TiktokProofBuiltInAgreementRenderer, StringComparison.OrdinalIgnoreCase);
-        var templatePath = !generateProductionAgreement ? string.Empty : builtIn
-            ? TikTokProofMaterialTemplateProvider.EnsureBuiltInTemplate(null, settings.TiktokProofTemplateLanguage)
-            : TikTokProofMaterialTemplateProvider.ResolveTemplatePath(settings.TiktokProofTemplateDocxPath);
-
-        return new TikTokProofMaterialRequest(
-            templatePath,
-            GetPdfPath(workflowProjectDirectory),
-            account.TiktokProofCopyrightCompanyName ?? string.Empty,
-            declarantCompanyName,
-            item.NewTitle.Trim(),
-            statementDate ?? ResolveStatementDate(item))
+        return CreateAgreementRequest(account, settings, GetPdfPath(workflowProjectDirectory),
+            item.NewTitle, statementDate ?? ResolveStatementDate(item), generateProductionAgreement) with
         {
-            GenerateProductionAgreement = generateProductionAgreement,
-            PreferredPdfRenderer = builtIn ? TikTokProofMaterialPdfRendererPreference.BuiltIn : TikTokProofMaterialPdfRendererPreference.Wps,
-            SealImagePath = sealPath,
-            WpsExecutablePath = builtIn ? null : settings.TiktokProofWpsPath,
-            KeepIntermediateDocx = settings.TiktokProofKeepDocx,
             GenerateSourceFileScreenshots = materialTypes.Contains(
                 TikTokPublishConstants.SourceFileInformationMaterialType,
                 StringComparer.Ordinal),
@@ -1064,6 +1040,37 @@ public sealed class TikTokProofMaterialService
             GenerateEditingProjectFiles = materialTypes.Contains(
                 TikTokPublishConstants.EditingProjectFilesMaterialType,
                 StringComparer.Ordinal),
+        };
+    }
+
+    internal static TikTokProofMaterialRequest CreateAgreementRequest(
+        TikTokAccountProfile account, ClientSettings settings, string outputPath, string title,
+        DateOnly statementDate, bool generateProductionAgreement = true)
+    {
+        var sealPath = account.TiktokProofAccountConfigMigrated
+            ? (account.TiktokProofSealPath ?? string.Empty).Trim()
+            : FirstNonEmpty(account.TiktokProofSealPath, settings.TiktokProofSealPath);
+        if (generateProductionAgreement)
+            sealPath = ResolveSealImagePath(sealPath);
+        var builtIn = string.Equals(settings.TiktokProofAgreementRenderer?.Trim(),
+            ClientSettingsDefaults.TiktokProofBuiltInAgreementRenderer, StringComparison.OrdinalIgnoreCase);
+        var templatePath = !generateProductionAgreement ? string.Empty : builtIn
+            ? TikTokProofMaterialTemplateProvider.EnsureBuiltInTemplate(null, settings.TiktokProofTemplateLanguage)
+            : TikTokProofMaterialTemplateProvider.ResolveTemplatePath(settings.TiktokProofTemplateDocxPath);
+
+        return new TikTokProofMaterialRequest(
+            templatePath,
+            outputPath,
+            account.TiktokProofCopyrightCompanyName ?? string.Empty,
+            ResolveDeclarantCompanyName(account, settings),
+            title.Trim(),
+            statementDate)
+        {
+            GenerateProductionAgreement = generateProductionAgreement,
+            PreferredPdfRenderer = builtIn ? TikTokProofMaterialPdfRendererPreference.BuiltIn : TikTokProofMaterialPdfRendererPreference.Wps,
+            SealImagePath = sealPath,
+            WpsExecutablePath = builtIn ? null : settings.TiktokProofWpsPath,
+            KeepIntermediateDocx = settings.TiktokProofKeepDocx,
         };
     }
 

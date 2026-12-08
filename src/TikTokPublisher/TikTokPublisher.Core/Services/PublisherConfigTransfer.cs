@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
+using PublisherShared.Licensing;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Queue;
 using TikTokPublisher.Core.Services.VideoDedup;
@@ -566,7 +567,23 @@ public static class PublisherConfigTransfer
             return json;
 
         ClientSettingsStore.RemoveRetiredCommandSettings(settings);
+        SanitizeAuthorizationSettings(settings);
         return settings.ToJsonString();
+    }
+
+    internal static void SanitizeAuthorizationSettings(JsonObject settings)
+    {
+        var authKeys = settings.Select(pair => pair.Key).Where(key => key.StartsWith("auth_", StringComparison.OrdinalIgnoreCase) ||
+            key.Equals("AuthServerUrl", StringComparison.OrdinalIgnoreCase) ||
+            key.Equals("AuthPassword", StringComparison.OrdinalIgnoreCase) ||
+            key.Equals("AuthAccount", StringComparison.OrdinalIgnoreCase)).ToArray();
+        var serverKey = authKeys.FirstOrDefault(key => key.Replace("_", "").Equals("AuthServerUrl", StringComparison.OrdinalIgnoreCase));
+        if (serverKey is null || settings[serverKey] is JsonValue origin &&
+            origin.TryGetValue<string>(out var address) && LicenseServerTrust.IsTrustedOrigin(address))
+            return;
+        foreach (var key in authKeys)
+            settings.Remove(key);
+        settings[serverKey] = LicenseServerTrust.ProductionOrigin;
     }
 
     private static void SanitizeSettingsDatabase(string databasePath)

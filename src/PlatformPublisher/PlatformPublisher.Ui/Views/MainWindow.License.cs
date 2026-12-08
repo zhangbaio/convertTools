@@ -11,10 +11,11 @@ public partial class MainWindow
 
     public void StartYunfanLicenseVerifyTimer()
     {
+        LicenseQueueAccess.Enable();
         _licenseVerifyTimer?.Stop();
         _licenseVerifyTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromHours(LicenseAuthService.VerifyIntervalHours),
+            Interval = LicenseAuthService.OnlineVerificationInterval,
         };
         _licenseVerifyTimer.Tick += OnYunfanLicenseVerifyTimerTick;
         _licenseVerifyTimer.Start();
@@ -37,7 +38,29 @@ public partial class MainWindow
         _licenseVerifyRunning = true;
         try
         {
-            var state = await YunfanLicenseGate.VerifyAsync(forceVerify: true);
+            var previousToken = LicenseStore.Load().Token;
+            LicenseState? state;
+            try
+            {
+                state = await LicenseQueueAccess.VerifyOnlineAsync(force: true);
+                if (_licenseVerifyTimer is { } activeTimer)
+                    activeTimer.Interval = LicenseAuthService.OnlineVerificationInterval;
+            }
+            catch (LicenseNetworkException)
+            {
+                if (_licenseVerifyTimer is { } recoveryTimer)
+                    recoveryTimer.Interval = LicenseQueueAccess.RecoveryInterval;
+                if (DataContext is MainWindowViewModel waiting)
+                    waiting.StatusMessage = "授权服务暂时无法连接，等待联网复验后继续上传。";
+                return;
+            }
+            catch (LicenseServiceException)
+            {
+                state = null;
+            }
+            var current = LicenseStore.Load();
+            if (current.IsActivated() && current.Token != (state?.Token ?? previousToken))
+                return;
             if (state is not null)
             {
                 YunfanLicenseGate.SaveVerifiedState(state);

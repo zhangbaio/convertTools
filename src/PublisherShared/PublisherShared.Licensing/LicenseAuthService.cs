@@ -24,7 +24,8 @@ public static class LicenseAuthService
     public static string AppName { get; private set; } = "TikTok 短剧上传助手";
     public static string AppVersion { get; private set; } = "0.1.0";
     public static string DeviceName { get; private set; } = "TikTok Uploader Desktop";
-    public const int VerifyIntervalHours = 1;
+    public static TimeSpan OnlineVerificationInterval { get; } = TimeSpan.FromMinutes(10);
+    public static int VerifyIntervalMinutes => (int)OnlineVerificationInterval.TotalMinutes;
 
     public static void UseProduct(string appName, string deviceName, string? appVersion = null)
     {
@@ -48,7 +49,8 @@ public static class LicenseAuthService
     }
     public const int NetworkRetryAttempts = 3;
 
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private static readonly HttpClient Http = LicenseServerTrust.CreateHttpClient(TimeSpan.FromSeconds(20));
+    private static readonly SemaphoreSlim SessionOperations = new(1, 1);
     private static readonly TimeSpan[] NetworkRetryDelays =
     [
         TimeSpan.FromSeconds(1),
@@ -60,7 +62,7 @@ public static class LicenseAuthService
         if (string.IsNullOrWhiteSpace(state.LastVerifiedAt))
             return true;
         return !DateTimeOffset.TryParse(state.LastVerifiedAt, out var verified)
-               || DateTimeOffset.Now >= verified.AddHours(VerifyIntervalHours);
+               || DateTimeOffset.Now >= verified.Add(OnlineVerificationInterval);
     }
 
     public static bool IsAllowedOnThisMachine(LicenseState state)
@@ -74,12 +76,12 @@ public static class LicenseAuthService
     public static LicenseState? LoadUsableState(
         string? serverUrl,
         bool verifyIfDue = true,
-        bool forceVerify = false,
-        string? account = null,
-        string? password = null)
+        bool forceVerify = false)
     {
         var state = LicenseStore.Load();
-        if (!state.IsActivated() || !IsAllowedOnThisMachine(state) || state.IsExpired())
+        if (!state.IsActivated() || !IsAllowedOnThisMachine(state) || state.IsExpired() ||
+            !LicenseServerTrust.IsTrustedOrigin(FirstNonEmpty(serverUrl, state.ServerUrl)) ||
+            !LicenseServerTrust.IsTrustedOrigin(state.ServerUrl))
             return null;
 
         if (!forceVerify && (!verifyIfDue || !ShouldVerify(state)))
@@ -87,7 +89,7 @@ public static class LicenseAuthService
 
         try
         {
-            return VerifyStateWithCredentials(state, serverUrl, account, password);
+            return VerifyState(state, serverUrl);
         }
         catch (LicenseNetworkException)
         {
@@ -99,35 +101,37 @@ public static class LicenseAuthService
         }
     }
 
-    public static async Task<LicenseState> LoginAsync(
+    public static Task<LicenseState> LoginAsync(
         string serverUrl,
         string account,
         string password,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        RunSessionOperationAsync(async () =>
     {
         var previousState = LicenseStore.Load();
-        var baseUrl = CleanBaseUrl(serverUrl);
+        var baseUrl = LicenseServerTrust.RequireOrigin(serverUrl);
         var machineId = MachineFingerprintHelper.GetMachineFingerprint();
         var state = await LoginCoreAsync(baseUrl, account, password, machineId, ct);
         if (previousState.IsActivated() && !IsSameLoginScope(previousState, state))
             await LogoutStateAsync(previousState, ct);
         LicenseStore.Save(state);
         return state;
-    }
+    }, ct);
 
-    public static async Task<LicenseState> LoginWithLicenseCodeAsync(
+    public static Task<LicenseState> LoginWithLicenseCodeAsync(
         string serverUrl,
         string account,
         string password,
         string licenseCode,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        RunSessionOperationAsync(async () =>
     {
         var code = (licenseCode ?? "").Trim();
         if (code.Length == 0)
             throw new LicenseServiceException("请输入授权码");
 
         var previousState = LicenseStore.Load();
-        var baseUrl = CleanBaseUrl(serverUrl);
+        var baseUrl = LicenseServerTrust.RequireOrigin(serverUrl);
         var machineId = MachineFingerprintHelper.GetMachineFingerprint();
         var state = await LoginCoreAsync(baseUrl, account, password, machineId, ct);
         var proof = await ActivateLicenseCoreAsync(baseUrl, code, machineId, ct);
@@ -138,71 +142,45 @@ public static class LicenseAuthService
             await LogoutStateAsync(previousState, ct);
         LicenseStore.Save(state);
         return state;
-    }
+    }, ct);
 
     public static LicenseState VerifyRegistrationLicense(
         LicenseState state,
         string? serverUrl,
-        string? account,
-        string? password,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        RunSessionOperationAsync(() =>
     {
-        var verified = VerifyStateWithCredentials(state, serverUrl, account, password, ct);
+        var verified = VerifyStateCore(state, serverUrl, ct);
         VerifyBoundLicense(verified, ct);
-        LicenseStore.Save(verified);
-        return verified;
-    }
+        return Task.FromResult(verified);
+    }, ct).GetAwaiter().GetResult();
 
-    public static LicenseState VerifyState(LicenseState state, string? serverUrl, CancellationToken ct = default) =>
-        VerifyStateWithCredentials(state, serverUrl, account: null, password: null, ct);
-
-    public static LicenseState VerifyStateWithCredentials(
+    public static LicenseState VerifyState(
         LicenseState state,
         string? serverUrl,
-        string? account,
-        string? password,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        RunSessionOperationAsync(() => Task.FromResult(VerifyStateCore(state, serverUrl, ct)), ct)
+            .GetAwaiter().GetResult();
+
+    private static LicenseState VerifyStateCore(LicenseState expected, string? serverUrl, CancellationToken ct)
     {
-        var baseUrl = CleanBaseUrl(FirstNonEmpty(serverUrl, state.ServerUrl));
-        if (baseUrl.Length == 0)
-            throw new LicenseServiceException("未配置授权服务地址");
+        var state = LicenseStore.Load();
+        if (!state.IsActivated() || !IsSameLoginScope(expected, state))
+            throw new LicenseServiceException("软件登录已变化，请重新校验");
+        var baseUrl = LicenseServerTrust.RequireOrigin(FirstNonEmpty(serverUrl, state.ServerUrl));
+        if (!LicenseServerTrust.IsTrustedOrigin(state.ServerUrl))
+            throw new LicenseServiceException("本地授权来源不受信任，请重新登录。");
         if (!state.IsActivated())
             throw new LicenseServiceException("当前没有可校验的登录信息");
 
         var machineId = string.IsNullOrWhiteSpace(state.MachineId)
             ? MachineFingerprintHelper.GetMachineFingerprint()
             : state.MachineId.Trim();
-        var loginAccount = FirstNonEmpty(account, state.AccountUsername, state.Email, state.LicenseKey);
-
-        if (!string.IsNullOrWhiteSpace(loginAccount) && !string.IsNullOrEmpty(password))
-        {
-            LicenseState? loginState = null;
-            try
-            {
-                loginState = LoginCoreAsync(baseUrl, loginAccount, password!, machineId, ct)
-                    .GetAwaiter()
-                    .GetResult();
-            }
-            catch (LicenseNetworkException)
-            {
-                throw;
-            }
-            catch (LicenseServiceException)
-            {
-                // Python 逻辑：保存态已激活时，账号密码登录失败后降级为 token 校验。
-            }
-            if (loginState is not null)
-            {
-                loginState.BoundLicenseKey = state.BoundLicenseKey;
-                loginState.BoundLicenseToken = state.BoundLicenseToken;
-                loginState.BoundLicenseExpiresAt = state.BoundLicenseExpiresAt;
-                return ApplyVerification(state, loginState);
-            }
-        }
-
         try
         {
-            var verified = VerifyByToken(state, baseUrl, machineId, ct);
+            var verified = ShouldRotateAccessToken(state, DateTimeOffset.UtcNow)
+                ? RefreshState(state, baseUrl, machineId, ct)
+                : VerifyByToken(state, baseUrl, machineId, ct);
             return ApplyVerification(state, verified);
         }
         catch (LicenseRejectedException)
@@ -212,6 +190,11 @@ public static class LicenseAuthService
         }
     }
 
+    internal static bool ShouldRotateAccessToken(LicenseState state, DateTimeOffset now) =>
+        !string.IsNullOrWhiteSpace(state.RefreshToken) &&
+        (!string.IsNullOrWhiteSpace(state.RefreshRequestId) ||
+         state.AccessExpiresAt <= now.AddMinutes(5).ToUnixTimeSeconds());
+
     private static LicenseState ApplyVerification(LicenseState previous, LicenseState verified)
     {
         if (!LicenseStore.TryApplyVerification(previous, verified))
@@ -219,30 +202,49 @@ public static class LicenseAuthService
         return verified;
     }
 
-    public static async Task LogoutAsync(CancellationToken ct = default)
+    public static Task LogoutAsync(CancellationToken ct = default) =>
+        LogoutAsync(LicenseStore.Load, LogoutStateAsync, LicenseStore.Clear, ct);
+
+    internal static Task LogoutAsync(
+        Func<LicenseState> load, Func<LicenseState, CancellationToken, Task> revoke,
+        Action clear, CancellationToken ct) =>
+        RunSessionOperationAsync(async () =>
     {
-        var state = LicenseStore.Load();
+        var state = load();
         if (state.IsActivated())
-            await LogoutStateAsync(state, ct);
-        LicenseStore.Clear();
+            await revoke(state, ct).ConfigureAwait(false);
+        clear();
+        return true;
+    }, ct);
+
+    internal static async Task<T> RunSessionOperationAsync<T>(Func<Task<T>> operation, CancellationToken ct)
+    {
+        await SessionOperations.WaitAsync(ct).ConfigureAwait(false);
+        try { return await operation().ConfigureAwait(false); }
+        finally { SessionOperations.Release(); }
     }
 
     private static async Task LogoutStateAsync(LicenseState state, CancellationToken ct)
     {
-        var baseUrl = CleanBaseUrl(state.ServerUrl);
-        if (baseUrl.Length == 0)
-            throw new LicenseServiceException("旧登录缺少授权服务地址，无法安全退出");
+        if (!LicenseServerTrust.IsTrustedOrigin(state.ServerUrl))
+            return;
+        var baseUrl = LicenseServerTrust.ProductionOrigin;
 
         try
         {
-            var payload = await PostJsonAsync(
-                AccountEndpoint(baseUrl, "logout"),
-                new Dictionary<string, object?>
+            var body = string.IsNullOrWhiteSpace(state.RefreshToken)
+                ? new Dictionary<string, object?>
                 {
                     ["machine_id"] = state.MachineId.Trim(),
                     ["token"] = state.Token.Trim(),
-                },
-                ct);
+                }
+                : new Dictionary<string, object?>
+                {
+                    ["machine_id"] = state.MachineId.Trim(),
+                    ["refresh_token"] = state.RefreshToken,
+                    ["request_id"] = state.RefreshRequestId,
+                };
+            var payload = await PostJsonAsync(AccountEndpoint(baseUrl, "logout"), body, ct);
             EnsureSuccess(payload);
         }
         catch (LicenseRejectedException)
@@ -286,6 +288,7 @@ public static class LicenseAuthService
                 ["device_name"] = DeviceName,
                 ["app_name"] = AppName,
                 ["app_version"] = AppVersion,
+                ["session_protocol"] = 2,
             },
             ct);
 
@@ -321,7 +324,7 @@ public static class LicenseAuthService
         if (code.Length == 0)
             throw new LicenseRejectedException("缺少授权码，请重新登录");
 
-        var baseUrl = CleanBaseUrl(state.ServerUrl);
+        var baseUrl = LicenseServerTrust.RequireOrigin(state.ServerUrl);
         var machineId = (state.MachineId ?? "").Trim();
         var payload = PostJsonAsync(
             $"{baseUrl}/license/verify",
@@ -372,11 +375,32 @@ public static class LicenseAuthService
         return BuildState(result, machineId, baseUrl, state);
     }
 
+    private static LicenseState RefreshState(LicenseState state, string baseUrl, string machineId, CancellationToken ct)
+    {
+        var pending = LicenseStore.PrepareRefresh(state, AppVersion);
+        var payload = PostJsonAsync(
+            AccountEndpoint(baseUrl, "refresh"),
+            new Dictionary<string, object?>
+            {
+                ["refresh_token"] = pending.RefreshToken,
+                ["request_id"] = pending.RefreshRequestId,
+                ["machine_id"] = machineId,
+                ["app_name"] = AppName,
+                ["app_version"] = pending.RefreshAppVersion,
+            }, ct).GetAwaiter().GetResult();
+        var result = EnsureSuccess(payload);
+        if (string.IsNullOrWhiteSpace(ReadString(result, "refresh_token")) ||
+            string.Equals(ReadString(result, "refresh_token"), pending.RefreshToken, StringComparison.Ordinal))
+            throw new LicenseRejectedException("授权服务器未返回更新后的刷新凭证");
+        return BuildState(result, machineId, baseUrl, state, pending.RefreshAppVersion);
+    }
+
     private static LicenseState BuildState(
         Dictionary<string, JsonElement> payload,
         string machineId,
         string serverUrl,
-        LicenseState? current = null)
+        LicenseState? current = null,
+        string? ticketAppVersion = null)
     {
         var baseState = current ?? new LicenseState();
         var now = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss");
@@ -388,7 +412,7 @@ public static class LicenseAuthService
             machineId,
             token,
             AppName,
-            AppVersion);
+            ticketAppVersion ?? AppVersion);
         return new LicenseState
         {
             LicenseKey = claims.Subject,
@@ -397,6 +421,9 @@ public static class LicenseAuthService
             Email = claims.Email,
             MachineId = claims.MachineId,
             Token = token,
+            RefreshToken = ReadString(payload, "refresh_token") ?? baseState.RefreshToken,
+            AccessExpiresAt = payload.TryGetValue("access_expires_at", out var expiry) &&
+                expiry.ValueKind == JsonValueKind.Number && expiry.TryGetInt64(out var seconds) ? seconds : baseState.AccessExpiresAt,
             AuthorizationTicket = ticket,
             ActivatedAt = ReadString(payload, "activated_at") ?? baseState.ActivatedAt ?? now,
             LastVerifiedAt = claims.VerifiedAt,
@@ -422,6 +449,8 @@ public static class LicenseAuthService
             try
             {
                 using var response = await Http.PostAsJsonAsync(url, body, ct);
+                if ((int)response.StatusCode is >= 300 and < 400)
+                    throw new LicenseServiceException("授权服务器返回跳转，已停止发送授权请求。");
                 var raw = await response.Content.ReadAsStringAsync(ct);
                 if (!response.IsSuccessStatusCode)
                 {

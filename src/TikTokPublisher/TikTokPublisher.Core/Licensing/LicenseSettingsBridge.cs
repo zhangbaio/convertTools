@@ -22,7 +22,9 @@ public static class LicenseSettingsBridge
 
         settings.AuthServerUrl = cleanServerUrl;
         settings.AuthAccount = cleanAccount;
-        if (!string.IsNullOrEmpty(password))
+        if (!string.IsNullOrWhiteSpace(state.RefreshToken))
+            settings.AuthPassword = "";
+        else if (!string.IsNullOrEmpty(password))
             settings.AuthPassword = password;
         settings.AuthLastUsername = cleanAccount;
         settings.AuthLastLoginAt = FirstNonEmpty(state.LastVerifiedAt, state.ActivatedAt, settings.AuthLastLoginAt);

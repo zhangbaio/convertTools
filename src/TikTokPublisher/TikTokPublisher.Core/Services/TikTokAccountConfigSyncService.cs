@@ -77,7 +77,7 @@ public sealed class RemoteTikTokAccountConfig
 /// <summary>把 TikTok 账号配置、登录态和印章同步到管理系统。</summary>
 public sealed class TikTokAccountConfigSyncService : ITikTokAccountConfigSyncClient
 {
-    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(60) };
+    private static readonly HttpClient SharedHttp = LicenseServerTrust.CreateHttpClient(TimeSpan.FromSeconds(60));
 
     private readonly HttpClient _http;
     private readonly Func<ClientSettings> _settingsProvider;

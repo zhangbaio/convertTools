@@ -27,9 +27,7 @@ internal static class YunfanLicenseGate
         return Task.Run(() => LicenseAuthService.LoadUsableState(
             settings.AuthServerUrl,
             verifyIfDue: true,
-            forceVerify: forceVerify,
-            account: settings.AuthAccount,
-            password: settings.AuthPassword));
+            forceVerify: forceVerify));
     }
 
     public static async Task<bool> EnsureBeforeMainWindowAsync()

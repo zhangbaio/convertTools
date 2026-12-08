@@ -317,7 +317,12 @@ public partial class KuaishouQueueLogView : UserControl
         }
 
         if (_useAccountScope)
-            return jobs.SelectMany(LinesFor).Concat(ActivityLines("")).Distinct();
+        {
+            var sharedFailures = jobs.Select(job => (job.ProjectName, Reason: SharedPublishInfoFailure(job.Model)))
+                .Where(failure => failure.Reason is not null).ToLookup(failure => failure.ProjectName, failure => failure.Reason);
+            return jobs.SelectMany(LinesFor).Concat(ActivityLines("").Where(line =>
+                !sharedFailures[line.ProjectName].Any(reason => IsSharedPipelineFailure(line.Text, reason)))).Distinct();
+        }
         return jobs.SelectMany(LinesFor);
     }
 
@@ -335,13 +340,22 @@ public partial class KuaishouQueueLogView : UserControl
         IEnumerable<(string Text, string ProjectName)> lines)
     {
         var reasons = new HashSet<string>(StringComparer.Ordinal);
-        var failedSteps = job.StepStates.Values
-            .Where(step => step.Status == PublishJobStepStatus.Failed && !string.IsNullOrWhiteSpace(step.Message))
-            .OrderByDescending(step => step.UpdatedAt);
-        foreach (var step in failedSteps)
+        var failedSteps = job.StepStates
+            .Where(entry => entry.Value.Status == PublishJobStepStatus.Failed && !string.IsNullOrWhiteSpace(entry.Value.Message))
+            .OrderByDescending(entry => entry.Value.UpdatedAt).ToArray();
+        var sharedReason = SharedPublishInfoFailure(job);
+        var sharedShown = false;
+        foreach (var (key, step) in failedSteps)
         {
             var reason = KuaishouDailyUploadLimit.FormatSavedMessage(step.Message.Trim());
             reasons.Add(reason);
+            if (sharedReason is not null && (key is "rewrite" or "auto-fill-info"))
+            {
+                if (!sharedShown)
+                    yield return ($"[{step.UpdatedAt:HH:mm:ss}] 改写信息、补齐字段失败：{reason}", job.ProjectName);
+                sharedShown = true;
+                continue;
+            }
             var label = string.IsNullOrWhiteSpace(step.Label) ? "执行步骤" : step.Label;
             yield return ($"[{step.UpdatedAt:HH:mm:ss}] {label}失败：{reason}", job.ProjectName);
         }
@@ -353,8 +367,22 @@ public partial class KuaishouQueueLogView : UserControl
         }
 
         foreach (var line in lines)
+        {
+            if (IsSharedPipelineFailure(line.Text, sharedReason))
+                continue;
             yield return line;
+        }
     }
+
+    private static string? SharedPublishInfoFailure(PublishJob job) =>
+        job.StepStates.TryGetValue("rewrite", out var rewrite) && rewrite.Status == PublishJobStepStatus.Failed &&
+        job.StepStates.TryGetValue("auto-fill-info", out var fill) && fill.Status == PublishJobStepStatus.Failed &&
+        !string.IsNullOrWhiteSpace(rewrite.Message) &&
+        string.Equals(rewrite.Message.Trim(), fill.Message?.Trim(), StringComparison.Ordinal)
+            ? rewrite.Message.Trim() : null;
+
+    private static bool IsSharedPipelineFailure(string line, string? reason) =>
+        reason is not null && line.EndsWith($"共享项目流水线失败：{reason}", StringComparison.Ordinal);
 
     private KuaishouLogProject? FindStored(PublishJobRowViewModel job)
     {

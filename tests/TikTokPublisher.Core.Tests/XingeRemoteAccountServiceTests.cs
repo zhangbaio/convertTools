@@ -15,7 +15,7 @@ public sealed class XingeRemoteAccountServiceTests
     {
         var session = XingeRuntimeConnection.FromDispatchLicense(new LicenseState
         {
-            ServerUrl = "https://xinge.example/",
+            ServerUrl = LicenseServerTrust.ProductionOrigin + "/",
             ServerKind = "xinge",
             XingeRemoteDispatch = true,
             AccountUsername = "software-user",
@@ -24,7 +24,7 @@ public sealed class XingeRemoteAccountServiceTests
         })!;
         using var http = new HttpClient(new StubHandler(async request =>
         {
-            request.RequestUri!.AbsoluteUri.Should().Be("https://xinge.example/client-api/tt/account/remote-client");
+            request.RequestUri!.AbsoluteUri.Should().Be(LicenseServerTrust.ProductionOrigin + "/client-api/tt/account/remote-client");
             using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             var body = json.RootElement;
             body.GetProperty("token").GetString().Should().Be("software-session");
@@ -48,7 +48,7 @@ public sealed class XingeRemoteAccountServiceTests
     {
         var state = new LicenseState
         {
-            ServerUrl = "https://custom.example",
+            ServerUrl = LicenseServerTrust.ProductionOrigin,
             ServerKind = serverKind,
             XingeRemoteDispatch = dispatchEnabled,
             AccountUsername = "software-user",
@@ -78,7 +78,7 @@ public sealed class XingeRemoteAccountServiceTests
         XingeRuntimeConnection.FromDispatchLicense(new LicenseState()).Should().BeNull();
         XingeRuntimeConnection.FromDispatchLicense(new LicenseState
         {
-            ServerUrl = "https://xinge.example",
+            ServerUrl = LicenseServerTrust.ProductionOrigin,
             ServerKind = "xinge",
             XingeRemoteDispatch = true,
             AccountUsername = "software-user",

@@ -197,15 +197,16 @@ public sealed class LicenseLoginDialog : Window
         foreach (var error in _fieldErrors.Values)
             error.IsVisible = false;
         _statusText.IsVisible = false;
-        var serverUrl = (_serverUrlBox.Text ?? "").Trim().TrimEnd('/');
+        var serverUrl = string.IsNullOrWhiteSpace(_serverUrlBox.Text)
+            ? LicenseServerTrust.ProductionOrigin : _serverUrlBox.Text.Trim().TrimEnd('/');
         var account = (_accountBox.Text ?? "").Trim();
         var password = _passwordBox.Text ?? "";
         var licenseCode = (_licenseCodeBox?.Text ?? "").Trim();
 
-        if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
+        if (!LicenseServerTrust.IsTrustedOrigin(serverUrl))
         {
             _serverSettings.IsExpanded = true;
-            ShowFieldError(_serverUrlBox, "请输入有效的 HTTP 或 HTTPS 服务器地址。");
+            ShowFieldError(_serverUrlBox, LicenseServerTrust.InvalidServerMessage);
             return;
         }
         if (account.Length == 0) { ShowFieldError(_accountBox, "请输入账号。"); return; }

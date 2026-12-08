@@ -100,7 +100,7 @@ public sealed class TikTokConfigUploadPackage : IDisposable
 /// <summary>把当前客户端的配置包上传到管理系统，或从同一登录账号下载并合并。</summary>
 public sealed partial class TikTokManagementConfigSyncService
 {
-    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromMinutes(2) };
+    private static readonly HttpClient SharedHttp = LicenseServerTrust.CreateHttpClient(TimeSpan.FromMinutes(2));
 
     private readonly HttpClient _http;
     private readonly Func<ClientSettings> _settingsProvider;
