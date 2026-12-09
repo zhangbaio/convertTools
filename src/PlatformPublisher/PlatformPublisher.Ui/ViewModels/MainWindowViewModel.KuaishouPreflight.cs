@@ -52,7 +52,7 @@ public sealed partial class MainWindowViewModel
                         artifacts?.UploadStatus);
                 if (!request.Force && completed && !WasKuaishouUploadStoppedBeforeReview(directory, request.Platform)) continue;
                 upload = true;
-                nativeUpload |= job is null || _kuaishouUploadService.UsesNativeDraft(job);
+                nativeUpload |= _kuaishouUploadService.UsesNativeDraft(request.Platform, directory, config);
                 var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(directory).WorkflowDirectory;
                 var saved = new KuaishouPersonalUploadStateStore().Load(workflow, request.Platform);
                 if (request.Force || !saved.FirstPageCompleted || string.IsNullOrWhiteSpace(saved.MiniSeriesId))

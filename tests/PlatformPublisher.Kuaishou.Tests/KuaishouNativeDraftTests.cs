@@ -10,16 +10,32 @@ namespace PlatformPublisher.Kuaishou.Tests;
 public sealed class KuaishouNativeDraftTests
 {
     [Theory]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, null, KuaishouOperatorPortal.Legacy)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, null, KuaishouOperatorPortal.Native)]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, KuaishouOperatorPortal.Native, KuaishouOperatorPortal.Native)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, KuaishouOperatorPortal.Legacy, KuaishouOperatorPortal.Legacy)]
+    public void NewSeriesUsesTheAccountPortalOrEditionDefault(PublishPlatform platform, KuaishouOperatorPortal? choice,
+        KuaishouOperatorPortal expected)
+    {
+        var config = JsonSerializer.Deserialize<KuaishouPersonalConfig>(choice is null
+            ? "{}" : JsonSerializer.Serialize(new KuaishouPersonalConfig { UploadPortal = choice }))!;
+        Assert.Equal(expected, config.ResolveUploadPortal(platform));
+        Assert.Equal(expected == KuaishouOperatorPortal.Native, KuaishouNativeDraftUpload.ShouldUse(platform, config, new()));
+    }
+
+    [Theory]
     [InlineData(PublishPlatform.KuaishouPersonalRevenue)]
     [InlineData(PublishPlatform.KuaishouEnterpriseRevenue)]
-    public void BothEditionsUseNativeForNewSeriesAndKeepBoundDraftsOnTheirOriginalPlatform(PublishPlatform platform)
+    public void BoundDraftsStayOnTheirOriginalPortalAfterTheSettingChanges(PublishPlatform platform)
     {
-        Assert.True(KuaishouNativeDraftUpload.ShouldUse(platform, new()));
-        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, new() { MiniSeriesId = "123" }));
-        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, new() { CurrentStage = "submission_pending" }));
-        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, new() { ReplaceExistingVideos = true }));
-        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, new() { VideosUploaded = true }));
-        Assert.True(KuaishouNativeDraftUpload.ShouldUse(platform, new() { MiniSeriesId = "456", NativeDraft = new() }));
+        var native = new KuaishouPersonalConfig { UploadPortal = KuaishouOperatorPortal.Native };
+        var legacy = new KuaishouPersonalConfig { UploadPortal = KuaishouOperatorPortal.Legacy };
+        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, native, new() { MiniSeriesId = "123" }));
+        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, native, new() { CurrentStage = "submission_pending" }));
+        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, native, new() { ReplaceExistingVideos = true }));
+        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, native, new() { VideosUploaded = true }));
+        Assert.True(KuaishouNativeDraftUpload.ShouldUse(platform, legacy, new() { MiniSeriesId = "456", NativeDraft = new() }));
+        Assert.True(KuaishouNativeDraftUpload.ShouldUse(platform, legacy, new() { NativeDraft = new() { CreationPending = true } }));
     }
 
     [Fact]

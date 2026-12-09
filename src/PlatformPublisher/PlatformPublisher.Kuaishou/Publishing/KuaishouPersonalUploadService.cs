@@ -122,14 +122,14 @@ public sealed class KuaishouPersonalUploadService
     {
         using var account = KuaishouDailyUploadLimit.UseAccount(job.AccountId);
         var config = KuaishouPersonalConfig.Load(job);
-        if (UsesNativeDraft(job))
+        if (UsesNativeDraft(job.Platform, job.ProjectDirectory, config))
         {
             progress?.Report($"{job.Platform.DisplayName()}：使用新版经营者平台接口上传。");
             await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings)
                 .RunAsync(job, config, progress, cancellationToken);
             return;
         }
-        progress?.Report($"{job.Platform.DisplayName()}：按原平台继续处理已有上传记录。");
+        progress?.Report($"{job.Platform.DisplayName()}：使用旧平台上传。");
         var apiTransport = KuaishouUploadTransport.IsApi(config.UploadTransport);
         var boundId = "";
         var continueReplace = !apiTransport && TryBoundReplaceSeries(job, out boundId);
@@ -318,12 +318,15 @@ public sealed class KuaishouPersonalUploadService
         return $"新版漫剧草稿 {id} 已打开并核对售卖表单。{sale.Describe()}";
     }
 
-    public bool UsesNativeDraft(PublishJob job)
+    public bool UsesNativeDraft(PublishPlatform platform, string projectDirectory, KuaishouPersonalConfig config)
     {
-        if (!Directory.Exists(job.ProjectDirectory))
-            return false;
-        var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(job.ProjectDirectory).WorkflowDirectory;
-        return KuaishouNativeDraftUpload.ShouldUse(job.Platform, _stateStore.Load(workflow, job.Platform));
+        var state = new KuaishouPersonalUploadState();
+        if (Directory.Exists(projectDirectory))
+        {
+            var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(projectDirectory).WorkflowDirectory;
+            state = _stateStore.Load(workflow, platform);
+        }
+        return KuaishouNativeDraftUpload.ShouldUse(platform, config, state);
     }
 
     public async Task<KuaishouDraftReplacePreview> PreviewReplaceAsync(

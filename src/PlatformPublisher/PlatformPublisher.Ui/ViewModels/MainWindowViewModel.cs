@@ -3256,7 +3256,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             throw new InvalidOperationException("上传剧集需要先把项目加入队列。");
 
         var uploadConfig = KuaishouPersonalConfig.Load(trackedJob);
-        var usesNativeDraft = _kuaishouUploadService.UsesNativeDraft(trackedJob);
+        var usesNativeDraft = _kuaishouUploadService.UsesNativeDraft(trackedJob.Platform, projectDirectory, uploadConfig);
 
         var uploadStepSucceeded = trackedJob.StepStates.TryGetValue("weixin-upload", out var existingUpload)
             && existingUpload.Status == PublishJobStepStatus.Succeeded;
@@ -4549,14 +4549,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return Task.CompletedTask;
         }
 
-        var key = ManagementBrowserKey(job, portal);
-        var accountName = string.IsNullOrWhiteSpace(job.AccountName) ? job.ProjectName : job.AccountName.Trim();
-        var platformName = portal switch
+        KuaishouOperatorPortal selectedPortal;
+        try
         {
-            KuaishouOperatorPortal.Legacy => "旧平台",
-            KuaishouOperatorPortal.Native => "新平台",
-            _ => "经营者管理平台",
-        };
+            selectedPortal = portal ?? KuaishouPersonalConfig.Load(job).ResolveUploadPortal(job.Platform);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"读取快手发布配置失败：{ex.Message}";
+            AppendActivityLog(StatusMessage);
+            return Task.CompletedTask;
+        }
+
+        var key = ManagementBrowserKey(job, selectedPortal);
+        var accountName = string.IsNullOrWhiteSpace(job.AccountName) ? job.ProjectName : job.AccountName.Trim();
+        var platformName = selectedPortal == KuaishouOperatorPortal.Native ? "新平台" : "旧平台";
         var adapter = _coordinator.GetAdapter(job.Platform);
         if (!adapter.IsAvailable)
         {
@@ -4570,7 +4577,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 return;
             var line = $"「{accountName}」{platformName}{message}";
             var active = IsKuaishouPlatform ? ResolveOperatorPlatformJob() : null;
-            if (active is not null && ManagementBrowserKey(active, portal) == key)
+            if (active is not null && ManagementBrowserKey(active, selectedPortal) == key)
                 StatusMessage = line;
             AppendActivityLog(line);
         }
@@ -4598,7 +4605,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             {
                 try
                 {
-                    var saved = await _kuaishouSessionService.OpenLoginAsync(job, _managementBrowserLifetime.Token, portal, progress);
+                    var saved = await _kuaishouSessionService.OpenLoginAsync(job, _managementBrowserLifetime.Token, selectedPortal, progress);
                     await Dispatcher.UIThread.InvokeAsync(() => Report(saved ? "窗口已关闭，登录态已保存。" : "窗口已关闭，登录态未更新。"));
                 }
                 catch (OperationCanceledException) when (_managementBrowserLifetime.IsCancellationRequested) { }
@@ -4616,7 +4623,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         return Task.CompletedTask;
     }
 
-    private static string ManagementBrowserKey(PublishJob job, KuaishouOperatorPortal? portal)
+    private static string ManagementBrowserKey(PublishJob job, KuaishouOperatorPortal portal)
     {
         var account = job.AccountId?.Trim() ?? string.Empty;
         if (account.Length == 0)

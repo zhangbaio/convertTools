@@ -202,6 +202,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         FillChoice(DirectorGenderBox, KuaishouFormChoices.Genders, director.Gender, "男");
         FillChoice(ScreenwriterGenderBox, KuaishouFormChoices.Genders, screenwriter.Gender, "女");
         CommitmentPdfBox.Text = _config.CommitmentPdfPath;
+        UploadPortalBox.SelectedIndex = _config.ResolveUploadPortal(_platform) == KuaishouOperatorPortal.Native ? 1 : 0;
         var uploadTransports = KuaishouFormChoices.UploadTransports;
         var transport = KuaishouFormChoices.CanonicalValue(uploadTransports, _config.UploadTransport, KuaishouUploadTransport.Api);
         FillChoice(UploadTransportBox, uploadTransports,
@@ -498,6 +499,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _config.DirectorInfoJson = SaveCrewMember(_config.DirectorInfoJson, DirectorNameBox, DirectorGenderBox, "男");
         _config.ScreenwriterInfoJson = SaveCrewMember(_config.ScreenwriterInfoJson, ScreenwriterNameBox, ScreenwriterGenderBox, "女");
         _config.CommitmentPdfPath = CommitmentPdfBox.Text?.Trim() ?? string.Empty;
+        _config.UploadPortal = UploadPortalBox.SelectedIndex == 1 ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy;
         _config.UploadTransport = ChoiceValue(UploadTransportBox, KuaishouUploadTransport.Api);
         _config.RevenueShareHeadless = ChoiceValue(RevenueShareBrowserModeBox, "false") == "true";
         _config.Headless = _config.RevenueShareHeadless;

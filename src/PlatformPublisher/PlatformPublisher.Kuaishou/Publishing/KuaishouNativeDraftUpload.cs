@@ -46,9 +46,10 @@ internal sealed class KuaishouNativeDraftUpload(
     private const int EpisodeCoverLimit = 10 * 1024 * 1024;
     internal const string SaleSubmissionPending = "native_sale_submitting";
 
-    internal static bool ShouldUse(PublishPlatform platform, KuaishouPersonalUploadState state) =>
+    internal static bool ShouldUse(PublishPlatform platform, KuaishouPersonalConfig config, KuaishouPersonalUploadState state) =>
         (platform is PublishPlatform.KuaishouEnterpriseRevenue or PublishPlatform.KuaishouPersonalRevenue) &&
         (state.NativeDraft is not null ||
+            config.ResolveUploadPortal(platform) == KuaishouOperatorPortal.Native &&
             string.IsNullOrWhiteSpace(state.MiniSeriesId) && !state.FirstPageCompleted &&
             !state.EpisodeInfoCompleted && !state.VideosUploaded && !state.ReviewSubmitted &&
             !state.ReplaceExistingVideos && !state.IsReviewResultPending);
@@ -61,8 +62,8 @@ internal sealed class KuaishouNativeDraftUpload(
         var (data, lease) = await projectData.OpenForUploadAsync(job, config, ct, progress);
         await using var videoLease = lease;
         var state = stateStore.Load(data.WorkflowDirectory, job.Platform);
-        if (!ShouldUse(job.Platform, state))
-            throw new InvalidOperationException("项目已绑定旧版草稿，请重新执行以使用旧版上传流程。");
+        if (!ShouldUse(job.Platform, config, state))
+            throw new InvalidOperationException("该项目应使用旧平台，请重新执行队列。");
         if (state.NativeDraft is null)
             data = data with { CommitmentPdfPath = await commitmentService.ResolveAsync(data, config, ct) };
         await ExecuteAsync(session, job, config, data, state, progress, ct);

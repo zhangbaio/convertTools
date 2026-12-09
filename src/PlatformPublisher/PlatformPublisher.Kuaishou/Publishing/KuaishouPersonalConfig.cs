@@ -100,6 +100,15 @@ public sealed class KuaishouPersonalConfig
     public bool RevenueShareFullSceneDisplay { get; set; }
     public bool RevenueShareHeadless { get; set; }
     public string UploadTransport { get; set; } = "api";
+    public KuaishouOperatorPortal? UploadPortal { get; set; }
+
+    public KuaishouOperatorPortal ResolveUploadPortal(PublishPlatform platform) => UploadPortal switch
+    {
+        KuaishouOperatorPortal.Legacy => KuaishouOperatorPortal.Legacy,
+        KuaishouOperatorPortal.Native => KuaishouOperatorPortal.Native,
+        _ => platform == PublishPlatform.KuaishouEnterpriseRevenue
+            ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy,
+    };
     public string? NativeProducerName { get; set; }
     public string NativeProducerGender { get; set; } = string.Empty;
     [JsonIgnore] public (string Name, string Gender) NativeProducerCredit =>

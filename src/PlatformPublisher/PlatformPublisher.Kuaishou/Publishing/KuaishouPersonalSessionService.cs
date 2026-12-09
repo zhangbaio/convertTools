@@ -16,7 +16,7 @@ public sealed class KuaishouPersonalSessionService
     {
         var config = KuaishouPersonalConfig.Load(job);
         var timeout = Math.Clamp(config.LoginTimeoutSeconds, 30, 900) * 1000;
-        var selected = portal ?? KuaishouOperatorPortal.Native;
+        var selected = portal ?? config.ResolveUploadPortal(job.Platform);
         var entryUrl = selected == KuaishouOperatorPortal.Native ? KuaishouNativeDraftClient.EntryUrl : config.EntryUrl;
         var expectedName = string.IsNullOrWhiteSpace(config.KuaishouNickname) ? job.AccountName : config.KuaishouNickname;
         var expectedId = long.TryParse(config.KuaishouId, out var id) && id > 0

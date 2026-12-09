@@ -65,7 +65,11 @@ public sealed class KuaishouCloudConfigTransferTests
             await File.WriteAllBytesAsync(path, bytes);
             foreach (var edition in new[] { "personal", "enterprise" })
                 source.Add(new PublishAccount { Id = edition, Name = edition, KuaishouAccountEdition = edition },
-                    new KuaishouPersonalConfig { CommitmentPdfPath = path });
+                    new KuaishouPersonalConfig
+                    {
+                        CommitmentPdfPath = path,
+                        UploadPortal = edition == "personal" ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy,
+                    });
             var exported = source.Transfer.Export()!;
             var pdf = Assert.Single(exported.PDFs);
             Assert.DoesNotContain(root.FullName, Encoding.UTF8.GetString(exported.Data));
@@ -87,6 +91,8 @@ public sealed class KuaishouCloudConfigTransferTests
             var enterprise = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "enterprise", PublishPlatform.KuaishouEnterpriseRevenue)!;
             Assert.NotEqual(path, personal.CommitmentPdfPath);
             Assert.Equal(personal.CommitmentPdfPath, enterprise.CommitmentPdfPath);
+            Assert.Equal(KuaishouOperatorPortal.Native, personal.UploadPortal);
+            Assert.Equal(KuaishouOperatorPortal.Legacy, enterprise.UploadPortal);
             Assert.Equal(bytes, await File.ReadAllBytesAsync(personal.CommitmentPdfPath));
         }
         finally { root.Delete(recursive: true); }

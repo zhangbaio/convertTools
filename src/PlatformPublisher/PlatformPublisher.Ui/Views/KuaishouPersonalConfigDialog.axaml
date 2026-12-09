@@ -68,7 +68,16 @@
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="上传方式" />
-                                    <ComboBox x:Name="UploadTransportBox" Classes="configurationInput" AutomationProperties.Name="上传方式" SelectionChanged="UploadTransportBox_SelectionChanged" />
+                                    <ComboBox x:Name="UploadTransportBox" Classes="configurationInput" AutomationProperties.Name="上传方式"
+                                              ToolTip.Tip="适用于旧平台上传" SelectionChanged="UploadTransportBox_SelectionChanged" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="接口站点" />
+                                    <ComboBox x:Name="UploadPortalBox" Classes="configurationInput" AutomationProperties.Name="接口站点"
+                                              ToolTip.Tip="用于默认扫码和新剧上传，已有草稿沿用原平台">
+                                        <ComboBoxItem Content="旧平台" />
+                                        <ComboBoxItem Content="新平台" />
+                                    </ComboBox>
                                 </StackPanel>
                             </UniformGrid>
                             <StackPanel x:Name="PageUploadOptions" Spacing="10" IsVisible="False">
