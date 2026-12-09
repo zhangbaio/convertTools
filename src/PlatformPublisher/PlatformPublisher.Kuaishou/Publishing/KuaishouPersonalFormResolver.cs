@@ -115,11 +115,11 @@ public static class KuaishouPersonalFormResolver
         bool enterprise = false)
     {
         var prepared = ReadPreparedActors(workflowDirectory, enterprise);
-        if (prepared.Count > 0) return prepared;
-
         var characters = ReadPreparedCharacters(workflowDirectory, enterprise);
-        var selected = SelectLibraryActors(config, characters);
-        return selected.Count > 0 ? selected : PlaceholderActors();
+        var candidates = prepared.Concat(characters
+            .Where(character => !prepared.Any(actor => actor.Role == character.Name))
+            .Select(character => new KuaishouPersonalActor("", character.Gender, character.Name))).Take(2).ToArray();
+        return CompleteActors(config, candidates);
     }
 
     public static IReadOnlyList<KuaishouPersonalActor> ResolveActors(string? actorInfoJson)
@@ -173,8 +173,12 @@ public static class KuaishouPersonalFormResolver
             if (item.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
             var name = Text(item, "name", "姓名");
             if (string.IsNullOrWhiteSpace(name) || IsPlaceholderName(name)) continue;
-            var gender = First(Text(item, "gender", "性别"), "男");
-            if (gender is not ("男" or "女")) gender = "男";
+            var gender = Text(item, "gender", "性别").ToLowerInvariant() switch
+            {
+                "男" or "male" => "男",
+                "女" or "female" => "女",
+                _ => "",
+            };
             prepared.Add(new KuaishouPersonalActor(name, gender, First(Text(item, "role", "角色"), "主演")));
             if (prepared.Count == 2) break;
         }
@@ -221,9 +225,9 @@ public static class KuaishouPersonalFormResolver
         }
     }
 
-    private static IReadOnlyList<KuaishouPersonalActor> SelectLibraryActors(
+    internal static IReadOnlyList<KuaishouPersonalActor> CompleteActors(
         KuaishouPersonalConfig config,
-        IReadOnlyList<(string Name, string Gender)> characters)
+        IReadOnlyList<KuaishouPersonalActor> candidates)
     {
         var pool = new List<KuaishouPersonalActor>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -234,25 +238,25 @@ public static class KuaishouPersonalFormResolver
 
         var selected = new List<KuaishouPersonalActor>();
         var used = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var character in characters.Take(2))
+        static bool HasCredit(KuaishouPersonalActor actor) =>
+            !string.IsNullOrWhiteSpace(actor.Name) && !IsPlaceholderName(actor.Name) &&
+            actor.Gender is "男" or "女" && !string.IsNullOrWhiteSpace(actor.Role);
+        var reserved = candidates.Take(2).Where(HasCredit).Select(actor => actor.Name).ToHashSet(StringComparer.Ordinal);
+        for (var index = 0; index < 2; index++)
         {
+            var candidate = candidates.ElementAtOrDefault(index);
+            if (candidate is not null && HasCredit(candidate) && used.Add(candidate.Name))
+            {
+                selected.Add(candidate);
+                continue;
+            }
+            var gender = candidate?.Gender ?? (selected.Any(actor => actor.Gender == "男") ? "女" : "男");
             var match = pool.FirstOrDefault(actor =>
-                !used.Contains(actor.Name) &&
-                (character.Gender is not ("男" or "女") || actor.Gender == character.Gender));
+                !used.Contains(actor.Name) && !reserved.Contains(actor.Name) &&
+                (gender is not ("男" or "女") || actor.Gender == gender));
             if (match is null) continue;
             used.Add(match.Name);
-            selected.Add(match with { Role = character.Name });
-        }
-
-        if (selected.Count == 0)
-        {
-            foreach (var gender in new[] { "男", "女" })
-            {
-                var match = pool.FirstOrDefault(actor => !used.Contains(actor.Name) && actor.Gender == gender);
-                if (match is null) continue;
-                used.Add(match.Name);
-                selected.Add(match);
-            }
+            selected.Add(match with { Role = string.IsNullOrWhiteSpace(candidate?.Role) ? match.Role : candidate.Role });
         }
         return selected;
     }

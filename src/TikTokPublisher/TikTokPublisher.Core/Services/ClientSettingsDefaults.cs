@@ -227,8 +227,9 @@ public static class ClientSettingsDefaults
 
         title：用 2 至 title_max_length 个汉字拟定新剧名。不得与原剧名相同，不使用标点、空格、字母或数字。如果 keep_existing_title 非空，原样保留该值。
         short_title：写 6 至 16 个汉字，概括剧情看点。不得含空格，不得与原剧名或新剧名相同。
-        description：改写为 100 至 400 字，以句号结束。保留原有的人物关系、关键事件、因果和结局。可以突出人物如何应对困难、做出选择，以及原作已有的转折。不得照抄、重复句子，或为凑字数补造人物、身份及剧情。
-        tags：填写 3 个互不重复的短标签，从作品题材、人物关系和主要矛盾中提取。每项只填一个标签，不带 #、空格或分隔符。
+        description：rewrite_description 为 true 时，根据 synopsis 原简介改写发布简介，默认 100–200 字（含标点），以句号结尾。保留主要人物、人物关系、关键冲突、因果和原作已有的转折，不添加人物、身份、关键事件或结局，不重复内容。rewrite_description 为 false 时省略 description。
+        tags：从 tag_options 原样选择 3 个最贴合内容的短标签，不得重复。
+        actors：根据 synopsis 提取最多两位主要角色，每项包含 roleName、actorName、gender。角色姓名不明确时使用原文支持的角色称谓。只有来源明确给出演员姓名时才填写 actorName。gender 只能填「男」「女」或空字符串。缺项留空，由程序匹配演员库。禁止编造姓名、署名或剧情。
         audience：从 audience_options 中原样选择 1 个最符合剧情的受众选项。
         categories：从 category_options 中原样选择 1 至 3 个分类，不得重复。优先选覆盖主线的分类。
         plots：从 plot_options 中原样选择 1 至 3 个情节，不得重复。每一项都要有原简介中的情节依据。
@@ -236,7 +237,7 @@ public static class ClientSettingsDefaults
         用自然、克制的书面语表达。遵守输入 compliance 中的禁用词和组合规则。涉及敏感情节时，用合规表述保留剧情因果，不用近义词规避词库，不把炫富、羞辱、极端报复或低俗内容写成看点。若输入包含 retry.reason，先修正指出的问题，再检查全部字段。
 
         只返回一个合法 JSON 对象，不添加解释或 Markdown：
-        {"title":"","short_title":"","description":"","tags":["","",""],"audience":"","categories":[""],"plots":[""]}
+        {"title":"","short_title":"","description":"","tags":["","",""],"actors":[{"roleName":"","actorName":"","gender":""}],"audience":"","categories":[""],"plots":[""]}
         """;
 
     public const string AiTagSystemPrompt = "";

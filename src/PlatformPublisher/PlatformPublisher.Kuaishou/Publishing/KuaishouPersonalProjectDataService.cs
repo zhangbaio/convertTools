@@ -136,8 +136,7 @@ public sealed class KuaishouPersonalProjectDataService
 
         var info = ParseInfo(Path.Combine(workflow, "短剧信息.txt"));
         var title = First(info.GetValueOrDefault("新剧名"), info.GetValueOrDefault("剧名"), info.GetValueOrDefault("原剧名"), Path.GetFileName(workflow).TrimStart('_'));
-        var intro = First(info.GetValueOrDefault("简介"), info.GetValueOrDefault("剧情简介"), info.GetValueOrDefault("剧情"), info.GetValueOrDefault("介绍"));
-        if (string.IsNullOrWhiteSpace(intro)) intro = $"《{title}》精彩剧情，人物关系与故事冲突逐步展开。";
+        var intro = KuaishouPublishInfoService.PublishSynopsis(info, KuaishouPublishInfoService.SourceSynopsis(info, source));
         IReadOnlyList<string> ReadVideos(string directory) => prepareVideos
             ? KuaishouSettlementEpisodeVideoService.Prepare(directory, workflow, title)
             : KuaishouSettlementEpisodeVideoService.ReadSource(directory, workflow);

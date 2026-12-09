@@ -14,25 +14,50 @@ public sealed record KuaishouPublishInfoAiSettings(
     string Prompt);
 
 /// <summary>
-/// 一次请求生成快手新剧名、短标题、简介、标签、观众、分类和情节，并写入短剧信息和自动填表文件。
+/// 一次请求生成快手剧名、发布简介、演员和分类。
 /// </summary>
 public sealed class KuaishouPublishInfoService
 {
     public const int TitleMinLength = 2;
-    public const int TitleMaxLength = 10;
+    public const int TitleMaxLength = 12;
     public const int ShortTitleMinLength = 6;
     public const int ShortTitleMaxLength = 16;
     public const int SynopsisMinLength = 100;
-    public const int SynopsisMaxLength = 400;
+    public const int SynopsisMaxLength = 200;
     public const int MaxAttempts = 3;
     public const string OriginalSynopsisKey = "原简介";
+    private const string SynopsisPromptRule = "简介规则以输入的 rewrite_description 为准：true 时根据原简介输出 description，100–200 字（含标点），以句号结尾；false 时省略 description。此规则优先于前面的简介设置。";
 
-    /// <summary>
-    /// 写入时「简介」会被改写结果覆盖，原文另存为「原简介」。重新生成时必须拿原文比对，
-    /// 否则 AI 拿到的是已经改好的简介，原样返回就会一直被判为照抄。
-    /// </summary>
     public static string SourceSynopsis(IReadOnlyDictionary<string, string> info) =>
         First(info, OriginalSynopsisKey, "简介", "剧情简介", "剧情", "介绍");
+
+    internal static string PublishSynopsis(IReadOnlyDictionary<string, string> info, string sourceSynopsis)
+    {
+        var existing = First(info, "简介");
+        return IsMissingSynopsis(existing) ? sourceSynopsis : existing;
+    }
+
+    internal static string SourceSynopsis(IReadOnlyDictionary<string, string> info, string sourceDirectory)
+    {
+        var original = First(info, OriginalSynopsisKey);
+        if (!IsMissingSynopsis(original)) return original;
+        var metadata = Path.Combine(sourceDirectory, "shortdrama-project.json");
+        if (File.Exists(metadata))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(metadata));
+                if (document.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var intro = Text(document.RootElement, "intro");
+                    if (!IsMissingSynopsis(intro)) return intro;
+                }
+            }
+            catch (JsonException) { }
+        }
+        var fallback = First(info, "简介", "剧情简介", "剧情", "介绍");
+        return IsMissingSynopsis(fallback) ? "" : fallback;
+    }
 
     private static Dictionary<string, string> WithOriginalSynopsis(Dictionary<string, string> updates, string sourceSynopsis)
     {
@@ -69,6 +94,7 @@ public sealed class KuaishouPublishInfoService
             return;
         if (string.IsNullOrWhiteSpace(ai.Endpoint) || string.IsNullOrWhiteSpace(ai.ApiKey) || string.IsNullOrWhiteSpace(ai.Model))
             throw new InvalidOperationException("请在快手发布配置中补全 AI 文本模型，并在系统设置 → 平台配置中填写快手默认 Key，或填写账号专用 Key。");
+        ai = ai with { Prompt = ai.Prompt.TrimEnd() + "\n\n" + SynopsisPromptRule };
 
         var directories = KuaishouArtifactColumnStatusReader.ResolveDirectories(projectDirectory);
         var infoPath = Path.Combine(directories.WorkflowDirectory, "短剧信息.txt");
@@ -86,7 +112,7 @@ public sealed class KuaishouPublishInfoService
 
         var info = ReadInfo(infoPath);
         var originalTitle = First(info, "原剧名", "原剧名称", "剧名");
-        var sourceSynopsis = SourceSynopsis(info);
+        var sourceSynopsis = SourceSynopsis(info, directories.SourceDirectory).ReplaceLineEndings(" ");
         if (IsMissingSynopsis(sourceSynopsis))
             throw new InvalidOperationException("缺少有效的原始简介，不能只凭剧名生成快手发布信息。");
 
@@ -99,12 +125,11 @@ public sealed class KuaishouPublishInfoService
         KuaishouTextRequestOptions options = default;
         string? lastFailure = null;
         JsonElement? accepted = null;
-        IReadOnlyList<string> policyHits = [];
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (attempt == 1)
-                progress?.Report("快手发布信息：开始请求模型生成剧名、简介和发布字段");
+                progress?.Report(rewrite ? "快手发布信息：开始改写简介并提取演员" : "快手发布信息：开始从原简介提取演员和发布字段");
             JsonElement payload;
             string diagnostic;
             try
@@ -136,29 +161,26 @@ public sealed class KuaishouPublishInfoService
             }
 
             var issues = Validate(payload, config, originalTitle, sourceSynopsis, rewrite, autoFill, existingTitle, catalog);
-            var hits = PolicyHits(payload, config, rewrite);
-            if (issues.Count == 0)
+            var hits = PolicyHits(payload, config, rewrite, descriptionOverride: rewrite ? null : "");
+            if (issues.Count == 0 && hits.Count == 0)
             {
                 accepted = payload;
-                policyHits = hits;
-                if (hits.Count == 0)
-                {
-                    progress?.Report($"快手发布信息字段已通过校验 · {diagnostic} · 第 {attempt}/{MaxAttempts} 次请求");
-                    break;
-                }
+                progress?.Report($"快手发布信息字段已通过校验 · {diagnostic} · 第 {attempt}/{MaxAttempts} 次请求");
+                break;
             }
             var retryParts = new List<string>(issues);
             if (hits.Count > 0)
                 retryParts.Add("请把相关表述改成中性说法");
             retry = string.Join("；", retryParts);
-            lastFailure = $"快手发布信息字段校验不通过：{string.Join("；", issues)} · {diagnostic} · 第 {attempt}/{MaxAttempts} 次请求";
+            lastFailure = $"快手发布信息字段校验不通过：{retry} · {diagnostic} · 第 {attempt}/{MaxAttempts} 次请求";
             if (attempt < MaxAttempts)
                 progress?.Report($"快手发布信息将重试 · {(issues.Count > 0 ? lastFailure : $"发布规则待核对 · {diagnostic} · 第 {attempt}/{MaxAttempts} 次请求")}");
         }
         if (accepted is null)
             throw new InvalidOperationException(lastFailure ?? "未取得可用的快手发布信息。");
-        if (policyHits.Count > 0)
-            progress?.Report("快手发布信息仍" + string.Join("；", policyHits) + "，已照常写入，请人工确认");
+        var publishSynopsis = rewrite ? Collapse(Text(accepted.Value, "description")) : PublishSynopsis(info, sourceSynopsis);
+        if (!rewrite && PolicyHits(accepted.Value, config, rewrite: false, descriptionOverride: publishSynopsis) is { Count: > 0 } synopsisHits)
+            progress?.Report("快手现有发布简介" + string.Join("；", synopsisHits) + "，请在发布前人工核对");
 
         KuaishouPersonalFormResolver.Resolved? autoFillForm = null;
         if (autoFill)
@@ -170,7 +192,7 @@ public sealed class KuaishouPublishInfoService
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var draft = ReadDraft(accepted.Value, categories, plots);
+        var draft = ReadDraft(accepted.Value, sourceSynopsis, publishSynopsis, categories, plots);
         if (rewrite)
         {
             WriteInfo(infoPath, WithOriginalSynopsis(new Dictionary<string, string>(StringComparer.Ordinal)
@@ -184,10 +206,7 @@ public sealed class KuaishouPublishInfoService
         }
         else if (autoFill)
         {
-            WriteInfo(infoPath, WithOriginalSynopsis(new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["简介"] = draft.Description,
-            }, sourceSynopsis), []);
+            WriteInfo(infoPath, WithOriginalSynopsis(new Dictionary<string, string>(StringComparer.Ordinal), sourceSynopsis), []);
         }
 
         if (autoFillForm is not null)
@@ -213,7 +232,6 @@ public sealed class KuaishouPublishInfoService
         var issues = new List<string>();
         var title = Text(payload, "title", trim: false);
         var shortTitle = Text(payload, "short_title", trim: false);
-        var description = Collapse(Text(payload, "description"));
         if (rewrite)
         {
             if (!IsHanTitle(title, TitleMinLength, TitleMaxLength))
@@ -232,20 +250,21 @@ public sealed class KuaishouPublishInfoService
                 issues.Add("每项只填写一个短标签，不能包含空格或分隔符");
             else if (tags.Select(tag => tag.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != tags.Count)
                 issues.Add("3 个标签不能重复");
+            else if (tags.Any(tag => !(catalog?.Tags ?? KuaishouFormCatalog.Categories).Any(option => option.Label == tag)))
+                issues.Add("标签含有不在 tag_options 中的值");
+
+            var description = Collapse(Text(payload, "description"));
+            if (description.Length is < SynopsisMinLength or > SynopsisMaxLength)
+                issues.Add($"简介必须是 {SynopsisMinLength}–{SynopsisMaxLength} 字（含标点），当前 {description.Length} 字");
+            else if (!description.EndsWith('。'))
+                issues.Add("简介必须以句号结尾");
+            else if (SameText(description, sourceSynopsis))
+                issues.Add("简介必须根据原简介改写");
         }
         else if (existingTitle.Length > 0 && title != existingTitle)
         {
             issues.Add("这次只补齐字段，新剧名必须保持原值");
         }
-
-        if (description.Length < SynopsisMinLength || description.Length > SynopsisMaxLength)
-            issues.Add($"简介必须是 {SynopsisMinLength}-{SynopsisMaxLength} 个字，当前 {description.Length} 字");
-        else if (description[^1] != '。')
-            issues.Add("简介必须以句号结束");
-        else if (HasRepeatedContent(description))
-            issues.Add("简介存在明显重复");
-        else if (SameText(description, sourceSynopsis))
-            issues.Add("简介不能照抄原文");
 
         if (autoFill)
         {
@@ -324,7 +343,8 @@ public sealed class KuaishouPublishInfoService
                 ["time_mode"] = string.IsNullOrWhiteSpace(config.BroadcastTimeMode) ? "today" : config.BroadcastTimeMode,
                 ["date"] = form.BroadcastDate,
             },
-            ["actor_info_list"] = People(form.Actors.Select(actor => (actor.Name, actor.Gender, actor.Role))),
+            ["actor_info_list"] = People(KuaishouPersonalFormResolver.CompleteActors(config, draft.Actors)
+                .Select(actor => (actor.Name, actor.Gender, actor.Role))),
             ["director_info_list"] = People([(form.CreditName, form.Gender, "")]),
             ["screenwriter_info_list"] = People([(form.CreditName, form.Gender, "")]),
             ["production_org"] = form.ProductionOrg,
@@ -374,8 +394,13 @@ public sealed class KuaishouPublishInfoService
             ["episode_count"] = episodeCount,
             ["title_max_length"] = TitleMaxLength,
             ["keep_existing_title"] = rewrite ? "" : existingTitle,
+            ["rewrite_description"] = rewrite,
+            ["description_min_length"] = SynopsisMinLength,
+            ["description_max_length"] = SynopsisMaxLength,
             ["audience_options"] = new JsonArray(KuaishouFormCatalog.Audience.Select(item => JsonValue.Create(item.Label)).ToArray()),
             ["category_options"] = new JsonArray(categories.Select(item => JsonValue.Create(item.Label)).ToArray()),
+            ["tag_options"] = new JsonArray(categories.Select(item => JsonValue.Create(item.Label)).ToArray()),
+            ["output_rules"] = "只输出发布字段。rewrite_description 为 true 时根据 synopsis 改写 description，默认 100–200 字（含标点），以句号结尾，保留人物关系、冲突、因果和既有转折，禁止编造或重复。为 false 时省略 description。tags 从 tag_options 原样选择 3 项。actors 从原简介提取最多两位主要角色，每项包含 roleName、actorName、gender，未明确的演员姓名或性别留空，禁止编造署名。",
             ["plot_options"] = new JsonArray(plots.Select(item => JsonValue.Create(item.Label)).ToArray()),
         };
         if (!string.IsNullOrWhiteSpace(retry))
@@ -383,18 +408,32 @@ public sealed class KuaishouPublishInfoService
         return payload.ToJsonString(PromptJsonOptions);
     }
 
-    private static Draft ReadDraft(JsonElement payload, IReadOnlyList<KuaishouFormOption> categories, IReadOnlyList<KuaishouFormOption> plots)
+    private static Draft ReadDraft(JsonElement payload, string sourceSynopsis, string publishSynopsis,
+        IReadOnlyList<KuaishouFormOption> categories, IReadOnlyList<KuaishouFormOption> plots)
     {
         KuaishouFormCatalog.TryMatch(KuaishouFormCatalog.Audience, AudienceText(Text(payload, "audience")), out var audience);
         return new Draft(
             Text(payload, "title"),
             Text(payload, "short_title"),
-            Collapse(Text(payload, "description")),
+            publishSynopsis,
             Texts(payload, "tags"),
             audience ?? new KuaishouFormOption("男频", 1),
             MatchAll(payload, "categories", categories),
-            MatchAll(payload, "plots", plots));
+            MatchAll(payload, "plots", plots),
+            ReadActors(payload, sourceSynopsis));
     }
+
+    internal static IReadOnlyList<KuaishouPersonalActor> ReadActors(JsonElement payload, string sourceSynopsis) =>
+        payload.TryGetProperty("actors", out var actors) && actors.ValueKind == JsonValueKind.Array
+            ? actors.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object)
+                .Select(item =>
+                {
+                    var name = Text(item, "actorName");
+                    return new KuaishouPersonalActor(
+                        sourceSynopsis.Contains(name, StringComparison.Ordinal) ? name : "", Text(item, "gender"), Text(item, "roleName"));
+                })
+                .Where(actor => actor.Role.Length > 0 || actor.Name.Length > 0).Take(2).ToArray()
+            : [];
 
     private static IReadOnlyList<string> OptionIssues(
         JsonElement payload, string name, IReadOnlyList<KuaishouFormOption> options, int min, int max, string label)
@@ -421,7 +460,7 @@ public sealed class KuaishouPublishInfoService
         ["rule"] = "用平实书面语。不要把炫富、羞辱、极端报复、低俗、违法或血腥写成看点。涉及这些情节时保留因果，改成中性说法。",
     };
 
-    public static IReadOnlyList<string> PolicyHits(JsonElement payload, KuaishouPersonalConfig config, bool rewrite)
+    public static IReadOnlyList<string> PolicyHits(JsonElement payload, KuaishouPersonalConfig config, bool rewrite, string? descriptionOverride = null)
     {
         var hits = new List<string>();
         if (rewrite)
@@ -430,7 +469,7 @@ public sealed class KuaishouPublishInfoService
             hits.AddRange(Matches(titleText, KuaishouContentPolicyText.EffectiveTerms(
                 config.DramaTitlePolicyJson, KuaishouContentPolicyDefaults.TitlePolicyJson, "categories", "disabled")));
         }
-        var description = Collapse(Text(payload, "description"));
+        var description = descriptionOverride ?? Collapse(Text(payload, "description"));
         hits.AddRange(Matches(description, KuaishouContentPolicyText.EffectiveTerms(
             config.SynopsisPolicyJson, KuaishouContentPolicyDefaults.SynopsisPolicyJson, "categories", "disabled")));
         var words = hits.Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToArray();
@@ -452,14 +491,6 @@ public sealed class KuaishouPublishInfoService
 
     private static IEnumerable<string> Matches(string text, IEnumerable<string> terms) =>
         terms.Where(term => term.Length > 0 && text.Contains(term, StringComparison.OrdinalIgnoreCase));
-
-    private static bool HasRepeatedContent(string value)
-    {
-        var compact = string.Concat(value.Where(character => !char.IsWhiteSpace(character)));
-        var sentences = Regex.Split(compact, "[。！？!?；;]+").Where(part => part.Length >= 8).ToArray();
-        return sentences.Length != sentences.Distinct(StringComparer.Ordinal).Count() ||
-               Regex.IsMatch(compact, "(.{8,30})\\1");
-    }
 
     private static bool IsMissingSynopsis(string value)
     {
@@ -600,5 +631,6 @@ public sealed class KuaishouPublishInfoService
         IReadOnlyList<string> Tags,
         KuaishouFormOption Audience,
         IReadOnlyList<KuaishouFormOption> Categories,
-        IReadOnlyList<KuaishouFormOption> Plots);
+        IReadOnlyList<KuaishouFormOption> Plots,
+        IReadOnlyList<KuaishouPersonalActor> Actors);
 }
