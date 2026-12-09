@@ -72,7 +72,10 @@ public sealed partial class MainWindowViewModel
         }
         if (download)
         {
-            var source = DramaSourceConfigurationValidator.Check(_dramaSettings.LoadClientSettings());
+            var settings = _dramaSettings.LoadClientSettings().Clone();
+            if (request.DramaSourceChain is { } chain)
+                settings.DramaSourceChain = chain;
+            var source = DramaSourceConfigurationValidator.Check(settings);
             if (!source.IsConfigured) issues.Add(source.Message);
         }
         if (upload)

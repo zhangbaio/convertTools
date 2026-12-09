@@ -9,6 +9,24 @@ namespace TikTokPublisher.Ui.Views;
 
 public partial class DramaDownloadView : UserControl
 {
+    private Func<Window, Task>? _showKuaishouReleaseDispatch;
+
+    public void BindKuaishouReleaseDispatch(Func<Window, Task> show)
+    {
+        _showKuaishouReleaseDispatch = show;
+        AutoKuaishouDispatchButton.IsVisible = true;
+    }
+
+    private async void OnAutoKuaishouDispatchClick(object? sender, RoutedEventArgs e)
+    {
+        if (_showKuaishouReleaseDispatch is not { } show || TopLevel.GetTopLevel(this) is not Window owner)
+            return;
+        AutoKuaishouDispatchButton.IsEnabled = false;
+        try { await show(owner); }
+        catch (Exception ex) { await InfoDialog.ShowAsync(owner, ex.Message, "自动分发新剧"); }
+        finally { AutoKuaishouDispatchButton.IsEnabled = true; }
+    }
+
     private DramaDownloadViewModel? _vm;
     private ScrollViewer? _rankListScroll;
     private ScrollViewer? _searchListScroll;

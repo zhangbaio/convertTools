@@ -334,7 +334,7 @@ public sealed class KuaishouPersonalConfig
     private const string PersonalDatabaseKey = "kuaishou.personal.config";
     private const string EnterpriseDatabaseKey = "kuaishou.enterprise.config";
 
-    public static KuaishouPersonalConfig ReadPortableConfigSource(PublishJob job, AccountJsonSettingStore store) =>
+    public static KuaishouPersonalConfig ReadPortableConfigSource(PublishJob job, AccountJsonSettingStore? store = null) =>
         LoadSharedConfig(job, store);
 
     public static void SaveSyncedConfig(SqliteTransaction transaction, string accountId,

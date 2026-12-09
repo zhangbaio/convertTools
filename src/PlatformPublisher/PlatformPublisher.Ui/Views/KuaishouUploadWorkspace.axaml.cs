@@ -220,6 +220,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             var selectedId = settings.Load(SelectedAccountKey, () => "");
             SelectAccount(WorkspaceAccounts.FirstOrDefault(account => account.Id == selectedId) ??
                 WorkspaceAccounts.FirstOrDefault());
+            _viewModel.UseKuaishouReleaseDispatcher(settings);
             _services.GetRequiredService<KuaishouOnlineQueueWorker>().Start();
             _dispatch = new YunfanXingeDispatchService(
                 _viewModel,
@@ -589,6 +590,13 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     public IReadOnlyList<TikTokQueueImportTarget> GetDownloadTargets() =>
         WorkspaceAccounts.Select(CreateTarget).OfType<TikTokQueueImportTarget>().ToArray();
+
+    public async Task ShowKuaishouReleaseDispatchAsync(Window owner)
+    {
+        if (!await EnsureInitializedAsync() || _viewModel is null || _settings is null)
+            throw new InvalidOperationException(StartupError.Text ?? "快手工作区未就绪。");
+        await new KuaishouReleaseDispatchDialog(_viewModel.UseKuaishouReleaseDispatcher(_settings)).ShowDialog(owner);
+    }
 
     public TikTokQueueImportTarget? SelectedDownloadTarget =>
         _selectedAccount is { } account ? CreateTarget(account) : null;

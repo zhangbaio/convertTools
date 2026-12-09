@@ -147,6 +147,7 @@ public partial class MainWindow : Window
         _viewModel.BindKuaishouDownloadQueue(() => KuaishouWorkspace.SelectedDownloadTarget,
             KuaishouWorkspace.GetDownloadTargets, KuaishouWorkspace.ImportDownloadedProjectsAsync);
         DownloadView.Bind(_viewModel.DramaDownload, _viewModel.AppendLog);
+        DownloadView.BindKuaishouReleaseDispatch(KuaishouWorkspace.ShowKuaishouReleaseDispatchAsync);
         AnalyticsView.Bind(_viewModel.Accounts, _viewModel.AppendLog);
 
         QueueView.OpenBrowserRequested += (_, _) => NavigateTo("browser");

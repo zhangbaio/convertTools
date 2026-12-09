@@ -2243,6 +2243,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         bool? RemoteVideoDedup = null)
     {
         public bool RunVideoDedup => RemoteVideoDedup ?? (VideoDedupPreset is not null);
+        public string? DramaSourceChain { get; init; }
     }
 
     private KuaishouPipelineRequest CreateKuaishouPipelineRequest(out KuaishouPersonalConfig config)
@@ -3047,6 +3048,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     else
                     {
                         var runtimeSettings = KuaishouAccountAiSettings.WithoutAiKeys(_dramaSettings.LoadClientSettings());
+                        if (request.DramaSourceChain is { } sourceChain)
+                            runtimeSettings.DramaSourceChain = sourceChain;
                         AppendActivityLog($"下载链路：{VisibleDramaSource.Label(runtimeSettings.DramaSourceChain)}（本土剧）", projectName);
                         var runtimeConfigPath = PrepareWeixinRuntimeConfig(runtimeSettings, directories.SourceDirectory, "");
                         try
@@ -4730,6 +4733,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     public void Shutdown()
     {
+        _releaseDispatcher?.Stop();
         _scheduleTimer.Stop();
         _interactionService.RequestChanged -= OnInteractionRequestChanged;
         CancellationTokenSource[] runs;
@@ -4749,8 +4753,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     public async Task ShutdownAsync()
     {
+        var dispatchStopping = _releaseDispatcher?.StopForExitAsync() ?? Task.CompletedTask;
         Shutdown();
         await Initialization;
+        await dispatchStopping;
         _scheduleTimer.Stop();
         while (HasRunningWork())
             await Task.Delay(50);

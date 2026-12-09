@@ -1,0 +1,88 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PlatformPublisher.Desktop.Views.KuaishouReleaseDispatchDialog"
+        Title="自动分发新剧" Width="760" Height="740" MinWidth="560" MinHeight="450"
+        WindowStartupLocation="CenterOwner">
+    <Grid RowDefinitions="*,Auto" Margin="18" RowSpacing="12">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="12" Margin="0,0,12,0">
+                <TextBlock x:Name="SummaryText" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                    <StackPanel Spacing="5">
+                        <TextBlock Text="数据源" FontWeight="SemiBold" />
+                        <ComboBox x:Name="SourceBox" HorizontalAlignment="Stretch" AutomationProperties.Name="数据源" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="5">
+                        <TextBlock Text="题材" FontWeight="SemiBold" />
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <CheckBox x:Name="AiBox" Content="AI 短剧" />
+                            <CheckBox x:Name="MangaBox" Content="漫剧" />
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Text="参与账号" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Content="全选可用账号" Click="SelectAvailable_Click" />
+                </Grid>
+                <StackPanel x:Name="AccountRows" Spacing="4" />
+                <TextBlock Text="剧集筛选" FontWeight="SemiBold" />
+                <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="8">
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="最小总集数" />
+                        <TextBox x:Name="MinimumEpisodes" Watermark="不限" AutomationProperties.Name="最小总集数" />
+                    </StackPanel>
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="最大总集数" />
+                        <TextBox x:Name="MaximumEpisodes" Watermark="不限" AutomationProperties.Name="最大总集数" />
+                    </StackPanel>
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="最低播放量" />
+                        <TextBox x:Name="MinimumPlays" Watermark="不限" AutomationProperties.Name="最低播放量" />
+                    </StackPanel>
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="最低收藏量" />
+                        <TextBox x:Name="MinimumFavorites" Watermark="不限" AutomationProperties.Name="最低收藏量" />
+                    </StackPanel>
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="包含分类（任一）" />
+                        <TextBox x:Name="IncludeCategories" Watermark="用逗号分隔" AutomationProperties.Name="包含分类" />
+                    </StackPanel>
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="排除分类" />
+                        <TextBox x:Name="ExcludeCategories" Watermark="用逗号分隔" AutomationProperties.Name="排除分类" />
+                    </StackPanel>
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="排除作者" />
+                        <TextBox x:Name="ExcludeAuthors" Watermark="按包含匹配" AutomationProperties.Name="排除作者" />
+                    </StackPanel>
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="题材排除关键词" />
+                        <TextBox x:Name="ExcludeKeywords" Watermark="匹配剧名、简介和分类" AutomationProperties.Name="题材排除关键词" />
+                    </StackPanel>
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="刷新间隔（秒）" />
+                        <TextBox x:Name="RefreshSeconds" AutomationProperties.Name="刷新间隔" />
+                    </StackPanel>
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="单账号连续上传失败上限（部）" />
+                        <TextBox x:Name="FailureLimit" AutomationProperties.Name="单账号连续上传失败上限" />
+                    </StackPanel>
+                </UniformGrid>
+                <CheckBox x:Name="RunBox" Content="入队后自动执行上传流程" IsCheckedChanged="ExecutionMode_Changed" />
+                <TextBlock Text="预览与近期分配" FontWeight="SemiBold" />
+                <TextBlock x:Name="PreviewText" TextWrapping="Wrap" />
+                <TextBlock x:Name="HistoryText" TextWrapping="Wrap" />
+            </StackPanel>
+        </ScrollViewer>
+        <StackPanel Grid.Row="1" Spacing="8">
+            <TextBlock x:Name="FeedbackText" TextWrapping="Wrap" />
+            <WrapPanel HorizontalAlignment="Right">
+                <Button x:Name="PreviewButton" Content="预览分配" Click="Preview_Click" Margin="0,0,8,0" />
+                <Button x:Name="PauseButton" Content="暂停分发" Click="Pause_Click" Margin="0,0,8,0" />
+                <Button x:Name="SaveButton" Content="保存配置" Click="Save_Click" Margin="0,0,8,0" />
+                <Button x:Name="EnableButton" Content="保存并启用" Classes="primaryAction" Click="Enable_Click" Margin="0,0,8,0" />
+                <Button Content="关闭" Click="Close_Click" />
+            </WrapPanel>
+        </StackPanel>
+    </Grid>
+</Window>

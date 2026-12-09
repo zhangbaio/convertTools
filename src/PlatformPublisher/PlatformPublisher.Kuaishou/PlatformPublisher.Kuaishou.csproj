@@ -12,6 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="PlatformPublisher.Kuaishou.Tests" />
+    <InternalsVisibleTo Include="PlatformPublisher.Ui" />
     <EmbeddedResource Include="Policies\series_form_options.json" />
   </ItemGroup>
   <ItemGroup>

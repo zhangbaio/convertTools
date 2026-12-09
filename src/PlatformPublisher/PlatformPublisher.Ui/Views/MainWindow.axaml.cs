@@ -323,6 +323,9 @@ public partial class MainWindow : Window
         };
         var view = new DramaDownloadView();
         view.Bind(viewModel, message => mainViewModel.StatusMessage = message);
+        var autoDispatch = mainViewModel.UseKuaishouReleaseDispatcher(
+            _windowSettings ?? new JsonSettingStore(new PlatformDatabase(repository.DatabasePath)));
+        view.BindKuaishouReleaseDispatch(owner => new KuaishouReleaseDispatchDialog(autoDispatch).ShowDialog(owner));
         void RefreshTarget()
         {
             var account = WeixinPublisherView.SelectedAccountProfile;
