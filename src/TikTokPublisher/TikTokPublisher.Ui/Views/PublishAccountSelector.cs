@@ -120,7 +120,7 @@ public sealed class PublishAccountSelector : UserControl
         UpdateSummary();
     }
 
-    public void UseInlineLayout(ToggleSwitch leadingSwitch)
+    internal void UseInlineLayout(Grid switchGrid, int row, int column)
     {
         if (Content is not Grid grid || _enabled.Parent is not StackPanel details)
             return;
@@ -133,14 +133,11 @@ public sealed class PublishAccountSelector : UserControl
         _enabled.OffContent = "自定义发布账号";
         Avalonia.Automation.AutomationProperties.SetName(_enabled, "自定义发布账号");
 
-        leadingSwitch.Margin = new Thickness(0, 0, 24, 4);
-        _enabled.Margin = new Thickness(0, 0, 0, 4);
-        var toggles = new WrapPanel { Orientation = Orientation.Horizontal };
-        toggles.Children.Add(leadingSwitch);
-        toggles.Children.Add(_enabled);
+        Grid.SetRow(_enabled, row);
+        Grid.SetColumn(_enabled, column);
+        switchGrid.Children.Add(_enabled);
 
         var content = new StackPanel { Spacing = 4 };
-        content.Children.Add(toggles);
         content.Children.Add(details);
         content.Children.Add(_dropdownLabel);
         content.Children.Add(_dropdownRow);

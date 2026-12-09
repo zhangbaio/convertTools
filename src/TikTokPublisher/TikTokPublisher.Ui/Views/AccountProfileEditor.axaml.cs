@@ -36,8 +36,7 @@ public partial class AccountProfileEditor : UserControl
     public AccountProfileEditor()
     {
         InitializeComponent();
-        PublishForm.Children.Remove(OriginalRightsHolderBox);
-        PublishAccounts.UseInlineLayout(OriginalRightsHolderBox);
+        PublishAccounts.UseInlineLayout(PublishSwitches, row: 1, column: 1);
         PublishAccounts.FetchRequested += (_, _) => _ = FetchPublishAccountsAsync();
         CopyrightMaterials.MinimumStatusChanged += (status, foreground) =>
         {

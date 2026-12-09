@@ -224,16 +224,17 @@
                                 </StackPanel>
                             </controls:PublishFormGrid>
 
-                            <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="4">
+                            <Grid x:Name="PublishSwitches" ColumnDefinitions="Auto,Auto" RowDefinitions="Auto,Auto"
+                                  ColumnSpacing="24" RowSpacing="10">
                                 <ToggleSwitch x:Name="LocalDramaEnglishPublishTextBox"
                                               OnContent="翻译剧名简介"
                                               OffContent="翻译剧名简介"
                                               AutomationProperties.Name="翻译剧名简介" />
-                                <ToggleSwitch x:Name="AiRewriteSynopsisBox" OnContent="AI 改写简介" OffContent="AI 改写简介"
+                                <ToggleSwitch Grid.Column="1" x:Name="AiRewriteSynopsisBox" OnContent="AI 改写简介" OffContent="AI 改写简介"
                                               AutomationProperties.Name="AI 改写简介" />
-                            </WrapPanel>
-                            <ToggleSwitch x:Name="OriginalRightsHolderBox" OnContent="原始权利人" OffContent="原始权利人"
-                                          AutomationProperties.Name="原始权利人" IsChecked="True" />
+                                <ToggleSwitch Grid.Row="1" x:Name="OriginalRightsHolderBox" OnContent="原始权利人" OffContent="原始权利人"
+                                              AutomationProperties.Name="原始权利人" IsChecked="True" />
+                            </Grid>
                             <views:PublishAccountSelector x:Name="PublishAccounts" />
 
                             <Border Height="1" Background="#E4E9F0" Margin="0,8,12,0" />
@@ -267,7 +268,8 @@
                                     <NumericUpDown Classes="configurationInput" x:Name="FreePreviewBox" Minimum="1" Maximum="999" Value="3" />
                                 </StackPanel>
                                 <Grid Classes="publishField" controls:PublishFormGrid.ColumnSpan="2"
-                                      ColumnDefinitions="Auto,*" ColumnSpacing="16" VerticalAlignment="Center">
+                                      ColumnDefinitions="Auto,*" ColumnSpacing="16" VerticalAlignment="Bottom"
+                                      MinHeight="{Binding #FreePreviewBox.Bounds.Height}">
                                     <ToggleSwitch x:Name="ZeroCostAdsBox" OnContent="0 元投放" OffContent="0 元投放"
                                                   VerticalAlignment="Center" AutomationProperties.Name="0 元投放" />
                                     <Grid Grid.Column="1" ColumnDefinitions="Auto,*" ColumnSpacing="8"
