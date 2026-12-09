@@ -1242,6 +1242,79 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Platform_daily_limit_stops_admission_before_the_reporter_finishes_and_drains_active_uploads()
+    {
+        var root = Directory.CreateTempSubdirectory("queue-web-limit-");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishLimited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waitingStopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<QueueWorkerSummary>? run = null;
+        try
+        {
+            var account = CreateCommandAccount(root.FullName);
+            var limited = CreateReadyToUploadItem(1, account, root.FullName);
+            var active = CreateReadyToUploadItem(2, account, root.FullName);
+            var waiting = CreateReadyToUploadItem(3, account, root.FullName);
+            var slots = new UploadSlotCoordinator();
+            slots.Configure(2);
+            var host = new ImmediatePublishHost(publishAsync: async (item, options, ct) =>
+            {
+                if (item.ProjectDir == limited.ProjectDir)
+                {
+                    await secondStarted.Task.WaitAsync(ct);
+                    options.NotifyPlatformDailyLimit!();
+                    // The browser can still be capturing the failure snapshot.
+                    await finishLimited.Task.WaitAsync(ct);
+                    return PublishResult.FailAndStopQueue("TikTok 单日创建剧集上限：提交被拒绝", uploadConfirmationPending: true);
+                }
+
+                if (item.ProjectDir == active.ProjectDir)
+                {
+                    secondStarted.TrySetResult();
+                    await finishSecond.Task.WaitAsync(ct);
+                }
+
+                return PublishResult.Success();
+            });
+
+            run = new QueueWorkerRunner(sharedUploadSlots: slots).RunAsync(root.FullName, [limited, active, waiting],
+                new() { EnabledSteps = [QueueStepKeys.UploadSeries], ProjectConcurrency = 3 }, host,
+                CreateAccountStore(account), FinalAction.Publish, null,
+                items =>
+                {
+                    if (items.Any(item => item.ProjectDir == waiting.ProjectDir && item.StatusText == QueueStepStatus.Stopped))
+                        waitingStopped.TrySetResult();
+                    if (items.Any(item => item.ProjectDir == active.ProjectDir && item.UploadSeriesStatus == QueueStepStatus.Completed))
+                        secondCompleted.TrySetResult();
+                }, timeout.Token, projectDirFilter: [limited.ProjectDir, active.ProjectDir, waiting.ProjectDir]);
+
+            await waitingStopped.Task.WaitAsync(timeout.Token);
+            finishSecond.TrySetResult();
+            await secondCompleted.Task.WaitAsync(timeout.Token);
+            finishLimited.TrySetResult();
+
+            var summary = await run;
+            summary.Stopped.Should().BeTrue();
+            summary.SuccessCount.Should().Be(1);
+            host.PublishedProjectDirs.Should().BeEquivalentTo([limited.ProjectDir, active.ProjectDir]);
+            limited.UploadSeriesStatus.Should().Be(QueueStepStatus.UploadDailyLimit);
+            limited.UploadConfirmationPending.Should().BeTrue();
+        }
+        finally
+        {
+            finishSecond.TrySetResult();
+            finishLimited.TrySetResult();
+            if (run is not null)
+                await run.WaitAsync(TimeSpan.FromSeconds(20));
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RunAsync_copyright_proof_completion_ignores_stop_result_and_continues_queue()
     {
         var account = new TikTokAccountProfile
@@ -2783,7 +2856,9 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         return store;
     }
 
-    private sealed class ImmediatePublishHost(Func<QueueRunOptions, PublishResult>? publish = null) : IQueuePublishHost
+    private sealed class ImmediatePublishHost(
+        Func<QueueRunOptions, PublishResult>? publish = null,
+        Func<QueueProjectItem, QueueRunOptions, CancellationToken, Task<PublishResult>>? publishAsync = null) : IQueuePublishHost
     {
         public List<string> PublishedProjectDirs { get; } = new();
         public List<string> PublishedAccountIds { get; } = new();
@@ -2813,7 +2888,8 @@ public sealed class QueueWorkerRunnerTests : IDisposable
                 PublishedAccountIds.Add(account.Id);
                 PublishedActions.Add(finalAction);
             }
-            return Task.FromResult(publish?.Invoke(options) ?? PublishResult.Success("ok"));
+            return publishAsync?.Invoke(project, options, ct) ??
+                   Task.FromResult(publish?.Invoke(options) ?? PublishResult.Success("ok"));
         }
     }
 

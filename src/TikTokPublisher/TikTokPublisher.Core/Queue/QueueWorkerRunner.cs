@@ -756,6 +756,11 @@ public sealed class QueueWorkerRunner
         var success = 0;
         var failed = 0;
         var stopped = false;
+        var platformDailyLimitDetected = 0;
+        if (!options.IsCopyrightProofOnlyRun())
+            options.NotifyPlatformDailyLimit = () => Volatile.Write(ref platformDailyLimitDetected, 1);
+
+        bool HasPlatformDailyLimit() => Volatile.Read(ref platformDailyLimitDetected) != 0;
         var stateLock = new object();
 
         var pendingPreUpload = new Queue<(int Index, QueueProjectItem Item)>(
@@ -950,7 +955,7 @@ public sealed class QueueWorkerRunner
                 var waiting = new List<(int Index, QueueProjectItem Item)>();
                 foreach (var entry in entries)
                 {
-                    if (stopped || ct.IsCancellationRequested || preUploadTasks.Count >= projectConcurrency)
+                    if (stopped || HasPlatformDailyLimit() || ct.IsCancellationRequested || preUploadTasks.Count >= projectConcurrency)
                     {
                         waiting.Add(entry);
                         continue;
@@ -1104,7 +1109,7 @@ public sealed class QueueWorkerRunner
 
                 var started = 0;
                 var rotations = readyForUpload.Count;
-                while (readyForUpload.Count > 0 && rotations > 0)
+                while (readyForUpload.Count > 0 && rotations > 0 && !HasPlatformDailyLimit())
                 {
                     var item = readyForUpload.Dequeue();
                     if (!ClientFeaturePermissions.Allows("tiktok") && (_projectSlots is null || !HoldsProjectSlot(item)))
@@ -1337,7 +1342,7 @@ public sealed class QueueWorkerRunner
         while (true)
         {
             RefreshSharedLimits();
-            if (stopped || ct.IsCancellationRequested)
+            if (stopped || ct.IsCancellationRequested || HasPlatformDailyLimit())
             {
                 StopAcceptingItems();
                 // AddItems may have succeeded immediately before cancellation. Merge those accepted
@@ -1349,7 +1354,7 @@ public sealed class QueueWorkerRunner
             if (TryStopAcceptingWhenIdle())
                 break;
 
-            if (ct.IsCancellationRequested && !stopped)
+            if (!stopped && (ct.IsCancellationRequested || HasPlatformDailyLimit()))
             {
                 stopped = true;
                 DrainPendingAsStopped();
@@ -2279,8 +2284,8 @@ public sealed class QueueWorkerRunner
                 });
                 var accountLabel = DescribeDailyLimitAccount(account);
                 var message = dailyLimitDraftPreserved
-                    ? $"账号「{accountLabel}」提交时触发单日创建剧集上限，任务队列已停止。平台草稿已保留，额度恢复后重新执行将按原草稿续传。"
-                    : $"账号「{accountLabel}」已达单日创建剧集上限，任务队列已停止，请在额度恢复后继续上传。";
+                    ? $"账号「{accountLabel}」已达单日创建剧集上限，已停止启动后续任务。当前剧集保留草稿续传状态，额度恢复后将先核对平台并按原草稿续传。"
+                    : $"账号「{accountLabel}」已达单日创建剧集上限，已停止启动后续任务，正在上传的剧集会继续执行。";
                 Report(onProgress, workspace, item, message, QueueStepRegistry.UploadSeries);
             }
             else

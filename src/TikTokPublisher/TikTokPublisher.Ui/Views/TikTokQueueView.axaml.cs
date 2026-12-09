@@ -31,6 +31,7 @@ public partial class TikTokQueueView : UserControl
     private BrowserSessionHost? _browserHost;
     private Action? _ensureBrowserMounted;
     private readonly EmbeddedBrowserPublishAutomation _automation = new();
+    private readonly SemaphoreSlim _dailyLimitDialogGate = new(1, 1);
     private EmbeddedBrowserProvider? _browserProvider;
     private PublishScheduler? _scheduler;
     private bool _ready;
@@ -111,10 +112,20 @@ public partial class TikTokQueueView : UserControl
         RefreshQueueRunButtons();
     }
 
-    private void OnDailyLimitReached(string message)
+    private void OnDailyLimitReached(string message) => _ = ShowDailyLimitDialogAsync(message);
+
+    private async Task ShowDailyLimitDialogAsync(string message)
     {
-        if (TopLevel.GetTopLevel(this) is Window owner)
-            _ = ShowMessageAsync(owner, "TikTok 剧集日上限", message, warning: true);
+        await _dailyLimitDialogGate.WaitAsync();
+        try
+        {
+            if (TopLevel.GetTopLevel(this) is Window { IsVisible: true } owner)
+                await ShowMessageAsync(owner, "TikTok 剧集日上限", message, warning: true);
+        }
+        finally
+        {
+            _dailyLimitDialogGate.Release();
+        }
     }
 
     private void OnQueueRunningPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -4498,6 +4509,7 @@ public partial class TikTokQueueView : UserControl
         var item = QueuePublishHost.ToPublishItem(project);
         item.VerifyPreviousUpload = options.VerifyPreviousUpload;
         item.IsSeriesCreationQuotaFull = options.IsSeriesCreationQuotaFull;
+        item.NotifyPlatformDailyLimit = options.NotifyPlatformDailyLimit;
         item.EnabledQueueSteps = options.EnabledSteps.ToArray();
         item.ForceEditUpload = string.Equals(options.UploadEntryMode, "edit", StringComparison.OrdinalIgnoreCase);
         item.ReplaceDraftTarget = options.ResolveReplaceDraftTarget(project.ProjectDir);

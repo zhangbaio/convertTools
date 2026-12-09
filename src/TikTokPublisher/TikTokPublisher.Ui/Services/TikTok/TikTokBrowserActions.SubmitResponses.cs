@@ -54,7 +54,7 @@ public static partial class TikTokBrowserActions
             }
         }
 
-        public async Task<string> StopAsync()
+        public async Task<(string Summary, string? DailyLimitUrl)> StopAsync()
         {
             _page.Response -= OnResponse;
             IResponse[] responses;
@@ -62,9 +62,14 @@ public static partial class TikTokBrowserActions
                 responses = _responses.ToArray();
 
             var parts = new List<string>(responses.Length);
+            string? dailyLimitUrl = null;
             foreach (var response in responses)
-                parts.Add(await DescribeAsync(response).ConfigureAwait(false));
-            return string.Join("；", parts);
+            {
+                var result = await DescribeAsync(response).ConfigureAwait(false);
+                parts.Add(result.Summary);
+                dailyLimitUrl ??= result.DailyLimitUrl;
+            }
+            return (string.Join("；", parts), dailyLimitUrl);
         }
 
         private static bool IsCandidate(IResponse response)
@@ -79,7 +84,7 @@ public static partial class TikTokBrowserActions
                 path.Contains(marker, StringComparison.OrdinalIgnoreCase));
         }
 
-        private static async Task<string> DescribeAsync(IResponse response)
+        private static async Task<(string Summary, string? DailyLimitUrl)> DescribeAsync(IResponse response)
         {
             var path = Uri.TryCreate(response.Url, UriKind.Absolute, out var uri) ? uri.AbsolutePath : "";
             var summary = $"POST {path} HTTP {response.Status}";
@@ -89,14 +94,20 @@ public static partial class TikTokBrowserActions
                 var detail = DescribeSubmitResponseBody(body);
                 if (!string.IsNullOrWhiteSpace(detail))
                     summary += " " + detail;
+                return (summary, IsDailyLimitSubmitResponse(path, detail) ? uri?.GetLeftPart(UriPartial.Path) : null);
             }
             catch
             {
                 // 页面已跳转时返回体可能读不到，只保留状态码。
             }
-            return summary;
+            return (summary, null);
         }
     }
+
+    internal static bool IsDailyLimitSubmitResponse(string path, string responseDetail) =>
+        path.StartsWith("/api/content-partner/series/", StringComparison.OrdinalIgnoreCase) &&
+        path.EndsWith("/submit", StringComparison.OrdinalIgnoreCase) &&
+        (responseDetail == "code=3016009" || responseDetail.StartsWith("code=3016009 ", StringComparison.Ordinal));
 
     internal static string DescribeSubmitResponseBody(string? body)
     {

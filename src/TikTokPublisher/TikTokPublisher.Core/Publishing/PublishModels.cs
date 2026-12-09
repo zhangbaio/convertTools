@@ -28,6 +28,7 @@ public sealed class PublishItem
     public bool CopyrightProofOnly { get; set; }
     public bool VerifyPreviousUpload { get; set; }
     public Func<bool>? IsSeriesCreationQuotaFull { get; set; }
+    public Action? NotifyPlatformDailyLimit { get; set; }
     public bool RequiresPlatformReview => VerifyPreviousUpload || IsSeriesCreationQuotaFull is not null;
     public IReadOnlyList<string>? EnabledQueueSteps { get; set; }
 

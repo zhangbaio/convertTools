@@ -106,6 +106,8 @@ public sealed class QueueRunOptions
     public bool ReviewPlatformBeforeUpload { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     public Func<bool>? IsSeriesCreationQuotaFull { get; internal set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Action? NotifyPlatformDailyLimit { get; internal set; }
     public bool SyncManagementAfterUpload { get; set; }
     public int ProjectConcurrency { get; set; } = 4;
     public string UploadEntryMode { get; set; } = "";
@@ -134,6 +136,7 @@ public sealed class QueueRunOptions
         VerifyPreviousUpload = VerifyPreviousUpload,
         ReviewPlatformBeforeUpload = ReviewPlatformBeforeUpload,
         IsSeriesCreationQuotaFull = IsSeriesCreationQuotaFull,
+        NotifyPlatformDailyLimit = NotifyPlatformDailyLimit,
         SyncManagementAfterUpload = SyncManagementAfterUpload,
         ProjectConcurrency = ProjectConcurrency,
         UploadEntryMode = UploadEntryMode,
@@ -153,6 +156,7 @@ public sealed class QueueRunOptions
         VerifyPreviousUpload = false;
         ReviewPlatformBeforeUpload = false;
         IsSeriesCreationQuotaFull = null;
+        NotifyPlatformDailyLimit = null;
         ForceRerunCompletedSteps = false;
         IsXingeAutoPublish = false;
         PrioritizeFailedProjects = false;

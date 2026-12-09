@@ -193,12 +193,12 @@ public static partial class TikTokBrowserActions
         var button = page.Locator("button:visible").Filter(new() { HasText = "提交" }).First;
         await WaitSubmitEnabledAsync(button, log, ct);
         using var platformFailureCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var platformFailureWatcher = WatchTemporaryPlatformSubmitFailureAsync(
+        var platformFailureWatcher = WatchPlatformSubmitFailureAsync(
             page,
             platformFailureCts.Token);
-        string? platformFailure = null;
+        (string? Message, bool DailyLimit) platformFailure;
         var submitResponses = new SubmitResponseRecorder(page);
-        var submitResponseSummary = "";
+        (string Summary, string? DailyLimitUrl) response;
         try
         {
             await button.ClickAsync(new() { Timeout = 15000 });
@@ -212,24 +212,29 @@ public static partial class TikTokBrowserActions
         finally
         {
             platformFailureCts.Cancel();
-            submitResponseSummary = await submitResponses.StopAsync().ConfigureAwait(false);
+            response = await submitResponses.StopAsync().ConfigureAwait(false);
         }
-        Log(log, string.IsNullOrWhiteSpace(submitResponseSummary)
+        Log(log, string.IsNullOrWhiteSpace(response.Summary)
             ? "提交后未捕获到 TikTok 提交请求。"
-            : $"提交请求返回：{submitResponseSummary}");
-        if (platformFailure is not null)
-        {
-            var message = TikTokPlatformSubmitFailureDetector.BuildRetryMessage(platformFailure);
-            Log(log, message);
-            throw new TikTokPlatformTemporaryException(platformFailure, message);
-        }
-        var dailyLimit = await DetectDailyEpisodeLimitAsync(page).ConfigureAwait(false);
+            : $"提交请求返回：{response.Summary}");
+        if (response.DailyLimitUrl is { } limitUrl)
+            throw new TikTokDailyLimitException("提交时平台返回 3016009，今日额度已用完。",
+                TikTokApiUploadService.TryReadSeriesIdFromUrl(limitUrl[..^"/submit".Length]));
+        var dailyLimit = platformFailure.DailyLimit
+            ? platformFailure.Message
+            : await DetectDailyEpisodeLimitAsync(page).ConfigureAwait(false);
         if (dailyLimit is not null)
             throw new TikTokDailyLimitException(dailyLimit);
+        if (platformFailure.Message is { } failure)
+        {
+            var message = TikTokPlatformSubmitFailureDetector.BuildRetryMessage(failure);
+            Log(log, message);
+            throw new TikTokPlatformTemporaryException(failure, message);
+        }
         if (verifySeriesListStatus)
         {
             await VerifySubmitAcceptedAsync(
-                    page, titleCandidates, resubmitInPlaceOnDraft, submitResponseSummary, log, ct)
+                    page, titleCandidates, resubmitInPlaceOnDraft, response.Summary, log, ct)
                 .ConfigureAwait(false);
             Log(log, "TikTok 表单已提交并通过平台状态校验。");
         }
@@ -315,7 +320,7 @@ public static partial class TikTokBrowserActions
         return null;
     }
 
-    private static async Task<string?> WatchTemporaryPlatformSubmitFailureAsync(
+    private static async Task<(string? Message, bool DailyLimit)> WatchPlatformSubmitFailureAsync(
         IPage page,
         CancellationToken ct)
     {
@@ -333,8 +338,8 @@ public static partial class TikTokBrowserActions
                 {
                     var item = feedback.Nth(index);
                     var text = await item.InnerTextAsync(new() { Timeout = 500 }).ConfigureAwait(false);
-                    var detected = TikTokPlatformSubmitFailureDetector.Detect(text);
-                    if (detected is not null)
+                    var detected = ClassifySubmitFeedback(text);
+                    if (detected.Message is not null)
                         return detected;
                 }
 
@@ -342,8 +347,8 @@ public static partial class TikTokBrowserActions
                 // locator enumeration and InnerTextAsync. The body snapshot closes that race.
                 var bodyText = await page.Locator("body").InnerTextAsync(new() { Timeout = 500 })
                     .ConfigureAwait(false);
-                var bodyDetected = TikTokPlatformSubmitFailureDetector.Detect(bodyText);
-                if (bodyDetected is not null)
+                var bodyDetected = ClassifySubmitFeedback(bodyText);
+                if (bodyDetected.Message is not null)
                     return bodyDetected;
             }
             catch (OperationCanceledException)
@@ -358,8 +363,13 @@ public static partial class TikTokBrowserActions
             await Task.Delay(100, ct).ConfigureAwait(false);
         }
 
-        return null;
+        return default;
     }
+
+    private static (string? Message, bool DailyLimit) ClassifySubmitFeedback(string? text) =>
+        DetectDailyLimitText(text) is { } limit
+            ? (limit, true)
+            : (TikTokPlatformSubmitFailureDetector.Detect(text), false);
 
     private static string? DetectDailyLimitText(string? text)
     {
@@ -1646,13 +1656,15 @@ internal sealed class TikTokSubmitButtonDisabledException : TimeoutException
 
 internal sealed class TikTokDailyLimitException : InvalidOperationException
 {
-    public TikTokDailyLimitException(string limitText)
+    public TikTokDailyLimitException(string limitText, string? seriesId = null)
         : base($"TikTok 单日创建剧集上限：{limitText}")
     {
         LimitText = limitText;
+        SeriesId = seriesId;
     }
 
     public string LimitText { get; }
+    public string? SeriesId { get; }
 }
 
 internal sealed class TikTokPlatformTemporaryException : InvalidOperationException

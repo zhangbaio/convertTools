@@ -158,6 +158,7 @@ public sealed partial class MainViewModel : ViewModelBase
     /// <summary>检测到 TikTok 单日创建剧集上限、队列已停止时触发（用于弹窗提示，对齐 Python）。</summary>
     public event Action<string>? DailyLimitReached;
     private bool _dailyLimitNotified;
+    private bool _dailyLimitDraftNotified;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateOnly> _dailyLimitReportedAccounts =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<long> _autoPublishResumeAbandoned = new();
@@ -5232,6 +5233,7 @@ public sealed partial class MainViewModel : ViewModelBase
     {
         _activeQueueRunCount++;
         _dailyLimitNotified = false;
+        _dailyLimitDraftNotified = false;
         RefreshRunningWorkspacesSummary();
     }
 
@@ -5379,12 +5381,15 @@ public sealed partial class MainViewModel : ViewModelBase
             }
         }
 
-        if (_dailyLimitNotified)
+        var draftPreserved = progress.Item is
+            { UploadSeriesStatus: QueueStepStatus.UploadDailyLimit, UploadConfirmationPending: true };
+        if (draftPreserved ? _dailyLimitDraftNotified : _dailyLimitNotified)
             return;
 
         _dailyLimitNotified = true;
+        _dailyLimitDraftNotified |= draftPreserved;
         if (showInFooter)
-            StatusMessage = "已达单日创建剧集上限，队列已停止";
+            StatusMessage = "已达单日创建剧集上限，已停止启动后续任务";
         DailyLimitReached?.Invoke(text);
     }
 

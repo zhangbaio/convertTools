@@ -77,6 +77,17 @@ public sealed class TikTokEditFlowUploadedStatusTests
     }
 
     [Theory]
+    [InlineData("/api/content-partner/series/7717151889079456786/submit", "code=3016009", true)]
+    [InlineData("/api/content-partner/series/submit", "code=3016009 msg=quota", true)]
+    [InlineData("/api/content-partner/series/7717151889079456786/submit", "code=30160090", false)]
+    [InlineData("/api/content-partner/series/v2/list", "code=3016009", false)]
+    [InlineData("/api/content-partner/series/7717151889079456786/submit", "code=0 msg=3016009", false)]
+    public void Submit_limit_uses_the_platform_code_from_the_submit_endpoint(string path, string detail, bool isLimit)
+    {
+        Assert.Equal(isLimit, TikTokBrowserActions.IsDailyLimitSubmitResponse(path, detail));
+    }
+
+    [Theory]
     [InlineData(30, 30, false, false, false, true)]
     [InlineData(27, 30, true, false, false, true)]
     [InlineData(27, 30, false, false, true, true)]

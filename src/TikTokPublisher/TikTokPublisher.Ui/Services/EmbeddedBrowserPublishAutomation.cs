@@ -156,12 +156,12 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
             uploadStepStartedRecorded = true;
         }
 
-        async Task<string?> CaptureFailureSnapshotAsync(string failureText)
+        async Task<string?> CaptureFailureSnapshotAsync(string failureText, bool recordPageDraft = true)
         {
             if (!hasWorkflow || activePage is null)
                 return null;
 
-            if (TikTokUploadStateStore.TryRecordPlatformSeriesFromUrl(
+            if (recordPageDraft && TikTokUploadStateStore.TryRecordPlatformSeriesFromUrl(
                     workflowDir,
                     activePage.Url,
                     payload.Title,
@@ -174,6 +174,20 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
                 .CaptureAsync(activePage, workflowDir, failureText, payload.Title, account.DisplayName, L)
                 .ConfigureAwait(false);
             return snapshot?.DirectoryPath;
+        }
+
+        async Task<PublishResult> HandleDailyLimitAsync(string message, string? seriesId = null)
+        {
+            item.NotifyPlatformDailyLimit?.Invoke();
+            if (hasWorkflow && seriesId is not null)
+                TikTokUploadStateStore.TryRecordPlatformSeriesFromUrl(workflowDir,
+                    TikTokApiSites.SeriesDraftUrl(options.ApiSite, seriesId), payload.Title, "submit_limit_response");
+            var snapshotDir = await CaptureFailureSnapshotAsync(message, recordPageDraft: seriesId is null).ConfigureAwait(false);
+            if (hasWorkflow)
+                TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, message, payload.Title, snapshotDir);
+            var hasDraft = seriesId is not null ||
+                           !string.IsNullOrWhiteSpace(ResolveSubmitRecoveryDraftUrl(activePage?.Url, workflowDir));
+            return PublishResult.FailAndStopQueue(message, uploadConfirmationPending: submissionStarted || hasDraft);
         }
 
         if (options.UseApiUpload)
@@ -417,6 +431,7 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
                 dailyLimitWatcher = WatchDailyEpisodeLimitAsync(page, dailyLimitCts, text =>
                 {
                     dailyLimitHit = text;
+                    item.NotifyPlatformDailyLimit?.Invoke();
                     L($"检测到 TikTok 创建剧集上限提示：{text}");
                 });
                 RecordUploadStepStarted();
@@ -468,14 +483,7 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
                 ? null
                 : await TikTokBrowserActions.DetectDailyEpisodeLimitAsync(page).ConfigureAwait(false);
             if (dailyLimit is not null)
-            {
-                var limitMsg = $"TikTok 单日创建剧集上限：{dailyLimit}";
-                sharedPage?.StopAccount(limitMsg);
-                var snapshotDir = await CaptureFailureSnapshotAsync(limitMsg).ConfigureAwait(false);
-                if (hasWorkflow)
-                    TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, limitMsg, payload.Title, snapshotDir);
-                return PublishResult.FailAndStopQueue(limitMsg);
-            }
+                return await HandleDailyLimitAsync($"TikTok 单日创建剧集上限：{dailyLimit}").ConfigureAwait(false);
 
             if (hasWorkflow)
                 RecordUploadStepStarted();
@@ -584,14 +592,9 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
                 TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, stopReason, payload.Title, snapshotDir);
             return PublishResult.FailAndStopQueue(stopReason);
         }
-        catch (OperationCanceledException) when (dailyLimitHit is not null && !outerCt.IsCancellationRequested)
+        catch (Exception ex) when (ex is not TikTokDailyLimitException && dailyLimitHit is not null && !outerCt.IsCancellationRequested)
         {
-            var message = $"TikTok 单日创建剧集上限：{dailyLimitHit}";
-            sharedPage?.StopAccount(message);
-            var snapshotDir = await CaptureFailureSnapshotAsync(message).ConfigureAwait(false);
-            if (hasWorkflow)
-                TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, message, payload.Title, snapshotDir);
-            return PublishResult.FailAndStopQueue(message, uploadConfirmationPending: submissionStarted);
+            return await HandleDailyLimitAsync($"TikTok 单日创建剧集上限：{dailyLimitHit}").ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -599,13 +602,7 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
         }
         catch (TikTokDailyLimitException ex)
         {
-            var message = ex.Message;
-            sharedPage?.StopAccount(message);
-            L($"检测到 TikTok 发布限制提示，任务队列将停止：{ex.LimitText}");
-            var snapshotDir = await CaptureFailureSnapshotAsync(message).ConfigureAwait(false);
-            if (hasWorkflow)
-                TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, message, payload.Title, snapshotDir);
-            return PublishResult.FailAndStopQueue(message, uploadConfirmationPending: submissionStarted);
+            return await HandleDailyLimitAsync(ex.Message, ex.SeriesId).ConfigureAwait(false);
         }
         catch (TikTokPlatformTemporaryException ex)
         {
