@@ -188,7 +188,7 @@ $worker = {
         $Messages.Enqueue(@{ Percent = $Percent; Stage = $Stage })
     }.GetNewClosure()
 
-    & {
+    $runOperation = {
         if ($Action -eq 'Build') {
             if (-not (Get-Command vpk -CommandType Application -ErrorAction SilentlyContinue)) {
                 $toolDir = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.dotnet/tools'
@@ -218,7 +218,25 @@ $worker = {
             }
             & (Join-Path $PackageDir 'publish-tiktok-client-update.ps1') @publishArgs
         }
-    } *>&1 | ForEach-Object { $Messages.Enqueue([string]$_) }
+    }
+
+    $previousConsoleEncoding = $null
+    try {
+        if ($Action -eq 'Build') {
+            # PowerShell decodes redirected native output using Console.OutputEncoding.
+            $previousConsoleEncoding = [Console]::OutputEncoding
+            $previousDotnetUtf8 = $env:DOTNET_CLI_FORCE_UTF8_ENCODING
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $env:DOTNET_CLI_FORCE_UTF8_ENCODING = '1'
+        }
+        & $runOperation *>&1 | ForEach-Object { $Messages.Enqueue([string]$_) }
+    }
+    finally {
+        if ($null -ne $previousConsoleEncoding) {
+            $env:DOTNET_CLI_FORCE_UTF8_ENCODING = $previousDotnetUtf8
+            [Console]::OutputEncoding = $previousConsoleEncoding
+        }
+    }
 
     if ($Action -in @('Publish', 'Draft')) {
         & $reportProgress 98 '刷新线上版本'
