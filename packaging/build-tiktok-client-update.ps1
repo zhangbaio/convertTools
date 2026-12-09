@@ -4,12 +4,14 @@ param(
     [Parameter(Mandatory = $true)][string]$ServerUrl,
     [switch]$NoBundleDependencies,
     [switch]$Quick,
+    [switch]$DeltaUploadOnly,
     [scriptblock]$OnProgress = {},
     [string]$InnoSetupCompiler
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+if ($DeltaUploadOnly) { $Quick = $true }
 . (Join-Path $PSScriptRoot 'tiktok-windows-packaging.ps1')
 if ($Version -cnotmatch '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$') {
     throw "请使用三段数字版本号，例如 3.24.0。"
@@ -130,7 +132,7 @@ try {
         if (-not ($builtFeed.Assets | Where-Object { $_.Type -eq 'Delta' -and $_.Version -eq $Version })) {
             throw 'Quick release requires a delta package.'
         }
-        @{ baseVersion = $current.version } | ConvertTo-Json -Compress |
+        @{ baseVersion = $current.version; deltaUploadOnly = [bool]$DeltaUploadOnly } | ConvertTo-Json -Compress |
             Set-Content -LiteralPath (Join-Path $staging 'quick-release.json') -Encoding utf8
     } else {
         & $OnProgress 97 '生成中文安装向导'

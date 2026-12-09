@@ -17,6 +17,7 @@ $fixture = @{
     CurrentCalled = $false
     Quick = $false
     InstallerReused = $false
+    DeltaOnly = $false
     IndexLength = 0
     TestInstallerUpload = $false
     InstallerUploadPath = $null
@@ -61,7 +62,7 @@ function Invoke-RestMethod($Uri, $Method, $WebSession, $ContentType, $Body, $Tim
                 throw 'The login session was not reused'
             }
             if ($fixture.SettingsFailure) { Send-FixtureStatus $fixture.SettingsFailure }
-            [pscustomobject]@{ configured = $fixture.SettingsConfigured }
+            [pscustomobject]@{ configured = $fixture.SettingsConfigured; supportsDeltaRebuild = $true }
         }
         'https://release.test/api/client-update/current' {
             $fixture.CurrentCalled = $true
@@ -72,6 +73,7 @@ function Invoke-RestMethod($Uri, $Method, $WebSession, $ContentType, $Body, $Tim
         'https://release.test/api/client-update/upload-ticket' {
             if ($fixture.Quick) {
                 $request = $Body | ConvertFrom-Json
+                if ($fixture.DeltaOnly -and $request.fileName -like '*-full.nupkg') { throw 'Delta-only must not request a full upload.' }
                 if ($request.fileName -eq 'TikTok.ShortDramaAssistant-Setup.exe') {
                     if ($request.reuseVersion -ne '4.0.0') { throw 'Incorrect installer version.' }
                     $fixture.InstallerReused = $true
@@ -92,6 +94,7 @@ function Invoke-RestMethod($Uri, $Method, $WebSession, $ContentType, $Body, $Tim
         }
         'https://release.test/api/client-update/releases' {
             if (-not $fixture.Quick -or -not $fixture.InstallerReused) { throw 'Unexpected release registration.' }
+            if ($fixture.DeltaOnly -and ($Body | ConvertFrom-Json).rebuildFrom -ne '4.0.0') { throw 'Missing rebuild baseline.' }
             [pscustomobject]@{ version = '4.0.1'; setupUrl = 'https://release.test/reused/setup'; feedUrl = 'https://release.test/feed' }
         }
         default { throw 'Unexpected release request' }
@@ -157,6 +160,11 @@ try {
     $fixture.IndexLength = (Get-Item -LiteralPath $feed).Length
     & $publish -ServerUrl 'https://release.test' -ReleaseDir $testRoot -Version '4.0.1' -Credential $credential | Out-Null
     if (-not $fixture.InstallerReused) { throw 'Quick release did not reuse the online installer.' }
+    $fixture.DeltaOnly = $true
+    $fixture.InstallerReused = $false
+    Set-Content -LiteralPath $marker -Value '{"baseVersion":"4.0.0","deltaUploadOnly":true}'
+    & $publish -ServerUrl 'https://release.test' -ReleaseDir $testRoot -Version '4.0.1' -Credential $credential | Out-Null
+    if (-not $fixture.InstallerReused) { throw 'Delta-only release did not reuse the installer.' }
     Write-Output 'Client release authentication, preflight and installer selection tests passed.'
 }
 finally {

@@ -79,6 +79,7 @@
             <Grid Grid.Row="1" Margin="0,14,0,14">
                 <StackPanel Orientation="Horizontal">
                     <CheckBox x:Name="QuickRelease" Content="&#24555;&#36895;&#21457;&#24067;" ToolTip="&#22797;&#29992;&#32447;&#19978;&#23433;&#35013;&#21253;" VerticalAlignment="Center" Margin="0,0,8,0" />
+                    <CheckBox x:Name="DeltaUploadOnly" Content="&#21482;&#19978;&#20256;&#24046;&#20998;" VerticalAlignment="Center" Margin="0,0,8,0" />
                     <Button x:Name="BuildRelease" Content="打包客户端" Margin="0,0,8,0" />
                     <Button x:Name="PublishRelease" Content="发布到 XINGE" Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" />
                     <Button x:Name="DraftRelease" Content="上传为待发布" Margin="0,0,8,0" />

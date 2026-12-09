@@ -14,7 +14,7 @@ $window = Read-ToolWindow (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ti
 $ui = @{}
 foreach ($name in @(
     'ServerUrl', 'RefreshVersion', 'OnlineVersion', 'CopySetupUrl', 'ReleaseVersion', 'ReleaseNotes',
-    'QuickRelease', 'BuildRelease', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
+    'QuickRelease', 'DeltaUploadOnly', 'BuildRelease', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
     'OperationStatus', 'OperationProgress', 'OperationPercent', 'PackedVersions', 'NoPackedVersions'
 )) {
     $ui[$name] = $window.FindName($name)
@@ -84,7 +84,7 @@ function Update-Controls {
         elseif ($exists) { '产物不完整' }
         else { '未打包' }
     $ui.ServerUrl.IsEnabled = $ui.RefreshVersion.IsEnabled = $ui.ReleaseVersion.IsEnabled = $ui.ReleaseNotes.IsEnabled = -not $busy
-    $ui.QuickRelease.IsEnabled = -not $busy -and $null -ne $script:onlineVersion
+    $ui.DeltaUploadOnly.IsEnabled = $ui.QuickRelease.IsEnabled = -not $busy -and $null -ne $script:onlineVersion
     $ui.BuildRelease.IsEnabled = -not $busy -and $canRelease -and -not $exists
     $ui.PublishRelease.IsEnabled = -not $busy -and $canRelease -and $ready
     $ui.DraftRelease.IsEnabled = $ui.PublishRelease.IsEnabled
@@ -168,7 +168,7 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft
 }
 
 $worker = {
-    param($Action, $PackageDir, $ServerUrl, $Version, $ReleaseDir, $Notes, $Credential, $Messages, $Quick)
+    param($Action, $PackageDir, $ServerUrl, $Version, $ReleaseDir, $Notes, $Credential, $Messages, $Quick, $DeltaUploadOnly)
 
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
@@ -206,7 +206,7 @@ $worker = {
                     if ($LASTEXITCODE -ne 0) { throw '安装 Velopack 失败，请检查 .NET SDK 和 NuGet 连接。' }
                 }
             }
-            & (Join-Path $PackageDir 'build-tiktok-client-update.ps1') -ServerUrl $ServerUrl -Version $Version -OnProgress $reportProgress -Quick:$Quick
+            & (Join-Path $PackageDir 'build-tiktok-client-update.ps1') -ServerUrl $ServerUrl -Version $Version -OnProgress $reportProgress -Quick:$Quick -DeltaUploadOnly:$DeltaUploadOnly
         }
         else {
             $publishArgs = @{
@@ -278,7 +278,7 @@ function Start-ReleaseOperation([string]$Action) {
     $messages = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
     $pipeline = [powershell]::Create()
     [void]$pipeline.AddScript($worker.ToString()).AddArgument($Action).AddArgument($PSScriptRoot).AddArgument($serverUrl).
-        AddArgument($version).AddArgument($folder).AddArgument($notes).AddArgument($credential).AddArgument($messages).AddArgument([bool]$ui.QuickRelease.IsChecked)
+        AddArgument($version).AddArgument($folder).AddArgument($notes).AddArgument($credential).AddArgument($messages).AddArgument([bool]$ui.QuickRelease.IsChecked).AddArgument([bool]$ui.DeltaUploadOnly.IsChecked)
     try { $pending = $pipeline.BeginInvoke() }
     catch {
         $pipeline.Dispose()

@@ -142,8 +142,14 @@ function Show-UploadFile([string]$Name) {
 $setupName = 'TikTok.ShortDramaAssistant-Setup.exe'
 $quickMarker = Join-Path $releaseRoot 'quick-release.json'
 $quick = Test-Path -LiteralPath $quickMarker -PathType Leaf
+$deltaUploadOnly = $false
 if ($quick) {
-    $baseVersion = (Get-Content -LiteralPath $quickMarker -Raw | ConvertFrom-Json).baseVersion
+    $quickOptions = Get-Content -LiteralPath $quickMarker -Raw | ConvertFrom-Json
+    $baseVersion = $quickOptions.baseVersion
+    $deltaUploadOnly = $quickOptions.PSObject.Properties['deltaUploadOnly'] -and $quickOptions.deltaUploadOnly
+    if ($deltaUploadOnly -and (-not $settings.PSObject.Properties['supportsDeltaRebuild'] -or -not $settings.supportsDeltaRebuild)) {
+        throw 'The release server does not support rebuilding full packages.'
+    }
     if (-not $current.available -or $current.version -ne $baseVersion -or -not $current.setupUrl) {
         throw 'Online installer changed. Rebuild the quick release.'
     }
@@ -162,8 +168,13 @@ if ($quick) {
     $setupLength = $setup.Length
 }
 $upload.TotalBytes = $setupLength + (Get-Item -LiteralPath $feedFile).Length
-foreach ($asset in $feed.Assets) { $upload.TotalBytes += [long]$asset.Size }
-foreach ($asset in $feed.Assets) {
+$uploadAssets = @($feed.Assets)
+if ($deltaUploadOnly) {
+    $uploadAssets = @($uploadAssets | Where-Object { $_.Type -ne 'Full' -or $_.Version -ne $Version })
+    $upload.Total = $uploadAssets.Count + 2
+}
+foreach ($asset in $uploadAssets) { $upload.TotalBytes += [long]$asset.Size }
+foreach ($asset in $uploadAssets) {
     $name = [string]$asset.FileName
     if ($name -cnotmatch '^TikTok\.ShortDramaAssistant-[0-9]+\.[0-9]+\.[0-9]+-(full|delta)\.nupkg$') {
         throw "升级清单包含无效文件名。"
@@ -185,6 +196,9 @@ foreach ($asset in $feed.Assets) {
             Complete-ReleaseFile ([long]$asset.Size)
             continue
         }
+    }
+    if ($deltaUploadOnly -and $asset.Version -ne $Version) {
+        throw "Could not reuse historical package $name. No full package was uploaded."
     }
     $file = Join-Path $releaseRoot $name
     if (!(Test-Path -LiteralPath $file)) {
@@ -219,12 +233,24 @@ if ($quick) {
 Show-UploadFile $releaseIndexName
 Send-ReleaseFile -Path $feedFile
 & $OnProgress 96 $(if ($Draft) { '登记待发布版本' } else { '登记线上版本' })
-$published = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/releases" -Method POST -WebSession $session -ContentType "application/json" -Body (@{
+$releaseRequest = @{
     releaseId = $releaseId
     version = $Version
     notes = $Notes
     setupFile = $setupName
     draft = [bool]$Draft
-} | ConvertTo-Json)
+}
+if ($deltaUploadOnly) { $releaseRequest.rebuildFrom = $baseVersion }
+$deadline = [DateTimeOffset]::UtcNow.AddMinutes(25)
+do {
+    $published = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/releases" -Method POST -WebSession $session -ContentType "application/json" -Body ($releaseRequest | ConvertTo-Json)
+    if ($published.PSObject.Properties['version']) { break }
+    if (-not $deltaUploadOnly -or -not $published.PSObject.Properties['status'] -or $published.status -notin @('waiting_rebuild', 'rebuilding')) {
+        throw 'The server did not acknowledge the release.'
+    }
+    if ([DateTimeOffset]::UtcNow -ge $deadline) { throw 'Timed out waiting for the full package rebuild.' }
+    & $OnProgress 97 'Server is rebuilding and verifying the full package'
+    Start-Sleep -Seconds 10
+} while ($true)
 if ($Draft) { Write-Host "已登记 $($published.version)，请在 XINGE 客户端版本页确认发布。" }
 else { Write-Host "已发布 $($published.version)，客户端下载目录：$($published.feedUrl)" }
