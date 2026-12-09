@@ -14,8 +14,11 @@ public sealed class KuaishouNativeDraftState
     public bool CreationPending { get; set; }
     public List<string> Videos { get; set; } = [];
     public Dictionary<int, long> FinishedResources { get; set; } = [];
+    public Dictionary<int, KuaishouNativeUploadCheckpoint> PendingUploads { get; set; } = [];
     public KuaishouNativeSaleDraft? Sale { get; set; }
 }
+
+public sealed record KuaishouNativeUploadCheckpoint(long ResourceId, byte[] ProtectedTicket, bool TransferCompleted);
 
 public sealed record KuaishouNativeSaleDraft(string VersionName, int SaleType, int UnlockStart,
     int AdUnlockCount, int SeriesPriceCents, int EpisodePriceCents)
@@ -40,7 +43,8 @@ internal sealed class KuaishouNativeDraftUpload(
     KuaishouPersonalProjectDataService projectData,
     KuaishouPersonalUploadStateStore stateStore,
     KuaishouCommitmentService commitmentService,
-    Func<string, KuaishouPublishInfoAiSettings>? readAiSettings)
+    Func<string, KuaishouPublishInfoAiSettings>? readAiSettings,
+    Func<TimeSpan, CancellationToken, Task>? delayVideoRetry = null)
 {
     private const int CoverLimit = 5 * 1024 * 1024;
     private const int EpisodeCoverLimit = 10 * 1024 * 1024;
@@ -72,7 +76,7 @@ internal sealed class KuaishouNativeDraftUpload(
     internal async Task ExecuteAsync(IKuaishouKdjGateway gateway, PublishJob job, KuaishouPersonalConfig config,
         KuaishouPersonalProjectData data, KuaishouPersonalUploadState state, IProgress<string>? progress, CancellationToken ct)
     {
-        var client = new KuaishouNativeDraftClient(gateway);
+        var client = new KuaishouNativeDraftClient(gateway, delayVideoRetry);
         var title = data.Title.Trim();
         var intro = data.Intro.Trim();
         if (title.Length is < 1 or > 20)
@@ -143,31 +147,41 @@ internal sealed class KuaishouNativeDraftUpload(
             var id = ParseId(state.MiniSeriesId);
             await client.CheckDraftAsync(id, native, ct);
             var episodes = await client.ReadEpisodesAsync(id, ct);
-            var update = episodes.Count != 0;
-            if (update || state.EpisodeInfoCompleted)
+            if (state.EpisodeInfoCompleted)
                 CheckLayout(episodes, videos.Count);
-            var layout = update ? episodes.ToArray() : videos.Select((_, index) =>
-                new KuaishouNativeEpisode(index + 1, 0, $"{title} 第{index + 1}集", native.EpisodeCoverKey, 0, false)).ToArray();
+
+            var layout = BuildResumeLayout(episodes, native, videos.Count);
+            var unattached = layout.Where(row => row.ResourceId == 0).ToArray();
+            var toAttach = unattached.Where(row => native.FinishedResources.ContainsKey(row.Number)).Select(row => row.Number).ToArray();
+            var toResume = unattached.Where(row => native.PendingUploads.ContainsKey(row.Number)).Select(row => row.Number).ToArray();
+            var toUpload = unattached.Where(row => !native.FinishedResources.ContainsKey(row.Number) &&
+                !native.PendingUploads.ContainsKey(row.Number)).Select(row => row.Number).ToArray();
             state.Status = "running";
             state.CurrentStage = "native_episode_upload";
             state.LastError = "";
             await SaveAsync(ct);
-            progress?.Report($"新版漫剧草稿 {id} 已保存，已记录 {native.FinishedResources.Count}/{videos.Count} 集上传结果。");
+            progress?.Report($"新版漫剧草稿 {id}：线上已有 {episodes.Count}/{videos.Count} 集，" +
+                $"视频已匹配 {layout.Length - unattached.Length} 集，待挂接 {DescribeEpisodes(toAttach)}，" +
+                $"待续传 {DescribeEpisodes(toResume)}，待新上传 {DescribeEpisodes(toUpload)}。");
             for (var index = 0; index < layout.Length; index++)
             {
                 ct.ThrowIfCancellationRequested();
                 var row = layout[index];
                 if (row.ResourceId > 0)
-                {
-                    if (!native.FinishedResources.TryGetValue(row.Number, out var recorded) || recorded != row.ResourceId)
-                        throw new InvalidOperationException($"第 {row.Number} 集线上视频与本地上传记录不符，已暂停补传。");
                     continue;
-                }
 
                 if (!native.FinishedResources.TryGetValue(row.Number, out var resource))
                 {
-                    resource = await client.UploadEpisodeAsync(data.VideoPaths[index], row.Number, videos.Count, progress, ct);
+                    var saved = native.PendingUploads.GetValueOrDefault(row.Number);
+                    var pending = saved is null ? null : stateStore.OpenVideoCheckpoint(saved);
+                    resource = await client.UploadEpisodeAsync(id, data.VideoPaths[index], row.Number, videos.Count, pending,
+                        async checkpoint =>
+                        {
+                            native.PendingUploads[row.Number] = stateStore.ProtectVideoCheckpoint(checkpoint);
+                            await SaveAsync(CancellationToken.None);
+                        }, progress, ct);
                     native.FinishedResources[row.Number] = resource;
+                    native.PendingUploads.Remove(row.Number);
                     await SaveAsync(CancellationToken.None);
                     progress?.Report($"新版漫剧草稿 {id}：第 {row.Number}/{videos.Count} 集视频已上传并记录。");
                 }
@@ -178,15 +192,9 @@ internal sealed class KuaishouNativeDraftUpload(
                 layout[index] = row with { ResourceId = resource };
             }
 
-            if (episodes.Count == 0 || episodes.Any(row => row.ResourceId == 0))
-            {
-                await client.SaveEpisodesAsync(id, layout, update, ct);
-                episodes = await client.ReadEpisodesAsync(id, ct);
-                CheckLayout(episodes, videos.Count);
-                if (!episodes.Select(row => (row.ResourceId, row.CoverKey))
-                        .SequenceEqual(layout.Select(row => (row.ResourceId, row.CoverKey))))
-                    throw new InvalidOperationException("快手未确认完整分集已写入草稿，可重新执行对账。");
-            }
+            if (episodes.Count != layout.Length || episodes.Any(row => row.ResourceId == 0))
+                episodes = await SaveAndConfirmEpisodesAsync(client, id, layout, episodes.Count != 0, progress, ct);
+
             state.EpisodeInfoCompleted = true;
             state.CurrentStage = "native_episode_saved";
             await SaveAsync(CancellationToken.None);
@@ -393,6 +401,79 @@ internal sealed class KuaishouNativeDraftUpload(
     internal static long ParseId(string value) =>
         long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0
             ? id : throw new InvalidOperationException("项目缺少有效的新版短剧 ID。");
+
+    private static KuaishouNativeEpisode[] BuildResumeLayout(
+        IReadOnlyList<KuaishouNativeEpisode> episodes, KuaishouNativeDraftState native, int expected)
+    {
+        var byNumber = new Dictionary<int, KuaishouNativeEpisode>();
+        var ids = new HashSet<long>();
+        foreach (var row in episodes)
+        {
+            if (row.Number < 1 || row.Number > expected)
+                throw new InvalidOperationException($"快手草稿返回集号 {row.Number}，超出本地 1–{expected} 集范围。");
+            if (!byNumber.TryAdd(row.Number, row))
+                throw new InvalidOperationException($"快手草稿的第 {row.Number} 集重复，已暂停续传。");
+            if (!ids.Add(row.Id))
+                throw new InvalidOperationException($"快手草稿的第 {row.Number} 集与其他分集共用分集 ID，已暂停续传。");
+            if (row.ResourceId == 0 || native.FinishedResources.GetValueOrDefault(row.Number) == row.ResourceId)
+                continue;
+            if (!native.PendingUploads.TryGetValue(row.Number, out var pending) ||
+                !pending.TransferCompleted || pending.ResourceId != row.ResourceId)
+                throw new InvalidOperationException($"第 {row.Number} 集线上视频与本地上传记录不符，已暂停补传。");
+
+            byNumber[row.Number] = row with { ResourceId = 0 };
+        }
+
+        return Enumerable.Range(1, expected).Select(number => byNumber.TryGetValue(number, out var row)
+            ? row
+            : new KuaishouNativeEpisode(number, 0, $"{native.Title} 第{number}集", native.EpisodeCoverKey, 0, false)).ToArray();
+    }
+
+    private static string DescribeEpisodes(int[] numbers) =>
+        numbers.Length == 0 ? "0 集" : $"{numbers.Length} 集（集号 {string.Join("、", numbers)}）";
+
+    private static async Task<IReadOnlyList<KuaishouNativeEpisode>> SaveAndConfirmEpisodesAsync(
+        KuaishouNativeDraftClient client, long id, IReadOnlyList<KuaishouNativeEpisode> layout, bool update,
+        IProgress<string>? progress, CancellationToken ct)
+    {
+        try
+        {
+            await client.SaveEpisodesAsync(id, layout, update, ct);
+        }
+        catch (InvalidOperationException saveError) when (!ct.IsCancellationRequested && saveError is not KuaishouDailyUploadLimitException)
+        {
+            // A failed response can still leave some or all rows saved. Read back before any retry.
+            IReadOnlyList<KuaishouNativeEpisode> current;
+            try
+            {
+                current = await client.ReadEpisodesAsync(id, ct);
+            }
+            catch (InvalidOperationException readError) when (!ct.IsCancellationRequested && readError is not KuaishouDailyUploadLimitException)
+            {
+                throw new InvalidOperationException($"{saveError.Message}。回读分集也失败，下次执行将先核对草稿。",
+                    new AggregateException(saveError, readError));
+            }
+
+            if (!MatchesSavedLayout(current, layout))
+            {
+                progress?.Report($"新版漫剧草稿 {id}：保存报错后读到 {current.Count}/{layout.Count} 条线上分集，下次执行将先核对草稿。");
+                throw;
+            }
+            progress?.Report($"新版漫剧草稿 {id}：保存接口报错，回读已确认完整的 {layout.Count} 集。");
+            return current;
+        }
+
+        var saved = await client.ReadEpisodesAsync(id, ct);
+        if (!MatchesSavedLayout(saved, layout))
+            throw new InvalidOperationException($"快手未确认完整分集已写入草稿（线上 {saved.Count}/{layout.Count} 集，或分集绑定不一致），可重新执行对账。");
+        return saved;
+    }
+
+    private static bool MatchesSavedLayout(IReadOnlyList<KuaishouNativeEpisode> saved, IReadOnlyList<KuaishouNativeEpisode> expected) =>
+        saved.Count == expected.Count && saved.Select(row => row.Id).Distinct().Count() == expected.Count &&
+        saved.Zip(expected).All(pair => pair.First.Number == pair.Second.Number &&
+            (pair.Second.Id == 0 || pair.First.Id == pair.Second.Id) &&
+            pair.First.ResourceId == pair.Second.ResourceId && pair.First.CoverKey == pair.Second.CoverKey);
 
     internal static void CheckLayout(IReadOnlyList<KuaishouNativeEpisode> episodes, int expected)
     {

@@ -92,17 +92,19 @@ public sealed class KuaishouApiVideoUploader
     }
 
     internal static async Task TransferTicketAsync(IKuaishouKdjGateway session, UploadTicket ticket, string path,
-        int index, int count, IProgress<string>? progress, CancellationToken cancellationToken)
+        int index, int count, IProgress<string>? progress, CancellationToken cancellationToken, bool requireResumeCheck = false, bool freshTicket = false)
     {
         const string label = "快手分账";
         var length = new FileInfo(path).Length;
-        var point = await ResumePointAsync(session, ticket, cancellationToken);
+        var point = freshTicket ? new ResumePoint(0, 0) : await ResumePointAsync(session, ticket, cancellationToken, requireResumeCheck);
         var total = ChunkCount(length);
         if (point.NextFragment == total && point.Offset > length)
             point = point with { Offset = length };
         if (point.NextFragment > total || point.Offset > length || (point.NextFragment < total && point.Offset >= length && length > 0))
             throw new InvalidOperationException($"快手视频断点无效：fragment_index={point.NextFragment - 1}。");
-        progress?.Report(point.NextFragment > 0
+        progress?.Report(point.NextFragment == total
+            ? $"{label}：第 {index + 1}/{count} 集分片已齐，正在确认分片上传。"
+            : point.NextFragment > 0
             ? $"{label}：第 {index + 1}/{count} 集从第 {point.NextFragment + 1}/{total} 片续传。"
             : $"{label}：第 {index + 1}/{count} 集开始分片上传。");
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -257,14 +259,15 @@ public sealed class KuaishouApiVideoUploader
         return ReadTicket(response);
     }
 
-    private static async Task<ResumePoint> ResumePointAsync(IKuaishouKdjGateway session, UploadTicket ticket, CancellationToken cancellationToken)
+    private static async Task<ResumePoint> ResumePointAsync(IKuaishouKdjGateway session, UploadTicket ticket,
+        CancellationToken cancellationToken, bool requireResumeCheck)
     {
         try
         {
             var response = await session.GetAsync(ResumeUrl(ticket.Endpoint, ticket.UploadToken).AbsoluteUri, cancellationToken);
             return ReadResumePoint(response, ChunkBytes);
         }
-        catch (InvalidOperationException ex) when (!ex.Message.Contains("登录", StringComparison.Ordinal))
+        catch (InvalidOperationException ex) when (!requireResumeCheck && !ex.Message.Contains("登录", StringComparison.Ordinal))
         {
             return new ResumePoint(0, 0);
         }

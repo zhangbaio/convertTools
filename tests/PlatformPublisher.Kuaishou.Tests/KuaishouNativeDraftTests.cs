@@ -473,17 +473,346 @@ public sealed class KuaishouNativeDraftTests
             Task.FromResult("""{"result":403,"error_msg":"平台拒绝该文件"}""");
     }
 
+    [Theory]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, "accepted", false)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, "full-write-response-lost", false)]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, "partial-write-response-lost", false)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, "partial-write-cancelled", false)]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, "accepted", true)]
+    public async Task ReconcilesPartialDraftWithoutReuploading(
+        PublishPlatform platform, string outcome, bool conflictingResource)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var videos = Enumerable.Range(1, 50).Select(number =>
+            {
+                var path = Path.Combine(folder.FullName, $"第{number}集.mp4");
+                File.WriteAllText(path, "本地测试片段");
+                return new FileInfo(path);
+            }).ToArray();
+
+            using var cancellation = new CancellationTokenSource();
+            var resources = Enumerable.Range(1, 50).ToDictionary(number => number, number => 99L + number);
+            var gateway = new ResumeGateway(outcome, platform == PublishPlatform.KuaishouEnterpriseRevenue ? 1 : 2);
+            if (outcome == "partial-write-cancelled")
+                gateway.CancelEpisodeWrite = cancellation.Cancel;
+            gateway.OnlineEpisodes.AddRange(Enumerable.Range(1, 22).Select(number => new KuaishouNativeEpisode(
+                number, 9 + number, $"已保存的第{number}集", "old-cover",
+                conflictingResource && number == 22 ? 999 : resources[number], true)));
+
+            var config = new KuaishouPersonalConfig { KuaishouNickname = "测试企业", FreeEpisodeCount = 3 };
+            var job = new PublishJob { AccountId = "bound-account", Platform = platform };
+            var data = new KuaishouPersonalProjectData(folder.FullName, folder.FullName,
+                "旧剧", "简介", "", [], "", "", "", [], videos.Select(file => file.FullName).ToArray(), []);
+            var state = new KuaishouPersonalUploadState
+            {
+                MiniSeriesId = "42", FirstPageCompleted = true,
+                NativeDraft = new()
+                {
+                    AccountId = job.AccountId, Title = "旧剧", CoverKey = "old-cover", EpisodeCoverKey = "old-cover",
+                    Videos = videos.Select(file => $"{file.Name}|{file.Length}|{file.LastWriteTimeUtc.Ticks}").ToList(),
+                    FinishedResources = resources,
+                },
+            };
+            var store = new KuaishouPersonalUploadStateStore();
+            var flow = new KuaishouNativeDraftUpload(null!, store, null!, null);
+            Task RunAsync(CancellationToken token = default) => flow.ExecuteAsync(gateway, job, config, data, state, null, token);
+
+            if (conflictingResource)
+            {
+                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync());
+                Assert.Contains("第 22 集线上视频与本地上传记录不符", error.Message);
+                Assert.Empty(gateway.EpisodeWrites);
+                Assert.Equal(0, gateway.SaleCalls);
+                return;
+            }
+
+            var interrupted = outcome is "partial-write-response-lost" or "partial-write-cancelled";
+            if (interrupted)
+            {
+                if (outcome == "partial-write-cancelled")
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => RunAsync(cancellation.Token));
+                else
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync());
+                state = store.Load(folder.FullName, platform);
+                Assert.Equal(outcome == "partial-write-cancelled" ? "stopped" : "failed", state.Status);
+                Assert.False(state.EpisodeInfoCompleted);
+                Assert.False(state.ReviewSubmitted);
+                Assert.Equal(30, gateway.OnlineEpisodes.Count);
+                Assert.Equal(50, state.NativeDraft!.FinishedResources.Count);
+                Assert.Equal(0, gateway.SaleCalls);
+            }
+
+            await RunAsync();
+            Assert.True(state.EpisodeInfoCompleted);
+            Assert.True(state.ReviewSubmitted);
+            Assert.Equal("42", state.MiniSeriesId);
+            Assert.Equal(1, gateway.SaleCalls);
+            Assert.Equal(interrupted ? 2 : 1, gateway.EpisodeWrites.Count);
+            Assert.Equal(resources.Values, gateway.OnlineEpisodes.Select(row => row.ResourceId));
+            for (var attempt = 0; attempt < gateway.EpisodeWrites.Count; attempt++)
+            {
+                var write = gateway.EpisodeWrites[attempt];
+                Assert.True(write.Update);
+                using var request = JsonDocument.Parse(write.Body);
+                var rows = request.RootElement.GetProperty("episodeInfoList").EnumerateArray().ToArray();
+                var alreadySaved = attempt == 0 ? 22 : 30;
+                for (var index = 0; index < rows.Length; index++)
+                {
+                    Assert.Equal(index + 1, rows[index].GetProperty("episodeSeqNo").GetInt32());
+                    Assert.Equal(resources[index + 1], rows[index].GetProperty("videoResourceId").GetInt64());
+                    if (index < alreadySaved)
+                        Assert.Equal(10 + index, rows[index].GetProperty("episodeId").GetInt64());
+                    else
+                        Assert.False(rows[index].TryGetProperty("episodeId", out _));
+                }
+            }
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetriesTheSameEpisodeAndContinuesWithoutResendingItsFragments(bool restart)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var videos = Enumerable.Range(1, 107).Select(number =>
+            {
+                var path = Path.Combine(folder.FullName, $"第{number}集.mp4");
+                File.WriteAllText(path, "video");
+                return new FileInfo(path);
+            }).ToArray();
+            var gateway = new ResumeGateway("accepted", 2) { FailFirstVideoFinish = true };
+            for (var number = 1; number <= 80; number++)
+                gateway.OnlineEpisodes.Add(new(number, 9 + number, $"第{number}集", "old-cover", 99 + number, true));
+            var config = new KuaishouPersonalConfig { KuaishouNickname = "测试企业", FreeEpisodeCount = 3 };
+            var job = new PublishJob { AccountId = "bound-account", Platform = PublishPlatform.KuaishouPersonalRevenue };
+            var data = new KuaishouPersonalProjectData(folder.FullName, folder.FullName,
+                "旧剧", "简介", "", [], "", "", "", [], videos.Select(file => file.FullName).ToArray(), []);
+            var state = new KuaishouPersonalUploadState
+            {
+                MiniSeriesId = "42", FirstPageCompleted = true,
+                NativeDraft = new()
+                {
+                    AccountId = job.AccountId, Title = "旧剧", CoverKey = "old-cover", EpisodeCoverKey = "old-cover",
+                    Videos = videos.Select(file => $"{file.Name}|{file.Length}|{file.LastWriteTimeUtc.Ticks}").ToList(),
+                    FinishedResources = Enumerable.Range(1, 80).ToDictionary(number => number, number => 99L + number),
+                },
+            };
+            var waits = new List<double>();
+            using var interrupted = new CancellationTokenSource();
+            var store = new KuaishouPersonalUploadStateStore();
+            var flow = new KuaishouNativeDraftUpload(null!, store, null!, null, (delay, token) =>
+            {
+                waits.Add(delay.TotalSeconds);
+                var pending = store.Load(folder.FullName, job.Platform).NativeDraft!.PendingUploads[81];
+                Assert.True(pending.TransferCompleted);
+                Assert.Equal(1001L, pending.ResourceId);
+                Assert.DoesNotContain("ticket-1001", System.Text.Encoding.UTF8.GetString(pending.ProtectedTicket));
+                if (restart)
+                    interrupted.Cancel();
+                token.ThrowIfCancellationRequested();
+                return Task.CompletedTask;
+            });
+
+            if (restart)
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    flow.ExecuteAsync(gateway, job, config, data, state, null, interrupted.Token));
+                state = store.Load(folder.FullName, job.Platform);
+                Assert.False(state.ReviewSubmitted);
+                Assert.Equal(80, state.NativeDraft!.FinishedResources.Count);
+                Assert.Equal(1, gateway.VideoFragments);
+            }
+
+            await flow.ExecuteAsync(gateway, job, config, data, state, null, CancellationToken.None);
+
+            Assert.Equal(new double[] { 2 }, waits);
+            Assert.Equal(27, gateway.VideoStarts);
+            Assert.Equal(27, gateway.VideoFragments);
+            Assert.Equal(new long[] { 1001, 1001, 1002 }, gateway.VideoFinishes.Take(3));
+            Assert.Equal(107, state.NativeDraft!.FinishedResources.Count);
+            Assert.Empty(store.Load(folder.FullName, job.Platform).NativeDraft!.PendingUploads);
+            Assert.True(state.ReviewSubmitted);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("exhausted")]
+    [InlineData("cancelled")]
+    [InlineData("already-finished")]
+    [InlineData("response-lost")]
+    [InlineData("forbidden")]
+    public async Task KeepsTheFinishCheckpointAcrossRetryOutcomes(string outcome)
+    {
+        var gateway = new ResumeGateway("accepted", 2)
+        {
+            FailFirstVideoFinish = true,
+            FailEveryVideoFinish = outcome == "exhausted",
+            DenyVideoFinish = outcome == "forbidden",
+            LoseFinishedVideoResponse = outcome == "response-lost",
+        };
+        if (outcome == "already-finished")
+            gateway.OnlineEpisodes.Add(new(81, 90, "第81集", "old-cover", 1001, true));
+        using var cancellation = new CancellationTokenSource();
+        var waits = new List<double>();
+        var client = new KuaishouNativeDraftClient(gateway, (delay, token) =>
+        {
+            waits.Add(delay.TotalSeconds);
+            if (outcome == "cancelled")
+                cancellation.Cancel();
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        });
+        var pending = new KuaishouNativeVideoUpload(1001, new("upload.example", "ticket-1001", "1001"), true);
+        Task<long> RunAsync() => client.UploadEpisodeAsync(42, "already-transferred.mp4", 81, 107, pending,
+            _ => throw new InvalidOperationException("已存在的收尾断点不应重新分配或传输。"), null, cancellation.Token);
+
+        if (outcome is "already-finished" or "response-lost")
+        {
+            Assert.Equal(1001, await RunAsync());
+            Assert.Equal(outcome == "already-finished" ? 0 : 1, gateway.VideoFinishes.Count);
+        }
+        else if (outcome == "cancelled")
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(RunAsync);
+            Assert.Single(gateway.VideoFinishes);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(RunAsync);
+            Assert.Equal(outcome == "exhausted" ? 4 : 1, gateway.VideoFinishes.Count);
+        }
+        Assert.Equal(outcome switch
+        {
+            "exhausted" => new double[] { 2, 5, 10 },
+            "cancelled" or "response-lost" => [2],
+            _ => [],
+        }, waits);
+        Assert.Equal(0, gateway.VideoStarts);
+        Assert.Equal(0, gateway.VideoFragments);
+        Assert.Equal(0, gateway.SaleCalls);
+    }
+
+    [Fact]
+    public async Task RetriesInitializationAndResumesFromTheAcceptedFragment()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            using (var video = File.OpenWrite(path))
+                video.SetLength(KuaishouApiVideoUploader.ChunkBytes + 1);
+            var gateway = new ResumeGateway("accepted", 2) { FailFirstVideoStart = true, LoseFirstFragmentResponse = true };
+            var waits = new List<double>();
+            var client = new KuaishouNativeDraftClient(gateway, (delay, _) =>
+            {
+                waits.Add(delay.TotalSeconds);
+                return Task.CompletedTask;
+            });
+            var checkpoints = new List<KuaishouNativeVideoUpload>();
+            var id = await client.UploadEpisodeAsync(42, path, 1, 2, null, pending =>
+            {
+                checkpoints.Add(pending);
+                return Task.CompletedTask;
+            }, null, CancellationToken.None);
+
+            Assert.Equal(1002, id);
+            Assert.Equal(2, gateway.VideoStarts);
+            Assert.Equal(2, gateway.VideoFragments);
+            Assert.Equal(1, gateway.VideoResumeCalls);
+            Assert.Equal(new double[] { 2, 5 }, waits);
+            Assert.Equal(new[] { false, true }, checkpoints.Select(item => item.TransferCompleted));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private sealed class ResumeGateway(string outcome, int settleType) : IKuaishouKdjGateway
     {
-        public string? Episodes { get; private set; }
+        public List<KuaishouNativeEpisode> OnlineEpisodes { get; } = [];
+        public List<(bool Update, string Body)> EpisodeWrites { get; } = [];
+        public string? Episodes => EpisodeWrites.LastOrDefault().Body;
+        public Action? CancelEpisodeWrite { get; set; }
         public string? SaleBody { get; private set; }
         public int SaleCalls { get; private set; }
         public bool Submitted { get; set; }
+        public bool FailFirstVideoFinish { get; init; }
+        public bool FailEveryVideoFinish { get; init; }
+        public bool DenyVideoFinish { get; init; }
+        public bool LoseFinishedVideoResponse { get; init; }
+        public bool FailFirstVideoStart { get; init; }
+        public bool LoseFirstFragmentResponse { get; init; }
+        public int VideoStarts { get; private set; }
+        public int VideoFragments { get; private set; }
+        public int VideoResumeCalls { get; private set; }
+        public List<long> VideoFinishes { get; } = [];
 
-        public Task<string> GetAsync(string url, CancellationToken cancellationToken) => Task.FromResult(
-            url.Contains("/teacher/info?", StringComparison.Ordinal)
+
+        public Task<string> GetAsync(string url, CancellationToken cancellationToken)
+        {
+            if (url.Contains("/api/upload/resume?", StringComparison.Ordinal))
+            {
+                VideoResumeCalls++;
+                return Task.FromResult("""{"fragment_index":0,"fragment_index_bytes":5242880}""");
+            }
+            return Task.FromResult(url.Contains("/teacher/info?", StringComparison.Ordinal)
                 ? """{"result":1,"data":{"name":"测试企业"}}"""
                 : JsonSerializer.Serialize(new { result = 1, data = new { settleType, hasCopyrightPermission = false } }));
+        }
+
+        public Task<string> PostBytesAsync(string url, byte[] body, CancellationToken cancellationToken, string? contentRange = null)
+        {
+            if (url.Contains("/api/upload/fragment?", StringComparison.Ordinal))
+            {
+                VideoFragments++;
+                if (LoseFirstFragmentResponse && VideoFragments == 1)
+                    throw new HttpRequestException("响应丢失");
+            }
+            return Task.FromResult("""{"result":1}""");
+        }
+
+        private string StartVideo()
+        {
+            VideoStarts++;
+            if (FailFirstVideoStart && VideoStarts == 1)
+                throw new HttpRequestException("暂时不可用", null, System.Net.HttpStatusCode.ServiceUnavailable);
+            return JsonSerializer.Serialize(new
+            {
+                result = 1,
+                data = new { videoResourceId = 1000 + VideoStarts, uploadToken = $"ticket-{1000 + VideoStarts}", httpEndpointList = new[] { "upload.example" } },
+            });
+        }
+
+        private string FinishVideo(string body)
+        {
+            using var request = JsonDocument.Parse(body);
+            var id = request.RootElement.GetProperty("videoResourceId").GetInt64();
+            Assert.Equal($"ticket-{id}", request.RootElement.GetProperty("uploadToken").GetString());
+            VideoFinishes.Add(id);
+            if (DenyVideoFinish)
+                throw new InvalidOperationException("没有权限");
+            if (LoseFinishedVideoResponse)
+            {
+                OnlineEpisodes.Add(new(81, 90, "第81集", "old-cover", id, true));
+                throw new HttpRequestException("收尾响应丢失");
+            }
+            if (FailEveryVideoFinish || (FailFirstVideoFinish && VideoFinishes.Count == 1))
+                throw new HttpRequestException("快手接口返回 HTTP 500。", null, System.Net.HttpStatusCode.InternalServerError);
+            return """{"result":1}""";
+        }
 
         public Task<string> PostJsonAsync(string url, string body, CancellationToken cancellationToken)
         {
@@ -505,19 +834,51 @@ public sealed class KuaishouNativeDraftTests
                 }),
                 "/content/manage/info/baseInfo" =>
                     """{"result":1,"data":{"seriesId":42,"seriesContentType":2,"miniSeriesTitle":"旧剧","coverImgKey":"old-cover"}}""",
-                "/content/manage/info/episodeInfo" => Episodes is null
-                    ? """{"result":1,"data":{"seriesId":42,"episodeInfoList":[]}}"""
-                    : """{"result":1,"data":{"seriesId":42,"episodeInfoList":[{"episodeSeqNo":1,"episodeId":10,"coverImgKey":"old-cover","videoResourceId":100,"videoPreviewUrl":"preview"}]}}""",
-                "/content/manage/create/episodeInfo" => SaveEpisodes(body),
+                "/content/manage/info/episodeInfo" => ReadEpisodes(),
+                "/content/manage/create/videoUpload/start" => StartVideo(),
+                "/content/manage/create/videoUpload/finish" => FinishVideo(body),
+                "/content/manage/create/episodeInfo" => SaveEpisodes(body, update: false, cancellationToken),
+                "/content/manage/update/episodeInfo" => SaveEpisodes(body, update: true, cancellationToken),
                 "/content/asset/manage/create" => SubmitSale(body),
                 _ => throw new InvalidOperationException($"旧草稿续传调用了意外接口 {url}。"),
             };
             return Task.FromResult(result);
         }
 
-        private string SaveEpisodes(string body)
+        private string ReadEpisodes() => JsonSerializer.Serialize(new
         {
-            Episodes = body;
+            result = 1,
+            data = new
+            {
+                seriesId = 42,
+                episodeInfoList = OnlineEpisodes.Select(row => new
+                {
+                    episodeSeqNo = row.Number, episodeId = row.Id, episodeTitle = row.Title,
+                    coverImgKey = row.CoverKey, videoResourceId = row.ResourceId, videoPreviewUrl = "preview",
+                }),
+            },
+        });
+
+        private string SaveEpisodes(string body, bool update, CancellationToken cancellationToken)
+        {
+            EpisodeWrites.Add((update, body));
+            using var request = JsonDocument.Parse(body);
+            var rows = request.RootElement.GetProperty("episodeInfoList").EnumerateArray()
+                .Select(item =>
+                {
+                    var number = item.GetProperty("episodeSeqNo").GetInt32();
+                    return new KuaishouNativeEpisode(number, item.TryGetProperty("episodeId", out var id) ? id.GetInt64() : number + 9,
+                        item.GetProperty("episodeTitle").GetString()!, item.GetProperty("coverImgKey").GetString()!,
+                        item.GetProperty("videoResourceId").GetInt64(), true);
+                }).ToArray();
+            var partialWrite = (outcome is "partial-write-response-lost" or "partial-write-cancelled") && EpisodeWrites.Count == 1;
+            OnlineEpisodes.Clear();
+            OnlineEpisodes.AddRange(partialWrite ? rows.Take(30) : rows);
+            if (partialWrite)
+                CancelEpisodeWrite?.Invoke();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (partialWrite || outcome == "full-write-response-lost")
+                throw new HttpRequestException("分集保存响应丢失");
             return """{"result":1}""";
         }
 

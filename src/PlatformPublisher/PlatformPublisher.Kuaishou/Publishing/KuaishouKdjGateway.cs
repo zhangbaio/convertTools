@@ -565,8 +565,8 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         var status = (int)response.StatusCode;
         if (status is 401 or 403 || KuaishouPassTokenLogin.IsPassportLogin(response.RequestMessage?.RequestUri))
             throw new InvalidOperationException("快手登录态无效，请先扫码登录。");
-        if (status >= 500)
-            throw new HttpRequestException($"快手接口返回 HTTP {status}。");
+        if (status >= 500 || status is 408 or 429)
+            throw new HttpRequestException($"快手接口返回 HTTP {status}。", null, response.StatusCode);
         if (status is < 200 or >= 300)
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(text) ? $"快手接口返回 HTTP {status}。" : $"快手接口返回 HTTP {status}。{Trim(text)}");
         return text;

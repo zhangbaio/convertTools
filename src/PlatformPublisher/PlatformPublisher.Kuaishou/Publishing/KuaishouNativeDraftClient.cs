@@ -4,7 +4,8 @@ using PlatformPublisher.Common.Models;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
-internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
+internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway,
+    Func<TimeSpan, CancellationToken, Task>? delayRetry = null)
 {
     internal const string EntryUrl = KuaishouApiSession.Origin + "/page/content/content-management";
     internal const string ApiRoot = KuaishouApiSession.Origin + "/rest/ad/native/series";
@@ -13,6 +14,7 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
     private const int PendingSubmission = 1;
     private const int SaveDraft = 1;
     private const int LocalVideoResource = 1;
+    private static readonly int[] RetryDelays = [2, 5, 10];
 
     public async Task CheckAccountAsync(KuaishouPersonalConfig config, PublishPlatform platform, CancellationToken ct)
     {
@@ -216,7 +218,78 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
             new { seriesId = id, episodeInfoList = items, submitType = SaveDraft }, ct);
     }
 
-    public async Task<long> UploadEpisodeAsync(string path, int number, int count, IProgress<string>? progress, CancellationToken ct)
+    public async Task<long> UploadEpisodeAsync(long seriesId, string path, int number, int count,
+        KuaishouNativeVideoUpload? checkpoint, Func<KuaishouNativeVideoUpload, Task> saveCheckpoint,
+        IProgress<string>? progress, CancellationToken ct)
+    {
+        var shouldReconcile = checkpoint?.TransferCompleted == true;
+        for (var retries = 0; ; retries++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var stage = "初始化上传";
+            try
+            {
+                var freshTicket = checkpoint is null;
+                if (checkpoint is null)
+                {
+                    checkpoint = await StartVideoUploadAsync(ct);
+                    await saveCheckpoint(checkpoint);
+                }
+
+                if (!checkpoint.TransferCompleted)
+                {
+                    stage = "上传分片";
+                    await KuaishouApiVideoUploader.TransferTicketAsync(gateway, checkpoint.Ticket, path,
+                        number - 1, count, progress, ct, requireResumeCheck: true, freshTicket: freshTicket);
+                    checkpoint = checkpoint with { TransferCompleted = true };
+                    await saveCheckpoint(checkpoint);
+                }
+
+                stage = "确认上传收尾";
+                if (shouldReconcile)
+                {
+                    var matches = (await ReadEpisodesAsync(seriesId, ct)).Where(row => row.Number == number).ToArray();
+                    if (matches.Length > 1 || matches.Any(row => row.ResourceId > 0 && row.ResourceId != checkpoint.ResourceId))
+                        throw new InvalidOperationException($"快手草稿第 {number} 集的线上资源与上传断点冲突。");
+                    if (matches.Any(row => row.ResourceId == checkpoint.ResourceId && row.HasPreview))
+                    {
+                        progress?.Report($"快手分账：第 {number}/{count} 集原视频资源已确认完成。");
+                        return checkpoint.ResourceId;
+                    }
+                }
+
+                // The same resource and token are used for each finish attempt; never allocate a new resource here.
+                await PostAsync("/content/manage/create/videoUpload/finish",
+                    new { videoResourceId = checkpoint.ResourceId, uploadToken = checkpoint.Ticket.UploadToken, success = true }, ct);
+                if (retries > 0)
+                    progress?.Report($"快手分账：第 {number}/{count} 集重试成功，继续上传下一集。");
+                return checkpoint.ResourceId;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && TransientFailure(ex) is not null)
+            {
+                var failure = TransientFailure(ex);
+                if (retries == RetryDelays.Length)
+                    throw new InvalidOperationException(
+                        $"快手分账：第 {number}/{count} 集{stage}失败（{failure}），已重试 {retries} 次，上传断点已保留。", ex);
+
+                shouldReconcile = checkpoint?.TransferCompleted == true;
+                var seconds = RetryDelays[retries];
+                progress?.Report($"快手分账：第 {number}/{count} 集{stage}失败（{failure}），{seconds} 秒后进行第 {retries + 1}/{RetryDelays.Length} 次重试。");
+                await (delayRetry ?? Task.Delay)(TimeSpan.FromSeconds(seconds), ct);
+            }
+        }
+    }
+
+    private static string? TransientFailure(Exception exception) => exception switch
+    {
+        HttpRequestException { StatusCode: { } code } when (int)code >= 500 || (int)code is 408 or 429 => $"HTTP {(int)code}",
+        HttpRequestException { StatusCode: null } => "网络请求失败",
+        TimeoutException or TaskCanceledException => "网络请求超时",
+        InvalidOperationException { InnerException: { } cause } => TransientFailure(cause),
+        _ => null,
+    };
+
+    private async Task<KuaishouNativeVideoUpload> StartVideoUploadAsync(CancellationToken ct)
     {
         var data = await PostAsync("/content/manage/create/videoUpload/start", new { }, ct);
         var id = RequiredId(data, "videoResourceId");
@@ -231,9 +304,7 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
             throw new InvalidOperationException("快手未返回有效的 HTTPS 视频上传地址。");
 
         var ticket = new KuaishouApiVideoUploader.UploadTicket(host, token, id.ToString(CultureInfo.InvariantCulture));
-        await KuaishouApiVideoUploader.TransferTicketAsync(gateway, ticket, path, number - 1, count, progress, ct);
-        await PostAsync("/content/manage/create/videoUpload/finish", new { videoResourceId = id, uploadToken = token, success = true }, ct);
-        return id;
+        return new(id, ticket, TransferCompleted: false);
     }
 
     private async Task<JsonElement> PostAsync(string path, object payload, CancellationToken ct)
@@ -278,5 +349,7 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
     private static long RequiredId(JsonElement row, string key) =>
         Number(row, key) is > 0 and var value ? value : throw new InvalidOperationException($"快手未返回有效的 {key}。");
 }
+
+internal sealed record KuaishouNativeVideoUpload(long ResourceId, KuaishouApiVideoUploader.UploadTicket Ticket, bool TransferCompleted);
 
 internal sealed record KuaishouNativeEpisode(int Number, long Id, string Title, string CoverKey, long ResourceId, bool HasPreview);

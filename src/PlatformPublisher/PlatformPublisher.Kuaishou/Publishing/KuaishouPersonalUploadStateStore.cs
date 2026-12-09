@@ -80,6 +80,24 @@ public sealed class KuaishouPersonalUploadStateStore
     public KuaishouPersonalUploadStateStore() { }
     public KuaishouPersonalUploadStateStore(ProjectStateDocumentStore databaseStore) => _databaseStore = databaseStore;
 
+    private static IDataProtector VideoTicketProtector() => OperatingSystem.IsMacOS()
+        ? new MacKeychainDataProtector()
+        : new WindowsDataProtector();
+
+    internal KuaishouNativeUploadCheckpoint ProtectVideoCheckpoint(KuaishouNativeVideoUpload checkpoint) =>
+        new(checkpoint.ResourceId, VideoTicketProtector().Protect(JsonSerializer.SerializeToUtf8Bytes(checkpoint.Ticket)),
+            checkpoint.TransferCompleted);
+
+    internal KuaishouNativeVideoUpload OpenVideoCheckpoint(KuaishouNativeUploadCheckpoint checkpoint)
+    {
+        var ticket = JsonSerializer.Deserialize<KuaishouApiVideoUploader.UploadTicket>(
+            VideoTicketProtector().Unprotect(checkpoint.ProtectedTicket));
+        if (string.IsNullOrWhiteSpace(ticket.Endpoint) || string.IsNullOrWhiteSpace(ticket.UploadToken) ||
+            ticket.UploadTaskId != checkpoint.ResourceId.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            throw new InvalidOperationException("快手视频上传断点的凭据与原视频资源不符。");
+        return new(checkpoint.ResourceId, ticket, checkpoint.TransferCompleted);
+    }
+
     public KuaishouPersonalUploadState Load(
         string workflowDirectory,
         PublishPlatform platform = PublishPlatform.KuaishouPersonalRevenue)
