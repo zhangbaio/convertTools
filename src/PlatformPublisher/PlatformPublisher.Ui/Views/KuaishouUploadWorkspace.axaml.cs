@@ -14,6 +14,7 @@ using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Desktop.ViewModels;
 using PlatformPublisher.Kuaishou.Publishing;
 using PlatformPublisher.Persistence;
+using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.Common;
 using TikTokPublisher.Ui.ViewModels;
 using TikTokPublisher.Ui.Views;
@@ -564,6 +565,13 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     }
 
     public Task PrepareAsync() => EnsureInitializedAsync();
+
+    public async Task<ManagementSeriesCollection> ReadManagementSeriesAsync(CancellationToken ct)
+    {
+        if (!await EnsureInitializedAsync() || _viewModel is null)
+            return new([], [StartupError.Text ?? "快手工作区未就绪。"]);
+        return await _viewModel.ReadKuaishouManagementSeriesAsync(ct);
+    }
 
     public async Task<TikTokPublisher.Core.Services.IKuaishouCloudConfigSection> GetCloudConfigSectionAsync()
     {

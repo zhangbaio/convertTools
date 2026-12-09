@@ -17,6 +17,17 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     public event Action<bool>? PlatformCloudConfigImported;
     public event Action? ComputerNameSaved;
 
+    [ObservableProperty] private bool _managementSeriesSyncAvailable;
+    [ObservableProperty] private string _managementSeriesSyncStatus = "";
+
+    internal Func<CancellationToken, Task<ManagementSeriesCollection>>? ReadManagementSeriesAsync { get; private set; }
+
+    public void BindManagementSeriesSync(Func<CancellationToken, Task<ManagementSeriesCollection>> read)
+    {
+        ReadManagementSeriesAsync = read;
+        ManagementSeriesSyncAvailable = true;
+    }
+
     [ObservableProperty] private string _authServerUrl = "";
     [ObservableProperty] private string _computerAlias = "";
     [ObservableProperty] private string _licenseSummary = "未登录";

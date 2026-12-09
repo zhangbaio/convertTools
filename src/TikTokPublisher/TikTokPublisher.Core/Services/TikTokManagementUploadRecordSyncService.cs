@@ -18,7 +18,7 @@ public sealed record TikTokManagementDuplicateCheckResult(
     IReadOnlySet<string> Duplicates);
 
 /// <summary>同步 TikTok 上传记录到短剧管理系统；接口契约对齐 Python management_upload_record_sync_service。</summary>
-public static class TikTokManagementUploadRecordSyncService
+public static partial class TikTokManagementUploadRecordSyncService
 {
     private const string Platform = "tt";
     internal const string AccountDedupScope = "tiktok_username";

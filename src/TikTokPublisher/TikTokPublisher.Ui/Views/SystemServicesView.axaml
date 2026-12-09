@@ -1,5 +1,6 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:converters="using:Avalonia.Data.Converters"
              xmlns:vm="using:TikTokPublisher.Ui.ViewModels"
              xmlns:views="using:TikTokPublisher.Ui.Views"
              x:Class="TikTokPublisher.Ui.Views.SystemServicesView"
@@ -54,6 +55,20 @@
                 <Button Content="导入配置" Click="OnImportConfigClick" />
             </StackPanel>
             <TextBlock Text="{Binding LoginStatus}" Classes="pageSummary" TextWrapping="Wrap" />
+
+            <Border Classes="licenseCard" IsVisible="{Binding ManagementSeriesSyncAvailable}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="管理系统同步" Classes="configurationHeading" />
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="8">
+                        <Button Content="同步剧集数据" Click="OnSyncManagementSeriesClick"
+                                IsEnabled="{Binding !IsBusy}" />
+                        <Button x:Name="CancelManagementSeriesSync" Content="停止同步" Click="OnCancelManagementSeriesClick"
+                                IsVisible="False" />
+                    </WrapPanel>
+                    <TextBlock Text="{Binding ManagementSeriesSyncStatus}" Classes="pageSummary" TextWrapping="Wrap"
+                               IsVisible="{Binding ManagementSeriesSyncStatus, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+                </StackPanel>
+            </Border>
 
             <Separator />
             <TextBlock Text="客户端更新" Classes="configurationHeading" />

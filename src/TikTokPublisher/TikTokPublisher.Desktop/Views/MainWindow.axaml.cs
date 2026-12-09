@@ -122,6 +122,20 @@ public partial class MainWindow : Window
                   WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning || _viewModel.DramaDownload.IsDownloading,
             _viewModel.FlushActiveAccountSelection);
         SettingsView.BindServices(_viewModel.SystemServices);
+        _viewModel.SystemServices.BindManagementSeriesSync(async ct =>
+        {
+            var accounts = _viewModel.Accounts.Select(account => account.Model).ToArray();
+            var tiktok = await Task.Run(() => ManagementSeriesSync.ReadTikTok(accounts, ct), ct);
+            try
+            {
+                var kuaishou = await KuaishouWorkspace.ReadManagementSeriesAsync(ct);
+                return new(tiktok.Records.Concat(kuaishou.Records).ToArray(), tiktok.Issues.Concat(kuaishou.Issues).ToArray());
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return new(tiktok.Records, tiktok.Issues.Append($"快手：读取记录失败，{ex.Message}").ToArray());
+            }
+        });
         AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices);
         KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync);
         _viewModel.SystemServices.ConfigImported += () =>
