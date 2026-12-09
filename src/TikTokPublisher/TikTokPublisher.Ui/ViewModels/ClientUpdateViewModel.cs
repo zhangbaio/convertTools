@@ -34,13 +34,13 @@ public sealed partial class ClientUpdateViewModel(string serverUrl) : ViewModelB
 
     public bool ShowPrimaryAction => Stage is ClientUpdateStage.UpdateAvailable or ClientUpdateStage.CheckFailed
         or ClientUpdateStage.DownloadFailed or ClientUpdateStage.ApplyFailed;
-    public string PrimaryActionLabel => Stage == ClientUpdateStage.UpdateAvailable ? "立即更新" : "重试";
+    public string PrimaryActionLabel => Stage == ClientUpdateStage.UpdateAvailable ? "立即升级" : "重试";
     public bool ShowDownloadProgress => Stage == ClientUpdateStage.Downloading;
     public string DownloadProgressText => $"{DownloadProgress}%";
     public bool CanDismiss => Stage != ClientUpdateStage.Applying;
     public string DismissLabel => Stage switch
     {
-        ClientUpdateStage.UpdateAvailable => "稍后",
+        ClientUpdateStage.UpdateAvailable => "稍后升级",
         ClientUpdateStage.Downloading => "取消下载",
         ClientUpdateStage.Information => "确定",
         _ => "关闭",
@@ -93,7 +93,7 @@ public sealed partial class ClientUpdateViewModel(string serverUrl) : ViewModelB
                 ? $"新版本 {update.Version}"
                 : $"{VersionSummary} → 新版本 {update.Version}";
             Notes = offer.Notes.Trim();
-            Message = _downloaded ? "更新已下载，点击「立即更新」安装并重启。" : "发现新版本。更新完成后，客户端将重启。";
+            Message = _downloaded ? "更新已下载，点击「立即升级」安装并重启。" : "发现新版本。更新完成后，客户端将重启。";
             Stage = ClientUpdateStage.UpdateAvailable;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -154,7 +154,7 @@ public sealed partial class ClientUpdateViewModel(string serverUrl) : ViewModelB
             if (update.TryApply())
                 return;
 
-            Message = "更新已下载。请在任务结束后，再点「检查更新 → 立即更新」。";
+            Message = "更新已下载。请在任务结束后，再点「检查更新 → 立即升级」。";
             Stage = ClientUpdateStage.WaitingForTasks;
         }
         catch

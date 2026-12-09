@@ -38,11 +38,22 @@ public partial class SystemServicesView : UserControl
 
     private async void OnCheckClientUpdateClick(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is not SystemServicesViewModel model || TopLevel.GetTopLevel(this) is not Window owner)
+        if (sender is not Button button || DataContext is not SystemServicesViewModel model ||
+            TopLevel.GetTopLevel(this) is not Window owner)
             return;
 
-        var dialog = new ClientUpdateDialog { DataContext = new ClientUpdateViewModel(model.AuthServerUrl) };
-        await dialog.ShowDialog(owner);
+        var label = button.Content;
+        button.IsEnabled = false;
+        button.Content = "正在检查…";
+        try
+        {
+            await model.CheckClientUpdateManuallyAsync(update => ClientUpdateDialog.ShowAsync(owner, update));
+        }
+        finally
+        {
+            button.Content = label;
+            button.IsEnabled = true;
+        }
     }
 
     private async void OnLicenseLoginClick(object? sender, RoutedEventArgs e)

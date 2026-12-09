@@ -52,7 +52,8 @@ public partial class MainWindow : Window
     private IBrush? _resourceHotBrush;
 
     public Task CheckClientUpdateOnStartupAsync() =>
-        _viewModel.SystemServices.CheckClientUpdateOnStartupAsync();
+        _viewModel.SystemServices.CheckClientUpdateOnStartupAsync(model =>
+            _exitPending || _exitReady ? Task.CompletedTask : ClientUpdateDialog.ShowAsync(this, model));
 
     public MainWindow()
     {
@@ -415,6 +416,7 @@ public partial class MainWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        _viewModel.SystemServices.CancelClientUpdateChecks();
         foreach (var check in _accountLoginAttempts.Values.ToArray())
             check.Cancel();
         _accountLoginAttempts.Clear();
