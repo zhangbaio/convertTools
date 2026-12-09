@@ -75,11 +75,6 @@
                                     <TextBox x:Name="QueueParallelBox" Classes="configurationInput" AutomationProperties.Name="任务队列并发数" ToolTip.Tip="当前账号同时执行的项目数，范围 1 到 5" />
                                 </StackPanel>
                             </UniformGrid>
-                            <StackPanel x:Name="EnterpriseNativeDraftOptions" IsVisible="False" Spacing="6">
-                                <CheckBox x:Name="EnterpriseNativeDraftBox" Content="新版经营者平台上传漫剧（停在提审前）" />
-                                <TextBox x:Name="NativeVersionNameBox" Classes="configurationInput" MaxLength="30"
-                                         AutomationProperties.Name="新版自然流量版本名称" Watermark="新版自然流量版本名称" />
-                            </StackPanel>
                             <StackPanel x:Name="PageUploadOptions" Spacing="10" IsVisible="False">
                                 <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
                                     <StackPanel Spacing="5">
@@ -133,7 +128,7 @@
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="是否全场景展示" />
-                                    <ComboBox x:Name="RevenueShareFullSceneBox" Classes="configurationInput" AutomationProperties.Name="是否全场景展示">
+                                    <ComboBox x:Name="RevenueShareFullSceneBox" Classes="configurationInput" SelectedIndex="0" AutomationProperties.Name="是否全场景展示">
                                         <ComboBoxItem Content="否" />
                                         <ComboBoxItem Content="是" />
                                     </ComboBox>
@@ -150,6 +145,24 @@
                                 <StackPanel Spacing="5" x:Name="BroadcastDateField">
                                     <TextBlock Classes="configurationLabel" Text="播出日期" />
                                     <TextBox x:Name="BroadcastDateBox" Classes="configurationInput" AutomationProperties.Name="播出日期" Watermark="yyyy-MM-dd" />
+                                </StackPanel>
+                            </UniformGrid>
+                            <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="导演姓名" />
+                                    <TextBox x:Name="DirectorNameBox" Classes="configurationInput" AutomationProperties.Name="导演姓名" Watermark="留空时从演员库补齐" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="导演性别" />
+                                    <ComboBox x:Name="DirectorGenderBox" Classes="configurationInput" AutomationProperties.Name="导演性别" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="编剧姓名" />
+                                    <TextBox x:Name="ScreenwriterNameBox" Classes="configurationInput" AutomationProperties.Name="编剧姓名" Watermark="留空时从演员库补齐" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="编剧性别" />
+                                    <ComboBox x:Name="ScreenwriterGenderBox" Classes="configurationInput" AutomationProperties.Name="编剧性别" />
                                 </StackPanel>
                             </UniformGrid>
                             <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">

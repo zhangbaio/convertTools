@@ -137,9 +137,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _directoryPlatform = null;
         _directoryDrafts.Clear();
         var edition = _account?.KuaishouAccountEdition ?? "";
-        EnterpriseNativeDraftOptions.IsVisible = _config.StoragePlatform == PublishPlatform.KuaishouEnterpriseRevenue;
-        EnterpriseNativeDraftBox.IsChecked = _config.EnterpriseNativeDraft;
-        NativeVersionNameBox.Text = _config.NativeVersionName;
         EditionPersonalBox.IsChecked = string.Equals(edition, "personal", StringComparison.OrdinalIgnoreCase);
         EditionEnterpriseBox.IsChecked = string.Equals(edition, "enterprise", StringComparison.OrdinalIgnoreCase);
         LoadDirectoryValues(SelectedDirectoryPlatform());
@@ -153,7 +150,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
         ProductionYearBox.Text = _config.ProductionYear;
         AverageDurationBox.Text = _config.AverageEpisodeMinutes;
-        ProductionCostBox.Text = _config.ProductionCost;
+        ProductionCostBox.Text = FirstNonEmpty(_config.ProductionCost, KuaishouPersonalConfig.DefaultProductionCost.ToString());
         RevenueShareFullSceneBox.SelectedIndex = _config.RevenueShareFullSceneDisplay ? 1 : 0;
         FillChoice(SaleTypeBox, KuaishouFormChoices.SaleTypes, NormalizeSaleType(_config.SaleType), "3");
         FreeEpisodeCountBox.Text = _config.FreeEpisodeCount.ToString();
@@ -195,7 +192,17 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             ? _config.NativeProducerCredit : (FirstNonEmpty(_config.Username, _config.RealName), _config.Gender);
         UsernameBox.Watermark = enterprise ? "用于新版企业漫剧的制片人署名" : "用于人员署名和承诺函";
         UsernameBox.Text = creditName;
-        FillChoice(GenderBox, KuaishouFormChoices.Genders, creditGender, "");
+        var producerGender = creditGender?.Trim().ToLowerInvariant() is "女" or "female" ? "女" : "男";
+        FillChoice(GenderBox, KuaishouFormChoices.Genders, producerGender, "男");
+        var crewWatermark = enterprise ? "留空时从演员库补齐" : "留空时沿用制片人";
+        DirectorNameBox.Watermark = crewWatermark;
+        ScreenwriterNameBox.Watermark = crewWatermark;
+        var director = KuaishouPersonalFormResolver.ReadConfiguredCrewMember(_config.DirectorInfoJson, "男");
+        var screenwriter = KuaishouPersonalFormResolver.ReadConfiguredCrewMember(_config.ScreenwriterInfoJson, "女");
+        DirectorNameBox.Text = director.Name;
+        ScreenwriterNameBox.Text = screenwriter.Name;
+        FillChoice(DirectorGenderBox, KuaishouFormChoices.Genders, director.Gender, "男");
+        FillChoice(ScreenwriterGenderBox, KuaishouFormChoices.Genders, screenwriter.Gender, "女");
         CommitmentPdfBox.Text = _config.CommitmentPdfPath;
         var uploadTransports = KuaishouFormChoices.UploadTransports;
         var transport = KuaishouFormChoices.CanonicalValue(uploadTransports, _config.UploadTransport, KuaishouUploadTransport.Api);
@@ -443,7 +450,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
         _config.ProductionYear = ProductionYearBox.Text?.Trim() ?? string.Empty;
         _config.AverageEpisodeMinutes = AverageDurationBox.Text?.Trim() ?? string.Empty;
-        _config.ProductionCost = ProductionCostBox.Text?.Trim() ?? string.Empty;
+        _config.ProductionCost = FirstNonEmpty(ProductionCostBox.Text, KuaishouPersonalConfig.DefaultProductionCost.ToString());
         _config.RevenueShareFullSceneDisplay = RevenueShareFullSceneBox.SelectedIndex == 1;
         _config.SaleType = ChoiceValue(SaleTypeBox, "3");
         _config.FreeEpisodeCount = free;
@@ -479,7 +486,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _config.AutoOnlineMaxItemsPerRound = Positive(AutoOnlineMaxItemsBox.Text, 30);
 
         var creditName = UsernameBox.Text?.Trim() ?? string.Empty;
-        var creditGender = ChoiceValue(GenderBox, "");
+        var creditGender = ChoiceValue(GenderBox, "男");
         if (_platform == PublishPlatform.KuaishouEnterpriseRevenue)
         {
             _config.NativeProducerName = creditName;
@@ -491,14 +498,10 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             _config.RealName = creditName;
             _config.Gender = creditGender;
         }
+        _config.DirectorInfoJson = SaveCrewMember(_config.DirectorInfoJson, DirectorNameBox, DirectorGenderBox, "男");
+        _config.ScreenwriterInfoJson = SaveCrewMember(_config.ScreenwriterInfoJson, ScreenwriterNameBox, ScreenwriterGenderBox, "女");
         _config.CommitmentPdfPath = CommitmentPdfBox.Text?.Trim() ?? string.Empty;
         _config.UploadTransport = ChoiceValue(UploadTransportBox, KuaishouUploadTransport.Api);
-        if (EnterpriseNativeDraftOptions.IsVisible)
-        {
-            _config.EnterpriseNativeDraft = EnterpriseNativeDraftBox.IsChecked == true;
-            _config.NativeVersionName = string.IsNullOrWhiteSpace(NativeVersionNameBox.Text)
-                ? "默认版本" : NativeVersionNameBox.Text.Trim();
-        }
         _config.RevenueShareHeadless = ChoiceValue(RevenueShareBrowserModeBox, "false") == "true";
         _config.Headless = _config.RevenueShareHeadless;
         _config.KeepBrowserOpenOnFailure = KeepBrowserBox.IsChecked == true;
@@ -569,6 +572,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         ScheduledShelfIntervalBox.IsVisible = !daily;
         ScheduledShelfDailyLabel.IsVisible = daily;
         ScheduledShelfDailyBox.IsVisible = daily;
+    }
+
+    private static string SaveCrewMember(string existingJson, TextBox nameBox, ComboBox genderBox, string defaultGender)
+    {
+        var name = nameBox.Text?.Trim() ?? "";
+        var gender = ChoiceValue(genderBox, defaultGender);
+        if ((name, gender) == KuaishouPersonalFormResolver.ReadConfiguredCrewMember(existingJson, defaultGender))
+            return existingJson;
+        return name.Length == 0 ? "[]" : JsonSerializer.Serialize(new[] { new { name, gender } });
     }
 
     private static void FillChoice(ComboBox box, IReadOnlyList<KuaishouFormChoice> choices, string? raw, string fallback)

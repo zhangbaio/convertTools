@@ -215,7 +215,7 @@ public sealed class KuaishouPublishInfoService
 
         if (autoFillForm is not null)
         {
-            WriteAutoFill(autoFillPath, draft, config, autoFillForm);
+            WriteAutoFill(autoFillPath, directories.WorkflowDirectory, draft, config, autoFillForm, enterprise);
             progress?.Report($"快手字段已补齐：{Path.GetFileName(autoFillPath)}");
         }
         else if (generatedAudience is not null)
@@ -321,8 +321,12 @@ public sealed class KuaishouPublishInfoService
     }
 
     private static void WriteAutoFill(
-        string path, Draft draft, KuaishouPersonalConfig config, KuaishouPersonalFormResolver.Resolved form)
+        string path, string workflowDirectory, Draft draft, KuaishouPersonalConfig config,
+        KuaishouPersonalFormResolver.Resolved form, bool enterprise)
     {
+        var actors = KuaishouPersonalFormResolver.CompleteActors(config, draft.Actors);
+        var producerName = enterprise ? KuaishouPersonalFormResolver.ResolveEnterpriseProducer(workflowDirectory, config).Name : form.CreditName;
+        var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise, actors, producerName);
         var payload = new JsonObject
         {
             ["generated_at"] = DateTimeOffset.Now.ToString("s"),
@@ -353,10 +357,9 @@ public sealed class KuaishouPublishInfoService
                 ["time_mode"] = string.IsNullOrWhiteSpace(config.BroadcastTimeMode) ? "today" : config.BroadcastTimeMode,
                 ["date"] = form.BroadcastDate,
             },
-            ["actor_info_list"] = People(KuaishouPersonalFormResolver.CompleteActors(config, draft.Actors)
-                .Select(actor => (actor.Name, actor.Gender, actor.Role))),
-            ["director_info_list"] = People([(form.CreditName, form.Gender, "")]),
-            ["screenwriter_info_list"] = People([(form.CreditName, form.Gender, "")]),
+            ["actor_info_list"] = People(actors.Select(actor => (actor.Name, actor.Gender, actor.Role))),
+            ["director_info_list"] = People([(director.Name, director.Gender, "")]),
+            ["screenwriter_info_list"] = People([(screenwriter.Name, screenwriter.Gender, "")]),
             ["production_org"] = form.ProductionOrg,
             ["special_theme"] = form.SpecialTheme,
             ["sale_type"] = form.SaleTypeCode,
@@ -365,6 +368,8 @@ public sealed class KuaishouPublishInfoService
             ["small_amount_unlock"] = form.SmallAmountUnlock,
             ["series_price_yuan"] = ParseDouble(config.SeriesPrice, 1),
         };
+        if (enterprise && ReadAutoFillForUpdate(path)["producer_info"] is JsonObject projectProducer)
+            payload["producer_info"] = projectProducer.DeepClone();
         WriteAutoFillJson(path, payload);
     }
 

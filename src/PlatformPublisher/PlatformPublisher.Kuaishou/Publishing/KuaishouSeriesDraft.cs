@@ -459,7 +459,11 @@ public static class KuaishouSeriesDraft
         if (!input.Enterprise)
         {
             var credit = new CrewMember(input.CreditName, input.CreditGender);
-            return (credit, credit, credit);
+            return (string.IsNullOrWhiteSpace(input.DirectorName)
+                    ? credit : new CrewMember(input.DirectorName, input.DirectorGender),
+                string.IsNullOrWhiteSpace(input.ScreenwriterName)
+                    ? credit : new CrewMember(input.ScreenwriterName, input.ScreenwriterGender),
+                credit);
         }
 
         return (

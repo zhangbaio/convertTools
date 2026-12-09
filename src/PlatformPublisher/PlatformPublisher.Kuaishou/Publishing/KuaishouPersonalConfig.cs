@@ -62,7 +62,8 @@ public sealed class KuaishouPersonalConfig
     public string SeriesContentType { get; set; } = "1";
     [JsonIgnore] public string ProductionForm => "auto";
     public string ProductionYear { get; set; } = DateTime.Now.Year.ToString();
-    public string ProductionCost { get; set; } = "1";
+    public const int DefaultProductionCost = 10;
+    public string ProductionCost { get; set; } = DefaultProductionCost.ToString();
     public string AverageEpisodeMinutes { get; set; } = "1";
     [JsonIgnore] public string BroadcastPlatform => "快手";
     [JsonIgnore] public string BroadcastChannel => "小屏APP";
@@ -99,8 +100,6 @@ public sealed class KuaishouPersonalConfig
     public bool RevenueShareFullSceneDisplay { get; set; }
     public bool RevenueShareHeadless { get; set; }
     public string UploadTransport { get; set; } = "api";
-    public bool EnterpriseNativeDraft { get; set; }
-    public string NativeVersionName { get; set; } = "默认版本";
     public string? NativeProducerName { get; set; }
     public string NativeProducerGender { get; set; } = string.Empty;
     [JsonIgnore] public (string Name, string Gender) NativeProducerCredit =>

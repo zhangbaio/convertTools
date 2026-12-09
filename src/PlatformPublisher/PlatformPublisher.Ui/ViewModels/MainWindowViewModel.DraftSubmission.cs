@@ -32,9 +32,26 @@ public sealed partial class MainWindowViewModel
                 {
                     if (LoadKuaishouUploadState(job.ProjectDirectory, job.Platform).NativeDraft is not null)
                     {
-                        summary = confirm is not null
-                            ? "新版漫剧草稿当前停在提审前。请使用「检查草稿」核对售卖配置。"
-                            : await _kuaishouUploadService.OpenNativeSalePreviewAsync(job, cancellationToken);
+                        var submittedNative = await _kuaishouUploadService.ConfirmNativeReviewAsync(job, cancellationToken);
+                        if (!submittedNative && confirm is null)
+                        {
+                            summary = await _kuaishouUploadService.OpenNativeSalePreviewAsync(job, cancellationToken);
+                            submittedNative = await _kuaishouUploadService.ConfirmNativeReviewAsync(job, cancellationToken);
+                        }
+                        else if (!submittedNative)
+                        {
+                            summary = "新版草稿待提审，请使用「检查草稿」打开售卖页并在快手确认提交。";
+                        }
+
+                        if (submittedNative)
+                        {
+                            summary = "已核对快手新版草稿，平台确认已提审。";
+                            await MarkBoundDraftReviewedAsync(job, row, summary);
+                            if (KsSettleMarker.Read(job.ProjectDirectory) is { AssignmentId: > 0 } assignment)
+                                KsSettleMarker.WriteFinal(job.ProjectDirectory, assignment.AssignmentId, "success");
+                            if (PipelineAutoArchiveAfterUpload)
+                                await TryAutoArchiveKuaishouProjectAsync(job, cancellationToken);
+                        }
                         return;
                     }
                     var check = await _kuaishouUploadService.CheckBoundDraftAsync(job, cancellationToken);
@@ -150,7 +167,9 @@ public sealed partial class MainWindowViewModel
 
     private async Task MarkBoundDraftReviewedAsync(PublishJob job, PublishJobRowViewModel? row, string message)
     {
-        await RecordHistoricalDedupAsync(job, row);
+        var upload = LoadKuaishouUploadState(job.ProjectDirectory, job.Platform);
+        if (upload.NativeDraft is null || upload.HasBoundDedupBatch())
+            await RecordHistoricalDedupAsync(job, row);
         job.Status = PublishJobStatus.Succeeded;
         job.StatusMessage = message;
         job.LastCompletedAt = DateTimeOffset.Now;

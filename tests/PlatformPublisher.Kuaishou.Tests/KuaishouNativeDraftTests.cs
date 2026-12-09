@@ -9,21 +9,64 @@ namespace PlatformPublisher.Kuaishou.Tests;
 
 public sealed class KuaishouNativeDraftTests
 {
-    [Fact]
-    public void BoundDraftTakesPrecedenceOverAccountPreference()
+    [Theory]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue)]
+    public void BothEditionsUseNativeForNewSeriesAndKeepBoundDraftsOnTheirOriginalPlatform(PublishPlatform platform)
     {
-        var config = new KuaishouPersonalConfig { EnterpriseNativeDraft = true };
-        var job = new PublishJob { Platform = PublishPlatform.KuaishouEnterpriseRevenue };
-        Assert.True(KuaishouNativeDraftUpload.ShouldUse(job, config, new()));
-        Assert.False(KuaishouNativeDraftUpload.ShouldUse(job, config, new() { MiniSeriesId = "123" }));
-        Assert.False(KuaishouNativeDraftUpload.ShouldUse(job, config, new() { CurrentStage = "submission_pending" }));
+        Assert.True(KuaishouNativeDraftUpload.ShouldUse(platform, new()));
+        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, new() { MiniSeriesId = "123" }));
+        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, new() { CurrentStage = "submission_pending" }));
+        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, new() { ReplaceExistingVideos = true }));
+        Assert.False(KuaishouNativeDraftUpload.ShouldUse(platform, new() { VideosUploaded = true }));
+        Assert.True(KuaishouNativeDraftUpload.ShouldUse(platform, new() { MiniSeriesId = "456", NativeDraft = new() }));
+    }
 
-        var native = new KuaishouPersonalUploadState { MiniSeriesId = "456", NativeDraft = new() };
-        config.EnterpriseNativeDraft = false;
-        Assert.True(KuaishouNativeDraftUpload.ShouldUse(job, config, native));
-        job.Platform = PublishPlatform.KuaishouPersonalRevenue;
-        config.EnterpriseNativeDraft = true;
-        Assert.False(KuaishouNativeDraftUpload.ShouldUse(job, config, new()));
+    [Fact]
+    public void PersonalProducerAndProductionOrganizationUsePersonalAccountFields()
+    {
+        var config = new KuaishouPersonalConfig
+        {
+            Username = "个人制片人", Gender = "女", NativeProducerName = "企业制片人",
+            KuaishouNickname = "个人剧场", KuaishouId = "12345", ProductionOrganization = "企业机构",
+        };
+        var form = KuaishouPersonalFormResolver.Resolve(config);
+        Assert.Equal(("个人制片人", "female"), KuaishouNativeDraftUpload.ResolveProducer("", config, enterprise: false));
+        Assert.Equal("个人剧场+12345", KuaishouNativeDraftUpload.ResolveProductionOrganization(config, form, enterprise: false));
+        Assert.Equal("企业机构", KuaishouNativeDraftUpload.ResolveProductionOrganization(config, form, enterprise: true));
+    }
+
+    [Theory]
+    [InlineData(1, "待提交", false)]
+    [InlineData(2, "审核中", true)]
+    [InlineData(9, "状态未知", false)]
+    public async Task NativeReviewRecordsOnlyConfirmedSubmission(int status, string label, bool submitted)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var gateway = new RecordingGateway
+            {
+                Reply = path => path.EndsWith(KuaishouNativeDraftClient.ListPath, StringComparison.Ordinal)
+                    ? JsonSerializer.Serialize(new { result = 1, data = new { data = new[] { new { seriesId = 42, seriesAuditStatus = status, seriesAuditStatusDesc = label } } } })
+                    : """{"result":1,"data":{"seriesId":42,"seriesContentType":2,"miniSeriesTitle":"测试剧","coverImgKey":"cover"}}""",
+            };
+            var job = new PublishJob { AccountId = "personal", Platform = PublishPlatform.KuaishouPersonalRevenue };
+            var state = new KuaishouPersonalUploadState
+            {
+                MiniSeriesId = "42",
+                VideosUploaded = true,
+                Status = "draft_saved",
+                NativeDraft = new() { AccountId = "personal", Title = "测试剧", CoverKey = "cover", Sale = new("默认版本", 3, 2, 1, 0, 0) },
+            };
+            var store = new KuaishouPersonalUploadStateStore();
+            await store.SaveAsync(directory.FullName, state, CancellationToken.None, job.Platform);
+            Assert.Equal(submitted, await KuaishouNativeDraftUpload.ReconcileReviewAsync(new(gateway), store, job, directory.FullName, state, CancellationToken.None));
+            var saved = store.Load(directory.FullName, job.Platform);
+            Assert.Equal(submitted, saved.ReviewSubmitted);
+            Assert.Equal(submitted ? "completed" : "draft_saved", saved.Status);
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]
@@ -84,6 +127,53 @@ public sealed class KuaishouNativeDraftTests
         }
     }
 
+    [Theory]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, "测试剧场+12345", "个人导演", "个人编剧", "个人制片人", 1)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, "企业机构", "企业导演", "企业编剧", "企业制片人", 2)]
+    public async Task NativeBaseInfoUsesTheSelectedEditionsAudienceAndCredits(PublishPlatform platform,
+        string organization, string director, string screenwriter, string producer, int audience)
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "source.png");
+            using (var image = new Image<Rgba32>(24, 32))
+                await image.SaveAsPngAsync(path);
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "kuaishou-auto-fill.json"),
+                """{"audience_gender":1,"tag_label_list":["家庭"],"tag_list":[6],"plot_label_list":["豪门赘婿"],"plot_list":[1]}""");
+            await File.WriteAllTextAsync(Path.Combine(directory.FullName, "kuaishou-enterprise-auto-fill.json"),
+                """{"audience_gender":2,"tag_label_list":["家庭"],"tag_list":[6],"plot_label_list":["豪门赘婿"],"plot_list":[1]}""");
+            var data = new KuaishouPersonalProjectData(directory.FullName, directory.FullName,
+                "测试漫剧", "简介", "", [], path, path, path, [path, path, path, path], ["unused.mp4"], []);
+            var personal = platform == PublishPlatform.KuaishouPersonalRevenue;
+            var config = new KuaishouPersonalConfig
+            {
+                KuaishouNickname = "测试剧场", KuaishouId = "12345", ProductionOrganization = "企业机构",
+                Username = "个人制片人", Gender = "女", NativeProducerName = "企业制片人", NativeProducerGender = "男",
+                DirectorInfoJson = personal ? """[{"name":"个人导演","gender":"女"}]""" : """[{"name":"企业导演","gender":"男"}]""",
+                ScreenwriterInfoJson = personal ? """[{"name":"个人编剧","gender":"男"}]""" : """[{"name":"企业编剧","gender":"女"}]""",
+            };
+            var gateway = new CoverGateway();
+            var client = new KuaishouNativeDraftClient(gateway);
+            var flow = new KuaishouNativeDraftUpload(null!, new(), null!, null);
+            var job = new PublishJob { Platform = platform, AccountId = "account" };
+            var (fields, _) = await flow.PrepareBaseAsync(gateway, client, job, config, data, null, CancellationToken.None);
+
+            Assert.Equal(42L, await client.CreateAsync(fields, CancellationToken.None));
+            using var payload = JsonDocument.Parse(Assert.IsType<string>(gateway.BaseInfo));
+            var root = payload.RootElement;
+            Assert.Equal(organization, root.GetProperty("productionOrg").GetString());
+            Assert.Equal(10, root.GetProperty("productionCost").GetDouble());
+            Assert.Equal(audience, root.GetProperty("audienceGender").GetInt32());
+            Assert.Equal(director, root.GetProperty("directorInfoList")[0].GetProperty("name").GetString());
+            Assert.Equal(screenwriter, root.GetProperty("screenwriterInfoList")[0].GetProperty("name").GetString());
+            Assert.Equal(producer, root.GetProperty("producerInfo").GetProperty("name").GetString());
+            Assert.Equal(personal ? "female" : "male", root.GetProperty("directorInfoList")[0].GetProperty("gender").GetString());
+            Assert.Equal(personal ? "male" : "female", root.GetProperty("screenwriterInfoList")[0].GetProperty("gender").GetString());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task UploadsThreeSeparateCoversWithPlatformDimensions()
     {
@@ -130,8 +220,10 @@ public sealed class KuaishouNativeDraftTests
             await Assert.ThrowsAsync<InvalidOperationException>(check);
     }
 
-    [Fact]
-    public async Task ResumesExistingDraftWithItsOldCoverAndResourceWithoutRefillingBaseForm()
+    [Theory]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue)]
+    public async Task ResumesExistingDraftWithItsOldCoverAndResourceWithoutRefillingBaseForm(PublishPlatform platform)
     {
         var folder = Directory.CreateTempSubdirectory();
         try
@@ -141,7 +233,7 @@ public sealed class KuaishouNativeDraftTests
             var file = new FileInfo(path);
             var gateway = new ResumeGateway();
             var config = new KuaishouPersonalConfig { KuaishouNickname = "测试企业", FreeEpisodeCount = 0 };
-            var job = new PublishJob { AccountId = "enterprise", Platform = PublishPlatform.KuaishouEnterpriseRevenue };
+            var job = new PublishJob { AccountId = "bound-account", Platform = platform };
             var data = new KuaishouPersonalProjectData(folder.FullName, folder.FullName,
                 "旧剧", "简介", "", [], "", "", "", [], [path], []);
             var state = new KuaishouPersonalUploadState { MiniSeriesId = "42", FirstPageCompleted = true };
@@ -149,12 +241,14 @@ public sealed class KuaishouNativeDraftTests
             {
                 AccountId = job.AccountId, Title = "旧剧", CoverKey = "old-cover", EpisodeCoverKey = "old-cover",
                 Videos = [$"{file.Name}|{file.Length}|{file.LastWriteTimeUtc.Ticks}"], FinishedResources = new() { [1] = 100 },
+                Sale = new("旧售卖版本", 3, 1, 1, 0, 0),
             };
             var flow = new KuaishouNativeDraftUpload(null!, new(), null!, null);
             await flow.ExecuteAsync(gateway, job, config, data, state, null, CancellationToken.None);
             Assert.Equal("42", state.MiniSeriesId);
             Assert.Equal("draft_saved", state.Status);
             Assert.False(state.ReviewSubmitted);
+            Assert.Equal("旧售卖版本", state.NativeDraft.Sale!.VersionName);
             using var saved = JsonDocument.Parse(Assert.IsType<string>(gateway.Episodes));
             Assert.Equal("old-cover", saved.RootElement.GetProperty("episodeInfoList")[0].GetProperty("coverImgKey").GetString());
             Assert.Equal(100, saved.RootElement.GetProperty("episodeInfoList")[0].GetProperty("videoResourceId").GetInt64());
@@ -176,6 +270,7 @@ public sealed class KuaishouNativeDraftTests
             SaleType = saleType, FreeEpisodeCount = 2, UnlockEpisodeCount = 2, SeriesPrice = "1.99", EpisodePrice = "0.29",
         };
         var sale = KuaishouNativeSaleDraft.FromConfig(config, 6);
+        Assert.Equal("默认版本", sale.VersionName);
         Assert.Equal(3, sale.UnlockStart);
         Assert.Equal(ad, sale.AdUnlockCount);
         Assert.Equal(whole, sale.SeriesPriceCents);
@@ -220,9 +315,18 @@ public sealed class KuaishouNativeDraftTests
     private sealed class CoverGateway : IKuaishouKdjGateway
     {
         public List<(string Label, int Width, int Height)> Covers { get; } = [];
+        public string? BaseInfo { get; private set; }
 
-        public Task<string> PostJsonAsync(string url, string body, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
+        public Task<string> PostJsonAsync(string url, string body, CancellationToken cancellationToken)
+        {
+            if (url.EndsWith("/tagList", StringComparison.Ordinal))
+                return Task.FromResult("""{"result":1,"data":{"miniSeriesTagIdList":[{"tagId":6,"tagName":"家庭"}],"plotList":[{"plotId":1,"plotDesc":"豪门赘婿"}]}}""");
+            if (!url.EndsWith("/create/baseInfo", StringComparison.Ordinal))
+                throw new NotSupportedException(url);
+
+            BaseInfo = body;
+            return Task.FromResult("""{"result":1,"data":{"seriesId":42}}""");
+        }
 
         public async Task<string> UploadFileAsync(string url, string path, string label, int byteLimit, CancellationToken cancellationToken)
         {

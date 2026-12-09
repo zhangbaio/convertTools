@@ -122,12 +122,14 @@ public sealed class KuaishouPersonalUploadService
     {
         using var account = KuaishouDailyUploadLimit.UseAccount(job.AccountId);
         var config = KuaishouPersonalConfig.Load(job);
-        if (UsesNativeDraft(job, config))
+        if (UsesNativeDraft(job))
         {
+            progress?.Report($"{job.Platform.DisplayName()}：使用新版经营者平台接口上传。");
             await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings)
                 .RunAsync(job, config, progress, cancellationToken);
             return;
         }
+        progress?.Report($"{job.Platform.DisplayName()}：按原平台继续处理已有上传记录。");
         var apiTransport = KuaishouUploadTransport.IsApi(config.UploadTransport);
         var boundId = "";
         var continueReplace = !apiTransport && TryBoundReplaceSeries(job, out boundId);
@@ -276,6 +278,23 @@ public sealed class KuaishouPersonalUploadService
         }
     }
 
+    public async Task<bool> ConfirmNativeReviewAsync(PublishJob job, CancellationToken cancellationToken)
+    {
+        var workflow = BoundDraftWorkflow(job);
+        var state = _stateStore.Load(workflow, job.Platform);
+        if (state.NativeDraft is not { Sale: not null } draft ||
+            !string.Equals(draft.AccountId, job.AccountId, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (state.ReviewSubmitted)
+            return true;
+
+        var config = KuaishouPersonalConfig.Load(job);
+        using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
+        var client = new KuaishouNativeDraftClient(session);
+        await client.CheckAccountAsync(config.KuaishouNickname, cancellationToken);
+        return await KuaishouNativeDraftUpload.ReconcileReviewAsync(client, _stateStore, job, workflow, state, cancellationToken);
+    }
+
     public async Task<string> OpenNativeSalePreviewAsync(PublishJob job, CancellationToken cancellationToken)
     {
         var state = _stateStore.Load(BoundDraftWorkflow(job), job.Platform);
@@ -299,12 +318,12 @@ public sealed class KuaishouPersonalUploadService
         return $"新版漫剧草稿 {id} 已打开并核对售卖表单。{sale.Describe()}";
     }
 
-    public bool UsesNativeDraft(PublishJob job, KuaishouPersonalConfig config)
+    public bool UsesNativeDraft(PublishJob job)
     {
-        if (job.Platform != PublishPlatform.KuaishouEnterpriseRevenue || !Directory.Exists(job.ProjectDirectory))
+        if (!Directory.Exists(job.ProjectDirectory))
             return false;
         var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(job.ProjectDirectory).WorkflowDirectory;
-        return KuaishouNativeDraftUpload.ShouldUse(job, config, _stateStore.Load(workflow, job.Platform));
+        return KuaishouNativeDraftUpload.ShouldUse(job.Platform, _stateStore.Load(workflow, job.Platform));
     }
 
     public async Task<KuaishouDraftReplacePreview> PreviewReplaceAsync(

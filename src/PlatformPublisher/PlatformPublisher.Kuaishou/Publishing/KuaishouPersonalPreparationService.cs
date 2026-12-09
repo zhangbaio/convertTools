@@ -245,7 +245,7 @@ public sealed class KuaishouPersonalPreparationService
             ["revolution_history_special_theme"] = false,
             ["special_theme"] = false,
             ["episode_avg_time"] = ParseInt(config.AverageEpisodeMinutes, 1),
-            ["production_cost"] = ParseDouble(config.ProductionCost, 1),
+            ["production_cost"] = ParseDouble(config.ProductionCost, KuaishouPersonalConfig.DefaultProductionCost),
             ["director_list"] = new JsonArray((directors ?? []).Select(item => item?["name"]?.DeepClone()).ToArray()),
             ["screenwriter_list"] = new JsonArray((screenwriters ?? []).Select(item => item?["name"]?.DeepClone()).ToArray()),
             ["main_actor_list"] = new JsonArray((actors ?? []).Select(item => (JsonNode?)new JsonObject

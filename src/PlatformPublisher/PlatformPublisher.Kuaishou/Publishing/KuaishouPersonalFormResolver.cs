@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace PlatformPublisher.Kuaishou.Publishing;
 
 /// <summary>
@@ -58,7 +60,8 @@ public static class KuaishouPersonalFormResolver
         if (gender is not ("男" or "女")) gender = "男";
         var year = Math.Max(2000, ParseInt(config.ProductionYear, DateTime.Now.Year));
         var duration = Math.Max(1, ParseInt(config.AverageEpisodeMinutes, 1));
-        var cost = string.IsNullOrWhiteSpace(config.ProductionCost) ? "1.0" : config.ProductionCost.Trim();
+        var cost = string.IsNullOrWhiteSpace(config.ProductionCost)
+            ? KuaishouPersonalConfig.DefaultProductionCost.ToString() : config.ProductionCost.Trim();
         var mode = string.IsNullOrWhiteSpace(config.BroadcastTimeMode) ? "today" : config.BroadcastTimeMode.Trim();
         return new Resolved(
             KuaishouFormChoices.LabelOf(KuaishouFormChoices.ContentTypes, config.ContentType, "漫剧"),
@@ -261,6 +264,82 @@ public static class KuaishouPersonalFormResolver
         return selected;
     }
 
+    public static (string Name, string Gender) ReadConfiguredCrewMember(string? json, string defaultGender)
+    {
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(json);
+                if (document.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var person in document.RootElement.EnumerateArray())
+                    {
+                        if (person.ValueKind != JsonValueKind.Object) continue;
+                        var name = Text(person, "name", "姓名");
+                        if (name.Length == 0) continue;
+                        return (name, Text(person, "gender", "性别").ToLowerInvariant() switch
+                        {
+                            "男" or "male" => "男",
+                            "女" or "female" => "女",
+                            _ => defaultGender,
+                        });
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Older imports can contain malformed optional crew settings.
+            }
+        }
+        return ("", defaultGender);
+    }
+
+    internal static ((string Name, string Gender) Director, (string Name, string Gender) Screenwriter) ResolveCrew(
+        KuaishouPersonalConfig config, Resolved form, bool enterprise,
+        IReadOnlyList<KuaishouPersonalActor> actors, string producerName)
+    {
+        var director = ReadConfiguredCrewMember(config.DirectorInfoJson, "男");
+        var screenwriter = ReadConfiguredCrewMember(config.ScreenwriterInfoJson, "女");
+        if (!enterprise)
+        {
+            var producer = (form.CreditName, form.Gender);
+            return (director.Name.Length == 0 ? producer : director,
+                screenwriter.Name.Length == 0 ? producer : screenwriter);
+        }
+        if (director.Name.Length > 0 && screenwriter.Name.Length > 0)
+            return (director, screenwriter);
+
+        var used = actors.Select(actor => actor.Name).ToHashSet(StringComparer.Ordinal);
+        used.Add(producerName);
+        used.Add(director.Name);
+        used.Add(screenwriter.Name);
+        var available = new Queue<KuaishouPersonalActor>(ParseActorLibrary(KuaishouPersonalConfig.DefaultActorLibraryText)
+            .Where(person => !IsPlaceholderName(person.Name) && used.Add(person.Name)));
+
+        (string Name, string Gender) FillMissing((string Name, string Gender) person, string role)
+        {
+            if (person.Name.Length > 0) return person;
+            if (available.TryDequeue(out var fallback)) return (fallback.Name, fallback.Gender);
+            throw new InvalidOperationException($"演员库中没有可用于{role}的人员，请在企业版发布配置中填写{role}姓名。");
+        }
+
+        return (FillMissing(director, "导演"), FillMissing(screenwriter, "编剧"));
+    }
+
+    internal static (string Name, string Gender) ResolveEnterpriseProducer(string workflowDirectory, KuaishouPersonalConfig config)
+    {
+        var (name, gender) = KuaishouSeriesDraftClient.ReadEnterpriseProducer(workflowDirectory);
+        if (name.Length == 0)
+            (name, gender) = config.NativeProducerCredit;
+        return (name, gender?.Trim().ToLowerInvariant() switch
+        {
+            "male" => "男",
+            "female" => "女",
+            _ => gender?.Trim() ?? "",
+        });
+    }
+
     private static void AddActor(List<KuaishouPersonalActor> pool, HashSet<string> seen, KuaishouPersonalActor actor)
     {
         if (string.IsNullOrWhiteSpace(actor.Name) || !seen.Add(actor.Name)) return;
@@ -299,7 +378,7 @@ public static class KuaishouPersonalFormResolver
             ["kuaishou_production_form"] = config.ProductionForm,
             ["kuaishou_production_year"] = ParseInt(config.ProductionYear, DateTime.Now.Year),
             ["kuaishou_episode_average_duration_minutes"] = Math.Max(1, ParseInt(config.AverageEpisodeMinutes, 1)),
-            ["kuaishou_production_cost"] = double.TryParse(config.ProductionCost, out var cost) ? cost : 1.0,
+            ["kuaishou_production_cost"] = double.TryParse(config.ProductionCost, out var cost) ? cost : KuaishouPersonalConfig.DefaultProductionCost,
             ["kuaishou_sale_type"] = sale,
             ["kuaishou_free_episode_count"] = Math.Max(1, config.FreeEpisodeCount),
             ["kuaishou_unlock_count"] = Math.Max(1, config.UnlockEpisodeCount),

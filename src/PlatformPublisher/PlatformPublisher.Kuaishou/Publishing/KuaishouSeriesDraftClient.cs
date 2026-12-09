@@ -101,8 +101,11 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         var productionOrg = enterprise
             ? First(config.CommitmentRecipientCompanyName, config.ProductionOrganization)
             : form.ProductionOrg;
-        var director = ReadPerson(data.WorkflowDirectory, "director_info_list", "男", enterprise);
-        var screenwriter = ReadPerson(data.WorkflowDirectory, "screenwriter_info_list", "女", enterprise);
+        var actors = KuaishouPersonalFormResolver.ResolveUploadActors(data.WorkflowDirectory, config, enterprise);
+        var producer = enterprise
+            ? KuaishouPersonalFormResolver.ResolveEnterpriseProducer(data.WorkflowDirectory, config)
+            : (Name: form.CreditName, Gender: form.Gender);
+        var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise, actors, producer.Name);
         var seriesYuan = string.IsNullOrWhiteSpace(form.EpisodePrice) ? "0.11" : form.EpisodePrice;
         var episodeYuan = enterprise ? First(config.SeriesPrice, seriesYuan) : seriesYuan;
         if (!DateTime.TryParse(form.BroadcastDate, out var broadcastDate))
@@ -134,7 +137,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
             EpisodeTitles = Enumerable.Repeat(data.Title, data.VideoPaths.Count).ToArray(),
             EpisodeIds = episodeIds,
             ProductionForm = form.ProductionForm,
-            ProductionCost = double.TryParse(form.ProductionCost, out var cost) ? cost : 1.0,
+            ProductionCost = double.TryParse(form.ProductionCost, out var cost) ? cost : KuaishouPersonalConfig.DefaultProductionCost,
             EpisodeAvgTime = form.AverageDurationMinutes,
             ProductionDate = KuaishouSeriesDraft.ChinaMidnightUnixMilliseconds(new DateTime(form.ProductionYear, 1, 1)),
             DisplayDate = KuaishouSeriesDraft.ChinaMidnightUnixMilliseconds(broadcastDate),
@@ -147,9 +150,9 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
             DirectorGender = director.Gender,
             ScreenwriterName = screenwriter.Name,
             ScreenwriterGender = screenwriter.Gender,
-            ProducerName = screenwriter.Name,
-            ProducerGender = screenwriter.Gender,
-            Actors = KuaishouPersonalFormResolver.ResolveUploadActors(data.WorkflowDirectory, config, enterprise),
+            ProducerName = producer.Name,
+            ProducerGender = producer.Gender,
+            Actors = actors,
             ProjectImageKeys = projectKeys,
             CommitmentKey = commitmentKey,
         };
@@ -317,24 +320,6 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         return value.GetString()?.Trim() ?? string.Empty;
     }
 
-    internal static (string Name, string Gender) ReadPerson(string workflowDirectory, string property, string defaultGender, bool enterprise)
-    {
-        if (!TryRead(workflowDirectory, enterprise, out var root) ||
-            !root.TryGetProperty(property, out var people) ||
-            people.ValueKind != JsonValueKind.Array)
-            return (string.Empty, defaultGender);
-        foreach (var person in people.EnumerateArray())
-        {
-            if (person.ValueKind != JsonValueKind.Object) continue;
-            var name = person.TryGetProperty("name", out var nameValue) ? nameValue.GetString()?.Trim() ?? string.Empty : string.Empty;
-            if (name.Length == 0) continue;
-            var gender = person.TryGetProperty("gender", out var genderValue) ? genderValue.GetString()?.Trim() : string.Empty;
-            return (name, string.IsNullOrWhiteSpace(gender) ? defaultGender : gender);
-        }
-
-        return (string.Empty, defaultGender);
-    }
-
     internal static (string Name, string Gender) ReadEnterpriseProducer(string workflowDirectory)
     {
         var info = KuaishouPersonalProjectDataService.ParseInfo(Path.Combine(workflowDirectory, "短剧信息.txt"));
@@ -342,7 +327,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         if (explicitName.Length > 0)
             return (explicitName, info.GetValueOrDefault("制片人性别", ""));
 
-        if (TryRead(workflowDirectory, enterprise: true, out var root) &&
+        if (TryRead(workflowDirectory, enterprise: true, out var root) && root.ValueKind == JsonValueKind.Object &&
             root.TryGetProperty("producer_info", out var person) && person.ValueKind == JsonValueKind.Object)
         {
             var name = person.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString()?.Trim() : null;

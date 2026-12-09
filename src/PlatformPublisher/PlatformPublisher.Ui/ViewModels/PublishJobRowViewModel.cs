@@ -306,7 +306,7 @@ public sealed partial class PublishJobRowViewModel : ObservableObject
         if (text is "失败" or "异常" or "错误" || text.Contains("失败", StringComparison.Ordinal)) return StepTone.Failed;
         if (text is "已停止" or "停止中" or "已跳过") return StepTone.Stopped;
         if (text is "手工介入" || text.StartsWith("部分完成", StringComparison.Ordinal) || text is "已保持" or "已保存草稿") return StepTone.Held;
-        if (text is "未执行" or "待执行" or "等待执行" or DraftReviewPendingText) return StepTone.Pending;
+        if (text is "未执行" or "待执行" or "等待执行" or "待提审" or DraftReviewPendingText) return StepTone.Pending;
         return StepTone.Default;
     }
 

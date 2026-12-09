@@ -3214,9 +3214,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             throw new InvalidOperationException("上传剧集需要先把项目加入队列。");
 
         var uploadConfig = KuaishouPersonalConfig.Load(trackedJob);
-        var usesNativeDraft = _kuaishouUploadService.UsesNativeDraft(trackedJob, uploadConfig);
-        if (usesNativeDraft && beforeArchive is not null)
-            throw new InvalidOperationException("新版企业漫剧当前支持本地队列保存草稿，请在快手任务队列执行。");
+        var usesNativeDraft = _kuaishouUploadService.UsesNativeDraft(trackedJob);
 
         var uploadStepSucceeded = trackedJob.StepStates.TryGetValue("weixin-upload", out var existingUpload)
             && existingUpload.Status == PublishJobStepStatus.Succeeded;
@@ -3312,9 +3310,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     trackedJob.PreparedUploadVideos = null;
                     trackedJob.UseOriginalUploadVideos = false;
                 }
-                var nativeDraftReady = LoadKuaishouUploadState(projectDirectory, request.Platform).NativeDraft?.Sale is not null;
+                var uploadState = LoadKuaishouUploadState(projectDirectory, request.Platform);
+                var nativeDraftReady = uploadState.NativeDraft?.Sale is not null && !uploadState.ReviewSubmitted;
                 trackedJob.Status = nativeDraftReady ? PublishJobStatus.Blocked : PublishJobStatus.Succeeded;
-                trackedJob.StatusMessage = nativeDraftReady ? "新版草稿已保存，待核对售卖配置" : "发布流程执行完成";
+                trackedJob.StatusMessage = nativeDraftReady ? "新版草稿已保存，待提审" : "发布流程执行完成";
                 trackedJob.LastCompletedAt = DateTimeOffset.Now;
             });
         }
@@ -3323,8 +3322,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
             machineUploadLease?.Dispose();
         }
 
-        if (LoadKuaishouUploadState(projectDirectory, request.Platform).NativeDraft is not null)
+        if (LoadKuaishouUploadState(projectDirectory, request.Platform) is { NativeDraft: not null, ReviewSubmitted: false })
+        {
+            if (reportDispatchStep is not null)
+                await reportDispatchStep("upload_series", "新版草稿已保存，待通过「检查草稿」核对售卖并提审。");
             return;
+        }
         if (beforeArchive is not null)
             await beforeArchive();
         else if (KsSettleMarker.Read(projectDirectory) is { AssignmentId: > 0 } assignment)
@@ -3572,7 +3575,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         try
         {
             await action();
-            await UpdateStepStateAsync(job, row, key, label, PublishJobStepStatus.Succeeded, "执行完成");
+            if (key == "weixin-upload" && job?.Status == PublishJobStatus.Blocked)
+                await UpdateStepStateAsync(job, row, key, label, PublishJobStepStatus.Pending, job.StatusMessage);
+            else
+                await UpdateStepStateAsync(job, row, key, label, PublishJobStepStatus.Succeeded, "执行完成");
         }
         catch (OperationCanceledException)
         {

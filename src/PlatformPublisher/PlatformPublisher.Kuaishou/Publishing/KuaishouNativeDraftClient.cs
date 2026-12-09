@@ -16,11 +16,11 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
     public async Task CheckAccountAsync(string expectedName, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(expectedName))
-            throw new InvalidOperationException("请在企业版发布配置中填写登录账号的快手昵称。");
+            throw new InvalidOperationException("请在快手发布配置中填写登录账号的快手昵称。");
         var profile = ParseData(await gateway.GetAsync(
             KuaishouApiSession.Origin + "/rest/ad/miniSeries/pc/teacher/info?withToken=false", ct));
         if (!string.Equals(Text(profile, "name"), expectedName.Trim(), StringComparison.Ordinal))
-            throw new InvalidOperationException("快手会话的账号昵称与企业版发布配置不符，请重新登录当前账号。");
+            throw new InvalidOperationException("快手会话的账号昵称与发布配置不符，请重新登录当前账号。");
         var result = ParseData(await gateway.GetAsync(ApiRoot + "/account/identity", ct));
         if (Property(result, "hasCopyrightPermission").ValueKind != JsonValueKind.True)
             throw new InvalidOperationException("当前快手经营者账号没有版权内容上传权限。");
@@ -51,6 +51,30 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
 
     public async Task CheckDraftAsync(long id, KuaishouNativeDraftState draft, CancellationToken ct)
     {
+        var row = await ReadDraftRowAsync(id, ct);
+        if (Number(row, "seriesAuditStatus") != PendingSubmission)
+        {
+            var status = Text(row, "seriesAuditStatusDesc");
+            throw new InvalidOperationException(status.Length > 0
+                ? $"快手短剧 {id} 当前为「{status}」，只有待提交草稿可以续传。"
+                : $"快手短剧 {id} 当前无法确认是待提交草稿，请在新版短剧列表核对。");
+        }
+        await ValidateDraftIdentityAsync(id, draft, ct);
+    }
+
+    public async Task<bool> IsReviewSubmittedAsync(long id, KuaishouNativeDraftState draft, CancellationToken ct)
+    {
+        var row = await ReadDraftRowAsync(id, ct);
+        if (Number(row, "seriesAuditStatus") == PendingSubmission ||
+            Text(row, "seriesAuditStatusDesc").Trim() is not ("审核中" or "审核通过" or "发布成功" or "已上架"))
+            return false;
+
+        await ValidateDraftIdentityAsync(id, draft, ct);
+        return true;
+    }
+
+    private async Task<JsonElement> ReadDraftRowAsync(long id, CancellationToken ct)
+    {
         var filter = new
         {
             seriesIdList = new[] { id },
@@ -66,13 +90,11 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
             if (row.ValueKind != JsonValueKind.Undefined)
                 break;
         }
-        if (Number(row, "seriesAuditStatus") != PendingSubmission)
-        {
-            var status = Text(row, "seriesAuditStatusDesc");
-            throw new InvalidOperationException(status.Length > 0
-                ? $"快手短剧 {id} 当前为「{status}」，只有待提交草稿可以续传。"
-                : $"快手短剧 {id} 当前无法确认是待提交草稿，请在新版短剧列表核对。");
-        }
+        return row;
+    }
+
+    private async Task ValidateDraftIdentityAsync(long id, KuaishouNativeDraftState draft, CancellationToken ct)
+    {
         var info = await PostAsync("/content/manage/info/baseInfo", new { seriesId = id }, ct);
         if (Number(info, "seriesId") != id || Number(info, "seriesContentType") != Comic ||
             Text(info, "miniSeriesTitle") != draft.Title || Text(info, "coverImgKey") != draft.CoverKey ||
@@ -145,8 +167,17 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
         return id;
     }
 
-    private async Task<JsonElement> PostAsync(string path, object payload, CancellationToken ct) =>
-        ParseData(await gateway.PostJsonAsync(ApiRoot + path, JsonSerializer.Serialize(payload), ct));
+    private async Task<JsonElement> PostAsync(string path, object payload, CancellationToken ct)
+    {
+        try
+        {
+            return ParseData(await gateway.PostJsonAsync(ApiRoot + path, JsonSerializer.Serialize(payload), ct));
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or KuaishouDailyUploadLimitException))
+        {
+            throw new InvalidOperationException($"快手新版接口 {path} 失败：{ex.Message}", ex);
+        }
+    }
 
     private static JsonElement ParseData(string json)
     {

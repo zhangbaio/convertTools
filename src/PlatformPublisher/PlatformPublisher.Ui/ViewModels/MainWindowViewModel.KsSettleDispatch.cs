@@ -150,6 +150,11 @@ public sealed partial class MainWindowViewModel
                 await reportAsync(item.Id, "success", "upload_series", "已核对到本地完成记录").ConfigureAwait(false);
                 continue;
             }
+            if (located.Directory is not null && located.Account is not null &&
+                KuaishouAccountEdition.TryGetPlatform(located.Account.KuaishouAccountEdition, out var platform) &&
+                LoadKuaishouUploadState(located.Directory, platform) is { NativeDraft: { Sale: not null }, ReviewSubmitted: false })
+                continue;
+
             if (_ksRecoverySession.HasSeen(item.Id) || IsKsRecoveryQuotaFull(item, located.Account?.Id, isQuotaFull))
                 continue;
             var action = KsSettleAutoPublishRecovery.Decide(
@@ -721,6 +726,13 @@ public sealed partial class MainWindowViewModel
                         },
                         reportDispatchStep: (step, detail) => work.ReportAsync("running", step, detail, ""))
                         .ConfigureAwait(false);
+                    if (work.Request.Upload && LoadKuaishouUploadState(directory, work.Request.Platform)
+                        is { NativeDraft: { Sale: not null }, ReviewSubmitted: false })
+                    {
+                        SetKuaishouLogTone(directory, "none");
+                        AppendActivityLog("新版草稿已保存，待提审。", projectName);
+                        continue;
+                    }
                     SetKuaishouLogTone(directory, "ok");
                     RememberKuaishouUploadReport(directory, work.Request, succeeded: true, error: "");
                 }

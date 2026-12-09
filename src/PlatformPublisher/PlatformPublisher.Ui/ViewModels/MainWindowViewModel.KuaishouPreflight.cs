@@ -31,6 +31,7 @@ public sealed partial class MainWindowViewModel
         KuaishouPersonalConfig config, IReadOnlyList<string> targets, PublishJob[] jobs, CancellationToken ct)
     {
         bool download = false, text = false, poster = false, upload = false, form = false, missingCommitment = false;
+        var nativeUpload = false;
         var enterprise = request.Platform == PublishPlatform.KuaishouEnterpriseRevenue;
         var jobsByDir = jobs.ToLookup(j => Path.GetFullPath(j.ProjectDirectory), StringComparer.OrdinalIgnoreCase);
         foreach (var directory in targets)
@@ -51,6 +52,7 @@ public sealed partial class MainWindowViewModel
                         artifacts?.UploadStatus);
                 if (!request.Force && completed && !WasKuaishouUploadStoppedBeforeReview(directory, request.Platform)) continue;
                 upload = true;
+                nativeUpload |= job is null || _kuaishouUploadService.UsesNativeDraft(job);
                 var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(directory).WorkflowDirectory;
                 var saved = new KuaishouPersonalUploadStateStore().Load(workflow, request.Platform);
                 if (request.Force || !saved.FirstPageCompleted || string.IsNullOrWhiteSpace(saved.MiniSeriesId))
@@ -76,7 +78,8 @@ public sealed partial class MainWindowViewModel
         if (upload)
         {
             issues.AddRange(KuaishouConfigurationValidator.Validate(config).Select(issue => "快手 → 发布配置：" + issue));
-            var needsIdentity = form || KuaishouUploadTransport.IsApi(config.UploadTransport);
+            var needsApiSession = nativeUpload || KuaishouUploadTransport.IsApi(config.UploadTransport);
+            var needsIdentity = form || needsApiSession;
             if (missingCommitment)
                 issues.Add("上传资料：项目缺少承诺函，请在快手 → 发布配置选择有效的承诺函 PDF 或 Word 模板。");
             if (needsIdentity && string.IsNullOrWhiteSpace(config.KuaishouNickname))
@@ -87,7 +90,7 @@ public sealed partial class MainWindowViewModel
                 issues.Add("快手 → 发布配置 → 播出与人员：缺少制片人姓名。");
             try
             {
-                if (KuaishouUploadTransport.IsApi(config.UploadTransport))
+                if (needsApiSession)
                     _ = KuaishouAuthCookies.Load(config.SessionAuthStatePath);
                 else if (!File.Exists(config.SessionAuthStatePath))
                     throw new FileNotFoundException();
