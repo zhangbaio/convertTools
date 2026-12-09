@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$ServerUrl,
     [switch]$NoBundleDependencies,
+    [switch]$Quick,
     [scriptblock]$OnProgress = {},
     [string]$InnoSetupCompiler
 )
@@ -24,8 +25,9 @@ $release = Join-Path $releaseRoot $Version
 $vpk = (Get-Command vpk -ErrorAction Stop).Source
 $icon = Get-TikTokInstallerIcon
 if (-not (Test-Path -LiteralPath $icon -PathType Leaf)) { throw "找不到安装包图标：$icon" }
-$compiler = Resolve-InnoSetupCompiler $InnoSetupCompiler
-if (-not $compiler) { throw '找不到 Inno Setup 6，请安装后重新打包。' }
+if ($Quick -and (-not $current.available -or -not $current.setupUrl)) { throw 'Quick release requires an existing online installer.' }
+$compiler = if (-not $Quick) { Resolve-InnoSetupCompiler $InnoSetupCompiler }
+if (-not $Quick -and -not $compiler) { throw '找不到 Inno Setup 6，请安装后重新打包。' }
 New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
 try {
     $lock = [IO.File]::Open((Join-Path $releaseRoot '.build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -38,9 +40,40 @@ try {
     if (Test-Path -LiteralPath $release) { throw "发布目录已存在 $release，请移到其他位置后重新构建。" }
     New-Item -ItemType Directory -Path $staging | Out-Null
     if ($current.available) {
-        & $OnProgress 15 "下载差分基线 $($current.version)"
-        & $vpk download http --url $current.feedUrl --outputDir $staging --channel win
-        if ($LASTEXITCODE) { throw "下载增量基线失败。" }
+        if ($current.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid baseline version." }
+        $feedUrl = $current.feedUrl.TrimEnd("/")
+        $feed = Invoke-RestMethod -Uri "$feedUrl/releases.win.json"
+        $name = "TikTok.ShortDramaAssistant-$($current.version)-full.nupkg"
+        $base = @($feed.Assets | Where-Object { $_.FileName -ceq $name -and $_.Version -eq $current.version -and $_.Type -eq 'Full' })
+        if ($base.Count -ne 1 -or [long]$base[0].Size -le 0) { throw "Invalid delta baseline manifest." }
+        $asset = $base[0]
+        $digest = $asset.PSObject.Properties['SHA256']
+        if (!$digest -or !$digest.Value) { $digest = $asset.PSObject.Properties['SHA1'] }
+        if (!$digest -or !$digest.Value) { throw "Delta baseline hash is missing." }
+        function Test-BaselineFile([string]$Path) {
+            (Test-Path -LiteralPath $Path -PathType Leaf) -and
+                (Get-Item -LiteralPath $Path).Length -eq [long]$asset.Size -and
+                (Get-FileHash -LiteralPath $Path -Algorithm $digest.Name).Hash -eq $digest.Value
+        }
+        $cacheDir = Join-Path $releaseRoot '.baseline-cache'
+        New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+        $cached = Join-Path $cacheDir $name
+        $local = Join-Path (Join-Path $releaseRoot $current.version) $name
+        $destination = Join-Path $staging $name
+        if (Test-BaselineFile $local) {
+            Copy-Item -LiteralPath $local -Destination $destination
+        } else {
+            if (!(Test-BaselineFile $cached)) {
+                & $OnProgress 15 "Download delta baseline $($current.version)"
+                Invoke-WebRequest -Uri "$feedUrl/$name" -OutFile $destination
+                if (!(Test-BaselineFile $destination)) { throw "Delta baseline hash or size mismatch." }
+                Copy-Item -LiteralPath $destination -Destination $cached -Force
+            } else {
+                Copy-Item -LiteralPath $cached -Destination $destination
+            }
+        }
+        @{ Assets = @($asset) } | ConvertTo-Json -Depth 6 -Compress |
+            Set-Content -LiteralPath (Join-Path $staging 'releases.win.json') -Encoding utf8
     }
     $installerArgs = @{
         Version = $Version
@@ -92,8 +125,17 @@ try {
         -not (Test-Path -LiteralPath (Join-Path $staging 'TikTok.ShortDramaAssistant-win-Setup.exe') -PathType Leaf)) {
         throw 'Velopack 产物不完整，请检查打包日志。'
     }
-    & $OnProgress 97 '生成中文安装向导'
-    & (Join-Path $PSScriptRoot 'package-tiktok-update-installer.ps1') -ReleaseDir $staging -Version $Version -InnoSetupCompiler $compiler
+    if ($Quick) {
+        $builtFeed = Get-Content -LiteralPath (Join-Path $staging 'releases.win.json') -Raw | ConvertFrom-Json
+        if (-not ($builtFeed.Assets | Where-Object { $_.Type -eq 'Delta' -and $_.Version -eq $Version })) {
+            throw 'Quick release requires a delta package.'
+        }
+        @{ baseVersion = $current.version } | ConvertTo-Json -Compress |
+            Set-Content -LiteralPath (Join-Path $staging 'quick-release.json') -Encoding utf8
+    } else {
+        & $OnProgress 97 '生成中文安装向导'
+        & (Join-Path $PSScriptRoot 'package-tiktok-update-installer.ps1') -ReleaseDir $staging -Version $Version -InnoSetupCompiler $compiler
+    }
     [IO.Directory]::Move($staging, $release)
     Write-Host "升级包已生成 $release"
 } finally {

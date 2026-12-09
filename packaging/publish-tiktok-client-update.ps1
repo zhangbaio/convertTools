@@ -1,4 +1,4 @@
-﻿# 把 Velopack 产物直接传到管理系统签发的阿里云 OSS 地址，再发布为当前版本。
+# 把 Velopack 产物直接传到管理系统签发的阿里云 OSS 地址，再发布为当前版本。
 # 密钥留在管理系统，本脚本只拿两小时有效的上传地址。
 # 先在发布目录生成升级包，例如：
 #   vpk pack --packId TikTok.ShortDramaAssistant --packVersion 3.24.0 --packDir <publish目录> --mainExe TikTokPublisher.Desktop.exe --outputDir <本脚本的 ReleaseDir>
@@ -99,11 +99,15 @@ if ($current.available -and [version]$Version -le [version]$current.version) {
     throw "新版本必须高于当前发布版本 $($current.version)。"
 }
 $releaseId = [guid]::NewGuid().ToString("N")
-$upload = @{ Done = 0; Total = @($feed.Assets).Count + 2 }
+$upload = @{ Done = 0; Total = @($feed.Assets).Count + 2; Bytes = 0L; TotalBytes = 0L }
 
 function Send-ReleaseFile {
-    param([Parameter(Mandatory = $true)][string]$Path, [string]$Name = [System.IO.Path]::GetFileName($Path))
-    $ticketResponse = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/upload-ticket" -Method POST -WebSession $session -ContentType "application/json" -Body (@{ fileName = $Name; releaseId = $releaseId } | ConvertTo-Json)
+    param([Parameter(Mandatory = $true)][string]$Path, [string]$Name = [System.IO.Path]::GetFileName($Path), $Ticket)
+    $ticketResponse = $Ticket
+    if ($null -eq $ticketResponse) {
+        $ticketResponse = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/upload-ticket" -Method POST -WebSession $session -ContentType "application/json" -Body (@{ fileName = $Name; releaseId = $releaseId } | ConvertTo-Json)
+    }
+    $fileTimer = [Diagnostics.Stopwatch]::StartNew()
     $headers = @{}
     foreach ($item in $ticketResponse.headers.PSObject.Properties) {
         if ($item.Name -notin @("host", "content-type")) { $headers[$item.Name] = [string]$item.Value }
@@ -118,27 +122,70 @@ function Send-ReleaseFile {
             throw "对象大小不符"
         }
     } catch { throw "无法从公网下载 $Name，请检查发布前缀的访问配置。" }
+    $length = (Get-Item -LiteralPath $Path).Length
+    Write-Host ('{0}: {1:N1} MiB / {2:N1} s / {3:N1} MiB/s' -f $Name, ($length / 1MB), $fileTimer.Elapsed.TotalSeconds, ($length / 1MB / [Math]::Max(0.001, $fileTimer.Elapsed.TotalSeconds)))
+    Complete-ReleaseFile $length
+}
+
+function Complete-ReleaseFile([long]$Length) {
     $upload.Done++
-    & $OnProgress (10 + [int][Math]::Floor(84 * $upload.Done / $upload.Total)) "已校验 $($upload.Done)/$($upload.Total) 个文件"
+    $upload.Bytes += $Length
+    $percent = 10 + [int][Math]::Floor(84 * $upload.Bytes / $upload.TotalBytes)
+    & $OnProgress $percent ('{0:N1}/{1:N1} MiB ({2}/{3})' -f ($upload.Bytes / 1MB), ($upload.TotalBytes / 1MB), $upload.Done, $upload.Total)
 }
 
 function Show-UploadFile([string]$Name) {
-    $percent = 10 + [int][Math]::Floor(84 * $upload.Done / $upload.Total)
+    $percent = 10 + [int][Math]::Floor(84 * $upload.Bytes / $upload.TotalBytes)
     & $OnProgress $percent "正在处理 $($upload.Done + 1)/$($upload.Total)：$Name"
 }
 
 $setupName = 'TikTok.ShortDramaAssistant-Setup.exe'
-$setup = Get-Item -LiteralPath (Join-Path $releaseRoot $setupName) -ErrorAction SilentlyContinue
-if ($null -eq $setup -or $setup.PSIsContainer) {
-    $setup = Get-ChildItem -LiteralPath $releaseRoot -Filter '*Setup.exe' -File | Select-Object -First 1
+$quickMarker = Join-Path $releaseRoot 'quick-release.json'
+$quick = Test-Path -LiteralPath $quickMarker -PathType Leaf
+if ($quick) {
+    $baseVersion = (Get-Content -LiteralPath $quickMarker -Raw | ConvertFrom-Json).baseVersion
+    if (-not $current.available -or $current.version -ne $baseVersion -or -not $current.setupUrl) {
+        throw 'Online installer changed. Rebuild the quick release.'
+    }
+    if (-not ($feed.Assets | Where-Object { $_.Type -eq 'Delta' -and $_.Version -eq $Version })) {
+        throw 'Quick release requires a delta package.'
+    }
+    $setupHead = Invoke-WebRequest -Uri $current.setupUrl -Method Head
+    $setupLength = [long]($setupHead.Headers['Content-Length'] | Select-Object -First 1)
+    if ($setupLength -le 0) { throw 'Online installer size is unavailable.' }
+} else {
+    $setup = Get-Item -LiteralPath (Join-Path $releaseRoot $setupName) -ErrorAction SilentlyContinue
+    if ($null -eq $setup -or $setup.PSIsContainer) {
+        $setup = Get-ChildItem -LiteralPath $releaseRoot -Filter '*Setup.exe' -File | Select-Object -First 1
+    }
+    if ($null -eq $setup) { throw "缺少 Velopack Setup.exe。" }
+    $setupLength = $setup.Length
 }
-if ($null -eq $setup) { throw "缺少 Velopack Setup.exe。" }
+$upload.TotalBytes = $setupLength + (Get-Item -LiteralPath $feedFile).Length
+foreach ($asset in $feed.Assets) { $upload.TotalBytes += [long]$asset.Size }
 foreach ($asset in $feed.Assets) {
     $name = [string]$asset.FileName
     if ($name -cnotmatch '^TikTok\.ShortDramaAssistant-[0-9]+\.[0-9]+\.[0-9]+-(full|delta)\.nupkg$') {
         throw "升级清单包含无效文件名。"
     }
     Show-UploadFile $name
+    $ticket = $null
+    $sha256 = $asset.PSObject.Properties['SHA256']
+    if ($current.available -and $asset.Version -eq $current.version -and $asset.Version -ne $Version -and
+        $asset.Type -eq 'Full' -and $sha256 -and $sha256.Value) {
+        $ticket = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/upload-ticket" -Method POST -WebSession $session -ContentType "application/json" -Body (@{
+            fileName = $name; releaseId = $releaseId; reuseVersion = $asset.Version; sha256 = $sha256.Value; size = $asset.Size
+        } | ConvertTo-Json)
+        if ($ticket.PSObject.Properties['reused'] -and $ticket.reused) {
+            $head = Invoke-WebRequest -Uri $ticket.publicUrl -Method Head
+            if ([long]($head.Headers["Content-Length"] | Select-Object -First 1) -ne [long]$asset.Size) {
+                throw "Reused package size mismatch: $name"
+            }
+            Write-Host "Reused OSS package $name"
+            Complete-ReleaseFile ([long]$asset.Size)
+            continue
+        }
+    }
     $file = Join-Path $releaseRoot $name
     if (!(Test-Path -LiteralPath $file)) {
         if (-not $current.available) { throw "缺少升级文件 $name" }
@@ -151,10 +198,24 @@ foreach ($asset in $feed.Assets) {
         (Get-FileHash -LiteralPath $file -Algorithm $hashProperty.Name.ToUpperInvariant()).Hash -ne $hashProperty.Value) {
         throw "$name 哈希与升级清单不一致。"
     }
-    Send-ReleaseFile -Path $file
+    Send-ReleaseFile -Path $file -Ticket $ticket
 }
 Show-UploadFile $setupName
-Send-ReleaseFile -Path $setup.FullName -Name $setupName
+if ($quick) {
+    $reuse = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/upload-ticket" -Method POST -WebSession $session -ContentType "application/json" -Body (@{
+        fileName = $setupName; releaseId = $releaseId; reuseVersion = $baseVersion
+    } | ConvertTo-Json)
+    if (-not $reuse.PSObject.Properties['reused'] -or -not $reuse.reused -or [long]$reuse.size -ne $setupLength) {
+        throw 'Server could not reuse the online installer. Update the release server or build a full release.'
+    }
+    $head = Invoke-WebRequest -Uri $reuse.publicUrl -Method Head
+    if ([long]($head.Headers['Content-Length'] | Select-Object -First 1) -ne $setupLength) {
+        throw 'Reused installer size mismatch.'
+    }
+    Complete-ReleaseFile $setupLength
+} else {
+    Send-ReleaseFile -Path $setup.FullName -Name $setupName
+}
 Show-UploadFile $releaseIndexName
 Send-ReleaseFile -Path $feedFile
 & $OnProgress 96 $(if ($Draft) { '登记待发布版本' } else { '登记线上版本' })

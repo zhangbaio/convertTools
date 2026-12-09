@@ -14,7 +14,7 @@ $window = Read-ToolWindow (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ti
 $ui = @{}
 foreach ($name in @(
     'ServerUrl', 'RefreshVersion', 'OnlineVersion', 'CopySetupUrl', 'ReleaseVersion', 'ReleaseNotes',
-    'BuildRelease', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
+    'QuickRelease', 'BuildRelease', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
     'OperationStatus', 'OperationProgress', 'OperationPercent', 'PackedVersions', 'NoPackedVersions'
 )) {
     $ui[$name] = $window.FindName($name)
@@ -79,10 +79,12 @@ function Update-Controls {
     $ui.LocalPackage.Text = if (-not $folder) { '请输入三段版本号' }
         elseif ($ready -and [version]$version -eq $script:onlineVersion) { '该版本已发布' }
         elseif (-not $canRelease) { '版本须高于线上版本' }
+        elseif ($ready -and (Test-Path -LiteralPath (Join-Path $folder 'quick-release.json'))) { '已快速打包' }
         elseif ($ready) { '已打包' }
         elseif ($exists) { '产物不完整' }
         else { '未打包' }
     $ui.ServerUrl.IsEnabled = $ui.RefreshVersion.IsEnabled = $ui.ReleaseVersion.IsEnabled = $ui.ReleaseNotes.IsEnabled = -not $busy
+    $ui.QuickRelease.IsEnabled = -not $busy -and $null -ne $script:onlineVersion
     $ui.BuildRelease.IsEnabled = -not $busy -and $canRelease -and -not $exists
     $ui.PublishRelease.IsEnabled = -not $busy -and $canRelease -and $ready
     $ui.DraftRelease.IsEnabled = $ui.PublishRelease.IsEnabled
@@ -166,7 +168,7 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft
 }
 
 $worker = {
-    param($Action, $PackageDir, $ServerUrl, $Version, $ReleaseDir, $Notes, $Credential, $Messages)
+    param($Action, $PackageDir, $ServerUrl, $Version, $ReleaseDir, $Notes, $Credential, $Messages, $Quick)
 
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
@@ -204,7 +206,7 @@ $worker = {
                     if ($LASTEXITCODE -ne 0) { throw '安装 Velopack 失败，请检查 .NET SDK 和 NuGet 连接。' }
                 }
             }
-            & (Join-Path $PackageDir 'build-tiktok-client-update.ps1') -ServerUrl $ServerUrl -Version $Version -OnProgress $reportProgress
+            & (Join-Path $PackageDir 'build-tiktok-client-update.ps1') -ServerUrl $ServerUrl -Version $Version -OnProgress $reportProgress -Quick:$Quick
         }
         else {
             $publishArgs = @{
@@ -276,7 +278,7 @@ function Start-ReleaseOperation([string]$Action) {
     $messages = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
     $pipeline = [powershell]::Create()
     [void]$pipeline.AddScript($worker.ToString()).AddArgument($Action).AddArgument($PSScriptRoot).AddArgument($serverUrl).
-        AddArgument($version).AddArgument($folder).AddArgument($notes).AddArgument($credential).AddArgument($messages)
+        AddArgument($version).AddArgument($folder).AddArgument($notes).AddArgument($credential).AddArgument($messages).AddArgument([bool]$ui.QuickRelease.IsChecked)
     try { $pending = $pipeline.BeginInvoke() }
     catch {
         $pipeline.Dispose()
