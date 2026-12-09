@@ -266,7 +266,7 @@ if ($deltaUploadOnly) {
     $releaseRequest.rebuildFrom = $baseVersion
     $releaseRequest.contentSHA256 = $contentSHA
 }
-$deadline = [DateTimeOffset]::UtcNow.AddMinutes(25)
+$deadline = [DateTimeOffset]::UtcNow.AddMinutes(65)
 do {
     $published = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/releases" -Method POST -WebSession $session -ContentType "application/json" -Body ($releaseRequest | ConvertTo-Json)
     if ($published.PSObject.Properties['version']) { break }
