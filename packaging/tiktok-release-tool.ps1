@@ -2,6 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'tiktok-release-credentials.ps1')
 Add-Type -AssemblyName PresentationFramework
 
 function Read-ToolWindow([string]$Xaml) {
@@ -139,6 +140,9 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft
         <TextBox x:Name="Account" Height="32" Padding="6,4" Margin="0,0,0,10" />
         <Label Content="密码" Target="{Binding ElementName=Password}" Padding="0,0,0,4" />
         <PasswordBox x:Name="Password" Height="32" Padding="6,4" />
+        <TextBlock x:Name="PasswordHint" Text="此账号已有本机密码，留空可使用已保存的密码。"
+                   Foreground="#536579" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,5,0,0" />
+        <CheckBox x:Name="RememberPassword" Content="在此电脑记住密码" Margin="0,8,0,0" />
         <TextBlock x:Name="InputError" Foreground="#9C2424" Margin="0,6,0,0" />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
             <Button Content="取消" IsCancel="True" Width="82" Height="32" Margin="0,0,8,0" />
@@ -156,21 +160,50 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft
     $dialog.FindName('Destination').Text = if ($Draft) { "将 $Version 登记为待发布，需在后台确认后才推送。" } else { "将 $Version 发布到 $ServerUrl" }
     $account = $dialog.FindName('Account')
     $password = $dialog.FindName('Password')
+    $rememberPassword = $dialog.FindName('RememberPassword')
+    $passwordHint = $dialog.FindName('PasswordHint')
+    $accountPath = Get-TikTokReleaseAccountPath -ServerUrl $ServerUrl
+    $saved = Read-TikTokReleaseAccount -Path $accountPath
+    $account.Text = $saved.UserName
+    $updateSavedPassword = {
+        $canUseSavedPassword = $null -ne $saved.Password -and $account.Text.Trim() -ceq $saved.UserName
+        $passwordHint.Visibility = if ($canUseSavedPassword) { 'Visible' } else { 'Collapsed' }
+        $rememberPassword.IsChecked = $canUseSavedPassword
+    }.GetNewClosure()
+    & $updateSavedPassword
+    $account.Add_TextChanged($updateSavedPassword)
     $dialog.FindName('Confirm').Add_Click({
+        $userName = $account.Text.Trim()
         $secure = $password.SecurePassword
-        if (-not $account.Text.Trim() -or $secure.Length -eq 0) {
+        if ($secure.Length -eq 0 -and $null -ne $saved.Password -and $userName -ceq $saved.UserName) {
+            $secure.Dispose()
+            $secure = $saved.Password.Copy()
+        }
+        if (-not $userName -or $secure.Length -eq 0) {
             $secure.Dispose()
             $dialog.FindName('InputError').Text = '请输入管理员账号和密码。'
             return
         }
-        $dialog.Tag = [pscredential]::new($account.Text.Trim(), $secure)
+        $dialog.Tag = [pscredential]::new($userName, $secure)
         $dialog.DialogResult = $true
     }.GetNewClosure())
-    [void]$account.Focus()
     try {
-        if ($dialog.ShowDialog()) { $dialog.Tag }
+        if ($account.Text) { [void]$password.Focus() }
+        else { [void]$account.Focus() }
+        if ($dialog.ShowDialog()) {
+            $credential = $dialog.Tag
+            try {
+                $passwordToSave = if ($rememberPassword.IsChecked) { $credential.Password }
+                Save-TikTokReleaseAccount -Path $accountPath -UserName $credential.UserName -Password $passwordToSave
+            }
+            catch { Write-ReleaseLog '未能在本机保存发布账号。下次可能需要重新输入。' }
+            $credential
+        }
     }
-    finally { $password.Clear() }
+    finally {
+        $password.Clear()
+        if ($null -ne $saved.Password) { $saved.Password.Dispose() }
+    }
 }
 
 $worker = {
