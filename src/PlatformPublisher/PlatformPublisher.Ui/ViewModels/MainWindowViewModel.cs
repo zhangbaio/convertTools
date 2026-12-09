@@ -4582,16 +4582,24 @@ public sealed partial class MainWindowViewModel : ObservableObject
             AppendActivityLog(line);
         }
 
-        var progress = new Progress<KuaishouOperatorLoginStatus>(status => Report(status switch
+        KuaishouOperatorLoginStatus? logoutStatus = null;
+        var progress = new Progress<KuaishouOperatorLoginStatus>(status =>
         {
-            KuaishouOperatorLoginStatus.ScanRequired => "登录态已过期，请在窗口内扫码登录。",
-            KuaishouOperatorLoginStatus.AccountMismatch => "扫码账号不匹配，请切换到当前选中的快手账号后重试。",
-            KuaishouOperatorLoginStatus.AccountUnverified => "暂时无法核对扫码账号，请检查账号配置和网络后刷新页面。",
-            KuaishouOperatorLoginStatus.Saved => "登录态已保存，可以继续执行队列。",
-            KuaishouOperatorLoginStatus.NewerStateKept => "账号已确认，已保留更新的本地登录态。",
-            KuaishouOperatorLoginStatus.OtherPortalOpened => "被快手跳转到了另一个入口。请使用对应的旧平台或新平台按钮确认登录。",
-            _ => "",
-        }));
+            if (status is KuaishouOperatorLoginStatus.LoggedOut or KuaishouOperatorLoginStatus.LogoutNewerStateKept)
+                logoutStatus = status;
+            Report(status switch
+            {
+                KuaishouOperatorLoginStatus.ScanRequired => "登录态已过期，请在窗口内扫码登录。",
+                KuaishouOperatorLoginStatus.AccountMismatch => "扫码账号不匹配，请切换到当前选中的快手账号后重试。",
+                KuaishouOperatorLoginStatus.AccountUnverified => "暂时无法核对扫码账号，请检查账号配置和网络后刷新页面。",
+                KuaishouOperatorLoginStatus.Saved => "登录态已保存，可以继续执行队列。",
+                KuaishouOperatorLoginStatus.NewerStateKept => "账号已确认，已保留更新的本地登录态。",
+                KuaishouOperatorLoginStatus.OtherPortalOpened => "被快手跳转到了另一个入口。请使用对应的旧平台或新平台按钮确认登录。",
+                KuaishouOperatorLoginStatus.LoggedOut => "已退出登录，本机登录态已清除。请重新扫码登录。",
+                KuaishouOperatorLoginStatus.LogoutNewerStateKept => "当前窗口已退出，已保留更新的本机登录态。",
+                _ => "",
+            });
+        });
 
         lock (_managementBrowserGate)
         {
@@ -4606,7 +4614,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 try
                 {
                     var saved = await _kuaishouSessionService.OpenLoginAsync(job, _managementBrowserLifetime.Token, selectedPortal, progress);
-                    await Dispatcher.UIThread.InvokeAsync(() => Report(saved ? "窗口已关闭，登录态已保存。" : "窗口已关闭，登录态未更新。"));
+                    await Dispatcher.UIThread.InvokeAsync(() => Report(saved
+                        ? "窗口已关闭，登录态已保存。"
+                        : logoutStatus switch
+                        {
+                            KuaishouOperatorLoginStatus.LoggedOut => "窗口已关闭，登录态已清除。下次打开请扫码登录。",
+                            KuaishouOperatorLoginStatus.LogoutNewerStateKept => "窗口已关闭，已保留更新的本机登录态。",
+                            _ => "窗口已关闭，登录态未更新。",
+                        }));
                 }
                 catch (OperationCanceledException) when (_managementBrowserLifetime.IsCancellationRequested) { }
                 catch (Exception ex)

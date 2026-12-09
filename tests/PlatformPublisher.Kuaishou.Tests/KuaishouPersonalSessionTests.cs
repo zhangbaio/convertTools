@@ -10,6 +10,7 @@ namespace PlatformPublisher.Kuaishou.Tests;
 public sealed class KuaishouPersonalSessionTests : IDisposable
 {
     private const string EntryUrl = "https://kdj.kuaishou.com/home/content/content-management";
+    private const string LogoutUrl = "https://kdj.kuaishou.com/rest/infra/n/logout?sid=kuaishou.cebp.skit&followUrl=https%3A%2F%2Fkdj.kuaishou.com%2F";
     private const string SuccessfulList = """{"result":1,"data":{"totalCount":0,"data":[]}}""";
     private const string OldState = """{"cookies":[],"origins":[]}""";
     private const string NewState = """{"cookies":[],"origins":[{"origin":"https://kdj.kuaishou.com","localStorage":[]}]}""";
@@ -183,6 +184,100 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
         Assert.Equal(NewState, await File.ReadAllTextAsync(StatePath));
     }
 
+    [Theory]
+    [InlineData(EntryUrl)]
+    [InlineData(KuaishouNativeDraftClient.EntryUrl)]
+    public async Task ConfirmedLogoutClearsOnlyThisAccountsSnapshotEvenWhenTheWindowCloses(string entryUrl)
+    {
+        var otherStatePath = Path.Combine(_directory.FullName, "other-account.json");
+        await File.WriteAllTextAsync(StatePath, OldState);
+        await File.WriteAllTextAsync(otherStatePath, NewState);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var browser = new LoginBrowser();
+        var login = KuaishouPersonalSessionService.OpenLoginInContextAsync(
+            browser.Page, browser.Context, entryUrl, StatePath, 5000, timeout.Token);
+        await browser.PageChecked.Task.WaitAsync(timeout.Token);
+
+        browser.Reply(LogoutUrl, 200, "");
+        browser.Close();
+
+        Assert.False(await login);
+        Assert.False(File.Exists(StatePath));
+        Assert.Equal(NewState, await File.ReadAllTextAsync(otherStatePath, timeout.Token));
+    }
+
+    [Fact]
+    public async Task ConfirmedLogoutAllowsARescanInTheSameWindow()
+    {
+        await File.WriteAllTextAsync(StatePath, OldState);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var browser = new LoginBrowser();
+        browser.OnOpen = () => browser.Reply(KuaishouShelfApi.ListUrl, 200, SuccessfulList);
+        var statuses = Channel.CreateUnbounded<KuaishouOperatorLoginStatus>();
+        var login = KuaishouPersonalSessionService.OpenLoginInContextAsync(
+            browser.Page, browser.Context, EntryUrl, StatePath, 5000, timeout.Token,
+            progress: new InlineProgress<KuaishouOperatorLoginStatus>(status => statuses.Writer.TryWrite(status)));
+        Assert.Equal(KuaishouOperatorLoginStatus.Saved, await statuses.Reader.ReadAsync(timeout.Token));
+
+        var oldResponse = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        browser.Reply(KuaishouShelfApi.ListUrl, 200, oldResponse.Task);
+        browser.Reply(LogoutUrl, 200, "");
+
+        Assert.Equal(KuaishouOperatorLoginStatus.LoggedOut, await statuses.Reader.ReadAsync(timeout.Token));
+        Assert.True(browser.CookiesCleared);
+        Assert.False(File.Exists(StatePath));
+        oldResponse.SetResult(Encoding.UTF8.GetBytes(SuccessfulList));
+
+        browser.Snapshot = OldState;
+        browser.Reply(KuaishouShelfApi.ListUrl, 200, SuccessfulList);
+        Assert.Equal(KuaishouOperatorLoginStatus.Saved, await statuses.Reader.ReadAsync(timeout.Token));
+        browser.Close();
+
+        Assert.True(await login);
+        Assert.Equal(OldState, await File.ReadAllTextAsync(StatePath, timeout.Token));
+    }
+
+    [Theory]
+    [InlineData(LogoutUrl, 500)]
+    [InlineData("https://example.invalid/rest/infra/n/logout?sid=kuaishou.cebp.skit", 200)]
+    [InlineData("https://kdj.kuaishou.com/rest/infra/n/logout?sid=other", 200)]
+    public async Task FailedOrUnrelatedLogoutResponsesKeepTheSnapshot(string url, int status)
+    {
+        await File.WriteAllTextAsync(StatePath, OldState);
+        var browser = new LoginBrowser
+        {
+            CloseAfterFirstPageCheck = true,
+        };
+        browser.OnOpen = () => browser.Reply(url, status, "");
+
+        Assert.False(await OpenAsync(browser));
+        Assert.Equal(OldState, await File.ReadAllTextAsync(StatePath));
+        Assert.False(browser.CookiesCleared);
+    }
+
+    [Fact]
+    public async Task LoggingOutOfAnOlderWindowKeepsTheNewerSnapshot()
+    {
+        await File.WriteAllTextAsync(StatePath, OldState);
+        File.SetLastWriteTimeUtc(StatePath, DateTime.UtcNow.AddMinutes(-2));
+        var opened = File.GetLastWriteTimeUtc(StatePath);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var browser = new LoginBrowser();
+        var statuses = Channel.CreateUnbounded<KuaishouOperatorLoginStatus>();
+        var login = KuaishouPersonalSessionService.OpenLoginInContextAsync(
+            browser.Page, browser.Context, EntryUrl, StatePath, 5000, timeout.Token,
+            progress: new InlineProgress<KuaishouOperatorLoginStatus>(status => statuses.Writer.TryWrite(status)));
+        await browser.PageChecked.Task.WaitAsync(timeout.Token);
+        Assert.NotNull(await KuaishouApiSession.SaveBrowserStateAsync(StatePath, NewState, opened, timeout.Token));
+
+        browser.Reply(LogoutUrl, 200, "");
+
+        Assert.Equal(KuaishouOperatorLoginStatus.LogoutNewerStateKept, await statuses.Reader.ReadAsync(timeout.Token));
+        browser.Close();
+        Assert.False(await login);
+        Assert.Equal(NewState, await File.ReadAllTextAsync(StatePath, timeout.Token));
+    }
+
     [Fact]
     public void OperatorIdentityUsesConfiguredUserIdBeforeNickname()
     {
@@ -219,6 +314,7 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
         public bool CloseAfterFirstPageCheck { get; set; }
         public TaskCompletionSource PageChecked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SnapshotRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool CookiesCleared { get; private set; }
 
         public LoginBrowser()
         {
@@ -228,6 +324,7 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
                 "add_Response" => _response += (EventHandler<IResponse>)args![0]!,
                 "remove_Response" => _response -= (EventHandler<IResponse>)args![0]!,
                 "get_Pages" => ReadPages(),
+                nameof(IBrowserContext.ClearCookiesAsync) => ClearCookies(),
                 nameof(IBrowserContext.StorageStateAsync) => CaptureSnapshot(),
                 _ => throw new NotSupportedException(method)
             });
@@ -235,12 +332,16 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
 
         public void Close() => _closed = true;
 
-        public void Reply(string url, int status, string body) => _response?.Invoke(Page,
+        public void Reply(string url, int status, string body) =>
+            Reply(url, status, Task.FromResult(Encoding.UTF8.GetBytes(body)));
+
+        public void Reply(string url, int status, Task<byte[]> body) => _response?.Invoke(Page,
             Create<IResponse>((method, _) => method switch
             {
                 "get_Ok" => status is >= 200 and < 300,
+                "get_Status" => status,
                 "get_Url" => url,
-                nameof(IResponse.BodyAsync) => Task.FromResult(Encoding.UTF8.GetBytes(body)),
+                nameof(IResponse.BodyAsync) => body,
                 _ => throw new NotSupportedException(method)
             }));
 
@@ -297,6 +398,12 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
         {
             SnapshotRequested.TrySetResult();
             return Task.FromResult(Snapshot);
+        }
+
+        private Task ClearCookies()
+        {
+            CookiesCleared = true;
+            return Task.CompletedTask;
         }
 
         private static T Create<T>(Func<string, object?[], object?> invoke) where T : class

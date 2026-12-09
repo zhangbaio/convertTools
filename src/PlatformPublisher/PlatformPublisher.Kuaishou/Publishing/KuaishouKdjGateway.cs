@@ -399,6 +399,30 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         }
     }
 
+    internal static async Task<DateTime?> ClearBrowserStateAsync(
+        string path, DateTime expectedWriteTime, CancellationToken cancellationToken)
+    {
+        var gate = GetRefreshGate(path);
+        await gate.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (File.GetLastWriteTimeUtc(path) != expectedWriteTime)
+                return null;
+
+            File.Delete(path);
+            Interlocked.Increment(ref gate.Generation);
+            return File.GetLastWriteTimeUtc(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException("快手网页已退出，但本机登录态清除失败。", ex);
+        }
+        finally
+        {
+            gate.Semaphore.Release();
+        }
+    }
+
     internal static async Task<KuaishouOperatorIdentity?> ReadOperatorIdentityAsync(
         string state, string entryUrl, CancellationToken cancellationToken)
     {

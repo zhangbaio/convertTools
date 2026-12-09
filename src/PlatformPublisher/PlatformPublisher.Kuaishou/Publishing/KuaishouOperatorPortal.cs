@@ -14,4 +14,6 @@ public enum KuaishouOperatorLoginStatus
     Saved,
     NewerStateKept,
     OtherPortalOpened,
+    LoggedOut,
+    LogoutNewerStateKept,
 }
