@@ -35,14 +35,23 @@ public sealed class TikTokManagementUploadRecordSyncServiceTests
     [Fact]
     public async Task CheckDuplicateOriginalNamesAsync_requires_username_for_account_scope()
     {
-        var account = new TikTokAccountProfile { TiktokLoginEmail = " ", TiktokAccountNickname = " " };
+        var account = new TikTokAccountProfile { Id = "acct-ab12cd34", TiktokAccountNickname = "展示昵称" };
 
         var result = await TikTokManagementUploadRecordSyncService.CheckDuplicateOriginalNamesAsync(
             ["测试剧名"], account, CancellationToken.None);
 
         result.Ok.Should().BeFalse();
-        result.Message.Should().Be("当前账号没有 TikTok 用户名");
+        result.Message.Should().Contain("缺少 TikTok 登录用户名").And.Contain("发布配置");
         result.Duplicates.Should().BeEmpty();
+
+        var renamed = await TikTokManagementUploadRecordSyncService.CheckDuplicateNewNamesAsync(
+            ["待查新剧名"], account, CancellationToken.None);
+        renamed.Should().BeEquivalentTo(result);
+
+        var record = TikTokManagementUploadRecordSyncService.BuildRecordForSync(new QueueProjectItem(), account);
+        record["tiktok_username"].Should().Be("");
+        record["tiktok_account"].Should().Be("");
+        record["account_profile_name"].Should().Be("展示昵称");
     }
 
     [Fact]
@@ -122,6 +131,22 @@ public sealed class TikTokManagementUploadRecordSyncServiceTests
         payload["tiktok_username"].Should().Be("3996972403@qq.com");
         payload["normalize_original_names"].Should().Be(true);
         ((IEnumerable<string>)payload["original_names"]!).Should().Equal("《烬九州：第二十九季》");
+    }
+
+    [Fact]
+    public void Last_successful_login_is_used_when_the_configured_login_is_blank()
+    {
+        var account = new TikTokAccountProfile
+        {
+            TiktokLoginEmail = " ",
+            TiktokLastLoginEmail = " last-login@example.test ",
+            TiktokAccountNickname = "展示昵称",
+        };
+
+        TikTokManagementUploadRecordSyncService.BuildNewTitleDuplicateCheckPayload(["新剧"], account)
+            ["tiktok_username"].Should().Be("last-login@example.test");
+        TikTokManagementUploadRecordSyncService.BuildRecordForSync(new QueueProjectItem(), account)
+            ["tiktok_username"].Should().Be("last-login@example.test");
     }
 }
 

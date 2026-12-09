@@ -279,13 +279,6 @@ public static class DramaDownloadExistenceService
         TikTokAccountProfile? account,
         CancellationToken cancellationToken)
     {
-        var username = FirstNonEmpty(
-            account?.TiktokLoginEmail,
-            account?.TiktokLastLoginEmail,
-            account?.TiktokAccountNickname);
-        if (string.IsNullOrWhiteSpace(username))
-            return (false, "当前账号没有 TikTok 用户名", new HashSet<string>(StringComparer.Ordinal));
-
         var check = await TikTokManagementUploadRecordSyncService.CheckDuplicateOriginalNamesAsync(
             titles,
             account,

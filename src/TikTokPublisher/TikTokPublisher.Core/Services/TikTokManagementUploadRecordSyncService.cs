@@ -22,6 +22,7 @@ public static class TikTokManagementUploadRecordSyncService
 {
     private const string Platform = "tt";
     internal const string AccountDedupScope = "tiktok_username";
+    private const string MissingLoginUsernameMessage = "缺少 TikTok 登录用户名，请在该账号的「发布配置」中填写登录邮箱或用户名";
     private static readonly object PendingFileLock = new();
     private static readonly SemaphoreSlim PendingSyncGate = new(1, 1);
     private static int _retryStarted;
@@ -199,7 +200,7 @@ public static class TikTokManagementUploadRecordSyncService
         ct.ThrowIfCancellationRequested();
         var payload = BuildDuplicateCheckPayload(names, account, normalizeTitles);
         if (payload["tiktok_username"] is "")
-            return new(false, "当前账号没有 TikTok 用户名", new HashSet<string>(StringComparer.Ordinal));
+            return new(false, MissingLoginUsernameMessage, new HashSet<string>(StringComparer.Ordinal));
 
         var settings = ClientSettingsStore.Load();
         var state = LicenseStore.Load();
@@ -251,12 +252,9 @@ public static class TikTokManagementUploadRecordSyncService
         if (names.Length == 0)
             return new(true, "", new HashSet<string>(StringComparer.Ordinal));
 
-        var username = FirstNonEmpty(
-            account?.TiktokLoginEmail,
-            account?.TiktokLastLoginEmail,
-            account?.TiktokAccountNickname);
-        if (string.IsNullOrWhiteSpace(username))
-            return new(false, "当前账号没有 TikTok 用户名", new HashSet<string>(StringComparer.Ordinal));
+        var payload = BuildNewTitleDuplicateCheckPayload(names, account);
+        if (payload["tiktok_username"] is "")
+            return new(false, MissingLoginUsernameMessage, new HashSet<string>(StringComparer.Ordinal));
 
         var settings = ClientSettingsStore.Load();
         var state = LicenseStore.Load();
@@ -272,7 +270,6 @@ public static class TikTokManagementUploadRecordSyncService
         if (string.IsNullOrWhiteSpace(machineId) || string.IsNullOrWhiteSpace(token))
             return new(false, "软件未登录或登录态不完整", new HashSet<string>(StringComparer.Ordinal));
 
-        var payload = BuildNewTitleDuplicateCheckPayload(names, account);
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/client-api/upload-records/check-duplicates");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.TryAddWithoutValidation("X-TT-Account", accountName);
@@ -318,10 +315,7 @@ public static class TikTokManagementUploadRecordSyncService
         var date = queuedAt.Length >= 10 ? queuedAt[..10] : now.ToString("yyyy-MM-dd");
 
         var profileName = FirstNonEmpty(item.AccountProfileName, account?.DisplayName, account?.Name);
-        var tiktokUsername = FirstNonEmpty(
-            account?.TiktokLoginEmail,
-            account?.TiktokLastLoginEmail,
-            account?.TiktokAccountNickname);
+        var tiktokUsername = account?.ResolveTikTokAccountName() ?? "";
         var uploaderDisplay = FirstNonEmpty(profileName, tiktokUsername);
 
         var record = new Dictionary<string, object?>
@@ -344,7 +338,7 @@ public static class TikTokManagementUploadRecordSyncService
             ["tiktok_username"] = tiktokUsername,
             ["tiktok_account_username"] = tiktokUsername,
             ["tiktok_login_email"] = tiktokUsername,
-            ["tiktok_account"] = FirstNonEmpty(tiktokUsername, profileName),
+            ["tiktok_account"] = tiktokUsername,
             ["device_name"] = Dns.GetHostName(),
         };
         if (!string.IsNullOrWhiteSpace(item.LastError))
@@ -362,10 +356,7 @@ public static class TikTokManagementUploadRecordSyncService
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        var username = FirstNonEmpty(
-            account?.TiktokLoginEmail,
-            account?.TiktokLastLoginEmail,
-            account?.TiktokAccountNickname);
+        var username = account?.ResolveTikTokAccountName() ?? "";
         var payload = new Dictionary<string, object?>
         {
             ["original_names"] = names,
@@ -389,10 +380,7 @@ public static class TikTokManagementUploadRecordSyncService
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        var username = FirstNonEmpty(
-            account?.TiktokLoginEmail,
-            account?.TiktokLastLoginEmail,
-            account?.TiktokAccountNickname);
+        var username = account?.ResolveTikTokAccountName() ?? "";
         return new Dictionary<string, object?>
         {
             ["new_names"] = names,

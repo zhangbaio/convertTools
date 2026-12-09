@@ -128,8 +128,8 @@
                                     <TextBox Classes="configurationInput" x:Name="NicknameBox" Watermark="用于左侧账号列表显示，可留空" />
                                 </StackPanel>
                                 <StackPanel Classes="publishField" Spacing="5">
-                                    <TextBlock Classes="formLabel" Text="TikTok 用户名" />
-                                    <TextBox Classes="configurationInput" x:Name="LoginEmailBox" Watermark="邮箱或用户名" />
+                                    <TextBlock Classes="formLabel" Text="TikTok 登录用户名" />
+                                    <TextBox Classes="configurationInput" x:Name="LoginEmailBox" Watermark="TikTok 登录邮箱或用户名" />
                                 </StackPanel>
                             </UniformGrid>
 
