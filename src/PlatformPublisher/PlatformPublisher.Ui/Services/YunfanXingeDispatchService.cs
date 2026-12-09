@@ -276,6 +276,14 @@ public sealed class YunfanXingeDispatchService
                                 }
                                 else
                                 {
+                                    var receipt = await SendAsync<Envelope<JsonElement>>(http, config, HttpMethod.Post,
+                                        $"/client-api/kuaishou/settlement/auto-publish/assignments/{item.AssignmentId}/progress",
+                                        new { status = "awaiting_confirmation" }, ct).ConfigureAwait(false);
+                                    if (!receipt.Ok || !receipt.CanStart)
+                                    {
+                                        _viewModel.LogKsSettleDispatch($"快手派单 {item.AssignmentId} 的确认已失效。");
+                                        continue;
+                                    }
                                     _heldConfirmMessages[message.Id] = message;
                                     _confirm.ExpireIfDue(DateTimeOffset.Now);
                                     var offer = _confirm.Offer(item, DateTimeOffset.Now, out var session);
