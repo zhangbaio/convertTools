@@ -741,7 +741,8 @@ public sealed class QueueWorkerRunner
             _runPersist = onPersist;
         }
         var filterOrder = BuildProjectDirOrder(projectDirFilter);
-        var projectConcurrency = Math.Clamp(options.ProjectConcurrency, 1, ProjectConcurrencyHardMax);
+        var standaloneConcurrency = Math.Clamp(options.ProjectConcurrency, 1, ProjectConcurrencyHardMax);
+        int ProjectConcurrency() => _projectSlots?.Capacity ?? standaloneConcurrency;
         var orderedSteps = options.OrderedEnabledSteps();
         var preUploadSteps = orderedSteps.Where(s => s != QueueStepRegistry.UploadSeries).ToList();
         options = options.Clone();
@@ -779,7 +780,7 @@ public sealed class QueueWorkerRunner
         var enabledStepLabels = FormatEnabledStepLabels(orderedSteps, options);
         Report(onProgress, workspace, null,
             $"开始执行{runActionLabel}，共 {candidates.Count} 个项目（启用步骤：{enabledStepLabels}，" +
-            $"强制重跑：{(options.ForceRerunCompletedSteps ? "开" : "关")}，项目并发 {projectConcurrency}）");
+            $"强制重跑：{(options.ForceRerunCompletedSteps ? "开" : "关")}，项目并发 {ProjectConcurrency()}）");
 
         void Mutate(Action action)
         {
@@ -846,7 +847,7 @@ public sealed class QueueWorkerRunner
 
             if (!stopped && !ct.IsCancellationRequested)
             {
-                var free = Math.Max(0, projectConcurrency - preUploadTasks.Count);
+                var free = Math.Max(0, ProjectConcurrency() - preUploadTasks.Count);
                 foreach (var (_, item) in pendingPreUpload)
                 {
                     if (free <= 0)
@@ -954,7 +955,7 @@ public sealed class QueueWorkerRunner
                 var waiting = new List<(int Index, QueueProjectItem Item)>();
                 foreach (var entry in entries)
                 {
-                    if (stopped || HasPlatformDailyLimit() || ct.IsCancellationRequested || preUploadTasks.Count >= projectConcurrency)
+                    if (stopped || HasPlatformDailyLimit() || ct.IsCancellationRequested || preUploadTasks.Count >= ProjectConcurrency())
                     {
                         waiting.Add(entry);
                         continue;
@@ -1720,9 +1721,7 @@ public sealed class QueueWorkerRunner
         var parallelGroupStarted = false;
         var clientSettings = ClientSettingsStore.Load();
         QueueWorkloadResourceScheduler.Configure(clientSettings);
-        var projectAccount = QueueAccountBindingResolver.Resolve(accountStore, item);
-        var accountLimit = projectAccount?.TiktokProjectConcurrency ?? options.ProjectConcurrency;
-        var projectGenerationSlots = QueueWorkloadResourceScheduler.CreateProjectGate(accountLimit);
+        var projectGenerationSlots = QueueWorkloadResourceScheduler.CreateProjectGate();
         var checkExistingDedup = !item.IsUploadCompleted && !options.IsCopyrightProofWorkflowRun() &&
             !(options.ForceRerunCompletedSteps && preUploadSteps.Contains(QueueStepRegistry.VideoDedup));
 

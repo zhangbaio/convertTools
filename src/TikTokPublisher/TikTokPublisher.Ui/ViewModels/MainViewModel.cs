@@ -2916,6 +2916,7 @@ public sealed partial class MainViewModel : ViewModelBase
         var runOptions = optionsOverride?.Clone() ?? (isDisplayedWorkspace
             ? BuildQueueRunOptionsFromUi()
             : LoadQueueRunOptionsForAccountWorkspace(root, effectiveAccount));
+        runOptions.ProjectConcurrency = QueueProjectSlotCoordinator.NormalizeCapacity(ClientSettingsStore.Load().TiktokGlobalProjectConcurrency);
         runOptions.ReviewPlatformBeforeUpload = reviewPlatformBeforeUpload;
 
         var preparation = await _queueExecution.PrepareAsync(execution, runOptions, _store, displayedSnapshot, ct)
@@ -3089,7 +3090,6 @@ public sealed partial class MainViewModel : ViewModelBase
             if (optionsOverride is not null)
             {
                 options = optionsOverride.Clone();
-                options.ProjectConcurrency = Math.Clamp(account.TiktokProjectConcurrency, 1, 20);
             }
             else if (account.Id == SelectedAccount?.Id && IsActiveWorkspace(root))
             {
@@ -3227,8 +3227,6 @@ public sealed partial class MainViewModel : ViewModelBase
     private QueueRunOptions BuildQueueRunOptionsFromUi()
     {
         SyncEnabledStepsFromUi();
-        var concurrency = SelectedAccount?.Model.TiktokProjectConcurrency ?? _queueRunOptions.ProjectConcurrency;
-        _queueRunOptions.ProjectConcurrency = Math.Clamp(concurrency < 1 ? 4 : concurrency, 1, 20);
         _queueRunOptions.UploadEntryMode = "";
         return _queueRunOptions.Clone();
     }
@@ -3320,8 +3318,6 @@ public sealed partial class MainViewModel : ViewModelBase
         ActivateRemoteWorkspace(workspace);
 
         var options = BuildRemoteEnabledStepOptions(command);
-        if (options is not null)
-            options.ProjectConcurrency = Math.Clamp(SelectedAccount?.Model.TiktokProjectConcurrency ?? options.ProjectConcurrency, 1, 20);
 
         var runQueueRequested = RemoteQueueRunRequested;
         if (runQueueRequested is null)
@@ -4192,7 +4188,7 @@ public sealed partial class MainViewModel : ViewModelBase
                     }
                     try
                     {
-                        if (!_exiting && await StartAutoPublishSliceAsync(start, settings, roundRobin).ConfigureAwait(true))
+                        if (!_exiting && await StartAutoPublishSliceAsync(start, roundRobin).ConfigureAwait(true))
                             continue;
                     }
                     catch (Exception ex)
@@ -4266,7 +4262,6 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private async Task<bool> StartAutoPublishSliceAsync(
         TikTokDispatchStart start,
-        ClientSettings settings,
         bool roundRobin)
     {
         if (_xingeRemoteCommandService.IsAccountQuotaFull(start.AccountId))
@@ -4293,14 +4288,6 @@ public sealed partial class MainViewModel : ViewModelBase
         options.PrioritizeFailedProjects = true;
         if (_dispatchScheduler.RetryProjects(start.Workspace).Count > 0)
             options.ForceRerunCompletedSteps = false;
-        var accountParallel = FindAccountById(start.AccountId)?.Model.TiktokProjectConcurrency ?? options.ProjectConcurrency;
-        if (accountParallel < 1)
-            accountParallel = 4;
-        var machineParallel = Math.Clamp(
-            settings.TiktokGlobalProjectConcurrency <= 0 ? QueueProjectSlotCoordinator.DefaultCapacity : settings.TiktokGlobalProjectConcurrency,
-            1,
-            QueueProjectSlotCoordinator.MaxCapacity);
-        options.ProjectConcurrency = start.SingleDrama ? 1 : Math.Clamp(Math.Min(accountParallel, machineParallel), 1, 20);
         var account = FindAccountById(start.AccountId)?.Model;
         var target = new WorkspaceQueueTarget(
             start.Workspace,
@@ -4656,7 +4643,6 @@ public sealed partial class MainViewModel : ViewModelBase
         ActivateRemoteWorkspace(targetWorkspace);
 
         var options = TikTokRemoteRunOptions.BuildTikTokUploadRunOptions(command);
-        options.ProjectConcurrency = Math.Clamp(targetAccount?.TiktokProjectConcurrency ?? options.ProjectConcurrency, 1, 20);
         if (command.EnabledSteps is { Count: > 0 })
         {
             ApplyServerConfiguredQueueSteps(targetAccount, options);
@@ -5788,8 +5774,6 @@ public sealed partial class MainViewModel : ViewModelBase
         UpdateAiProductionRowSteps(aiProductionSteps);
         _queueRunOptions.ForceRerunCompletedSteps = ForceRerunCompletedSteps;
         _queueRunOptions.AutoArchiveAfterUpload = AutoArchiveAfterUpload;
-        var concurrency = SelectedAccount?.Model.TiktokProjectConcurrency ?? _queueRunOptions.ProjectConcurrency;
-        _queueRunOptions.ProjectConcurrency = Math.Clamp(concurrency < 1 ? 4 : concurrency, 1, 20);
         _queueRunOptions.UploadEntryMode = "";
     }
 
@@ -5807,7 +5791,6 @@ public sealed partial class MainViewModel : ViewModelBase
             local.ForceRerunCompletedSteps = serverOptions.ForceRerunCompletedSteps;
         }
 
-        local.ProjectConcurrency = Math.Clamp(account?.TiktokProjectConcurrency ?? local.ProjectConcurrency, 1, 20);
         return local;
     }
 
@@ -5901,8 +5884,6 @@ public sealed partial class MainViewModel : ViewModelBase
                 _context.NotifyProfileUpdated(account);
         }
 
-        var concurrency = account?.TiktokProjectConcurrency ?? options.ProjectConcurrency;
-        options.ProjectConcurrency = Math.Clamp(concurrency < 1 ? 4 : concurrency, 1, 20);
         options.UploadEntryMode = "";
         return options;
     }

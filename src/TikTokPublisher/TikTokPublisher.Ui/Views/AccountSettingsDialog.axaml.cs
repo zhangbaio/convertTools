@@ -117,7 +117,6 @@ public partial class AccountSettingsDialog : Window
         PublishAccounts.Load(p);
         ProfilePreviewBox.Value = p.TiktokProfilePreviewEpisodes > 0 ? p.TiktokProfilePreviewEpisodes : 3;
         FreePreviewBox.Value = p.TiktokFreePreviewEpisodes > 0 ? p.TiktokFreePreviewEpisodes : 3;
-        ProjectConcurrencyBox.Value = p.TiktokProjectConcurrency;
         UploadBatchSizeBox.Value = p.TiktokUploadBatchSize;
         UploadBatchStallBox.Value = p.TiktokUploadBatchStallSeconds;
         UploadBatchRetriesBox.Value = p.TiktokUploadBatchMaxRetries;
@@ -245,7 +244,6 @@ public partial class AccountSettingsDialog : Window
         PublishAccounts.WriteTo(p);
         p.TiktokProfilePreviewEpisodes = (int)(ProfilePreviewBox.Value ?? 3);
         p.TiktokFreePreviewEpisodes = (int)(FreePreviewBox.Value ?? 3);
-        p.TiktokProjectConcurrency = (int)(ProjectConcurrencyBox.Value ?? 4);
         p.TiktokUploadBatchSize = (int)(UploadBatchSizeBox.Value ?? 3);
         p.TiktokUploadBatchStallSeconds = (int)(UploadBatchStallBox.Value ?? 75);
         p.TiktokUploadBatchMaxRetries = (int)(UploadBatchRetriesBox.Value ?? 3);

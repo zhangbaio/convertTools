@@ -16,6 +16,36 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class TikTokManagementConfigSyncServiceTests
 {
     [Fact]
+    public void Account_config_drops_obsolete_per_account_project_concurrency_on_export_and_restore()
+    {
+        var source = CreateRoot();
+        var package = Path.Combine(source, "config.zip");
+        const string legacyAccounts = """[{"id":"a","name":"A","tiktokProjectConcurrency":1},{"id":"b","name":"B","tiktokProjectConcurrency":8}]""";
+        using (var scope = new DataRootScope(source))
+        {
+            File.WriteAllText(AppPaths.AccountsFile, legacyAccounts);
+            PublisherConfigTransfer.ExportTo(package, includeRunData: false);
+        }
+        using (var zip = ZipFile.Open(package, ZipArchiveMode.Update))
+        {
+            var entry = zip.GetEntry("accounts.json")!;
+            using (var reader = new StreamReader(entry.Open()))
+                reader.ReadToEnd().Should().NotContain("tiktokProjectConcurrency");
+            entry.Delete();
+            using var writer = new StreamWriter(zip.CreateEntry("accounts.json").Open());
+            writer.Write(legacyAccounts);
+        }
+        using (var scope = new DataRootScope(CreateRoot()))
+        {
+            ClientSettingsStore.Save(new ClientSettings { TiktokGlobalProjectConcurrency = 4 });
+            PublisherConfigTransfer.ImportFrom(package, includeRunData: false, cloudDirectories: []);
+            File.ReadAllText(AppPaths.AccountsFile).Should().NotContain("tiktokProjectConcurrency");
+            ReadAccounts(AppPaths.AccountsFile).Select(account => account.Id).Should().Equal("a", "b");
+            ClientSettingsStore.Load().TiktokGlobalProjectConcurrency.Should().Be(4);
+        }
+    }
+
+    [Fact]
     public void Cloud_config_omits_platform_limits_and_old_backups_cannot_overwrite_local_limits()
     {
         var cloudRoot = CreateRoot();

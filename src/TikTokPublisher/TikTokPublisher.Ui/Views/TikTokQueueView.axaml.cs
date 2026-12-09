@@ -3308,7 +3308,7 @@ public partial class TikTokQueueView : UserControl
         var missingTitles = await TikTokCopyrightProofAuditDialog.ShowAsync(
             owner,
             accountVm.DisplayName,
-            Math.Clamp(Math.Max(6, account.TiktokProjectConcurrency), 2, 8),
+            Math.Clamp(ClientSettingsStore.Load().TiktokGlobalProjectConcurrency, 1, 8),
             (selection, progress, ct) =>
                 AuditPublishedCopyrightProofAsync(account, selection, progress, ct));
         if (missingTitles is null || missingTitles.Count == 0)

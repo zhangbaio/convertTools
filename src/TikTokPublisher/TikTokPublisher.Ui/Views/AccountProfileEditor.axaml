@@ -310,10 +310,6 @@
                                     </ComboBox>
                                     <TextBlock Classes="pageSummary" Text="登录浏览器跟随此设置。" TextWrapping="Wrap" />
                                 </StackPanel>
-                                <StackPanel Classes="publishField" Spacing="5">
-                                    <TextBlock Classes="formLabel" Text="项目并发数" TextWrapping="Wrap" />
-                                    <NumericUpDown Classes="configurationInput" x:Name="ProjectConcurrencyBox" Minimum="1" Maximum="8" Value="4" />
-                                </StackPanel>
                                 <StackPanel x:Name="PlaywrightDeliveryPanel" Orientation="Vertical" Classes="publishField" Spacing="8">
                                     <TextBlock Classes="formLabel" Text="正片投递" />
                                     <ComboBox Classes="configurationInput" x:Name="PlaywrightDeliveryCombo">

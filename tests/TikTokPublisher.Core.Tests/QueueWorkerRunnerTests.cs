@@ -159,6 +159,14 @@ public sealed class QueueWorkerRunnerTests : IDisposable
             Task.FromResult(download(request));
     }
 
+    private sealed class AsyncCallbackDownloader(
+        Func<DramaDownloadRequest, CancellationToken, Task<DramaDownloadResult>> download) : IDramaDownloader
+    {
+        public Task<DramaDownloadResult> DownloadAsync(DramaDownloadRequest request,
+            IProgress<string>? progress, CancellationToken cancellationToken) =>
+            download(request, cancellationToken);
+    }
+
     [Fact]
     public async Task Queue_command_stops_one_workspace_and_runs_the_remaining_steps_on_resume()
     {
@@ -1249,6 +1257,9 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         var first = CreateReadyToUploadItem(1, limited);
         var next = CreateReadyToUploadItem(2, limited);
         var unaffected = CreateReadyToUploadItem(3, other);
+        first.QueuedAt = "2026-01-01T00:00:00";
+        next.QueuedAt = "2026-01-01T00:00:01";
+        unaffected.QueuedAt = "2026-01-01T00:00:02";
         var confirmations = new List<string?>();
         var host = new ImmediatePublishHost(publishAsync: (item, _, _) =>
             Task.FromResult(item.ProjectDir == first.ProjectDir
@@ -2285,6 +2296,94 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         another.Enabled.Should().BeFalse();
         dispatched.Enabled.Should().BeTrue();
         alreadyOff.Enabled.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Queues_share_the_global_limit_and_ignore_old_workspace_concurrency()
+    {
+        using var settings = ClientSettingsStore.UseSettingsForTests(() => new ClientSettings
+        {
+            DramaSourceChain = "dramabox",
+            TiktokGlobalProjectConcurrency = 4,
+            DramaDownloadMaxParallelProjects = 4,
+        });
+        var root = Directory.CreateTempSubdirectory("queue-global-concurrency-");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allSlotsUsed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var active = 0;
+        var firstCount = 0;
+        var exceeded = false;
+        Task<QueueWorkerSummary>? firstRun = null;
+        Task<QueueWorkerSummary>? secondRun = null;
+        try
+        {
+            var first = CreateCommandAccount(root.CreateSubdirectory("first").FullName);
+            var second = CreateCommandAccount(root.CreateSubdirectory("second").FullName);
+            first.Id = "global-first";
+            second.Id = "global-second";
+            var store = CreateAccountStore([first, second], first.Id);
+            var projects = new QueueProjectSlotCoordinator();
+            var downloader = new AsyncCallbackDownloader(async (request, ct) =>
+            {
+                if (request.ProjectDir.StartsWith(first.ResolveWorkspacePath(), StringComparison.OrdinalIgnoreCase) &&
+                    Interlocked.Increment(ref firstCount) == 2)
+                    firstStarted.TrySetResult();
+                var count = Interlocked.Increment(ref active);
+                if (count == 4) allSlotsUsed.TrySetResult();
+                if (count > 4) Volatile.Write(ref exceeded, true);
+                try
+                {
+                    await release.Task.WaitAsync(ct);
+                    File.WriteAllBytes(Path.Combine(request.OutputDir, "episode-2.mp4"), TinyMp4Bytes.Value);
+                    return new DramaDownloadResult(true, request.OutputDir, 2);
+                }
+                finally { Interlocked.Decrement(ref active); }
+            });
+
+            Task<QueueWorkerSummary> Run(TikTokAccountProfile account, int count, int legacyLimit)
+            {
+                var workspace = account.ResolveWorkspacePath();
+                var items = Enumerable.Range(1, count).Select(index =>
+                {
+                    var item = CreateReadyToUploadItem(index, account, workspace);
+                    item.EpisodeCount = 2;
+                    item.StepStates[QueueStepKeys.Download] = QueueStepStatus.Pending;
+                    item.StepStates[QueueStepKeys.VideoDedup] = QueueStepStatus.Pending;
+                    WriteDownloadSourceMaterials(item.ProjectDir);
+                    File.WriteAllText(Path.Combine(item.ProjectDir, "shortdrama-project.json"),
+                        """{"bookId":"dramabox:book","episodeCount":2}""");
+                    return item;
+                }).ToArray();
+                return new QueueWorkerRunner((_, _, _, _) => Task.FromResult(""),
+                    sharedProjectSlots: projects, dramaDownloader: downloader)
+                    .RunAsync(workspace, items,
+                        new QueueRunOptions { EnabledSteps = [QueueStepKeys.Download], ProjectConcurrency = legacyLimit },
+                        new ImmediatePublishHost(), store, FinalAction.None, null, null, timeout.Token);
+            }
+
+            firstRun = Run(first, 2, 1);
+            await firstStarted.Task.WaitAsync(timeout.Token);
+            secondRun = Run(second, 3, 8);
+            await allSlotsUsed.Task.WaitAsync(timeout.Token);
+            projects.ActiveCount.Should().Be(4);
+            projects.ActiveFor(first.Id).Should().Be(2);
+
+            release.TrySetResult();
+            (await firstRun.WaitAsync(timeout.Token)).SuccessCount.Should().Be(2);
+            (await secondRun.WaitAsync(timeout.Token)).SuccessCount.Should().Be(3);
+            Volatile.Read(ref exceeded).Should().BeFalse();
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (firstRun is not null)
+                await ((Task)firstRun).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+            if (secondRun is not null)
+                await ((Task)secondRun).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+            root.Delete(recursive: true);
+        }
     }
 
     [Fact]

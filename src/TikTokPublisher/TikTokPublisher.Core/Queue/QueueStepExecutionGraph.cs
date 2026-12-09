@@ -126,8 +126,7 @@ internal static class QueueWorkloadResourceScheduler
         }
     }
 
-    public static ConcurrencyGate CreateProjectGate(int accountLimit) =>
-        new(() => Math.Min(Math.Max(1, accountLimit), _projectLimit));
+    public static ConcurrencyGate CreateProjectGate() => new(() => _projectLimit);
 
     public static async Task RunAsync(
         QueueWorkloadResource resource,

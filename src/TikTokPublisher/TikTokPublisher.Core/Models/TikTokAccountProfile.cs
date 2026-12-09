@@ -139,7 +139,6 @@ public sealed class TikTokAccountProfile
     public bool TiktokPaidEnabled { get; set; }
     public bool TiktokPaidRatioEnabled { get; set; }
     public double TiktokPaidRatioPercent { get; set; } = 20.0;
-    public int TiktokProjectConcurrency { get; set; } = 4;
     // 发布表单扩展（对齐 Python account_profiles 字段）
     public bool TiktokAnchorPromotionEnabled { get; set; } = true;
     /// <summary>开启后只发布勾选的账号；关闭时仍默认全选。</summary>
