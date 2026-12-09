@@ -1,9 +1,20 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="using:TikTokPublisher.Ui.Controls"
              xmlns:vm="using:TikTokPublisher.Ui.ViewModels"
              x:Class="TikTokPublisher.Ui.Views.DramaDownloadView"
              x:DataType="vm:DramaDownloadViewModel"
              Background="{StaticResource PythonPageBgBrush}">
+
+    <UserControl.Resources>
+        <DataTemplate x:Key="RankTabTemplate" x:DataType="vm:DramaRankTabViewModel">
+            <Button Content="{Binding Label}" Command="{Binding SelectCommand}" CommandParameter="{Binding Label}"
+                    Classes="rankTab" Classes.rankSelected="{Binding IsSelected}" />
+        </DataTemplate>
+        <ItemsPanelTemplate x:Key="RankTabPanel">
+            <WrapPanel ItemSpacing="6" LineSpacing="6" />
+        </ItemsPanelTemplate>
+    </UserControl.Resources>
 
     <UserControl.Styles>
         <Style Selector="TabControl.downloadTabs TabItem">
@@ -45,6 +56,42 @@
             <Setter Property="MinHeight" Value="0" />
             <Setter Property="MinWidth" Value="72" />
             <Setter Property="Padding" Value="10,0,8,0" />
+        </Style>
+        <Style Selector="Button.rankTab">
+            <Setter Property="Background" Value="{StaticResource PythonTableHeader}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="18" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Padding" Value="14,5" />
+        </Style>
+        <Style Selector="Button.rankTab.rankSelected">
+            <Setter Property="Background" Value="{StaticResource PythonPrimaryBrush}" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Button.rankTab.rankSelected:pointerover /template/ ContentPresenter, Button.rankTab.rankSelected:pressed /template/ ContentPresenter">
+            <Setter Property="Background" Value="{StaticResource PythonPrimaryHover}" />
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="ToggleButton.rankFilter">
+            <Setter Property="Background" Value="{StaticResource PythonInputBg}" />
+            <Setter Property="BorderBrush" Value="{StaticResource PythonInputBorder}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{StaticResource PythonButtonRadius}" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="MinHeight" Value="36" />
+        </Style>
+        <Style Selector="Border.rankCard">
+            <Setter Property="BorderBrush" Value="{StaticResource PythonBorderBrush}" />
+        </Style>
+        <Style Selector="Border.rankCard.rankSelected">
+            <Setter Property="BorderBrush" Value="{StaticResource PythonPrimaryBrush}" />
+        </Style>
+        <Style Selector="Border.rankBadge">
+            <Setter Property="Background" Value="#D91B2638" />
+        </Style>
+        <Style Selector="Border.rankBadge.rankTop">
+            <Setter Property="Background" Value="#A83C23" />
         </Style>
         <Style Selector="Window.compact TabControl.downloadTabs TabItem">
             <Setter Property="Padding" Value="12,6" />
@@ -305,135 +352,167 @@
 
             <TabItem Header="榜单">
                 <DockPanel Margin="8">
-                    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                        <ComboBox Width="110" ItemsSource="{Binding RankCategoryOptions}" SelectedItem="{Binding RankCategory}" Margin="0,0,8,8" />
-                        <ComboBox Width="110" ItemsSource="{Binding RankBoardOptions}" SelectedItem="{Binding RankBoard}" Margin="0,0,8,8" />
-                        <Button Content="刷新" Command="{Binding RefreshRankCommand}" Classes="primaryAction" Margin="0,0,8,8" />
-                        <ComboBox Width="120" ItemsSource="{Binding SearchViewModeOptions}" SelectedItem="{Binding SearchViewMode}" Margin="0,0,8,8" />
-                        <TextBlock Text="{Binding RankPageText}" VerticalAlignment="Center" Classes="pageSummary" Margin="0,0,8,8" />
-                    </WrapPanel>
+                    <Border DockPanel.Dock="Top" Padding="12,8" Margin="0,0,0,8" CornerRadius="8"
+                            Background="{StaticResource PythonNavSelectedBg}">
+                        <DockPanel>
+                            <WrapPanel DockPanel.Dock="Right" ItemSpacing="6" LineSpacing="6" MaxWidth="320" VerticalAlignment="Center">
+                                <Button Content="全选" Command="{Binding SelectAllResultsCommand}" IsEnabled="{Binding IsRankResultSet}" />
+                                <ToggleButton x:Name="RankFilterToggle" Content="集数筛选" Classes="rankFilter" />
+                                <ComboBox Width="110" ItemsSource="{Binding SearchViewModeOptions}"
+                                          SelectedItem="{Binding SearchViewMode}" AutomationProperties.Name="榜单视图" />
+                                <Button Content="刷新" Command="{Binding RefreshRankCommand}" />
+                            </WrapPanel>
+                            <StackPanel Spacing="2" VerticalAlignment="Center" Margin="0,0,10,0">
+                                <TextBlock Text="{Binding RankTitle}" FontSize="21" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding RankPageText}" Classes="pageSummary" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
 
-                    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding RankCategoryTabs}" Margin="0,0,0,6"
+                                  ItemsPanel="{StaticResource RankTabPanel}" ItemTemplate="{StaticResource RankTabTemplate}"
+                                  AutomationProperties.Name="剧种" />
+                    <ItemsControl DockPanel.Dock="Top" ItemsSource="{Binding RankBoardTabs}" Margin="0,0,0,8"
+                                  ItemsPanel="{StaticResource RankTabPanel}" ItemTemplate="{StaticResource RankTabTemplate}"
+                                  AutomationProperties.Name="榜单类型" />
+
+                    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8" IsVisible="{Binding #RankFilterToggle.IsChecked}">
                         <TextBlock Text="最小集数" VerticalAlignment="Center" Margin="0,0,6,8" />
-                        <NumericUpDown Classes="episodeFilter" Value="{Binding MinEpisodeFilter}" Minimum="0" Maximum="10000" Increment="1" FormatString="0" Width="148" MinWidth="148" TextAlignment="Left" Margin="0,0,8,8" />
+                        <NumericUpDown Classes="episodeFilter" Value="{Binding MinEpisodeFilter}" Minimum="0" Maximum="10000" Increment="1"
+                                       FormatString="0" Width="148" MinWidth="148" TextAlignment="Left" Margin="0,0,8,8" AutomationProperties.Name="最小集数" />
                         <TextBlock Text="最大集数" VerticalAlignment="Center" Margin="0,0,6,8" />
-                        <NumericUpDown Classes="episodeFilter" Value="{Binding MaxEpisodeFilter}" Minimum="0" Maximum="10000" Increment="1" FormatString="0" Width="148" MinWidth="148" TextAlignment="Left" Margin="0,0,8,8" />
+                        <NumericUpDown Classes="episodeFilter" Value="{Binding MaxEpisodeFilter}" Minimum="0" Maximum="10000" Increment="1"
+                                       FormatString="0" Width="148" MinWidth="148" TextAlignment="Left" Margin="0,0,8,8" AutomationProperties.Name="最大集数" />
                         <Button Content="应用筛选" Click="OnApplyEpisodeFilterClick" Margin="0,0,8,8" />
                     </WrapPanel>
 
-                    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                        <TextBlock Text="集数范围" VerticalAlignment="Center" Margin="0,0,6,8" />
-                        <ComboBox Width="92" ItemsSource="{Binding EpisodeRangeOptions}" SelectedItem="{Binding EpisodeRangeMode}" Margin="0,0,8,8" />
-                        <TextBox Width="360" Watermark="例如: 1-5 或 1,3,5" Text="{Binding EpisodeCustomRange, Mode=TwoWay}" Margin="0,0,8,8" />
-                        <Button Content="下载选中" Command="{Binding DownloadSelectedCommand}" Classes="primaryAction" Margin="0,0,8,8" />
-                        <Button Content="{Binding AddToQueueButtonText}" Command="{Binding AddSelectedToTikTokQueueCommand}" IsVisible="{Binding ShowSingleQueueAction}" Margin="0,0,8,8" />
-                        <ItemsControl ItemsSource="{Binding PlatformQueueActions}" IsVisible="{Binding UsePlatformQueueActions}" Margin="0,0,0,0">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <WrapPanel />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:DramaPlatformQueueAction">
-                                    <Button Content="{Binding Label}" Command="{Binding AddCommand}" CommandParameter="{Binding Key}" Margin="0,0,8,8" />
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                        <Button Content="全选" Command="{Binding SelectAllResultsCommand}" Margin="0,0,8,8" />
-                        <Button Content="取消选择" Command="{Binding ClearSelectionCommand}" ToolTip.Tip="取消当前列表中所有已勾选的短剧" Margin="0,0,8,8" />
-                        <TextBlock Text="{Binding SelectedCountText}" VerticalAlignment="Center" Classes="pageSummary" Margin="0,0,8,8" />
-                    </WrapPanel>
+                    <Border DockPanel.Dock="Bottom" IsVisible="{Binding HasRankSelection}" Margin="0,8,0,0"
+                            Padding="10,8" CornerRadius="8" BorderThickness="1"
+                            Background="{StaticResource PythonTableRowAlt}" BorderBrush="{StaticResource PythonBorderBrush}">
+                        <WrapPanel ItemSpacing="8" LineSpacing="6">
+                            <TextBlock Text="{Binding SelectedCountText}" VerticalAlignment="Center"
+                                       FontWeight="SemiBold" Foreground="{StaticResource PythonPrimaryBrush}"
+                                       AutomationProperties.LiveSetting="Polite" />
+                            <ComboBox Width="92" ItemsSource="{Binding EpisodeRangeOptions}" SelectedItem="{Binding EpisodeRangeMode}"
+                                      AutomationProperties.Name="下载集数范围" />
+                            <TextBox Width="150" Watermark="例如 1-5 或 1,3,5" Text="{Binding EpisodeCustomRange, Mode=TwoWay}"
+                                     AutomationProperties.Name="自定义下载集数" />
+                            <Button Content="下载选中" Command="{Binding DownloadSelectedCommand}" Classes="primaryAction" />
+                            <Button Content="{Binding AddToQueueButtonText}" Command="{Binding AddSelectedToTikTokQueueCommand}"
+                                    IsVisible="{Binding ShowSingleQueueAction}" />
+                            <ItemsControl ItemsSource="{Binding PlatformQueueActions}" IsVisible="{Binding UsePlatformQueueActions}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel ItemSpacing="8" LineSpacing="6" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:DramaPlatformQueueAction">
+                                        <Button Content="{Binding Label}" Command="{Binding AddCommand}" CommandParameter="{Binding Key}" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Button Content="取消选择" Command="{Binding ClearSelectionCommand}" />
+                        </WrapPanel>
+                    </Border>
 
-                    <ScrollViewer IsVisible="{Binding IsListView}" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                    <DockPanel MinWidth="1340">
-                        <Grid DockPanel.Dock="Top" ColumnDefinitions="56,64,220,140,72,240,90,140,168,150" Margin="0,0,0,4">
-                            <TextBlock Grid.Column="0" Text="序号" Classes="tableHeader" />
-                            <TextBlock Grid.Column="1" Text="选择" Classes="tableHeader" />
-                            <TextBlock Grid.Column="2" Text="标题" Classes="tableHeader" />
-                            <TextBlock Grid.Column="3" Text="作者" Classes="tableHeader" />
-                            <TextBlock Grid.Column="4" Text="集数" Classes="tableHeader" />
-                            <TextBlock Grid.Column="5" Text="简介" Classes="tableHeader" />
-                            <TextBlock Grid.Column="6" Text="播放量" Classes="tableHeader" />
-                            <TextBlock Grid.Column="7" Text="类型" Classes="tableHeader" />
-                            <TextBlock Grid.Column="8" Text="是否已存在" Classes="tableHeader" />
-                            <TextBlock Grid.Column="9" Text="上线时间" Classes="tableHeader" />
-                        </Grid>
+                    <Grid IsVisible="{Binding IsRankResultSet}">
+                        <ScrollViewer IsVisible="{Binding IsListView}" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                            <DockPanel MinWidth="1440">
+                                <Grid DockPanel.Dock="Top" ColumnDefinitions="56,64,220,140,72,240,90,140,168,150,100" Margin="0,0,0,4">
+                                    <TextBlock Grid.Column="0" Text="名次" Classes="tableHeader" />
+                                    <TextBlock Grid.Column="1" Text="选择" Classes="tableHeader" />
+                                    <TextBlock Grid.Column="2" Text="标题" Classes="tableHeader" />
+                                    <TextBlock Grid.Column="3" Text="作者" Classes="tableHeader" />
+                                    <TextBlock Grid.Column="4" Text="集数" Classes="tableHeader" />
+                                    <TextBlock Grid.Column="5" Text="简介" Classes="tableHeader" />
+                                    <TextBlock Grid.Column="6" Text="播放量" Classes="tableHeader" />
+                                    <TextBlock Grid.Column="7" Text="类型" Classes="tableHeader" />
+                                    <TextBlock Grid.Column="8" Text="是否已存在" Classes="tableHeader" />
+                                    <TextBlock Grid.Column="9" Text="上线时间" Classes="tableHeader" />
+                                    <TextBlock Grid.Column="10" Text="收藏" Classes="tableHeader" />
+                                </Grid>
 
-                        <ListBox x:Name="RankResultList" ItemsSource="{Binding SearchResults}" Background="{StaticResource PythonInputBg}">
-                            <ListBox.ItemTemplate>
-                                <DataTemplate x:DataType="vm:DramaSearchRowViewModel">
-                                    <Grid ColumnDefinitions="56,64,220,140,72,240,90,140,168,150" MinHeight="34">
-                                        <TextBlock Grid.Column="0" VerticalAlignment="Center" Margin="8,0" Text="{Binding RowIndex}" />
-                                        <CheckBox Grid.Column="1" IsChecked="{Binding Selected}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" Text="{Binding Title}" VerticalAlignment="Center" Margin="8,0" TextTrimming="CharacterEllipsis" Foreground="#0F63C7" />
-                                        <TextBlock Grid.Column="3" Text="{Binding Author}" VerticalAlignment="Center" Margin="8,0" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Grid.Column="4" Text="{Binding EpisodeTotal}" VerticalAlignment="Center" Margin="8,0" />
-                                        <Border Grid.Column="5" Background="Transparent" Padding="8,0">
-                                            <ToolTip.Tip>
-                                                <TextBlock Text="{Binding IntroText}" MaxWidth="500" TextWrapping="Wrap" />
-                                            </ToolTip.Tip>
-                                            <TextBlock Text="{Binding IntroText}" VerticalAlignment="Center" FontSize="12"
-                                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                <ListBox ItemsSource="{Binding SearchResults}" Background="{StaticResource PythonInputBg}">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:DramaSearchRowViewModel">
+                                            <Grid ColumnDefinitions="56,64,220,140,72,240,90,140,168,150,100" MinHeight="34">
+                                                <TextBlock Grid.Column="0" VerticalAlignment="Center" Margin="8,0" Text="{Binding RankPosition}" />
+                                                <CheckBox Grid.Column="1" IsChecked="{Binding Selected}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                          AutomationProperties.Name="{Binding Title, StringFormat='勾选 {0}'}" />
+                                                <TextBlock Grid.Column="2" Text="{Binding Title}" VerticalAlignment="Center" Margin="8,0" TextTrimming="CharacterEllipsis" Foreground="#0F63C7" />
+                                                <TextBlock Grid.Column="3" Text="{Binding Author}" VerticalAlignment="Center" Margin="8,0" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Grid.Column="4" Text="{Binding EpisodeTotal}" VerticalAlignment="Center" Margin="8,0" />
+                                                <Border Grid.Column="5" Background="Transparent" Padding="8,0">
+                                                    <ToolTip.Tip>
+                                                        <TextBlock Text="{Binding IntroText}" MaxWidth="500" TextWrapping="Wrap" />
+                                                    </ToolTip.Tip>
+                                                    <TextBlock Text="{Binding IntroText}" VerticalAlignment="Center" FontSize="12"
+                                                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                                </Border>
+                                                <TextBlock Grid.Column="6" Text="{Binding PlayCountText}" VerticalAlignment="Center" Margin="8,0" />
+                                                <TextBlock Grid.Column="7" Text="{Binding Category}" VerticalAlignment="Center" Margin="8,0" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Grid.Column="8" Text="{Binding ExistenceText}" Foreground="{Binding ExistenceBrush}" VerticalAlignment="Center" Margin="8,0" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                <TextBlock Grid.Column="9" Text="{Binding PublishTime}" ToolTip.Tip="{Binding PublishTime}" VerticalAlignment="Center" Margin="8,0" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Grid.Column="10" Text="{Binding FavoriteText}" VerticalAlignment="Center" Margin="8,0" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </DockPanel>
+                        </ScrollViewer>
+
+                        <ScrollViewer IsVisible="{Binding IsPosterView}" HorizontalScrollBarVisibility="Disabled"
+                                      VerticalScrollBarVisibility="Auto">
+                            <ItemsControl ItemsSource="{Binding SearchResults}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <controls:RankPosterGrid ColumnSpacing="10" RowSpacing="10" />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:DramaSearchRowViewModel">
+                                        <Border Classes="rankCard" Classes.rankSelected="{Binding Selected}"
+                                                BorderThickness="1"
+                                                CornerRadius="8" Background="{StaticResource PythonInputBg}" Padding="6">
+                                            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="4">
+                                                <Border Background="{StaticResource PythonTableHeader}" CornerRadius="5" ClipToBounds="True">
+                                                    <controls:RankPosterCover>
+                                                        <TextBlock Text="{Binding PosterStatus}" IsVisible="{Binding ShowPosterPlaceholder}"
+                                                                   HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                                                                   TextWrapping="Wrap" Margin="8" Classes="pageSummary" />
+                                                        <Image Source="{Binding PosterImage}" Stretch="UniformToFill" IsVisible="{Binding HasPosterImage}" />
+                                                        <Border Classes="rankBadge" Classes.rankTop="{Binding IsTopRank}"
+                                                                HorizontalAlignment="Left" VerticalAlignment="Top"
+                                                                CornerRadius="4" Padding="7,3" Margin="6">
+                                                            <TextBlock Text="{Binding RankPosition}" Foreground="White" FontWeight="Bold"
+                                                                       AutomationProperties.Name="{Binding RankPosition, StringFormat='第 {0} 名'}" />
+                                                        </Border>
+                                                    </controls:RankPosterCover>
+                                                </Border>
+                                                <TextBlock Grid.Row="1" Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"
+                                                           TextTrimming="CharacterEllipsis" MaxLines="2" ToolTip.Tip="{Binding Title}" />
+                                                <TextBlock Grid.Row="2" FontSize="12" Classes="pageSummary" TextTrimming="CharacterEllipsis">
+                                                    <Run Text="{Binding Category}" /><Run Text=" · " /><Run Text="{Binding EpisodeTotal, StringFormat='{}{0} 集'}" />
+                                                </TextBlock>
+                                                <Grid Grid.Row="4" ColumnDefinitions="*,Auto">
+                                                    <StackPanel VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding PlayCountText, StringFormat='播放 {0}'}" FontSize="12" Classes="pageSummary" />
+                                                        <TextBlock Text="{Binding ExistenceText}" Foreground="{Binding ExistenceBrush}"
+                                                                   FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
+                                                                   ToolTip.Tip="{Binding ExistenceText}" />
+                                                    </StackPanel>
+                                                    <CheckBox Grid.Column="1" IsChecked="{Binding Selected}" VerticalAlignment="Center"
+                                                              AutomationProperties.Name="{Binding Title, StringFormat='勾选 {0}'}" />
+                                                </Grid>
+                                            </Grid>
                                         </Border>
-                                        <TextBlock Grid.Column="6" Text="{Binding PlayCountText}" VerticalAlignment="Center" Margin="8,0" />
-                                        <TextBlock Grid.Column="7" Text="{Binding Category}" VerticalAlignment="Center" Margin="8,0" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Grid.Column="8" Text="{Binding ExistenceText}" Foreground="{Binding ExistenceBrush}" VerticalAlignment="Center" Margin="8,0" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                        <TextBlock Grid.Column="9" Text="{Binding PublishTime}" ToolTip.Tip="{Binding PublishTime}" VerticalAlignment="Center" Margin="8,0" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                    </Grid>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
-                    </DockPanel>
-                    </ScrollViewer>
-
-                    <ScrollViewer x:Name="RankPosterScroll" ScrollChanged="OnRankPosterScrollChanged" IsVisible="{Binding IsPosterView}">
-                        <ItemsControl ItemsSource="{Binding SearchResults}">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <WrapPanel />
-                                </ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:DramaSearchRowViewModel">
-                                    <Border Width="220" MinHeight="360" BorderBrush="{StaticResource PythonBorderBrush}" BorderThickness="1" CornerRadius="6" Background="{StaticResource PythonInputBg}" Padding="10" Margin="0,0,10,10">
-                                        <StackPanel Spacing="6">
-                                            <Border Width="178"
-                                                    Height="210"
-                                                    HorizontalAlignment="Center"
-                                                    Background="{StaticResource PythonPanelSubtleBgBrush}"
-                                                    CornerRadius="4"
-                                                    ClipToBounds="True">
-                                                <Panel>
-                                                    <TextBlock Text="{Binding PosterStatus}"
-                                                               IsVisible="{Binding ShowPosterPlaceholder}"
-                                                               HorizontalAlignment="Center"
-                                                               VerticalAlignment="Center"
-                                                               TextAlignment="Center"
-                                                               TextWrapping="Wrap"
-                                                               Margin="12"
-                                                               Classes="pageSummary" />
-                                                    <Image Source="{Binding PosterImage}"
-                                                           Width="178"
-                                                           Height="210"
-                                                           Stretch="UniformToFill"
-                                                           IsVisible="{Binding HasPosterImage}" />
-                                                </Panel>
-                                            </Border>
-                                            <CheckBox IsChecked="{Binding Selected}" Content="{Binding Title}" FontWeight="SemiBold" />
-                                            <TextBlock Text="{Binding Author}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding Category}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding EpisodeTotal, StringFormat='{}{0} 集'}" FontSize="12" />
-                                            <TextBlock Text="{Binding PlayCountText, StringFormat='播放 {0}'}" FontSize="12" />
-                                            <TextBlock Text="{Binding FavoriteText, StringFormat='收藏 {0}'}" FontSize="12" />
-                                            <TextBlock Text="{Binding PublishTime, StringFormat='上线 {0}'}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding ExistenceText}" Foreground="{Binding ExistenceBrush}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                            <TextBlock Text="{Binding Intro}" FontSize="12" MaxHeight="48" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </ScrollViewer>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Grid>
                 </DockPanel>
             </TabItem>
         </TabControl>

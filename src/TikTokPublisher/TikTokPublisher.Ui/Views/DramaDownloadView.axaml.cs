@@ -28,9 +28,7 @@ public partial class DramaDownloadView : UserControl
     }
 
     private DramaDownloadViewModel? _vm;
-    private ScrollViewer? _rankListScroll;
     private ScrollViewer? _searchListScroll;
-    private int _rankScrollAttachAttempts;
     private int _searchScrollAttachAttempts;
 
     public DramaDownloadView()
@@ -86,7 +84,7 @@ public partial class DramaDownloadView : UserControl
         return await dialog.ShowDialog<bool?>(owner) == true;
     }
 
-    private void OnDownloadTabChanged(object? sender, SelectionChangedEventArgs e)
+    private async void OnDownloadTabChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (e.Source is not TabControl || sender is not TabControl tabs)
             return;
@@ -94,10 +92,13 @@ public partial class DramaDownloadView : UserControl
             return;
         if (string.Equals(item.Header?.ToString(), "榜单", StringComparison.Ordinal))
         {
-            _rankScrollAttachAttempts = 0;
-            AttachRankListScroll();
+            if (_vm is not null)
+                await _vm.EnsureRankLoadedAsync();
+            return;
         }
-        else if (string.Equals(item.Header?.ToString(), "搜索", StringComparison.Ordinal))
+
+        _vm?.CancelPendingRankLoad();
+        if (string.Equals(item.Header?.ToString(), "搜索", StringComparison.Ordinal))
         {
             _searchScrollAttachAttempts = 0;
             AttachSearchListScroll();
@@ -144,42 +145,6 @@ public partial class DramaDownloadView : UserControl
 
     private void NotifySearchScroll(ScrollViewer scroll) =>
         _vm?.NotifyHongguoNewReleaseScroll(scroll.Offset.Y, scroll.Viewport.Height, scroll.Extent.Height);
-
-    private void AttachRankListScroll()
-    {
-        var scroll = RankResultList?.FindDescendantOfType<ScrollViewer>();
-        if (scroll is null)
-        {
-            if (_rankScrollAttachAttempts++ > 8)
-                return;
-            Dispatcher.UIThread.Post(AttachRankListScroll, DispatcherPriority.Loaded);
-            return;
-        }
-
-        _rankScrollAttachAttempts = 0;
-        if (ReferenceEquals(_rankListScroll, scroll))
-            return;
-        if (_rankListScroll is not null)
-            _rankListScroll.ScrollChanged -= OnRankListScrollChanged;
-        _rankListScroll = scroll;
-        _rankListScroll.ScrollChanged += OnRankListScrollChanged;
-        NotifyRankScroll(scroll);
-    }
-
-    private void OnRankListScrollChanged(object? sender, ScrollChangedEventArgs e)
-    {
-        if (sender is ScrollViewer scroll)
-            NotifyRankScroll(scroll);
-    }
-
-    private void OnRankPosterScrollChanged(object? sender, ScrollChangedEventArgs e)
-    {
-        if (sender is ScrollViewer scroll)
-            NotifyRankScroll(scroll);
-    }
-
-    private void NotifyRankScroll(ScrollViewer scroll) =>
-        _vm?.NotifyRankScroll(scroll.Offset.Y, scroll.Viewport.Height, scroll.Extent.Height);
 
     private void SyncComboFromVm()
     {
