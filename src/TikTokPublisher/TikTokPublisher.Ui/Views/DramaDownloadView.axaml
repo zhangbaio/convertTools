@@ -14,6 +14,30 @@
         <ItemsPanelTemplate x:Key="RankTabPanel">
             <WrapPanel ItemSpacing="6" LineSpacing="6" />
         </ItemsPanelTemplate>
+        <DataTemplate x:Key="ExistenceStatusTemplate" x:DataType="vm:DramaSearchRowViewModel">
+            <Button Classes="existenceStatus" Foreground="{Binding ExistenceBrush}" HorizontalAlignment="Left"
+                    ToolTip.Tip="查看 TikTok 查重详情"
+                    AutomationProperties.Name="{Binding Existence.Text, StringFormat='查看查重详情，{0}'}">
+                <TextBlock Text="{Binding Existence.Text}" TextDecorations="Underline"
+                           TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
+                <Button.Flyout>
+                    <Flyout Placement="TopEdgeAlignedLeft">
+                        <StackPanel Width="320" Spacing="8">
+                            <TextBlock Text="TikTok 查重详情" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding Existence.Text}" Foreground="{Binding ExistenceBrush}"
+                                       FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
+                            <ScrollViewer MaxHeight="250" HorizontalScrollBarVisibility="Disabled">
+                                <TextBlock Text="{Binding Existence.Detail}" TextWrapping="Wrap" />
+                            </ScrollViewer>
+                            <Button Content="重试查重" Command="{Binding RetryExistenceCommand}"
+                                    IsVisible="{Binding Existence.CanRetry}"
+                                    Classes="secondaryAction" HorizontalAlignment="Left" />
+                        </StackPanel>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+        </DataTemplate>
     </UserControl.Resources>
 
     <UserControl.Styles>
@@ -73,13 +97,16 @@
             <Setter Property="Background" Value="{StaticResource PythonPrimaryHover}" />
             <Setter Property="Foreground" Value="White" />
         </Style>
+        <Style Selector="WrapPanel.rankToolbar > Button, WrapPanel.rankToolbar > ToggleButton, WrapPanel.rankToolbar > ComboBox">
+            <Setter Property="Height" Value="36" />
+        </Style>
         <Style Selector="ToggleButton.rankFilter">
             <Setter Property="Background" Value="{StaticResource PythonInputBg}" />
             <Setter Property="BorderBrush" Value="{StaticResource PythonInputBorder}" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="{StaticResource PythonButtonRadius}" />
             <Setter Property="Padding" Value="10,7" />
-            <Setter Property="MinHeight" Value="36" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
         <Style Selector="Border.rankCard">
             <Setter Property="BorderBrush" Value="{StaticResource PythonBorderBrush}" />
@@ -93,6 +120,14 @@
         <Style Selector="Border.rankBadge.rankTop">
             <Setter Property="Background" Value="#A83C23" />
         </Style>
+        <Style Selector="Button.existenceStatus">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0,2" />
+            <Setter Property="MinHeight" Value="24" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
         <Style Selector="Window.compact TabControl.downloadTabs TabItem">
             <Setter Property="Padding" Value="12,6" />
             <Setter Property="Margin" Value="0,0,6,8" />
@@ -100,11 +135,6 @@
     </UserControl.Styles>
 
     <DockPanel Classes="pageRoot">
-        <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,10">
-            <TextBlock Grid.Column="0" Text="下载目录" VerticalAlignment="Center" Margin="0,0,10,0" />
-            <TextBox Grid.Column="1" Text="{Binding DownloadWorkspace}" IsReadOnly="True" Watermark="选择下载目录" />
-            <Button Grid.Column="2" Content="选择下载目录" Click="OnPickDownloadDirClick" Margin="10,0,0,0" />
-        </Grid>
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="8" Margin="0,0,0,8">
             <TextBlock Text="下载链路" VerticalAlignment="Center" />
             <TextBlock Text="{Binding ActiveMarketText}" VerticalAlignment="Center" Classes="pageSummary" />
@@ -214,7 +244,8 @@
                                         </Border>
                                         <TextBlock Grid.Column="6" Text="{Binding PlayCountText}" VerticalAlignment="Center" Margin="8,0" />
                                         <TextBlock Grid.Column="7" Text="{Binding Category}" VerticalAlignment="Center" Margin="8,0" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Grid.Column="8" Text="{Binding ExistenceText}" Foreground="{Binding ExistenceBrush}" VerticalAlignment="Center" Margin="8,0" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                        <ContentControl Grid.Column="8" Content="{Binding}" ContentTemplate="{StaticResource ExistenceStatusTemplate}"
+                                                        VerticalAlignment="Center" Margin="8,0" />
                                         <TextBlock Grid.Column="9" Text="{Binding PublishTime}" ToolTip.Tip="{Binding PublishTime}" VerticalAlignment="Center" Margin="8,0" FontSize="12" TextTrimming="CharacterEllipsis" />
                                     </Grid>
                                 </DataTemplate>
@@ -263,7 +294,7 @@
                                             <TextBlock Text="{Binding PlayCountText, StringFormat='播放 {0}'}" FontSize="12" />
                                             <TextBlock Text="{Binding FavoriteText, StringFormat='收藏 {0}'}" FontSize="12" />
                                             <TextBlock Text="{Binding PublishTime, StringFormat='上线 {0}'}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding ExistenceText}" Foreground="{Binding ExistenceBrush}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ExistenceStatusTemplate}" />
                                             <TextBlock Text="{Binding Intro}" FontSize="12" MaxHeight="48" TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Border>
@@ -326,7 +357,11 @@
                     <StackPanel Spacing="10" Margin="8" MaxWidth="760">
                         <TextBlock Text="下载设置" FontWeight="SemiBold" FontSize="16" />
                         <TextBlock Text="下载目录" />
-                        <TextBox Text="{Binding DownloadWorkspace}" IsReadOnly="True" />
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBox Text="{Binding DownloadWorkspace}" IsReadOnly="True"
+                                     Watermark="选择下载目录" AutomationProperties.Name="下载目录" />
+                            <Button Grid.Column="1" Content="选择下载目录" Click="OnPickDownloadDirClick" />
+                        </Grid>
                         <CheckBox Content="下载完成后自动生成项目素材" IsChecked="{Binding AutoGenerateMaterials}" />
                         <TextBlock Text="下载清晰度" />
                         <ComboBox x:Name="QualityCombo" HorizontalAlignment="Stretch" SelectionChanged="OnQualityChanged">
@@ -355,10 +390,11 @@
                     <Border DockPanel.Dock="Top" Padding="12,8" Margin="0,0,0,8" CornerRadius="8"
                             Background="{StaticResource PythonNavSelectedBg}">
                         <DockPanel>
-                            <WrapPanel DockPanel.Dock="Right" ItemSpacing="6" LineSpacing="6" MaxWidth="320" VerticalAlignment="Center">
+                            <WrapPanel DockPanel.Dock="Right" Classes="rankToolbar" ItemSpacing="6" LineSpacing="6"
+                                       MaxWidth="320" VerticalAlignment="Center">
                                 <Button Content="全选" Command="{Binding SelectAllResultsCommand}" IsEnabled="{Binding IsRankResultSet}" />
                                 <ToggleButton x:Name="RankFilterToggle" Content="集数筛选" Classes="rankFilter" />
-                                <ComboBox Width="110" ItemsSource="{Binding SearchViewModeOptions}"
+                                <ComboBox Width="110" VerticalContentAlignment="Center" ItemsSource="{Binding SearchViewModeOptions}"
                                           SelectedItem="{Binding SearchViewMode}" AutomationProperties.Name="榜单视图" />
                                 <Button Content="刷新" Command="{Binding RefreshRankCommand}" />
                             </WrapPanel>
@@ -453,7 +489,8 @@
                                                 </Border>
                                                 <TextBlock Grid.Column="6" Text="{Binding PlayCountText}" VerticalAlignment="Center" Margin="8,0" />
                                                 <TextBlock Grid.Column="7" Text="{Binding Category}" VerticalAlignment="Center" Margin="8,0" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                                <TextBlock Grid.Column="8" Text="{Binding ExistenceText}" Foreground="{Binding ExistenceBrush}" VerticalAlignment="Center" Margin="8,0" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                <ContentControl Grid.Column="8" Content="{Binding}" ContentTemplate="{StaticResource ExistenceStatusTemplate}"
+                                                                VerticalAlignment="Center" Margin="8,0" />
                                                 <TextBlock Grid.Column="9" Text="{Binding PublishTime}" ToolTip.Tip="{Binding PublishTime}" VerticalAlignment="Center" Margin="8,0" FontSize="12" TextTrimming="CharacterEllipsis" />
                                                 <TextBlock Grid.Column="10" Text="{Binding FavoriteText}" VerticalAlignment="Center" Margin="8,0" />
                                             </Grid>
@@ -499,9 +536,7 @@
                                                 <Grid Grid.Row="4" ColumnDefinitions="*,Auto">
                                                     <StackPanel VerticalAlignment="Center">
                                                         <TextBlock Text="{Binding PlayCountText, StringFormat='播放 {0}'}" FontSize="12" Classes="pageSummary" />
-                                                        <TextBlock Text="{Binding ExistenceText}" Foreground="{Binding ExistenceBrush}"
-                                                                   FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                                                                   ToolTip.Tip="{Binding ExistenceText}" />
+                                                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ExistenceStatusTemplate}" />
                                                     </StackPanel>
                                                     <CheckBox Grid.Column="1" IsChecked="{Binding Selected}" VerticalAlignment="Center"
                                                               AutomationProperties.Name="{Binding Title, StringFormat='勾选 {0}'}" />

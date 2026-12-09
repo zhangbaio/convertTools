@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Channels;
-using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -90,20 +89,6 @@ public sealed partial class DramaSearchRowViewModel : ViewModelBase
     private Bitmap? _posterImage;
 
     [ObservableProperty] private string _posterStatus = "封面加载中";
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ExistenceBrush))]
-    private string _existenceText = "核对中";
-
-    private static readonly IBrush ExistencePresentBrush = new SolidColorBrush(Color.Parse("#DC2626"));
-    private static readonly IBrush ExistenceAbsentBrush = new SolidColorBrush(Color.Parse("#15803D"));
-    private static readonly IBrush ExistenceUnknownBrush = new SolidColorBrush(Color.Parse("#6B7280"));
-
-    public IBrush ExistenceBrush => DramaDownloadExistenceResult.ToneFor(ExistenceText) switch
-    {
-        DramaExistenceTone.Present => ExistencePresentBrush,
-        DramaExistenceTone.Absent => ExistenceAbsentBrush,
-        _ => ExistenceUnknownBrush,
-    };
 
     public bool HasPosterImage => PosterImage is not null;
     public bool ShowPosterPlaceholder => PosterImage is null;
@@ -158,7 +143,7 @@ public sealed partial class DramaSearchRowViewModel : ViewModelBase
         OnPropertyChanged(nameof(IntroText));
         OnPropertyChanged(nameof(PosterUrl));
         if (titleChanged)
-            ExistenceText = "核对中";
+            ResetExistence();
 
         if (!string.Equals(oldPosterUrl, newPosterUrl, StringComparison.Ordinal))
             ResetPosterState();
@@ -342,8 +327,6 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     private long _searchGeneration;
     private bool _isLoadingState;
     private bool _hasLoadedState;
-    private CancellationTokenSource? _existenceCancellation;
-    private string _existenceSignature = "";
     private bool _newReleaseActive;
     private bool _dramaBoxNewActive;
     private bool _dramaBoxNewHasMore;
@@ -1681,7 +1664,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             }
             else
             {
-                row = new DramaSearchRowViewModel(item);
+                row = new DramaSearchRowViewModel(item) { RetryExistenceRequested = RetryRowExistenceAsync };
                 row.SelectionChanged += UpdateSelectedCount;
             }
             row.RowIndex = index + 1;
@@ -1697,6 +1680,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                 continue;
             row.SelectionChanged -= UpdateSelectedCount;
             row.DisposePoster();
+            row.RetryExistenceCommand.Cancel();
             SearchResults.RemoveAt(index);
         }
 
@@ -1718,83 +1702,6 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             RequestPosterLoads();
         }
         ScheduleExistenceCheck();
-    }
-
-    private void ScheduleExistenceCheck()
-    {
-        var titles = SearchResults.Select(row => row.Item.Title).ToArray();
-        if (titles.Length == 0)
-        {
-            _existenceCancellation?.Cancel();
-            _existenceCancellation = null;
-            _existenceSignature = "";
-            return;
-        }
-
-        var accounts = (ExistenceAccountsRequested?.Invoke() ?? []).Select(account => new TikTokAccountProfile
-        {
-            Id = account.Id,
-            Name = account.Name,
-            TiktokAccountNickname = account.TiktokAccountNickname,
-            TiktokLoginEmail = account.TiktokLoginEmail,
-            TiktokLastLoginEmail = account.TiktokLastLoginEmail,
-            TiktokUploadProfilePath = account.TiktokUploadProfilePath,
-            LastWorkspace = account.LastWorkspace,
-            TiktokArchiveRootDir = account.TiktokArchiveRootDir,
-        }).ToArray();
-        var accountSignature = string.Join('\n', accounts.Select(account =>
-            string.Join('\u001f', account.Id, account.DisplayName, account.ResolveTikTokAccountName(),
-                account.TiktokUploadProfilePath, account.LastWorkspace, account.TiktokArchiveRootDir)));
-        var signature = string.Join('\n', titles) + "\u001e" + accountSignature;
-        if (string.Equals(signature, _existenceSignature, StringComparison.Ordinal) &&
-            (_existenceCancellation is not null || SearchResults.All(row => row.ExistenceText != "核对中")))
-            return;
-
-        _existenceSignature = signature;
-        _existenceCancellation?.Cancel();
-        var cancellation = new CancellationTokenSource();
-        _existenceCancellation = cancellation;
-        foreach (var row in SearchResults)
-            row.ExistenceText = "核对中";
-        _ = ApplyExistenceAsync(titles, accounts, cancellation);
-    }
-
-    private async Task ApplyExistenceAsync(
-        IReadOnlyList<string> titles, IReadOnlyList<TikTokAccountProfile> accounts, CancellationTokenSource cancellation)
-    {
-        try
-        {
-            var result = await DramaDownloadExistenceService.CheckAllAsync(titles, accounts, cancellation.Token)
-                .ConfigureAwait(true);
-            if (!ReferenceEquals(_existenceCancellation, cancellation))
-                return;
-            foreach (var row in SearchResults)
-                row.ExistenceText = result.LabelFor(row.Item.Title);
-            foreach (var (name, check) in result.Accounts)
-            {
-                if (!check.ArchiveChecked && check.ArchiveMessage.Length > 0)
-                    LogRequested?.Invoke($"「{name}」归档未核对 · {check.ArchiveMessage}");
-                if (!check.ManagementChecked && check.ManagementMessage.Length > 0)
-                    LogRequested?.Invoke($"「{name}」管理系统未核对 · {check.ManagementMessage}");
-            }
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            if (!ReferenceEquals(_existenceCancellation, cancellation))
-                return;
-            foreach (var row in SearchResults)
-                row.ExistenceText = "未核对完整";
-            LogRequested?.Invoke($"是否已存在未核对：{ex.Message}");
-        }
-        finally
-        {
-            if (ReferenceEquals(_existenceCancellation, cancellation))
-                _existenceCancellation = null;
-            cancellation.Dispose();
-        }
     }
 
     private void RequestPosterLoads()
@@ -1840,13 +1747,13 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     {
         if (string.IsNullOrWhiteSpace(DownloadWorkspace))
         {
-            LogRequested?.Invoke("请先选择下载目录");
+            LogRequested?.Invoke("请在下载页的「设置」中选择下载目录");
             return 0;
         }
 
         if (!Directory.Exists(DownloadWorkspace))
         {
-            LogRequested?.Invoke($"下载目录不存在：{DownloadWorkspace}");
+            LogRequested?.Invoke($"下载目录不存在（{DownloadWorkspace}），请在下载页的「设置」中重新选择");
             return 0;
         }
 

@@ -55,6 +55,16 @@ public sealed record DramaDownloadExistenceResult(
 
 public sealed record DramaDownloadAccountExistence(string AccountName, DramaDownloadExistenceResult Result);
 
+public sealed record DramaDownloadExistenceMatch(string? AccountName, bool InArchive, bool InManagement);
+
+public sealed record DramaDownloadExistenceFailure(string AccountName, string Source, string Reason);
+
+public sealed record DramaDownloadTitleExistence(
+    bool HasTitle,
+    bool HasAccounts,
+    IReadOnlyList<DramaDownloadExistenceMatch> Matches,
+    IReadOnlyList<DramaDownloadExistenceFailure> Failures);
+
 public sealed record DramaDownloadAllAccountsExistenceResult(
     IReadOnlyList<DramaDownloadAccountExistence> Accounts,
     IReadOnlySet<string> UnassignedArchiveKeys)
@@ -63,30 +73,43 @@ public sealed record DramaDownloadAllAccountsExistenceResult(
 
     public string LabelFor(string? title)
     {
-        var key = AiRewriteHistoryService.NormalizeTitleKey(title);
-        if (key.Length == 0)
+        var details = DetailsFor(title);
+        if (!details.HasTitle)
             return "-";
-        if (Accounts.Count == 0)
+        if (!details.HasAccounts)
             return "未配置 TikTok 账号";
+        if (details.Matches.Count == 0)
+            return details.Failures.Count > 0 ? "未核对完整" : "不存在";
 
-        var hits = new List<string>();
+        var hits = details.Matches.Select(match => match.AccountName is null
+            ? "归属未标记的归档"
+            : $"{match.AccountName}（{DramaDownloadExistenceResult.Format(true, match.InArchive, true, match.InManagement)}）");
+        return PresentPrefix + string.Join("、", hits) + (details.Failures.Count > 0 ? " · 部分来源未核对" : "");
+    }
+
+    public DramaDownloadTitleExistence DetailsFor(string? title)
+    {
+        var key = AiRewriteHistoryService.NormalizeTitleKey(title);
+        if (key.Length == 0 || Accounts.Count == 0)
+            return new(key.Length > 0, Accounts.Count > 0, [], []);
+
+        var matches = new List<DramaDownloadExistenceMatch>();
+        var failures = new List<DramaDownloadExistenceFailure>();
         foreach (var (accountName, result) in Accounts)
         {
             var inArchive = result.ArchiveChecked && result.ArchiveKeys.Contains(key);
             var inManagement = result.ManagementChecked && result.ManagementKeys.Contains(key);
             if (inArchive || inManagement)
-            {
-                var sources = DramaDownloadExistenceResult.Format(true, inArchive, true, inManagement);
-                hits.Add($"{accountName}（{sources}）");
-            }
+                matches.Add(new(accountName, inArchive, inManagement));
+            if (result.ArchiveIncomplete)
+                failures.Add(new(accountName, "本地归档", result.ArchiveMessage));
+            if (!result.ManagementChecked)
+                failures.Add(new(accountName, "TikTok 管理系统", result.ManagementMessage));
         }
         if (UnassignedArchiveKeys.Contains(key))
-            hits.Add("归属未标记的归档");
+            matches.Add(new(null, InArchive: true, InManagement: false));
 
-        var incomplete = Accounts.Any(account => account.Result.ArchiveIncomplete || !account.Result.ManagementChecked);
-        if (hits.Count == 0)
-            return incomplete ? "未核对完整" : "不存在";
-        return PresentPrefix + string.Join("、", hits) + (incomplete ? " · 部分来源未核对" : "");
+        return new(true, true, matches, failures);
     }
 }
 
