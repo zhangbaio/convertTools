@@ -5878,17 +5878,20 @@ public sealed partial class MainWindowViewModel : ObservableObject
             _kuaishouListedMisses.Clear();
             var jobs = _jobs.ToArray();
             var rows = new List<PublishJobRowViewModel>();
-            foreach (var job in jobs
-                         .Where(job => job.Platform == SelectedPlatform.Value)
-                         .Where(job => !IsKuaishouPlatform || HasKuaishouEdition)
-                         .Where(job => !IsKuaishouPlatform ||
-                                       IsKuaishouJobListed(DraftProjectDirectory, job.ProjectDirectory))
-                         .Where(job => IsKuaishouPlatform || IsVisibleWeixinJob(job))
-                         .Where(job => SelectedPlatform.Value != PublishPlatform.WeixinChannel ||
-                                       (_materialWorkflowActive
-                                           ? job.Kind != PublishJobKind.Series
-                                           : job.Kind == PublishJobKind.Series))
-                         .OrderByDescending(job => job.CreatedAt))
+            var visibleJobs = jobs
+                .Where(job => job.Platform == SelectedPlatform.Value)
+                .Where(job => !IsKuaishouPlatform || HasKuaishouEdition)
+                .Where(job => !IsKuaishouPlatform ||
+                              IsKuaishouJobListed(DraftProjectDirectory, job.ProjectDirectory))
+                .Where(job => IsKuaishouPlatform || IsVisibleWeixinJob(job))
+                .Where(job => SelectedPlatform.Value != PublishPlatform.WeixinChannel ||
+                              (_materialWorkflowActive
+                                  ? job.Kind != PublishJobKind.Series
+                                  : job.Kind == PublishJobKind.Series));
+            var orderedJobs = IsKuaishouPlatform
+                ? visibleJobs.OrderBy(job => job.CreatedAt)
+                : visibleJobs.OrderByDescending(job => job.CreatedAt);
+            foreach (var job in orderedJobs)
             {
                 var row = RowForJob(job);
                 if ((IsWeixinPlatform && ShowOnlyWeixinPendingUpload && !row.IsReadyForWeixinUpload) ||
