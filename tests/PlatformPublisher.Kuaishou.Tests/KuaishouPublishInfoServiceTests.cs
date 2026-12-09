@@ -53,6 +53,84 @@ public sealed class KuaishouPublishInfoServiceTests
     }
 
     [Fact]
+    public async Task RepairsOnlyFailedFieldsAndResolvesCandidateNumbersBeforeWriting()
+    {
+        var first = PublishPayload();
+        first["short_title"] = "太短";
+        first["tags"] = JsonSerializer.SerializeToNode(new[] { "家庭", "乡村", "目录之外" });
+        first["categories"] = JsonSerializer.SerializeToNode(new[] { 42 });
+        first["plots"] = JsonSerializer.SerializeToNode(new[] { 1 });
+        using var handler = new Replies(
+            Completion(first.ToJsonString()),
+            Completion("""{"title":"不应覆盖","short_title":"灯火再亮起来","tags":[1,2,42],"categories":[2]}"""),
+            Completion("""{"short_title":"太短","categories":[42],"tags":[1,"2",3]}"""));
+        using var http = new HttpClient(handler);
+        var catalog = KuaishouSeriesCatalog.Parse("""
+            {"miniSeriesTagIdList":[{"tagId":17,"tagName":"家庭"},{"tagId":23,"tagName":"乡村"},{"tagId":31,"tagName":"年代"}],
+             "plotList":[{"plotId":41,"plotDesc":"守护家人"}]}
+            """);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
+        try
+        {
+            var path = CreateInfo(directory.FullName);
+            await new KuaishouPublishInfoService(http, (_, _) => Task.FromResult(catalog)).PrepareAsync(
+                directory.FullName, new(), new("https://example.test/v1", "test-key", "test-model", 10, "只生成合法 JSON。"),
+                rewrite: true, autoFill: true, enterprise: false, progress: null, CancellationToken.None,
+                preparedVideoPath: Path.Combine(directory.FullName, "no-video-needed.mp4"));
+
+            using var firstInput = JsonDocument.Parse(UserPrompt(handler.Bodies[0]));
+            var categories = firstInput.RootElement.GetProperty("category_option_ids");
+            Assert.Equal(2, categories[1].GetProperty("id").GetInt32());
+            Assert.Equal("乡村", categories[1].GetProperty("label").GetString());
+
+            using var secondInput = JsonDocument.Parse(UserPrompt(handler.Bodies[1]));
+            var secondRetry = secondInput.RootElement.GetProperty("retry");
+            Assert.Equal(new[] { "short_title", "tags", "categories" },
+                secondRetry.GetProperty("fields").EnumerateArray().Select(field => field.GetString()));
+            Assert.Equal("归途灯火", secondRetry.GetProperty("keep_fields").GetProperty("title").GetString());
+
+            using var thirdInput = JsonDocument.Parse(UserPrompt(handler.Bodies[2]));
+            var thirdRetry = thirdInput.RootElement.GetProperty("retry");
+            Assert.Equal("tags", Assert.Single(thirdRetry.GetProperty("fields").EnumerateArray()).GetString());
+            Assert.Equal("灯火再亮起来", thirdRetry.GetProperty("keep_fields").GetProperty("short_title").GetString());
+
+            var info = await File.ReadAllTextAsync(path);
+            Assert.Contains("新剧名：归途灯火", info);
+            Assert.Contains("短标题：灯火再亮起来", info);
+            Assert.Contains("标签：家庭 乡村 年代", info);
+            using var written = JsonDocument.Parse(await File.ReadAllTextAsync(
+                Path.Combine(Path.GetDirectoryName(path)!, "kuaishou-auto-fill.json")));
+            Assert.Equal(23, written.RootElement.GetProperty("tag_list")[0].GetInt32());
+            Assert.Equal(41, written.RootElement.GetProperty("plot_list")[0].GetInt32());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PreservedShortTitleRemainsValidWhenRepairingTheMainTitle()
+    {
+        var first = PublishPayload();
+        first["title"] = "无";
+        using var handler = new Replies(
+            Completion(first.ToJsonString()),
+            Completion("""{"title":"灯火再亮起来"}"""),
+            Completion("""{"title":"归途灯火"}"""));
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
+        try
+        {
+            var path = CreateInfo(directory.FullName);
+            await PrepareAsync(directory.FullName, http);
+            using var thirdInput = JsonDocument.Parse(UserPrompt(handler.Bodies[2]));
+            var retry = thirdInput.RootElement.GetProperty("retry");
+            Assert.Equal("title", Assert.Single(retry.GetProperty("fields").EnumerateArray()).GetString());
+            Assert.Equal("灯火再亮起来", retry.GetProperty("keep_fields").GetProperty("short_title").GetString());
+            Assert.Contains("短标题：灯火再亮起来", await File.ReadAllTextAsync(path));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task Seed_model_request_stays_a_plain_chat_completion()
     {
         using var handler = new Replies(Completion(ValidCompletion()));
