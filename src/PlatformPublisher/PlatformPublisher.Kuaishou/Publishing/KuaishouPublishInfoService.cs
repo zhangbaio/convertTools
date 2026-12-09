@@ -26,6 +26,7 @@ public sealed class KuaishouPublishInfoService
     public const int SynopsisMaxLength = 200;
     public const int MaxAttempts = 3;
     public const string OriginalSynopsisKey = "原简介";
+    private const string AudiencePromptRule = "根据输入 synopsis 中的原简介判断剧集受众。始终在 JSON 的 audience 字段中从 audience_options 原样选一个最贴合剧情的选项。仅当剧情没有明显受众倾向时选择不限。";
     private const string SynopsisPromptRule = "简介规则以输入的 rewrite_description 为准：true 时根据原简介输出 description，100–200 字（含标点），以句号结尾；false 时省略 description。此规则优先于前面的简介设置。";
 
     public static string SourceSynopsis(IReadOnlyDictionary<string, string> info) =>
@@ -94,7 +95,7 @@ public sealed class KuaishouPublishInfoService
             return;
         if (string.IsNullOrWhiteSpace(ai.Endpoint) || string.IsNullOrWhiteSpace(ai.ApiKey) || string.IsNullOrWhiteSpace(ai.Model))
             throw new InvalidOperationException("请在快手发布配置中补全 AI 文本模型，并在系统设置 → 平台配置中填写快手默认 Key，或填写账号专用 Key。");
-        ai = ai with { Prompt = ai.Prompt.TrimEnd() + "\n\n" + SynopsisPromptRule };
+        ai = ai with { Prompt = ai.Prompt.TrimEnd() + "\n\n" + SynopsisPromptRule + "\n" + AudiencePromptRule };
 
         var directories = KuaishouArtifactColumnStatusReader.ResolveDirectories(projectDirectory);
         var infoPath = Path.Combine(directories.WorkflowDirectory, "短剧信息.txt");
@@ -117,6 +118,10 @@ public sealed class KuaishouPublishInfoService
             throw new InvalidOperationException("缺少有效的原始简介，不能只凭剧名生成快手发布信息。");
 
         var existingTitle = First(info, "新剧名");
+        var autoFillPath = Path.Combine(directories.WorkflowDirectory,
+            enterprise ? "kuaishou-enterprise-auto-fill.json" : "kuaishou-auto-fill.json");
+        var existingAudienceCode = KuaishouSeriesDraftClient.ReadAudienceGender(directories.WorkflowDirectory, enterprise);
+        var existingAudience = KuaishouFormCatalog.Audience.FirstOrDefault(option => option.Value == existingAudienceCode);
         var catalog = autoFill ? await KuaishouClassificationCatalog.LoadForPreparationAsync(config, cancellationToken) : null;
         var categories = catalog?.Tags ?? KuaishouFormCatalog.Categories;
         var plots = catalog?.Plots ?? KuaishouFormCatalog.Plots;
@@ -159,7 +164,7 @@ public sealed class KuaishouPublishInfoService
                 continue;
             }
 
-            var issues = Validate(payload, config, originalTitle, sourceSynopsis, rewrite, autoFill, existingTitle, catalog);
+            var issues = Validate(payload, config, originalTitle, sourceSynopsis, rewrite, autoFill, existingTitle, catalog, existingAudience);
             if (issues.Count == 0)
             {
                 accepted = payload;
@@ -185,7 +190,13 @@ public sealed class KuaishouPublishInfoService
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var draft = ReadDraft(accepted.Value, sourceSynopsis, publishSynopsis, categories, plots);
+        var generatedAudience = ReadAudience(accepted.Value);
+        var audience = generatedAudience ?? existingAudience
+            ?? throw new InvalidOperationException("AI 没有返回有效的剧集受众，请重新生成。");
+        var draft = ReadDraft(accepted.Value, sourceSynopsis, publishSynopsis, audience, categories, plots);
+        progress?.Report(generatedAudience is null
+            ? $"AI 未返回有效的剧集受众，沿用已有受众：{audience.Label}。"
+            : $"AI 选定剧集受众：{audience.Label}。");
         if (rewrite)
         {
             WriteInfo(infoPath, WithOriginalSynopsis(new Dictionary<string, string>(StringComparer.Ordinal)
@@ -204,11 +215,15 @@ public sealed class KuaishouPublishInfoService
 
         if (autoFillForm is not null)
         {
-            var autoFillPath = Path.Combine(
-                directories.WorkflowDirectory,
-                enterprise ? "kuaishou-enterprise-auto-fill.json" : "kuaishou-auto-fill.json");
             WriteAutoFill(autoFillPath, draft, config, autoFillForm);
             progress?.Report($"快手字段已补齐：{Path.GetFileName(autoFillPath)}");
+        }
+        else if (generatedAudience is not null)
+        {
+            var payload = ReadAutoFillForUpdate(autoFillPath);
+            payload["audience_gender"] = audience.Value;
+            payload["audience_gender_label"] = audience.Label;
+            WriteAutoFillJson(autoFillPath, payload);
         }
     }
 
@@ -220,7 +235,8 @@ public sealed class KuaishouPublishInfoService
         bool rewrite,
         bool autoFill,
         string existingTitle,
-        KuaishouSeriesCatalog? catalog = null)
+        KuaishouSeriesCatalog? catalog = null,
+        KuaishouFormOption? existingAudience = null)
     {
         var issues = new List<string>();
         var title = Text(payload, "title", trim: false);
@@ -259,10 +275,11 @@ public sealed class KuaishouPublishInfoService
             issues.Add("这次只补齐字段，新剧名必须保持原值");
         }
 
+        if ((rewrite || autoFill) && ReadAudience(payload) is null && existingAudience is null)
+            issues.Add("目标观众（剧集受众）必须从「男频」「女频」「不限」中选择一项，请重新生成");
+
         if (autoFill)
         {
-            if (!KuaishouFormCatalog.Audience.Any(option => option.Label == Text(payload, "audience", trim: false)))
-                issues.Add("目标观众必须是「男频」或「女频」");
             issues.AddRange(OptionIssues(payload, "categories", catalog?.Tags ?? KuaishouFormCatalog.Categories, 1, 3, "短剧分类"));
             issues.AddRange(OptionIssues(payload, "plots", catalog?.Plots ?? KuaishouFormCatalog.Plots, 1, 3, "情节"));
         }
@@ -348,7 +365,41 @@ public sealed class KuaishouPublishInfoService
             ["small_amount_unlock"] = form.SmallAmountUnlock,
             ["series_price_yuan"] = ParseDouble(config.SeriesPrice, 1),
         };
-        File.WriteAllText(path, payload.ToJsonString(new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, WriteIndented = true }), new UTF8Encoding(false));
+        WriteAutoFillJson(path, payload);
+    }
+
+    private static JsonObject ReadAutoFillForUpdate(string path)
+    {
+        if (File.Exists(path))
+        {
+            try
+            {
+                return JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject();
+            }
+            catch (JsonException)
+            {
+                // A malformed artifact cannot supply previously prepared fields.
+            }
+        }
+        return new JsonObject();
+    }
+
+    private static void WriteAutoFillJson(string path, JsonObject payload)
+    {
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, payload.ToJsonString(new JsonSerializerOptions
+            {
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                WriteIndented = true,
+            }), new UTF8Encoding(false));
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
     }
 
     internal static async Task<JsonElement> RequestAsync(
@@ -399,16 +450,18 @@ public sealed class KuaishouPublishInfoService
         return payload.ToJsonString(PromptJsonOptions);
     }
 
+    private static KuaishouFormOption? ReadAudience(JsonElement payload) =>
+        KuaishouFormCatalog.Audience.FirstOrDefault(option => option.Label == Text(payload, "audience", trim: false));
+
     private static Draft ReadDraft(JsonElement payload, string sourceSynopsis, string publishSynopsis,
-        IReadOnlyList<KuaishouFormOption> categories, IReadOnlyList<KuaishouFormOption> plots)
+        KuaishouFormOption audience, IReadOnlyList<KuaishouFormOption> categories, IReadOnlyList<KuaishouFormOption> plots)
     {
-        KuaishouFormCatalog.TryMatch(KuaishouFormCatalog.Audience, AudienceText(Text(payload, "audience")), out var audience);
         return new Draft(
             Text(payload, "title"),
             Text(payload, "short_title"),
             publishSynopsis,
             Texts(payload, "tags"),
-            audience ?? new KuaishouFormOption("男频", 1),
+            audience,
             MatchAll(payload, "categories", categories),
             MatchAll(payload, "plots", plots),
             ReadActors(payload, sourceSynopsis));
@@ -455,8 +508,6 @@ public sealed class KuaishouPublishInfoService
     private static bool SameText(string left, string right) =>
         string.Concat((left ?? "").Where(character => !char.IsWhiteSpace(character)))
             .Equals(string.Concat((right ?? "").Where(character => !char.IsWhiteSpace(character))), StringComparison.OrdinalIgnoreCase);
-
-    private static string AudienceText(string value) => value is "男" or "女" ? value + "频" : value;
 
     private static string Text(JsonElement payload, string name, bool trim = true)
     {

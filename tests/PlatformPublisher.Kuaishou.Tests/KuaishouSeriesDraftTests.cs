@@ -6,6 +6,21 @@ namespace PlatformPublisher.Kuaishou.Tests;
 
 public sealed class KuaishouSeriesDraftTests
 {
+    [Theory]
+    [InlineData("{}", false)]
+    [InlineData("{\"RevenueShareFullSceneDisplay\":false}", false)]
+    [InlineData("{\"RevenueShareFullSceneDisplay\":true}", true)]
+    public void Scene_display_defaults_to_no_and_honors_saved_settings(string json, bool expected)
+    {
+        var config = JsonSerializer.Deserialize<KuaishouPersonalConfig>(json)!;
+        var form = KuaishouPersonalFormResolver.Resolve(config);
+        Assert.Equal(expected, form.FullSceneDisplay);
+
+        using var payload = JsonDocument.Parse(KuaishouSeriesDraft.Build(
+            Sample(creating: true) with { SyncProfile = form.FullSceneDisplay }));
+        Assert.Equal(expected, payload.RootElement.GetProperty("syncProfile").GetBoolean());
+    }
+
     [Fact]
     public void Broadcast_date_uses_china_midnight()
     {
@@ -114,7 +129,7 @@ public sealed class KuaishouSeriesDraftTests
 
         var missing = Sample(creating: true) with { Enterprise = false, PlotIds = [8], AudienceGender = null };
         var error = Assert.Throws<InvalidOperationException>(() => KuaishouSeriesDraft.Build(missing));
-        Assert.Contains("男女频道", error.Message, StringComparison.Ordinal);
+        Assert.Contains("剧集受众", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

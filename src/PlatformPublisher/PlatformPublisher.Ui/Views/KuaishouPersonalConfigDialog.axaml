@@ -131,6 +131,13 @@
                                     <TextBlock Classes="configurationLabel" Text="整剧价格（元）" />
                                     <TextBox x:Name="SeriesPriceBox" Classes="configurationInput" AutomationProperties.Name="整剧价格（元）" Watermark="例如 1.00" />
                                 </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="是否全场景展示" />
+                                    <ComboBox x:Name="RevenueShareFullSceneBox" Classes="configurationInput" AutomationProperties.Name="是否全场景展示">
+                                        <ComboBoxItem Content="否" />
+                                        <ComboBoxItem Content="是" />
+                                    </ComboBox>
+                                </StackPanel>
                             </UniformGrid>
                             <Border Height="1" Background="#E4E9F0" Margin="0,4" />
 

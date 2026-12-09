@@ -44,6 +44,7 @@ public sealed class KuaishouPublishInfoServiceTests
             Assert.Equal("原来的简介。", input.RootElement.GetProperty("synopsis").GetString());
             Assert.True(input.RootElement.GetProperty("rewrite_description").GetBoolean());
             Assert.Equal(200, input.RootElement.GetProperty("description_max_length").GetInt32());
+            Assert.Equal(2, KuaishouSeriesDraftClient.ReadAudienceGender(Path.GetDirectoryName(path)!, enterprise: true));
         }
         finally
         {
@@ -160,7 +161,61 @@ public sealed class KuaishouPublishInfoServiceTests
     private static string ValidCompletion() => JsonSerializer.Serialize(new
     {
         title = "归途灯火", short_title = "灯火再亮起来", description = Synopsis(), tags = new[] { "家庭", "乡村", "年代" },
+        audience = "女频",
     });
+
+    [Theory]
+    [InlineData("不限", 3)]
+    [InlineData("无效受众", 1)]
+    public async Task Rewrite_updates_valid_audience_or_preserves_existing_fields(string answer, int expected)
+    {
+        var response = PublishPayload();
+        response["audience"] = answer;
+        using var handler = new Replies(Completion(response.ToJsonString()));
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-audience-");
+        try
+        {
+            var workflow = Path.GetDirectoryName(CreateInfo(directory.FullName))!;
+            var enterprise = Path.Combine(workflow, "kuaishou-enterprise-auto-fill.json");
+            var personal = Path.Combine(workflow, "kuaishou-auto-fill.json");
+            await File.WriteAllTextAsync(enterprise, """{"audience_gender":1,"audience_gender_label":"男频","plot_list":[17]}""");
+            await File.WriteAllTextAsync(personal, """{"audience_gender":2}""");
+
+            await PrepareAsync(directory.FullName, http);
+
+            Assert.Equal(expected, KuaishouSeriesDraftClient.ReadAudienceGender(workflow, enterprise: true));
+            Assert.Equal(2, KuaishouSeriesDraftClient.ReadAudienceGender(workflow, enterprise: false));
+            using var result = JsonDocument.Parse(await File.ReadAllTextAsync(enterprise));
+            Assert.Equal(17, result.RootElement.GetProperty("plot_list")[0].GetInt32());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Missing_audience_retries_and_stops_if_the_project_has_no_valid_value()
+    {
+        var response = PublishPayload();
+        response.Remove("audience");
+        var reply = Completion(response.ToJsonString());
+        using var handler = new Replies(reply, reply, reply);
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-audience-");
+        try
+        {
+            var path = CreateInfo(directory.FullName);
+            var workflow = Path.GetDirectoryName(path)!;
+            await File.WriteAllTextAsync(Path.Combine(workflow, "kuaishou-enterprise-auto-fill.json"),
+                """{"audience_gender":"无效","audience_gender_label":"未知"}""");
+
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => PrepareAsync(directory.FullName, http));
+
+            Assert.Contains("剧集受众", failure.Message);
+            Assert.Equal(KuaishouPublishInfoService.MaxAttempts, handler.Bodies.Count);
+            Assert.Equal(SyntheticInfo, await File.ReadAllTextAsync(path));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
 
     private static string UserPrompt(JsonElement body) =>
         body.GetProperty("messages")[1].GetProperty("content").GetString()!;

@@ -154,6 +154,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         ProductionYearBox.Text = _config.ProductionYear;
         AverageDurationBox.Text = _config.AverageEpisodeMinutes;
         ProductionCostBox.Text = _config.ProductionCost;
+        RevenueShareFullSceneBox.SelectedIndex = _config.RevenueShareFullSceneDisplay ? 1 : 0;
         FillChoice(SaleTypeBox, KuaishouFormChoices.SaleTypes, NormalizeSaleType(_config.SaleType), "3");
         FreeEpisodeCountBox.Text = _config.FreeEpisodeCount.ToString();
         UnlockEpisodeCountBox.Text = _config.UnlockEpisodeCount.ToString();
@@ -443,6 +444,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _config.ProductionYear = ProductionYearBox.Text?.Trim() ?? string.Empty;
         _config.AverageEpisodeMinutes = AverageDurationBox.Text?.Trim() ?? string.Empty;
         _config.ProductionCost = ProductionCostBox.Text?.Trim() ?? string.Empty;
+        _config.RevenueShareFullSceneDisplay = RevenueShareFullSceneBox.SelectedIndex == 1;
         _config.SaleType = ChoiceValue(SaleTypeBox, "3");
         _config.FreeEpisodeCount = free;
         _config.UnlockEpisodeCount = unlock;

@@ -25,6 +25,7 @@ public sealed record KuaishouSeriesDraftInput
     public required IReadOnlyList<int> TagIds { get; init; }
     public IReadOnlyList<int> PlotIds { get; init; } = [];
     public int? AudienceGender { get; init; }
+    public bool SyncProfile { get; init; } = true;
     public required string CoverImgKey { get; init; }
     public required string EpisodeCoverImgKey { get; init; }
     public required IReadOnlyList<string> EpisodeTitles { get; init; }
@@ -261,7 +262,7 @@ public static class KuaishouSeriesDraft
         if (input.Enterprise && input.PlotIds.Count is < 1 or > 3)
             throw new InvalidOperationException($"短剧情节需要 1 到 3 个，当前 {input.PlotIds.Count} 个。");
         if (input.Enterprise && input.AudienceGender is null)
-            throw new InvalidOperationException("请选择男女频道。");
+            throw new InvalidOperationException("缺少有效的剧集受众，请先执行 AI 改写或补字段。");
         if (input.EpisodeTitles.Count < 1)
             throw new InvalidOperationException("没有可设置的剧集视频，无法确定单集信息。");
         if (!input.Creating && input.EpisodeIds.Count != input.EpisodeTitles.Count)
@@ -317,7 +318,7 @@ public static class KuaishouSeriesDraft
             },
             ["enableCopyrightProofNewAttribute"] = true,
             ["hasCopyrightProof"] = true,
-            ["syncProfile"] = true,
+            ["syncProfile"] = input.SyncProfile,
             ["seriesContentType"] = input.SeriesContentType,
         };
         if (input.SaleType == 3 && input.UnlockCount is int unlock)
@@ -330,7 +331,7 @@ public static class KuaishouSeriesDraft
         if (input.Enterprise || input.PlotIds.Count > 0)
         {
             if (input.AudienceGender is not int gender)
-                throw new InvalidOperationException("请选择男女频道。");
+                throw new InvalidOperationException("缺少有效的剧集受众，请先执行 AI 改写或补字段。");
             payload["checkNewSdpaFieldsFlag"] = true;
             payload["plotList"] = Ints(input.PlotIds);
             payload["audienceGender"] = gender;

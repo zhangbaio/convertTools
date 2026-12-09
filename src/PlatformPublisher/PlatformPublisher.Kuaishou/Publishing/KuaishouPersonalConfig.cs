@@ -96,7 +96,7 @@ public sealed class KuaishouPersonalConfig
     public string CopyrightValidEndTime { get; set; } = string.Empty;
     public bool HasSubAuthorizationRight { get; set; } = true;
     public bool FullSceneDisplay { get; set; }
-    public bool RevenueShareFullSceneDisplay { get; set; } = true;
+    public bool RevenueShareFullSceneDisplay { get; set; }
     public bool RevenueShareHeadless { get; set; }
     public string UploadTransport { get; set; } = "api";
     public bool EnterpriseNativeDraft { get; set; }

@@ -223,7 +223,7 @@ internal sealed class KuaishouNativeDraftUpload(
         var size = await KuaishouPersonalFirstPageService.ProbeVideoSizeAsync(data.VideoPaths[0], ct);
         var form = KuaishouPersonalFormResolver.Resolve(config, size.Width, size.Height);
         var audience = KuaishouSeriesDraftClient.ReadAudienceGender(data.WorkflowDirectory, enterprise: true) ??
-            throw new InvalidOperationException("请先给漫剧补齐男女频道及分类。");
+            throw new InvalidOperationException("缺少有效的剧集受众，请先执行 AI 改写或补字段。");
         var catalog = await KuaishouClassificationCatalog.LoadAsync(gateway, ct);
         var (tags, plots) = await KuaishouClassificationRepair.ResolveAsync(
             Path.Combine(data.WorkflowDirectory, "kuaishou-enterprise-auto-fill.json"), data.Title, data.Intro, catalog,

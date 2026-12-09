@@ -67,7 +67,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
             KuaishouClassificationRepair.ForAccount(readAiSettings, AccountKey(config)), progress, cancellationToken);
         var audience = ReadAudienceGender(data.WorkflowDirectory, enterprise);
         if (audience is null && (enterprise || plotIds.Length > 0))
-            throw new InvalidOperationException("请选择男女频道。");
+            throw new InvalidOperationException("缺少有效的剧集受众，请先执行 AI 改写或补字段。");
 
         var coverKey = await UploadFileAsync(gateway, data.HorizontalCoverPath, "短剧封面", ImageByteLimit, cancellationToken);
         var episodeCoverKey = await UploadFileAsync(gateway, data.VerticalCoverPath, "单集封面", ImageByteLimit, cancellationToken);
@@ -128,6 +128,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
             TagIds = tagIds,
             PlotIds = plotIds,
             AudienceGender = audience,
+            SyncProfile = form.FullSceneDisplay,
             CoverImgKey = coverKey,
             EpisodeCoverImgKey = episodeCoverKey,
             EpisodeTitles = Enumerable.Repeat(data.Title, data.VideoPaths.Count).ToArray(),
@@ -292,13 +293,19 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
 
     internal static int? ReadAudienceGender(string workflowDirectory, bool enterprise)
     {
-        if (!TryRead(workflowDirectory, enterprise, out var root)) return null;
-        if (root.TryGetProperty("audience_gender", out var code) && code.TryGetInt32(out var value) && value is >= 1 and <= 3)
+        if (!TryRead(workflowDirectory, enterprise, out var root) || root.ValueKind != JsonValueKind.Object)
+            return null;
+        if (root.TryGetProperty("audience_gender", out var code) && code.ValueKind == JsonValueKind.Number &&
+            code.TryGetInt32(out var value) && value is >= 1 and <= 3)
             return value;
         if (!root.TryGetProperty("audience_gender_label", out var label) || label.ValueKind != JsonValueKind.String)
             return null;
-        var text = label.GetString()?.Trim() ?? string.Empty;
-        return text.Length == 0 ? null : KuaishouSeriesDraft.AudienceGenderCode(text);
+        var text = label.GetString()?.Trim();
+        if (text is "男" or "女")
+            text += "频";
+        return KuaishouFormCatalog.TryMatch(KuaishouFormCatalog.Audience, text, out var option)
+            ? option?.Value
+            : null;
     }
 
     private static string ReadLabel(string workflowDirectory, string property, bool enterprise)
