@@ -452,7 +452,6 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
     public event Action<string>? LogRequested;
     public event Action<string>? QueueBatchStatusRequested;
-    public Func<string, Task>? ShowQueueBatchOutcomeAsync { get; set; }
     public event Func<TikTokQueueImportRequest, Task>? ImportToQueueRequested;
     public event Func<TikTokQueueImportTarget?>? TikTokQueueTargetRequested;
     public event Func<string, TikTokQueueImportTarget?>? PlatformQueueTargetRequested;
@@ -1276,8 +1275,6 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                             ClearSearchItemSelection(item);
                         UpdateSelectedCount();
                     }
-                    if (outcomes.Count > 0 && ShowQueueBatchOutcomeAsync is { } showOutcome)
-                        await showOutcome($"{summary}\n\n{string.Join("\n\n", outcomes)}");
                     return;
                 }
 

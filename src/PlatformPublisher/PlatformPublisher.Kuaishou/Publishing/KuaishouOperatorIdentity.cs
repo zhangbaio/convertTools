@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
@@ -8,6 +9,13 @@ internal sealed record KuaishouOperatorIdentity(string UserId, string Nickname)
         expected.UserId.Length > 0
             ? UserId == expected.UserId
             : expected.Nickname.Length > 0 && Nickname == expected.Nickname;
+
+    public static KuaishouOperatorIdentity FromConfiguration(string? userId, string? nickname)
+    {
+        var id = long.TryParse(userId, out var number) && number > 0
+            ? number.ToString(CultureInfo.InvariantCulture) : "";
+        return new(id, nickname?.Trim() ?? "");
+    }
 
     public static KuaishouOperatorIdentity? Parse(string json)
     {

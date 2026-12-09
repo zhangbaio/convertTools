@@ -49,7 +49,7 @@ internal sealed class KuaishouNativeDraftUpload(
     internal static bool ShouldUse(PublishPlatform platform, KuaishouPersonalConfig config, KuaishouPersonalUploadState state) =>
         (platform is PublishPlatform.KuaishouEnterpriseRevenue or PublishPlatform.KuaishouPersonalRevenue) &&
         (state.NativeDraft is not null ||
-            config.ResolveUploadPortal(platform) == KuaishouOperatorPortal.Native &&
+            config.ResolveUploadPortal() == KuaishouOperatorPortal.Native &&
             string.IsNullOrWhiteSpace(state.MiniSeriesId) && !state.FirstPageCompleted &&
             !state.EpisodeInfoCompleted && !state.VideosUploaded && !state.ReviewSubmitted &&
             !state.ReplaceExistingVideos && !state.IsReviewResultPending);
@@ -87,7 +87,7 @@ internal sealed class KuaishouNativeDraftUpload(
             native.Title != title || !native.Videos.SequenceEqual(videos)))
             throw new InvalidOperationException("当前账号、剧名或分集文件与新版草稿绑定不符。请恢复原账号和原视频后续传。");
 
-        await client.CheckAccountAsync(config.KuaishouNickname, ct);
+        await client.CheckAccountAsync(config, job.Platform, ct);
         if (await ReconcileReviewAsync(client, stateStore, job, data.WorkflowDirectory, state, ct))
         {
             progress?.Report($"快手新版短剧 {state.MiniSeriesId} 已确认提审。");

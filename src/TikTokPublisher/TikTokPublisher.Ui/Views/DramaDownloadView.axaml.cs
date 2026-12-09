@@ -27,7 +27,6 @@ public partial class DramaDownloadView : UserControl
         vm.PickTikTokQueueTargetsAsync = PickTikTokQueueTargetsAsync;
         vm.ConfirmQueueBatchAsync = ConfirmQueueBatchAsync;
         vm.ShowQueueBatchFailureAsync = ShowQueueBatchFailureAsync;
-        vm.ShowQueueBatchOutcomeAsync = ShowQueueBatchOutcomeAsync;
         vm.LoadState();
         DataContext = vm;
         SyncComboFromVm();
@@ -67,13 +66,6 @@ public partial class DramaDownloadView : UserControl
             canRetry ? "仅重试失败" : "关闭", secondaryLabel: null, cancelLabel: canRetry ? "关闭" : null,
             failureDetails: errors);
         return await dialog.ShowDialog<bool?>(owner) == true;
-    }
-
-    private async Task ShowQueueBatchOutcomeAsync(string summary)
-    {
-        if (TopLevel.GetTopLevel(this) is not Window owner) return;
-        var dialog = new TikTokQueueBatchSummaryDialog("快手入队结果", summary, "关闭", secondaryLabel: null, cancelLabel: null);
-        await dialog.ShowDialog<bool?>(owner);
     }
 
     private void OnDownloadTabChanged(object? sender, SelectionChangedEventArgs e)

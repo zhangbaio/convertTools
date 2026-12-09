@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using PlatformPublisher.Common.Models;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
@@ -13,17 +14,29 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
     private const int SaveDraft = 1;
     private const int LocalVideoResource = 1;
 
-    public async Task CheckAccountAsync(string expectedName, CancellationToken ct)
+    public async Task CheckAccountAsync(KuaishouPersonalConfig config, PublishPlatform platform, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(expectedName))
-            throw new InvalidOperationException("请在快手发布配置中填写登录账号的快手昵称。");
-        var profile = ParseData(await gateway.GetAsync(
-            KuaishouApiSession.Origin + "/rest/ad/miniSeries/pc/teacher/info?withToken=false", ct));
-        if (!string.Equals(Text(profile, "name"), expectedName.Trim(), StringComparison.Ordinal))
-            throw new InvalidOperationException("快手会话的账号昵称与发布配置不符，请重新登录当前账号。");
-        var result = ParseData(await gateway.GetAsync(ApiRoot + "/account/identity", ct));
-        if (Property(result, "hasCopyrightPermission").ValueKind != JsonValueKind.True)
-            throw new InvalidOperationException("当前快手经营者账号没有版权内容上传权限。");
+        var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId, config.KuaishouNickname);
+        if (expected.UserId.Length == 0 && expected.Nickname.Length == 0)
+            throw new InvalidOperationException("请在快手发布配置中填写用户快手号 ID 或快手昵称。");
+
+        var profile = KuaishouOperatorIdentity.Parse(await gateway.GetAsync(KuaishouApiSession.OperatorIdentityUrl, ct));
+        if (profile is null)
+            throw new InvalidOperationException("快手新版账号核验未返回有效的账号身份。");
+        if (!profile.Matches(expected))
+            throw new InvalidOperationException("快手会话的账号与发布配置不符，请重新登录当前账号。");
+
+        var identity = ParseData(await gateway.GetAsync(ApiRoot + "/account/identity", ct));
+        var settleType = Number(identity, "settleType");
+        var expectedSettleType = platform == PublishPlatform.KuaishouEnterpriseRevenue ? 1 : 2;
+        if (settleType is not (1 or 2))
+            throw new InvalidOperationException("快手新版账号核验未返回可识别的账号类型。");
+        if (settleType != expectedSettleType)
+        {
+            var remote = settleType == 1 ? "企业版" : "个人版";
+            var configured = expectedSettleType == 1 ? "企业版" : "个人版";
+            throw new InvalidOperationException($"快手新版账号核验失败：平台识别为{remote}，发布配置为{configured}。");
+        }
     }
 
     public async Task<IReadOnlyList<long>> FindByTitleAsync(string title, CancellationToken ct)
@@ -156,9 +169,16 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
 
     public async Task<string> UploadImageAsync(string path, string label, int byteLimit, CancellationToken ct)
     {
-        var data = ParseData(await gateway.UploadFileAsync(ApiRoot + "/content/manage/uploadImg", path, label, byteLimit, ct));
-        var key = Text(data, "imgKey");
-        return key.Length > 0 ? key : throw new InvalidOperationException($"{label}上传未返回文件标识。");
+        try
+        {
+            var data = ParseData(await gateway.UploadFileAsync(ApiRoot + "/content/manage/uploadImg", path, label, byteLimit, ct));
+            var key = Text(data, "imgKey");
+            return key.Length > 0 ? key : throw new InvalidOperationException("快手未返回文件标识。");
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not KuaishouDailyUploadLimitException)
+        {
+            throw new InvalidOperationException($"快手新版{label}上传失败：{ex.Message}", ex);
+        }
     }
 
     public async Task<IReadOnlyList<KuaishouNativeEpisode>> ReadEpisodesAsync(long id, CancellationToken ct)

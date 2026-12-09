@@ -4552,7 +4552,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         KuaishouOperatorPortal selectedPortal;
         try
         {
-            selectedPortal = portal ?? KuaishouPersonalConfig.Load(job).ResolveUploadPortal(job.Platform);
+            selectedPortal = portal ?? KuaishouPersonalConfig.Load(job).ResolveUploadPortal();
         }
         catch (Exception ex)
         {

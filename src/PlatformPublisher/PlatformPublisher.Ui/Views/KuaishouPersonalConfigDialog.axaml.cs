@@ -202,7 +202,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         FillChoice(DirectorGenderBox, KuaishouFormChoices.Genders, director.Gender, "男");
         FillChoice(ScreenwriterGenderBox, KuaishouFormChoices.Genders, screenwriter.Gender, "女");
         CommitmentPdfBox.Text = _config.CommitmentPdfPath;
-        UploadPortalBox.SelectedIndex = _config.ResolveUploadPortal(_platform) == KuaishouOperatorPortal.Native ? 1 : 0;
+        UploadPortalBox.SelectedIndex = _config.ResolveUploadPortal() == KuaishouOperatorPortal.Native ? 1 : 0;
         var uploadTransports = KuaishouFormChoices.UploadTransports;
         var transport = KuaishouFormChoices.CanonicalValue(uploadTransports, _config.UploadTransport, KuaishouUploadTransport.Api);
         FillChoice(UploadTransportBox, uploadTransports,

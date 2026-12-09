@@ -291,7 +291,7 @@ public sealed class KuaishouPersonalUploadService
         var config = KuaishouPersonalConfig.Load(job);
         using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
         var client = new KuaishouNativeDraftClient(session);
-        await client.CheckAccountAsync(config.KuaishouNickname, cancellationToken);
+        await client.CheckAccountAsync(config, job.Platform, cancellationToken);
         return await KuaishouNativeDraftUpload.ReconcileReviewAsync(client, _stateStore, job, workflow, state, cancellationToken);
     }
 
@@ -305,7 +305,7 @@ public sealed class KuaishouPersonalUploadService
         var config = KuaishouPersonalConfig.Load(job);
         using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
         var client = new KuaishouNativeDraftClient(session);
-        await client.CheckAccountAsync(config.KuaishouNickname, cancellationToken);
+        await client.CheckAccountAsync(config, job.Platform, cancellationToken);
         await client.CheckDraftAsync(id, native, cancellationToken);
         var episodes = await client.ReadEpisodesAsync(id, cancellationToken);
         KuaishouNativeDraftUpload.CheckLayout(episodes, native.Videos.Count);

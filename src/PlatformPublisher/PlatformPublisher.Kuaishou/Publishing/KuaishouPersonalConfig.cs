@@ -102,13 +102,8 @@ public sealed class KuaishouPersonalConfig
     public string UploadTransport { get; set; } = "api";
     public KuaishouOperatorPortal? UploadPortal { get; set; }
 
-    public KuaishouOperatorPortal ResolveUploadPortal(PublishPlatform platform) => UploadPortal switch
-    {
-        KuaishouOperatorPortal.Legacy => KuaishouOperatorPortal.Legacy,
-        KuaishouOperatorPortal.Native => KuaishouOperatorPortal.Native,
-        _ => platform == PublishPlatform.KuaishouEnterpriseRevenue
-            ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy,
-    };
+    public KuaishouOperatorPortal ResolveUploadPortal() => UploadPortal == KuaishouOperatorPortal.Legacy
+        ? KuaishouOperatorPortal.Legacy : KuaishouOperatorPortal.Native;
     public string? NativeProducerName { get; set; }
     public string NativeProducerGender { get; set; } = string.Empty;
     [JsonIgnore] public (string Name, string Gender) NativeProducerCredit =>

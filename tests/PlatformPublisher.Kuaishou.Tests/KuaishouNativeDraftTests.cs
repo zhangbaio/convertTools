@@ -10,16 +10,17 @@ namespace PlatformPublisher.Kuaishou.Tests;
 public sealed class KuaishouNativeDraftTests
 {
     [Theory]
-    [InlineData(PublishPlatform.KuaishouPersonalRevenue, null, KuaishouOperatorPortal.Legacy)]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, null, KuaishouOperatorPortal.Native)]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, KuaishouOperatorPortal.Legacy, KuaishouOperatorPortal.Legacy)]
     [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, null, KuaishouOperatorPortal.Native)]
     [InlineData(PublishPlatform.KuaishouPersonalRevenue, KuaishouOperatorPortal.Native, KuaishouOperatorPortal.Native)]
     [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, KuaishouOperatorPortal.Legacy, KuaishouOperatorPortal.Legacy)]
-    public void NewSeriesUsesTheAccountPortalOrEditionDefault(PublishPlatform platform, KuaishouOperatorPortal? choice,
+    public void NewSeriesDefaultsToNativeAndHonorsTheAccountPortal(PublishPlatform platform, KuaishouOperatorPortal? choice,
         KuaishouOperatorPortal expected)
     {
         var config = JsonSerializer.Deserialize<KuaishouPersonalConfig>(choice is null
             ? "{}" : JsonSerializer.Serialize(new KuaishouPersonalConfig { UploadPortal = choice }))!;
-        Assert.Equal(expected, config.ResolveUploadPortal(platform));
+        Assert.Equal(expected, config.ResolveUploadPortal());
         Assert.Equal(expected == KuaishouOperatorPortal.Native, KuaishouNativeDraftUpload.ShouldUse(platform, config, new()));
     }
 
@@ -50,6 +51,49 @@ public sealed class KuaishouNativeDraftTests
         Assert.Equal(("个人制片人", "female"), KuaishouNativeDraftUpload.ResolveProducer("", config, enterprise: false));
         Assert.Equal("个人剧场+12345", KuaishouNativeDraftUpload.ResolveProductionOrganization(config, form, enterprise: false));
         Assert.Equal("企业机构", KuaishouNativeDraftUpload.ResolveProductionOrganization(config, form, enterprise: true));
+    }
+
+    [Theory]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, 2, true)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, 1, true)]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, 1, false)]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, 2, false)]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, 0, false)]
+    public async Task NativeAccountUsesThePortalAccountTypeRatherThanTheCopyrightFlag(
+        PublishPlatform platform, int accountType, bool matches)
+    {
+        var gateway = new AccountGateway(accountType);
+        var client = new KuaishouNativeDraftClient(gateway);
+        var config = new KuaishouPersonalConfig { KuaishouId = "5162494128", KuaishouNickname = "原昵称" };
+        Task CheckAsync() => client.CheckAccountAsync(config, platform, CancellationToken.None);
+        if (matches)
+            await CheckAsync();
+        else
+            Assert.Contains("账号", (await Assert.ThrowsAsync<InvalidOperationException>(CheckAsync)).Message);
+    }
+
+    [Fact]
+    public async Task NativeAccountStopsForAnotherAccountEvenWhenTheNicknameMatches()
+    {
+        var gateway = new AccountGateway(2);
+        var client = new KuaishouNativeDraftClient(gateway);
+        var config = new KuaishouPersonalConfig { KuaishouId = "12", KuaishouNickname = "当前昵称" };
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.CheckAccountAsync(config, PublishPlatform.KuaishouPersonalRevenue, CancellationToken.None));
+        Assert.Contains("账号与发布配置不符", failure.Message);
+        Assert.False(gateway.AccountTypeRequested);
+    }
+
+    [Fact]
+    public async Task NativeFileRejectionReportsTheMaterialStageAndActualPlatformMessage()
+    {
+        var gateway = new AccountGateway(2);
+        var client = new KuaishouNativeDraftClient(gateway);
+        await client.CheckAccountAsync(new() { KuaishouNickname = "当前昵称" },
+            PublishPlatform.KuaishouPersonalRevenue, CancellationToken.None);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.UploadImageAsync("承诺函.pdf", "承诺函", 5 * 1024 * 1024, CancellationToken.None));
+        Assert.Contains("快手新版承诺函上传失败：平台拒绝该文件", failure.Message);
     }
 
     [Theory]
@@ -260,7 +304,7 @@ public sealed class KuaishouNativeDraftTests
             var path = Path.Combine(folder.FullName, "第1集.mp4");
             File.WriteAllText(path, "本地测试片段");
             var file = new FileInfo(path);
-            var gateway = new ResumeGateway(outcome);
+            var gateway = new ResumeGateway(outcome, platform == PublishPlatform.KuaishouEnterpriseRevenue ? 1 : 2);
             var config = new KuaishouPersonalConfig { KuaishouNickname = "测试企业", FreeEpisodeCount = 0 };
             var job = new PublishJob { AccountId = "bound-account", Platform = platform };
             var data = new KuaishouPersonalProjectData(folder.FullName, folder.FullName,
@@ -406,7 +450,30 @@ public sealed class KuaishouNativeDraftTests
         }
     }
 
-    private sealed class ResumeGateway(string outcome) : IKuaishouKdjGateway
+    private sealed class AccountGateway(int settleType) : IKuaishouKdjGateway
+    {
+        public bool AccountTypeRequested { get; private set; }
+
+        public Task<string> GetAsync(string url, CancellationToken cancellationToken)
+        {
+            if (url == KuaishouApiSession.OperatorIdentityUrl)
+                return Task.FromResult("""{"result":1,"data":{"name":"当前昵称","userId":5162494128}}""");
+            AccountTypeRequested = true;
+            return Task.FromResult(JsonSerializer.Serialize(new
+            {
+                result = 1,
+                data = new { settleType, hasCopyrightPermission = false },
+            }));
+        }
+
+        public Task<string> PostJsonAsync(string url, string body, CancellationToken cancellationToken) =>
+            throw new NotSupportedException(url);
+
+        public Task<string> UploadFileAsync(string url, string path, string label, int byteLimit, CancellationToken cancellationToken) =>
+            Task.FromResult("""{"result":403,"error_msg":"平台拒绝该文件"}""");
+    }
+
+    private sealed class ResumeGateway(string outcome, int settleType) : IKuaishouKdjGateway
     {
         public string? Episodes { get; private set; }
         public string? SaleBody { get; private set; }
@@ -416,7 +483,7 @@ public sealed class KuaishouNativeDraftTests
         public Task<string> GetAsync(string url, CancellationToken cancellationToken) => Task.FromResult(
             url.Contains("/teacher/info?", StringComparison.Ordinal)
                 ? """{"result":1,"data":{"name":"测试企业"}}"""
-                : """{"result":1,"data":{"hasCopyrightPermission":true}}""");
+                : JsonSerializer.Serialize(new { result = 1, data = new { settleType, hasCopyrightPermission = false } }));
 
         public Task<string> PostJsonAsync(string url, string body, CancellationToken cancellationToken)
         {

@@ -16,12 +16,10 @@ public sealed class KuaishouPersonalSessionService
     {
         var config = KuaishouPersonalConfig.Load(job);
         var timeout = Math.Clamp(config.LoginTimeoutSeconds, 30, 900) * 1000;
-        var selected = portal ?? config.ResolveUploadPortal(job.Platform);
+        var selected = portal ?? config.ResolveUploadPortal();
         var entryUrl = selected == KuaishouOperatorPortal.Native ? KuaishouNativeDraftClient.EntryUrl : config.EntryUrl;
         var expectedName = string.IsNullOrWhiteSpace(config.KuaishouNickname) ? job.AccountName : config.KuaishouNickname;
-        var expectedId = long.TryParse(config.KuaishouId, out var id) && id > 0
-            ? id.ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
-        var expected = new KuaishouOperatorIdentity(expectedId, expectedName?.Trim() ?? "");
+        var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId, expectedName);
         var saved = false;
         await RunBrowserAsync(config, headless: false, async (page, context, writeTime, ct) =>
         {
