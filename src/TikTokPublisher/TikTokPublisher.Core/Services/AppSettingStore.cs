@@ -6,6 +6,8 @@ namespace TikTokPublisher.Core.Services;
 /// <summary>读写主库 <c>app_settings</c> 表中的 JSON 配置项。</summary>
 public static class AppSettingStore
 {
+    public const string TikTokPlatformDailyLimitsKey = "tiktok_platform_daily_limits";
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,

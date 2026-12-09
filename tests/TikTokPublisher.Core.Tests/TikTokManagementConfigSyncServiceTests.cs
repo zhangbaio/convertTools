@@ -16,6 +16,59 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class TikTokManagementConfigSyncServiceTests
 {
     [Fact]
+    public void Cloud_config_omits_platform_limits_and_old_backups_cannot_overwrite_local_limits()
+    {
+        var cloudRoot = CreateRoot();
+        var localRoot = CreateRoot();
+        var package = Path.Combine(cloudRoot, "cloud.zip");
+        const string settingsEntry = "app-settings.json";
+        const string portableKey = "portable-test-setting";
+        const string legacyLimitKey = "tiktok_platform_daily_limits";
+        var cloudUntil = DateTimeOffset.Parse("2026-12-10T08:00:00+08:00");
+        var localUntil = cloudUntil.AddHours(-1);
+        var cloudLimits = new Dictionary<string, DateTimeOffset> { ["same-account"] = cloudUntil, ["cloud-only"] = cloudUntil };
+        using (var scope = new DataRootScope(cloudRoot))
+        {
+            AppSettingStore.SaveJson(AppSettingStore.TikTokPlatformDailyLimitsKey, cloudLimits);
+            AppSettingStore.SaveJson(portableKey, "cloud-value");
+            PublisherConfigTransfer.ExportTo(package, includeRunData: false);
+        }
+
+        using (var zip = ZipFile.Open(package, ZipArchiveMode.Update))
+        {
+            var entry = zip.GetEntry(settingsEntry)!;
+            System.Text.Json.Nodes.JsonArray settings;
+            using (var reader = new StreamReader(entry.Open()))
+                settings = System.Text.Json.Nodes.JsonNode.Parse(reader.ReadToEnd())!.AsArray();
+            settings.Any(row => row?["key"]?.GetValue<string>() == legacyLimitKey).Should().BeFalse();
+
+            // Recreate a backup built before runtime limits were excluded.
+            settings.Add(JsonSerializer.SerializeToNode(new
+            {
+                key = legacyLimitKey,
+                valueJson = JsonSerializer.Serialize(cloudLimits),
+                updatedAt = cloudUntil.ToString("O"),
+            }));
+            entry.Delete();
+            using var writer = new StreamWriter(zip.CreateEntry(settingsEntry).Open());
+            writer.Write(settings.ToJsonString());
+        }
+
+        using (var scope = new DataRootScope(localRoot))
+        {
+            AppSettingStore.SaveJson(AppSettingStore.TikTokPlatformDailyLimitsKey,
+                new Dictionary<string, DateTimeOffset> { ["same-account"] = localUntil });
+            PublisherConfigTransfer.ImportFrom(package, includeRunData: false, cloudDirectories: []);
+            PublisherConfigTransfer.ImportFrom(package, includeRunData: false, cloudDirectories: []);
+
+            AppSettingStore.TryLoadJson<Dictionary<string, DateTimeOffset>>(legacyLimitKey, out var limits).Should().BeTrue();
+            limits.Should().Equal(new Dictionary<string, DateTimeOffset> { ["same-account"] = localUntil });
+            AppSettingStore.TryLoadJson<string>(portableKey, out var value).Should().BeTrue();
+            value.Should().Be("cloud-value");
+        }
+    }
+
+    [Fact]
     public async Task KuaishouUploadContainsOnlyItsOwnSection()
     {
         var config = new KuaishouCloudConfigExport("{}"u8.ToArray(), 1)

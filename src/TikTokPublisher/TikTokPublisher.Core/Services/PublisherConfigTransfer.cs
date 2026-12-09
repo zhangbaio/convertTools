@@ -621,7 +621,7 @@ public static class PublisherConfigTransfer
         while (reader.Read())
         {
             var key = reader.GetString(0);
-            if (key.StartsWith(WorkspaceDatabaseLocation.SettingsPrefix, StringComparison.Ordinal))
+            if (IsLocalOnlySetting(key))
                 continue;
             rows.Add(new AppSettingRow
             {
@@ -650,7 +650,7 @@ public static class PublisherConfigTransfer
         using var tx = connection.BeginTransaction();
         foreach (var row in rows)
         {
-            if (row.Key.StartsWith(WorkspaceDatabaseLocation.SettingsPrefix, StringComparison.Ordinal) ||
+            if (IsLocalOnlySetting(row.Key) ||
                 (preserveKuaishou && KuaishouField(row.Key)))
                 continue;
             var json = SanitizeSettingsRow(row.Key, row.ValueJson);
@@ -913,6 +913,10 @@ public static class PublisherConfigTransfer
     {
         public string ActiveAccountId { get; set; } = "";
     }
+
+    private static bool IsLocalOnlySetting(string key) =>
+        key.StartsWith(WorkspaceDatabaseLocation.SettingsPrefix, StringComparison.Ordinal) ||
+        string.Equals(key, AppSettingStore.TikTokPlatformDailyLimitsKey, StringComparison.Ordinal);
 
     private sealed class AppSettingRow
     {

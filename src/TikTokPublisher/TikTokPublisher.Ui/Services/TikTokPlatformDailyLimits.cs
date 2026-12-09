@@ -5,7 +5,6 @@ namespace TikTokPublisher.Ui.Services;
 
 internal sealed class TikTokPlatformDailyLimits
 {
-    private const string Key = "tiktok_platform_daily_limits";
     private readonly object _gate = new();
     private readonly string _databasePath;
     private readonly Dictionary<string, DateTimeOffset> _limits = new(StringComparer.OrdinalIgnoreCase);
@@ -15,7 +14,8 @@ internal sealed class TikTokPlatformDailyLimits
         _databasePath = databasePath;
         try
         {
-            if (AppSettingStore.TryLoadJson<Dictionary<string, DateTimeOffset>>(Key, out var saved, databasePath) && saved is not null)
+            if (AppSettingStore.TryLoadJson<Dictionary<string, DateTimeOffset>>(
+                    AppSettingStore.TikTokPlatformDailyLimitsKey, out var saved, databasePath) && saved is not null)
                 foreach (var (accountId, until) in saved)
                     _limits[accountId] = until;
         }
@@ -48,7 +48,7 @@ internal sealed class TikTokPlatformDailyLimits
             _limits[accountId] = platformResetAt is { } reset && reset > now
                 ? reset
                 : new DateTimeOffset(now.LocalDateTime.Date.AddDays(1));
-            try { AppSettingStore.SaveJson(Key, _limits, _databasePath); }
+            try { AppSettingStore.SaveJson(AppSettingStore.TikTokPlatformDailyLimitsKey, _limits, _databasePath); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             {
                 Trace.TraceWarning($"保存 TikTok 平台限额失败：{ex.Message}");
