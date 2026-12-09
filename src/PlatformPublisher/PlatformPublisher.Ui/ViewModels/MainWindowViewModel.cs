@@ -2224,7 +2224,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
         bool AutoFill,
         bool Upload,
         bool Force,
-        int Parallelism,
         string EditionLabel,
         bool AutoArchive = false,
         VideoDedupPreset? VideoDedupPreset = null,
@@ -2258,7 +2257,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
             PipelineAutoFillEnabled,
             PipelineUploadEpisodesEnabled,
             PipelineForceRerun,
-            KuaishouProjectQueue.NormalizeParallelism(config.QueueMaxParallelProjects),
             enterprise ? "企业版" : "个人版",
             PipelineAutoArchiveAfterUpload,
             GetKuaishouDedupPreset(accountId, PipelineKuaishouDedupEnabled));
@@ -2340,7 +2338,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 ? $"账号「{account.Name}」的{request.EditionLabel}开始执行。另一版本的队列继续执行。"
                 : $"账号「{account.Name}」开始执行勾选队列。其他账号和个人版、企业版可以同时执行。";
             PrepareKuaishouLogProjects(targets, key);
-            await RunKuaishouCheckedProjectsAsync(targets, key, request, cts.Token);
+            await RunKuaishouCheckedProjectsAsync(targets, key, request, KuaishouMachineGate.Shared, cts.Token);
         }
         finally
         {
@@ -2483,14 +2481,16 @@ public sealed partial class MainWindowViewModel : ObservableObject
         IReadOnlyList<string> targets,
         string accountKey,
         KuaishouPipelineRequest request,
+        KuaishouMachineGate machineGate,
         CancellationToken cancellationToken)
     {
         var lastError = "";
         var waitingForLogin = 0;
         const string loginHint = "登录态已过期，请打开项目对应的「旧平台」或「新平台」扫码，保存后重新执行勾选队列。";
 
-        if (request.Parallelism > 1 && targets.Count > 1)
-            AppendActivityLog($"启用快手分账{request.EditionLabel}项目并发执行：{request.Parallelism}");
+        var projectCapacity = machineGate.ProjectCapacity;
+        if (targets.Count > 1)
+            AppendActivityLog($"快手分账{request.EditionLabel}勾选队列使用快手全局项目并发上限：{projectCapacity} 部。");
 
         void ReportRunStatus(string message)
         {
@@ -2517,7 +2517,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         try
         {
-            await KuaishouProjectQueue.RunAsync(work.Length, request.Parallelism, async (index, ct) =>
+            await KuaishouProjectQueue.RunAsync(work.Length, projectCapacity, async (index, ct) =>
             {
                 var item = work[index];
                 var projectName = string.IsNullOrWhiteSpace(item.trackedJob?.ProjectName)
@@ -2541,7 +2541,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         SetKuaishouLogTone(item.directory, "none");
                         return;
                     }
-                    using var projectSlot = await KuaishouMachineGate.Shared.AcquireProjectAsync(
+                    using var projectSlot = await machineGate.AcquireProjectAsync(
                         request.AccountId,
                         KuaishouAccountOrder(request.AccountId),
                         ct,

@@ -165,7 +165,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         BroadcastDateBox.Text = fixedDate ? broadcastMode : _config.BroadcastDate;
         BroadcastDateField.IsVisible = fixedDate;
 
-        QueueParallelBox.Text = _config.QueueMaxParallelProjects.ToString();
         SeriesBaseInfoPathBox.Text = _config.SeriesBaseInfoPath;
         OnlineOfflinePathBox.Text = _config.OnlineOfflinePath;
         FillChoice(SubmitPreCheckBox, KuaishouFormChoices.SubmitPreWaits, _config.SubmitPreCheckWaitSeconds.ToString(), "0");
@@ -194,9 +193,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         UsernameBox.Text = creditName;
         var producerGender = creditGender?.Trim().ToLowerInvariant() is "女" or "female" ? "女" : "男";
         FillChoice(GenderBox, KuaishouFormChoices.Genders, producerGender, "男");
-        var crewWatermark = enterprise ? "留空时从演员库补齐" : "留空时沿用制片人";
-        DirectorNameBox.Watermark = crewWatermark;
-        ScreenwriterNameBox.Watermark = crewWatermark;
+        DirectorNameBox.Watermark = enterprise ? "请输入导演姓名" : "留空时沿用制片人";
+        ScreenwriterNameBox.Watermark = enterprise ? "请输入编剧姓名" : "留空时沿用制片人";
         var director = KuaishouPersonalFormResolver.ReadConfiguredCrewMember(_config.DirectorInfoJson, "男");
         var screenwriter = KuaishouPersonalFormResolver.ReadConfiguredCrewMember(_config.ScreenwriterInfoJson, "女");
         DirectorNameBox.Text = director.Name;
@@ -427,9 +425,9 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     private bool ApplyToConfig()
     {
         if (!int.TryParse(FreeEpisodeCountBox.Text, out var free) || free < 0 ||
-            !int.TryParse(UnlockEpisodeCountBox.Text, out var unlock) || unlock < 0)
+            !int.TryParse(UnlockEpisodeCountBox.Text, out var unlock) || unlock < 1)
         {
-            ValidationText.Text = "免费集数和解锁集数必须为非负整数。";
+            ValidationText.Text = "前 N 集免费需为非负整数，观看一次广告解锁集数需为正整数。";
             return false;
         }
         if (!string.IsNullOrWhiteSpace(CommitmentPdfBox.Text) &&
@@ -465,7 +463,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         if (timeMode == "fixed" && !string.IsNullOrWhiteSpace(BroadcastDateBox.Text))
             _config.BroadcastDate = BroadcastDateBox.Text.Trim();
 
-        _config.QueueMaxParallelProjects = Math.Clamp(Positive(QueueParallelBox.Text, 1), 1, 5);
         _config.SeriesBaseInfoPath = SeriesBaseInfoPathBox.Text?.Trim() ?? string.Empty;
         _config.OnlineOfflinePath = OnlineOfflinePathBox.Text?.Trim() ?? string.Empty;
         _config.SubmitPreCheckWaitSeconds = int.TryParse(ChoiceValue(SubmitPreCheckBox, "0"), out var preWait) ? preWait : 0;
@@ -549,8 +546,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             return;
 
         var code = KuaishouFormChoices.SaleTypeCode(ChoiceValue(SaleTypeBox, "3"));
-        var adUnlock = code == 3;
-        UnlockCountField.IsVisible = adUnlock;
         EpisodePriceField.IsVisible = code == 2;
         SeriesPriceField.IsVisible = code is 0 or 2;
     }

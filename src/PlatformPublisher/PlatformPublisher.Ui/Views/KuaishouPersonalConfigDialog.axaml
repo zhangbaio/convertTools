@@ -70,10 +70,6 @@
                                     <TextBlock Classes="configurationLabel" Text="上传方式" />
                                     <ComboBox x:Name="UploadTransportBox" Classes="configurationInput" AutomationProperties.Name="上传方式" SelectionChanged="UploadTransportBox_SelectionChanged" />
                                 </StackPanel>
-                                <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="任务队列并发数" />
-                                    <TextBox x:Name="QueueParallelBox" Classes="configurationInput" AutomationProperties.Name="任务队列并发数" ToolTip.Tip="当前账号同时执行的项目数，范围 1 到 5" />
-                                </StackPanel>
                             </UniformGrid>
                             <StackPanel x:Name="PageUploadOptions" Spacing="10" IsVisible="False">
                                 <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
@@ -107,16 +103,16 @@
                             </UniformGrid>
                             <UniformGrid Classes="compactPublishFields" Columns="3" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="售卖类型" />
-                                    <ComboBox x:Name="SaleTypeBox" Classes="configurationInput" AutomationProperties.Name="售卖类型" SelectionChanged="SaleTypeBox_SelectionChanged" />
+                                    <TextBlock Classes="configurationLabel" Text="旧版草稿售卖类型" />
+                                    <ComboBox x:Name="SaleTypeBox" Classes="configurationInput" AutomationProperties.Name="旧版草稿售卖类型" SelectionChanged="SaleTypeBox_SelectionChanged" />
                                 </StackPanel>
                                 <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="免费集数" />
-                                    <TextBox x:Name="FreeEpisodeCountBox" Classes="configurationInput" AutomationProperties.Name="免费集数" Watermark="例如 3" />
+                                    <TextBlock Classes="configurationLabel" Text="前 N 集免费" />
+                                    <TextBox x:Name="FreeEpisodeCountBox" Classes="configurationInput" AutomationProperties.Name="前 N 集免费" Watermark="例如 3" />
                                 </StackPanel>
-                                <StackPanel Spacing="5" x:Name="UnlockCountField">
-                                    <TextBlock Classes="configurationLabel" Text="广告解锁集数" />
-                                    <TextBox x:Name="UnlockEpisodeCountBox" Classes="configurationInput" AutomationProperties.Name="广告解锁集数" Watermark="1 至 8" />
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="观看一次广告解锁集数" />
+                                    <TextBox x:Name="UnlockEpisodeCountBox" Classes="configurationInput" AutomationProperties.Name="观看一次广告解锁集数" Watermark="例如 1" />
                                 </StackPanel>
                                 <StackPanel Spacing="5" x:Name="EpisodePriceField">
                                     <TextBlock Classes="configurationLabel" Text="单集价格（元）" />
@@ -150,7 +146,7 @@
                             <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="导演姓名" />
-                                    <TextBox x:Name="DirectorNameBox" Classes="configurationInput" AutomationProperties.Name="导演姓名" Watermark="留空时从演员库补齐" />
+                                    <TextBox x:Name="DirectorNameBox" Classes="configurationInput" AutomationProperties.Name="导演姓名" />
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="导演性别" />
@@ -158,7 +154,7 @@
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="编剧姓名" />
-                                    <TextBox x:Name="ScreenwriterNameBox" Classes="configurationInput" AutomationProperties.Name="编剧姓名" Watermark="留空时从演员库补齐" />
+                                    <TextBox x:Name="ScreenwriterNameBox" Classes="configurationInput" AutomationProperties.Name="编剧姓名" />
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="编剧性别" />

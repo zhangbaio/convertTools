@@ -12,6 +12,9 @@ public interface IKuaishouKdjGateway
 {
     Task<string> PostJsonAsync(string url, string body, CancellationToken cancellationToken);
 
+    Task<string> PostJsonResponseAsync(string url, string body, CancellationToken cancellationToken) =>
+        PostJsonAsync(url, body, cancellationToken);
+
     Task<string> UploadFileAsync(string url, string path, string label, int byteLimit, CancellationToken cancellationToken);
 
     Task<string> GetAsync(string url, CancellationToken cancellationToken) =>
@@ -431,6 +434,10 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
     public Task<string> PostJsonAsync(string url, string body, CancellationToken cancellationToken) =>
         SendAsync(HttpMethod.Post, url, new StringContent(body, Encoding.UTF8, "application/json"), cancellationToken);
 
+    public Task<string> PostJsonResponseAsync(string url, string body, CancellationToken cancellationToken) =>
+        SendAsync(HttpMethod.Post, url, new StringContent(body, Encoding.UTF8, "application/json"),
+            cancellationToken, validateBusinessResult: false);
+
     public async Task<string> UploadFileAsync(string url, string path, string label, int byteLimit, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
@@ -459,13 +466,15 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
 
     public void Dispose() => _http.Dispose();
 
-    private async Task<string> SendAsync(HttpMethod method, string url, HttpContent? content, CancellationToken cancellationToken)
+    private async Task<string> SendAsync(HttpMethod method, string url, HttpContent? content, CancellationToken cancellationToken,
+        bool validateBusinessResult = true)
     {
         var request = await BufferAsync(method, url, content, cancellationToken).ConfigureAwait(false);
         var text = await DispatchAsync(request, cancellationToken).ConfigureAwait(false);
         if (!KuaishouPassTokenLogin.IsRejected(text))
         {
-            EnsureBusinessSuccess(text);
+            if (validateBusinessResult)
+                EnsureBusinessSuccess(text);
             return text;
         }
 
@@ -475,7 +484,8 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         text = await DispatchAsync(request, cancellationToken).ConfigureAwait(false);
         if (KuaishouPassTokenLogin.IsRejected(text))
             throw new InvalidOperationException(KuaishouPassTokenLogin.Message);
-        EnsureBusinessSuccess(text);
+        if (validateBusinessResult)
+            EnsureBusinessSuccess(text);
         return text;
     }
 

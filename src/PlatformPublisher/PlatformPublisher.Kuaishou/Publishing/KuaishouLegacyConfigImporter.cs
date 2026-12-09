@@ -55,7 +55,6 @@ public static class KuaishouLegacyConfigImporter
         [nameof(KuaishouPersonalConfig.EpisodePrice)] = "kuaishou_episode_price_yuan",
         [nameof(KuaishouPersonalConfig.FreeEpisodeCount)] = "kuaishou_free_episode_count",
         [nameof(KuaishouPersonalConfig.UnlockEpisodeCount)] = "kuaishou_unlock_count",
-        [nameof(KuaishouPersonalConfig.QueueMaxParallelProjects)] = "kuaishou_queue_max_parallel_projects",
         [nameof(KuaishouPersonalConfig.SubmitPreCheckWaitSeconds)] = "kuaishou_submit_pre_check_wait_seconds",
         [nameof(KuaishouPersonalConfig.SubmitReadyCheckIntervalSeconds)] = "kuaishou_submit_ready_check_interval_seconds",
         [nameof(KuaishouPersonalConfig.SubmitReadyCheckMax)] = "kuaishou_submit_ready_check_max",

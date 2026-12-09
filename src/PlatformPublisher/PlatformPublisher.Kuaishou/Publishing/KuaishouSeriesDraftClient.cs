@@ -60,6 +60,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
             RequireFile(path, "工程图");
         cancellationToken.ThrowIfCancellationRequested();
         var enterprise = config.StoragePlatform == PublishPlatform.KuaishouEnterpriseRevenue;
+        var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise);
         progress?.Report($"{label}：正在通过接口读取分类并上传封面、工程图和承诺函。");
         var catalog = await KuaishouClassificationCatalog.LoadAsync(gateway, cancellationToken);
         var autoFillPath = Path.Combine(data.WorkflowDirectory, enterprise ? "kuaishou-enterprise-auto-fill.json" : "kuaishou-auto-fill.json");
@@ -105,7 +106,6 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         var producer = enterprise
             ? KuaishouPersonalFormResolver.ResolveEnterpriseProducer(data.WorkflowDirectory, config)
             : (Name: form.CreditName, Gender: form.Gender);
-        var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise, actors, producer.Name);
         var seriesYuan = string.IsNullOrWhiteSpace(form.EpisodePrice) ? "0.11" : form.EpisodePrice;
         var episodeYuan = enterprise ? First(config.SeriesPrice, seriesYuan) : seriesYuan;
         if (!DateTime.TryParse(form.BroadcastDate, out var broadcastDate))

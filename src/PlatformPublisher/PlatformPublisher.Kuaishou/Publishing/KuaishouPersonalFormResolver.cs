@@ -296,8 +296,7 @@ public static class KuaishouPersonalFormResolver
     }
 
     internal static ((string Name, string Gender) Director, (string Name, string Gender) Screenwriter) ResolveCrew(
-        KuaishouPersonalConfig config, Resolved form, bool enterprise,
-        IReadOnlyList<KuaishouPersonalActor> actors, string producerName)
+        KuaishouPersonalConfig config, Resolved form, bool enterprise)
     {
         var director = ReadConfiguredCrewMember(config.DirectorInfoJson, "男");
         var screenwriter = ReadConfiguredCrewMember(config.ScreenwriterInfoJson, "女");
@@ -307,31 +306,22 @@ public static class KuaishouPersonalFormResolver
             return (director.Name.Length == 0 ? producer : director,
                 screenwriter.Name.Length == 0 ? producer : screenwriter);
         }
-        if (director.Name.Length > 0 && screenwriter.Name.Length > 0)
-            return (director, screenwriter);
+        var missing = new List<string>(2);
+        if (director.Name.Length == 0)
+            missing.Add("导演姓名");
+        if (screenwriter.Name.Length == 0)
+            missing.Add("编剧姓名");
+        if (missing.Count > 0)
+            throw new InvalidOperationException($"请在企业版「发布配置 → 播出与人员」填写{string.Join("、", missing)}。");
 
-        var used = actors.Select(actor => actor.Name).ToHashSet(StringComparer.Ordinal);
-        used.Add(producerName);
-        used.Add(director.Name);
-        used.Add(screenwriter.Name);
-        var available = new Queue<KuaishouPersonalActor>(ParseActorLibrary(KuaishouPersonalConfig.DefaultActorLibraryText)
-            .Where(person => !IsPlaceholderName(person.Name) && used.Add(person.Name)));
-
-        (string Name, string Gender) FillMissing((string Name, string Gender) person, string role)
-        {
-            if (person.Name.Length > 0) return person;
-            if (available.TryDequeue(out var fallback)) return (fallback.Name, fallback.Gender);
-            throw new InvalidOperationException($"演员库中没有可用于{role}的人员，请在企业版发布配置中填写{role}姓名。");
-        }
-
-        return (FillMissing(director, "导演"), FillMissing(screenwriter, "编剧"));
+        return (director, screenwriter);
     }
 
     internal static (string Name, string Gender) ResolveEnterpriseProducer(string workflowDirectory, KuaishouPersonalConfig config)
     {
-        var (name, gender) = KuaishouSeriesDraftClient.ReadEnterpriseProducer(workflowDirectory);
+        var (name, gender) = config.NativeProducerCredit;
         if (name.Length == 0)
-            (name, gender) = config.NativeProducerCredit;
+            (name, gender) = KuaishouSeriesDraftClient.ReadEnterpriseProducer(workflowDirectory);
         return (name, gender?.Trim().ToLowerInvariant() switch
         {
             "male" => "男",
@@ -413,7 +403,6 @@ public static class KuaishouPersonalFormResolver
             ["kuaishou_revenue_share_headless_enabled"] = config.RevenueShareHeadless,
             ["kuaishou_keep_browser_open_on_failure"] = config.KeepBrowserOpenOnFailure,
             ["kuaishou_login_timeout_seconds"] = config.LoginTimeoutSeconds,
-            ["kuaishou_queue_max_parallel_projects"] = config.QueueMaxParallelProjects,
             [prefix + "username"] = First(config.Username, config.RealName),
             [prefix + "gender"] = config.Gender,
             [prefix + "nickname"] = config.KuaishouNickname,

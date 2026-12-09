@@ -3,9 +3,11 @@ using Microsoft.Extensions.DependencyInjection;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Common.Publishing;
 using PlatformPublisher.Common.Services;
+using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Desktop.ViewModels;
 using PlatformPublisher.Kuaishou.Publishing;
 using PlatformPublisher.Persistence;
+using PublisherShared.Scheduling;
 using TikTokPublisher.Ui.ViewModels;
 using Xunit;
 using AccountStore = ChannelsPublisher.Core.Services.AccountStore;
@@ -104,10 +106,11 @@ public sealed class KuaishouCheckedQueueLoginTests
                 var requestType = vmType.GetNestedType("KuaishouPipelineRequest", BindingFlags.NonPublic)!;
                 var request = Activator.CreateInstance(requestType,
                     [PublishPlatform.KuaishouEnterpriseRevenue, knownAccount ? "test-account" : "", "", "", false, false, false, false, false,
-                        true, false, 1, "企业版", false, null, remoteVideoDedup])!;
+                        true, false, "企业版", false, null, remoteVideoDedup])!;
+                var gate = new KuaishouMachineGate(() => (1, QueueProjectSlotCoordinator.RoundRobinMode, 2, 3));
                 var run = (Task<(int Succeeded, int Failed, string Error)>)vmType
                     .GetMethod("RunKuaishouCheckedProjectsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .Invoke(vm, [new[] { first.ProjectDirectory, second.ProjectDirectory }, "test", request, timeout.Token])!;
+                    .Invoke(vm, [new[] { first.ProjectDirectory, second.ProjectDirectory }, "test", request, gate, timeout.Token])!;
                 var result = await run.WaitAsync(timeout.Token);
 
                 var saved = await jobs.LoadAsync(PublishJobScope.Kuaishou, timeout.Token);

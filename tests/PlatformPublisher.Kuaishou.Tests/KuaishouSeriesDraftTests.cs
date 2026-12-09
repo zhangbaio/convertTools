@@ -143,7 +143,7 @@ public sealed class KuaishouSeriesDraftTests
             ScreenwriterInfoJson = hasScreenwriter ? """[{"name":"个人编剧","gender":"女"}]""" : "[]",
         };
         var form = KuaishouPersonalFormResolver.Resolve(config);
-        var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise: false, [], form.CreditName);
+        var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise: false);
         Assert.Equal(hasDirector ? ("个人导演", "男") : ("个人制片人", "女"), director);
         Assert.Equal(hasScreenwriter ? ("个人编剧", "女") : ("个人制片人", "女"), screenwriter);
 
@@ -170,12 +170,12 @@ public sealed class KuaishouSeriesDraftTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void Enterprise_crew_uses_configured_roles_and_fills_each_missing_role_without_duplicate_names(
-        bool hasDirector, bool hasScreenwriter)
+    [InlineData(false, false, "导演姓名、编剧姓名")]
+    [InlineData(false, true, "导演姓名")]
+    [InlineData(true, false, "编剧姓名")]
+    [InlineData(true, true, "")]
+    public void Enterprise_crew_requires_each_role_in_account_configuration(
+        bool hasDirector, bool hasScreenwriter, string missing)
     {
         var config = new KuaishouPersonalConfig
         {
@@ -183,19 +183,17 @@ public sealed class KuaishouSeriesDraftTests
             ScreenwriterInfoJson = hasScreenwriter ? """[{"name":"顾承宇"}]""" : "坏格式",
         };
         var form = KuaishouPersonalFormResolver.Resolve(config);
-        KuaishouPersonalActor[] actors = [new("陆景深", "男", "男主"), new("苏晚晴", "女", "女主")];
-        const string producerName = "沈墨川";
-        var crew = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise: true, actors, producerName);
-
-        Assert.Equal(crew, KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise: true, actors, producerName));
-        Assert.NotEqual(crew.Director.Name, crew.Screenwriter.Name);
-        foreach (var member in new[] { crew.Director, crew.Screenwriter })
+        if (missing.Length > 0)
         {
-            Assert.DoesNotContain(actors, actor => actor.Name == member.Name);
-            Assert.NotEqual(producerName, member.Name);
+            var error = Assert.Throws<InvalidOperationException>(
+                () => KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise: true));
+            Assert.Contains(missing, error.Message);
+            return;
         }
-        Assert.Equal(hasDirector ? ("独立导演", "女") : hasScreenwriter ? ("周叙白", "男") : ("顾承宇", "男"), crew.Director);
-        Assert.Equal(hasScreenwriter ? ("顾承宇", "女") : hasDirector ? ("顾承宇", "男") : ("周叙白", "男"), crew.Screenwriter);
+
+        var crew = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise: true);
+        Assert.Equal(("独立导演", "女"), crew.Director);
+        Assert.Equal(("顾承宇", "女"), crew.Screenwriter);
     }
 
     [Fact]
@@ -214,18 +212,18 @@ public sealed class KuaishouSeriesDraftTests
                 NativeProducerName = "账号制片人",
                 NativeProducerGender = "男",
                 DirectorInfoJson = """[{"name":"当前导演","gender":"女"}]""",
+                ScreenwriterInfoJson = """[{"name":"当前编剧","gender":"男"}]""",
             };
             var form = KuaishouPersonalFormResolver.Resolve(config);
-            var actors = KuaishouPersonalFormResolver.ResolveUploadActors(directory.FullName, config, enterprise: true);
             var producer = KuaishouPersonalFormResolver.ResolveEnterpriseProducer(directory.FullName, config);
-            var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise: true, actors, producer.Name);
-            Assert.Equal(("项目制片人", "女"), producer);
+            var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise: true);
+            Assert.Equal(("账号制片人", "男"), producer);
             Assert.Equal(("当前导演", "女"), director);
-            Assert.NotEqual("旧制片人", screenwriter.Name);
+            Assert.Equal(("当前编剧", "男"), screenwriter);
 
             config.DirectorInfoJson = """[{"name":"新导演","gender":"男"}]""";
             Assert.Equal(("新导演", "男"),
-                KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise: true, actors, producer.Name).Director);
+                KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise: true).Director);
         }
         finally { directory.Delete(recursive: true); }
     }

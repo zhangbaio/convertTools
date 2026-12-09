@@ -215,7 +215,7 @@ public sealed class KuaishouPublishInfoService
 
         if (autoFillForm is not null)
         {
-            WriteAutoFill(autoFillPath, directories.WorkflowDirectory, draft, config, autoFillForm, enterprise);
+            WriteAutoFill(autoFillPath, draft, config, autoFillForm, enterprise);
             progress?.Report($"快手字段已补齐：{Path.GetFileName(autoFillPath)}");
         }
         else if (generatedAudience is not null)
@@ -321,12 +321,10 @@ public sealed class KuaishouPublishInfoService
     }
 
     private static void WriteAutoFill(
-        string path, string workflowDirectory, Draft draft, KuaishouPersonalConfig config,
-        KuaishouPersonalFormResolver.Resolved form, bool enterprise)
+        string path, Draft draft, KuaishouPersonalConfig config, KuaishouPersonalFormResolver.Resolved form, bool enterprise)
     {
+        var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise);
         var actors = KuaishouPersonalFormResolver.CompleteActors(config, draft.Actors);
-        var producerName = enterprise ? KuaishouPersonalFormResolver.ResolveEnterpriseProducer(workflowDirectory, config).Name : form.CreditName;
-        var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise, actors, producerName);
         var payload = new JsonObject
         {
             ["generated_at"] = DateTimeOffset.Now.ToString("s"),

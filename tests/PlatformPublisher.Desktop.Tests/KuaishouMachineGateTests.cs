@@ -24,6 +24,52 @@ public class KuaishouMachineGateTests
     }
 
     [Fact]
+    public async Task ProjectSlotsAreSharedAcrossManualAndDispatchAccountsWhenGlobalCapacityChanges()
+    {
+        var capacity = 6;
+        var lowerCapacityObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new KuaishouMachineGate(() =>
+        {
+            var limit = Volatile.Read(ref capacity);
+            if (limit == 2)
+                lowerCapacityObserved.TrySetResult();
+            return (limit, QueueProjectSlotCoordinator.RoundRobinMode, 2, 3);
+        });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var acquired = new List<IDisposable>();
+        try
+        {
+            Assert.Equal(6, gate.ProjectCapacity);
+            for (var index = 0; index < 6; index++)
+            {
+                var manual = index % 2 == 0;
+                acquired.Add(await gate.AcquireProjectAsync(manual ? "manual-account" : "dispatch-account",
+                    manual ? 0 : 1, timeout.Token));
+            }
+
+            var announced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pending = gate.AcquireProjectAsync("dispatch-account", 1, timeout.Token, () => announced.TrySetResult());
+            await announced.Task.WaitAsync(timeout.Token);
+            Assert.False(pending.IsCompleted);
+            Volatile.Write(ref capacity, 2);
+            await lowerCapacityObserved.Task.WaitAsync(timeout.Token);
+            Assert.Equal(2, gate.ProjectCapacity);
+
+            foreach (var slot in acquired.Take(4))
+                slot.Dispose();
+            Assert.False(pending.IsCompleted);
+            acquired[4].Dispose();
+
+            using var next = await pending.WaitAsync(timeout.Token);
+        }
+        finally
+        {
+            foreach (var slot in acquired)
+                slot.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task UploadSlotPrefersTheEarlierRowInTheList()
     {
         var gate = new KuaishouMachineGate(() => (4, QueueProjectSlotCoordinator.AccountOrderMode, 1, 3));

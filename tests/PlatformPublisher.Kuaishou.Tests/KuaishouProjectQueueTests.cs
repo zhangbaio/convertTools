@@ -11,23 +11,27 @@ public sealed class KuaishouProjectQueueTests
     [InlineData(1, 1)]
     [InlineData(4, 4)]
     [InlineData(5, 5)]
-    [InlineData(9, 5)]
-    public void NormalizeParallelism_ClampsToReferenceRange(int configured, int expected) =>
+    [InlineData(6, 6)]
+    [InlineData(12, 12)]
+    [InlineData(13, 12)]
+    public void NormalizeParallelism_UsesGlobalProjectRange(int configured, int expected) =>
         Assert.Equal(expected, KuaishouProjectQueue.NormalizeParallelism(configured));
 
-    [Fact]
-    public async Task RunAsync_OverlapsProjectsUpToParallelism()
+    [Theory]
+    [InlineData(2)]
+    [InlineData(6)]
+    public async Task RunAsync_OverlapsProjectsUpToParallelism(int capacity)
     {
         var active = 0;
         var max = 0;
         var overlap = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var run = KuaishouProjectQueue.RunAsync(2, 2, async (_, _) =>
+        var run = KuaishouProjectQueue.RunAsync(capacity, capacity, async (_, _) =>
         {
             var now = Interlocked.Increment(ref active);
             UpdateMax(ref max, now);
-            if (Volatile.Read(ref active) >= 2)
+            if (Volatile.Read(ref active) >= capacity)
                 overlap.TrySetResult();
             try
             {
@@ -41,7 +45,7 @@ public sealed class KuaishouProjectQueueTests
         }, CancellationToken.None);
 
         await overlap.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.Equal(2, Volatile.Read(ref max));
+        Assert.Equal(capacity, Volatile.Read(ref max));
         release.TrySetResult();
         await run;
     }

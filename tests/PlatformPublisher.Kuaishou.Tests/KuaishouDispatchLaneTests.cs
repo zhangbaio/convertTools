@@ -6,7 +6,7 @@ namespace PlatformPublisher.Kuaishou.Tests;
 public sealed class KuaishouDispatchLaneTests
 {
     [Fact]
-    public void Enqueue_StartsUpToClientParallelism()
+    public void Enqueue_StartsUpToGlobalParallelism()
     {
         var lane = new KuaishouDispatchLane<string>();
 
@@ -15,6 +15,18 @@ public sealed class KuaishouDispatchLaneTests
 
         Assert.Empty(held);
         Assert.Equal(2, lane.Running);
+        Assert.Equal(1, lane.Pending);
+    }
+
+    [Fact]
+    public void Enqueue_UsesTheGlobalLimitAboveTheFormerAccountMaximum()
+    {
+        var lane = new KuaishouDispatchLane<int>();
+        for (var index = 0; index < 6; index++)
+            Assert.Equal(index, Assert.Single(lane.Enqueue(index, 6)));
+
+        Assert.Empty(lane.Enqueue(6, 6));
+        Assert.Equal(6, lane.Running);
         Assert.Equal(1, lane.Pending);
     }
 

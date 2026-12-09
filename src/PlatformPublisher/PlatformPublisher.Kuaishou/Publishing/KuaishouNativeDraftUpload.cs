@@ -20,25 +20,14 @@ public sealed class KuaishouNativeDraftState
 public sealed record KuaishouNativeSaleDraft(string VersionName, int SaleType, int UnlockStart,
     int AdUnlockCount, int SeriesPriceCents, int EpisodePriceCents)
 {
-    internal static KuaishouNativeSaleDraft FromConfig(KuaishouPersonalConfig config, int episodeCount, string? savedVersionName = null)
+    internal static KuaishouNativeSaleDraft FromConfig(KuaishouPersonalConfig config, int episodeCount)
     {
-        var name = string.IsNullOrWhiteSpace(savedVersionName) ? "默认版本" : savedVersionName;
         if (config.FreeEpisodeCount < 0 || config.FreeEpisodeCount >= episodeCount)
-            throw new InvalidOperationException($"当前共 {episodeCount} 集，免费集数需小于总集数。");
-        var sale = KuaishouFormChoices.SaleTypeCode(config.SaleType);
-        var start = config.FreeEpisodeCount + 1;
-        if (sale == 3)
-        {
-            if (config.UnlockEpisodeCount < 1 || config.UnlockEpisodeCount > episodeCount - config.FreeEpisodeCount)
-                throw new InvalidOperationException("观看一次广告解锁的集数需介于 1 和收费集数之间。");
-            return new(name, sale, start, config.UnlockEpisodeCount, 0, 0);
-        }
+            throw new InvalidOperationException($"当前共 {episodeCount} 集，前 N 集免费需介于 0 和 {episodeCount - 1} 之间。");
+        if (config.UnlockEpisodeCount < 1 || config.UnlockEpisodeCount > episodeCount - config.FreeEpisodeCount)
+            throw new InvalidOperationException("观看一次广告解锁的集数需介于 1 和收费集数之间。");
 
-        var whole = KuaishouSeriesDraft.ToCents(config.SeriesPrice, "全剧价格");
-        var episode = sale == 2 ? KuaishouSeriesDraft.ToCents(config.EpisodePrice, "单集价格") : 0;
-        if (whole <= 0 || (sale == 2 && episode <= 0))
-            throw new InvalidOperationException("请填写大于零的售卖价格。");
-        return new(name, sale, start, 0, whole, episode);
+        return new("默认版本", 3, config.FreeEpisodeCount + 1, config.UnlockEpisodeCount, 0, 0);
     }
 
     public string Describe() => $"自然流量版本「{VersionName}」，分账，从第 {UnlockStart} 集开始" + (SaleType == 3
@@ -55,6 +44,7 @@ internal sealed class KuaishouNativeDraftUpload(
 {
     private const int CoverLimit = 5 * 1024 * 1024;
     private const int EpisodeCoverLimit = 10 * 1024 * 1024;
+    internal const string SaleSubmissionPending = "native_sale_submitting";
 
     internal static bool ShouldUse(PublishPlatform platform, KuaishouPersonalUploadState state) =>
         (platform is PublishPlatform.KuaishouEnterpriseRevenue or PublishPlatform.KuaishouPersonalRevenue) &&
@@ -103,7 +93,10 @@ internal sealed class KuaishouNativeDraftUpload(
             return;
         }
 
-        var sale = KuaishouNativeSaleDraft.FromConfig(config, data.VideoPaths.Count, native?.Sale?.VersionName);
+        if (state.CurrentStage == SaleSubmissionPending)
+            throw new InvalidOperationException("快手尚未确认上次新版提审结果。请在新版短剧列表核对审核与售卖版本状态。");
+
+        var sale = KuaishouNativeSaleDraft.FromConfig(config, data.VideoPaths.Count);
         Task SaveAsync(CancellationToken token) => stateStore.SaveAsync(data.WorkflowDirectory, state, token, job.Platform);
         try
         {
@@ -202,7 +195,31 @@ internal sealed class KuaishouNativeDraftUpload(
             state.Status = "draft_saved";
             state.CurrentStage = "native_sale_ready";
             await SaveAsync(CancellationToken.None);
-            progress?.Report($"快手新版草稿 {id} 已保存至提审前。{sale.Describe()} 可通过「检查草稿」打开售卖页核对。");
+            await client.CheckCanCreateSaleAsync(id, native, ct);
+            progress?.Report($"正在通过新版接口创建售卖版本并提审。{sale.Describe()}");
+            state.CurrentStage = SaleSubmissionPending;
+            await SaveAsync(ct);
+            var rejected = await client.SubmitSaleAsync(id, sale, ct);
+            if (rejected is not null)
+            {
+                state.CurrentStage = "native_sale_ready";
+                await SaveAsync(CancellationToken.None);
+                if (KuaishouDailyUploadLimit.Matches(rejected))
+                    throw new KuaishouDailyUploadLimitException();
+                throw new InvalidOperationException($"快手新版提交售卖审核失败：{rejected}");
+            }
+
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                if (await ReconcileReviewAsync(client, stateStore, job, data.WorkflowDirectory, state, ct))
+                {
+                    progress?.Report($"快手新版短剧 {id} 已确认提审。");
+                    return;
+                }
+                if (attempt < 4)
+                    await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            }
+            throw new InvalidOperationException("快手已接收新版提审请求，审核状态尚未确认。请稍后重试以同步结果。");
         }
         catch (Exception ex)
         {
@@ -250,6 +267,7 @@ internal sealed class KuaishouNativeDraftUpload(
         var size = await KuaishouPersonalFirstPageService.ProbeVideoSizeAsync(data.VideoPaths[0], ct);
         var form = KuaishouPersonalFormResolver.Resolve(config, size.Width, size.Height);
         var producer = ResolveProducer(data.WorkflowDirectory, config, enterprise);
+        var (director, writer) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise);
         var audience = KuaishouSeriesDraftClient.ReadAudienceGender(data.WorkflowDirectory, enterprise) ??
             throw new InvalidOperationException("缺少有效的剧集受众，请先执行 AI 改写或补字段。");
         var catalog = await KuaishouClassificationCatalog.LoadAsync(gateway, ct);
@@ -257,8 +275,6 @@ internal sealed class KuaishouNativeDraftUpload(
             Path.Combine(data.WorkflowDirectory, enterprise ? "kuaishou-enterprise-auto-fill.json" : "kuaishou-auto-fill.json"),
             data.Title, data.Intro, catalog,
             KuaishouClassificationRepair.ForAccount(readAiSettings, job.AccountId), progress, ct);
-        var actors = KuaishouPersonalFormResolver.ResolveUploadActors(data.WorkflowDirectory, config, enterprise);
-        var (director, writer) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise, actors, producer.Name);
         progress?.Report($"{job.Platform.DisplayName()}新版署名：导演 {director.Name} / {director.Gender}，编剧 {writer.Name} / {writer.Gender}。");
         var org = ResolveProductionOrganization(config, form, enterprise);
         if (org.Length == 0 || !DateTime.TryParse(form.BroadcastDate, out var broadcastDate) ||
@@ -301,7 +317,7 @@ internal sealed class KuaishouNativeDraftUpload(
                 },
             },
             hasFilingNo = false,
-            productionForm = form.ProductionForm,
+            productionForm = MapProductionForm(form.ProductionForm),
             productionDate = KuaishouSeriesDraft.ChinaMidnightUnixMilliseconds(new DateTime(form.ProductionYear, 1, 1)),
             productionCost = cost,
             episodeAvgTime = form.AverageDurationMinutes,
@@ -350,6 +366,13 @@ internal sealed class KuaishouNativeDraftUpload(
             throw new InvalidOperationException("请在个人版「发布配置 → 播出与人员」填写制片人姓名。");
         return (form.CreditName, MapGender(form.Gender, "制片人"));
     }
+
+    internal static string MapProductionForm(string productionForm) => productionForm switch
+    {
+        "横屏" => "horizontal",
+        "竖屏" => "vertical",
+        _ => throw new InvalidOperationException($"无法识别快手制片形式“{productionForm}”。"),
+    };
 
     internal static string MapGender(string? gender, string label) => gender?.Trim().ToLowerInvariant() switch
     {

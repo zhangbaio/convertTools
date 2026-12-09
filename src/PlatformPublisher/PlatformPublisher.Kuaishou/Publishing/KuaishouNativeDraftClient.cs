@@ -93,13 +93,62 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
         return row;
     }
 
-    private async Task ValidateDraftIdentityAsync(long id, KuaishouNativeDraftState draft, CancellationToken ct)
+    private async Task<JsonElement> ValidateDraftIdentityAsync(long id, KuaishouNativeDraftState draft, CancellationToken ct)
     {
         var info = await PostAsync("/content/manage/info/baseInfo", new { seriesId = id }, ct);
         if (Number(info, "seriesId") != id || Number(info, "seriesContentType") != Comic ||
             Text(info, "miniSeriesTitle") != draft.Title || Text(info, "coverImgKey") != draft.CoverKey ||
             (!string.IsNullOrEmpty(draft.PosterKey) && Text(info, "posterImgKey") != draft.PosterKey))
             throw new InvalidOperationException($"快手短剧 {id} 的内容类型、标题或封面与本地绑定不符。");
+        return info;
+    }
+
+    public async Task CheckCanCreateSaleAsync(long id, KuaishouNativeDraftState draft, CancellationToken ct)
+    {
+        var row = await ReadDraftRowAsync(id, ct);
+        if (Number(row, "seriesAuditStatus") != PendingSubmission)
+            throw new InvalidOperationException($"快手短剧 {id} 已离开待提交状态，请先核对审核进度。");
+
+        var info = await ValidateDraftIdentityAsync(id, draft, ct);
+        if (!long.TryParse(Property(row, "assetCount").ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var count) ||
+            count != 0 || Number(info, "defaultAssetId") != 0)
+            throw new InvalidOperationException($"快手短剧 {id} 已有售卖版本或版本状态未确认，请先核对原版本。");
+    }
+
+    public async Task<string?> SubmitSaleAsync(long id, KuaishouNativeSaleDraft sale, CancellationToken ct)
+    {
+        const string path = "/content/asset/manage/create";
+        var payload = new
+        {
+            seriesId = id,
+            relatedId = id,
+            assetName = sale.VersionName,
+            assetCreateScene = 0,
+            saleInfo = new { revenueType = 2, adUnlockCount = sale.AdUnlockCount },
+            unlockStart = sale.UnlockStart,
+            transSaleTypeFlag = false,
+            assetPromotionType = 2,
+            onlineType = 1,
+            seriesOnlineType = 1,
+            submitType = 1,
+        };
+
+        try
+        {
+            var json = await gateway.PostJsonResponseAsync(ApiRoot + path, JsonSerializer.Serialize(payload), ct);
+            using var response = JsonDocument.Parse(json);
+            if (!int.TryParse(Property(response.RootElement, "result").ToString(), out var result))
+                throw new InvalidOperationException("快手响应缺少售卖提审结果。");
+            if (result == 1)
+                return null;
+
+            var message = KuaishouSeriesDraft.ReadMessage(response.RootElement);
+            return message.Length == 0 ? $"平台拒绝请求（{result}）" : message[..Math.Min(message.Length, 300)];
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not KuaishouDailyUploadLimitException)
+        {
+            throw new InvalidOperationException($"快手新版接口 {path} 提审结果待核对：{ex.Message}", ex);
+        }
     }
 
     public async Task<long> CreateAsync(object fields, CancellationToken ct) =>

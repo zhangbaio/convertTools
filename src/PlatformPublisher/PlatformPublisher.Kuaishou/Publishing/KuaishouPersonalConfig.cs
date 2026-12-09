@@ -69,7 +69,7 @@ public sealed class KuaishouPersonalConfig
     [JsonIgnore] public string BroadcastChannel => "小屏APP";
     public string BroadcastDate { get; set; } = DateTime.Today.ToString("yyyy-MM-dd");
     public string SaleType { get; set; } = "观看广告解锁";
-    public int FreeEpisodeCount { get; set; } = 2;
+    public int FreeEpisodeCount { get; set; } = 3;
     public int UnlockEpisodeCount { get; set; } = 1;
     public string EpisodePrice { get; set; } = "0.11";
     public string SeriesPrice { get; set; } = "1";
@@ -125,7 +125,6 @@ public sealed class KuaishouPersonalConfig
     public bool ForceRerun { get; set; }
     public string RunMode { get; set; } = "auto";
     [JsonIgnore] public int LoginTimeoutSeconds => 300;
-    public int QueueMaxParallelProjects { get; set; } = 4;
     public int SubmitPreCheckWaitSeconds { get; set; }
     public int SubmitReadyCheckIntervalSeconds { get; set; } = 30;
     public int SubmitReadyCheckMax { get; set; } = 3;

@@ -279,7 +279,7 @@ public static class KuaishouArtifactColumnStatusReader
         if (upload.Bool("ReviewSubmitted") || upload.Bool("review_submitted"))
             return KuaishouUploadDeletionState.Submitted;
         if (status is "running" or "uploading" or "publishing" ||
-            stage is "submission_pending" or "final_action" or "review_submitted" or "submit_review" ||
+            stage is KuaishouNativeDraftUpload.SaleSubmissionPending or "submission_pending" or "final_action" or "review_submitted" or "submit_review" ||
             (stage == "videos_uploaded" && status is "failed" or "error" or "stopped"))
             return KuaishouUploadDeletionState.Unconfirmed;
         if (status is "success" or "completed" && stage is not ("videos_uploaded" or "final_hold" or "not_submitted"))

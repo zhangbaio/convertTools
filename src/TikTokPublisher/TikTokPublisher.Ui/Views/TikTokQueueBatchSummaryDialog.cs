@@ -12,25 +12,20 @@ internal sealed class TikTokQueueBatchSummaryDialog : Window
     {
         Title = title;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        if (failureDetails is null)
-        {
-            Width = 600;
-            Height = 360;
-            MinWidth = 420;
-            MinHeight = 240;
-        }
-        else
-        {
-            Width = 480;
-            MaxHeight = 320;
-            SizeToContent = SizeToContent.Height;
-            CanResize = false;
-        }
+        Width = 480;
+        MaxHeight = 320;
+        SizeToContent = SizeToContent.Height;
+        CanResize = false;
+
+        // The confirmation preview separates its count summary from the detailed lines with a blank line.
+        var sections = failureDetails is null ? summary.Split("\n\n", 2, StringSplitOptions.None) : [summary];
+        var details = failureDetails is null
+            ? sections.ElementAtOrDefault(1)
+            : string.Join("\n\n", failureDetails);
         var text = new TextBlock
         {
-            Text = summary,
+            Text = sections[0],
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Avalonia.Thickness(0, 0, 0, 16),
         };
         var primary = new Button
         {
@@ -45,6 +40,7 @@ internal sealed class TikTokQueueBatchSummaryDialog : Window
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
+            Margin = new Avalonia.Thickness(0, 12, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Right,
         };
         buttons.Children.Add(primary);
@@ -63,9 +59,9 @@ internal sealed class TikTokQueueBatchSummaryDialog : Window
         var root = new DockPanel { Margin = new Avalonia.Thickness(16) };
         DockPanel.SetDock(buttons, Dock.Bottom);
         root.Children.Add(buttons);
-        if (failureDetails is null)
+        if (string.IsNullOrWhiteSpace(details))
         {
-            root.Children.Add(new ScrollViewer { Content = text });
+            root.Children.Add(text);
         }
         else
         {
@@ -73,13 +69,12 @@ internal sealed class TikTokQueueBatchSummaryDialog : Window
             text.Margin = new Avalonia.Thickness(0, 0, 0, 8);
             DockPanel.SetDock(text, Dock.Top);
             root.Children.Add(text);
-            buttons.Margin = new Avalonia.Thickness(0, 10, 0, 0);
             root.Children.Add(new ScrollViewer
             {
                 MaxHeight = 200,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = new TextBlock { Text = string.Join("\n\n", failureDetails), TextWrapping = TextWrapping.Wrap },
+                Content = new TextBlock { Text = details, TextWrapping = TextWrapping.Wrap },
             });
         }
         Content = root;

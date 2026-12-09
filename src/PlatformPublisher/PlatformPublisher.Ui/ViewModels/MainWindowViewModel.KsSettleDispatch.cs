@@ -378,7 +378,7 @@ public sealed partial class MainWindowViewModel
         }
 
         EnqueueKsSettleLane(account, key, dirs.ToArray(), request, command, reportAsync);
-        AppendActivityLog($"快手分账{request.EditionLabel}已加入执行队列「{command.Title}」，按任务队列并发数同时执行 {request.Parallelism} 部。");
+        AppendActivityLog($"快手分账{request.EditionLabel}已加入执行队列「{command.Title}」，使用快手全局项目并发上限。");
         return new YunfanRemoteCommandResult("accepted", $"已开始执行「{command.Title}」");
     }
 
@@ -398,7 +398,7 @@ public sealed partial class MainWindowViewModel
         try
         {
             PrepareKuaishouLogProjects(targets, key);
-            var (succeeded, failed, error) = await RunKuaishouCheckedProjectsAsync(targets, key, request, cts.Token)
+            var (succeeded, failed, error) = await RunKuaishouCheckedProjectsAsync(targets, key, request, KuaishouMachineGate.Shared, cts.Token)
                 .ConfigureAwait(false);
             if (KuaishouDailyUploadLimit.Matches(error))
             {
@@ -635,6 +635,7 @@ public sealed partial class MainWindowViewModel
             Command = command,
             ReportAsync = reportAsync,
         };
+        var projectCapacity = KuaishouMachineGate.Shared.ProjectCapacity;
         IReadOnlyList<KsSettleLaneWork> started;
         var laneStarted = false;
         lock (_ksSettleLaneGate)
@@ -645,16 +646,13 @@ public sealed partial class MainWindowViewModel
                     throw new OperationCanceledException("软件正在退出，快手队列已停止启动。");
                 if (!_ksSettleLanes.TryGetValue(key, out var lane) || lane.Cts.IsCancellationRequested)
                 {
-                    lane = new KsSettleAccountLane { Parallelism = request.Parallelism };
+                    lane = new KsSettleAccountLane();
                     _ksSettleLanes[key] = lane;
                     _kuaishouAccountRuns[key] = lane.Cts;
                     laneStarted = true;
                     NotifyCommands();
                 }
-                else
-                {
-                    lane.Parallelism = request.Parallelism;
-                }
+                lane.Parallelism = projectCapacity;
                 foreach (var dir in directories)
                     lane.Directories.Add(dir);
                 started = lane.Scheduler.Enqueue(work, lane.Parallelism);
@@ -869,12 +867,6 @@ public sealed partial class MainWindowViewModel
             }
             : selected.Contains(step);
         var configPath = ResolveGlobalConfigPath(account, platform);
-        var config = KuaishouPersonalConfig.Load(new PublishJob
-        {
-            Platform = platform,
-            AccountId = account.Id,
-            ConfigPath = configPath,
-        });
         var dedup = selected.Contains(KuaishouVideoDedup.DispatchStep);
         return new KuaishouPipelineRequest(
             platform,
@@ -888,7 +880,6 @@ public sealed partial class MainWindowViewModel
             Has("auto_fill_info"),
             Has("upload_series"),
             applyVisible ? PipelineForceRerun : false,
-            KuaishouProjectQueue.NormalizeParallelism(config.QueueMaxParallelProjects),
             platform == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版",
             Has("auto_archive"),
             VideoDedupPreset: GetKuaishouDedupPreset(account.Id, dedup),

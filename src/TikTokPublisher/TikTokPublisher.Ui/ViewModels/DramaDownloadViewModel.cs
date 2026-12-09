@@ -1202,8 +1202,9 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             var plannedCount = picked.Count * (long)selected.Count;
             var unavailableCount = workspaceIssues.Length * (long)selected.Count;
             var readyCount = plannedCount - unavailableCount - duplicateCount;
-            var preview = $"{selected.Count} 部剧 × {picked.Count} 个账号，共 {plannedCount} 条待入队任务。\n"
-                + $"可直接入队 {readyCount} 条 · 已存在 {duplicateCount} 条 · 账号目录异常 {unavailableCount} 条";
+            var preview = $"将 {selected.Count} 部剧加入 {picked.Count} 个账号的队列，共 {plannedCount} 条任务。";
+            if (duplicateCount > 0 || unavailableCount > 0)
+                preview += $"\n可直接入队 {readyCount} 条 · 已存在 {duplicateCount} 条 · 账号目录异常 {unavailableCount} 条";
             if (conflicts.Lines.Count > 0)
                 preview += "\n\n" + string.Join("\n", conflicts.Lines);
             if (workspaceIssues.Length > 0)

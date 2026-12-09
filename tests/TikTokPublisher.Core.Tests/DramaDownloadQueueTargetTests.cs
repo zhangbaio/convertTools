@@ -122,7 +122,7 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
         var imports = new List<TikTokQueueImportRequest>();
         batch.Page.ConfirmQueueBatchAsync = (preview, hasDuplicates) =>
         {
-            Assert.Contains("5 部剧 × 100 个账号，共 500 条", preview);
+            Assert.Equal("将 5 部剧加入 100 个账号的队列，共 500 条任务。", preview.Split("\n\n", 2)[0]);
             Assert.False(hasDuplicates);
             Assert.All(batch.Targets, target => Assert.Empty(Directory.EnumerateFileSystemEntries(target.WorkspaceRoot)));
             return Task.FromResult<bool?>(true);
