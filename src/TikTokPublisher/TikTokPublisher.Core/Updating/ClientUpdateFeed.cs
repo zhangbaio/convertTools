@@ -69,7 +69,7 @@ public static class ClientUpdateFeed
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        using var response = await http.GetAsync($"{baseUrl}/api/client-update/current", cancellationToken);
+        using var response = await http.GetAsync($"{baseUrl}/api/client-update/current?fileDelta=1", cancellationToken);
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         using var document = JsonDocument.Parse(body);

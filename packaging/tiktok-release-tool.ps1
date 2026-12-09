@@ -14,7 +14,7 @@ $window = Read-ToolWindow (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ti
 $ui = @{}
 foreach ($name in @(
     'ServerUrl', 'RefreshVersion', 'OnlineVersion', 'CopySetupUrl', 'ReleaseVersion', 'ReleaseNotes',
-    'QuickRelease', 'DeltaUploadOnly', 'BuildRelease', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
+    'FullRelease', 'FileDelta', 'QuickRelease', 'BuildRelease', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
     'OperationStatus', 'OperationProgress', 'OperationPercent', 'PackedVersions', 'NoPackedVersions'
 )) {
     $ui[$name] = $window.FindName($name)
@@ -44,6 +44,11 @@ function Test-LocalPackage([string]$Directory, [string]$Version) {
     $feedPath = Join-Path $Directory 'releases.win.json'
     $fullName = "TikTok.ShortDramaAssistant-$Version-full.nupkg"
     try {
+        $fileDeltaManifest = Join-Path $Directory 'file-delta.json'
+        if (Test-Path -LiteralPath $fileDeltaManifest -PathType Leaf) {
+            $delta = Get-Content -LiteralPath $fileDeltaManifest -Raw | ConvertFrom-Json
+            return $delta.version -eq $Version -and (Test-Path -LiteralPath (Join-Path $Directory 'file-delta.zip') -PathType Leaf)
+        }
         if (-not (Test-Path -LiteralPath $feedPath -PathType Leaf) -or
             -not (Test-Path -LiteralPath (Join-Path $Directory $fullName) -PathType Leaf) -or
             -not (Get-ChildItem -LiteralPath $Directory -Filter '*Setup.exe' -File | Select-Object -First 1)) {
@@ -84,7 +89,8 @@ function Update-Controls {
         elseif ($exists) { '产物不完整' }
         else { '未打包' }
     $ui.ServerUrl.IsEnabled = $ui.RefreshVersion.IsEnabled = $ui.ReleaseVersion.IsEnabled = $ui.ReleaseNotes.IsEnabled = -not $busy
-    $ui.DeltaUploadOnly.IsEnabled = $ui.QuickRelease.IsEnabled = -not $busy -and $null -ne $script:onlineVersion
+    $ui.FullRelease.IsEnabled = -not $busy
+    $ui.FileDelta.IsEnabled = $ui.QuickRelease.IsEnabled = -not $busy -and $null -ne $script:onlineVersion
     $ui.BuildRelease.IsEnabled = -not $busy -and $canRelease -and -not $exists
     $ui.PublishRelease.IsEnabled = -not $busy -and $canRelease -and $ready
     $ui.DraftRelease.IsEnabled = $ui.PublishRelease.IsEnabled
@@ -168,14 +174,14 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft
 }
 
 $worker = {
-    param($Action, $PackageDir, $ServerUrl, $Version, $ReleaseDir, $Notes, $Credential, $Messages, $Quick, $DeltaUploadOnly)
+    param($Action, $PackageDir, $ServerUrl, $Version, $ReleaseDir, $Notes, $Credential, $Messages, $Quick, $FileDelta)
 
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     $PSStyle.OutputRendering = 'PlainText'
 
     function Read-OnlineRelease {
-        $release = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/current" -TimeoutSec 15
+        $release = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/current?fileDelta=1" -TimeoutSec 15
         if ($release.available -isnot [bool] -or
             ($release.available -and ($release.version -isnot [string] -or $release.setupUrl -isnot [string]))) {
             throw '更新接口返回的版本信息无效。'
@@ -192,7 +198,7 @@ $worker = {
 
     $runOperation = {
         if ($Action -eq 'Build') {
-            if (-not (Get-Command vpk -CommandType Application -ErrorAction SilentlyContinue)) {
+            if (-not $FileDelta -and -not (Get-Command vpk -CommandType Application -ErrorAction SilentlyContinue)) {
                 $toolDir = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.dotnet/tools'
                 if (($env:PATH -split ';') -notcontains $toolDir) { $env:PATH = "$toolDir;$env:PATH" }
                 if (-not (Get-Command vpk -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -206,7 +212,7 @@ $worker = {
                     if ($LASTEXITCODE -ne 0) { throw '安装 Velopack 失败，请检查 .NET SDK 和 NuGet 连接。' }
                 }
             }
-            & (Join-Path $PackageDir 'build-tiktok-client-update.ps1') -ServerUrl $ServerUrl -Version $Version -OnProgress $reportProgress -Quick:$Quick -DeltaUploadOnly:$DeltaUploadOnly
+            & (Join-Path $PackageDir 'build-tiktok-client-update.ps1') -ServerUrl $ServerUrl -Version $Version -OnProgress $reportProgress -Quick:$Quick -FileDelta:$FileDelta
         }
         else {
             $publishArgs = @{
@@ -278,7 +284,7 @@ function Start-ReleaseOperation([string]$Action) {
     $messages = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
     $pipeline = [powershell]::Create()
     [void]$pipeline.AddScript($worker.ToString()).AddArgument($Action).AddArgument($PSScriptRoot).AddArgument($serverUrl).
-        AddArgument($version).AddArgument($folder).AddArgument($notes).AddArgument($credential).AddArgument($messages).AddArgument([bool]$ui.QuickRelease.IsChecked).AddArgument([bool]$ui.DeltaUploadOnly.IsChecked)
+        AddArgument($version).AddArgument($folder).AddArgument($notes).AddArgument($credential).AddArgument($messages).AddArgument([bool]$ui.QuickRelease.IsChecked).AddArgument([bool]$ui.FileDelta.IsChecked)
     try { $pending = $pipeline.BeginInvoke() }
     catch {
         $pipeline.Dispose()

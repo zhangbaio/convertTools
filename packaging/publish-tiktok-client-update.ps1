@@ -26,7 +26,8 @@ if (-not (Test-Path -LiteralPath $releaseRoot)) {
 }
 
 $releaseIndexName = 'releases.win.json'
-$feedFile = Join-Path $releaseRoot $releaseIndexName
+$fileDelta = Test-Path -LiteralPath (Join-Path $releaseRoot 'file-delta.json') -PathType Leaf
+$feedFile = Join-Path $releaseRoot $(if ($fileDelta) { 'file-delta.json' } else { $releaseIndexName })
 if (-not (Test-Path -LiteralPath $feedFile)) {
     throw "发布目录里没有 releases.win.json。先用 vpk pack 生成升级包。"
 }
@@ -87,8 +88,13 @@ if (-not $settings.configured) { throw "XINGE 尚未配置发布存储凭据。"
 if ($Draft -and (-not $settings.PSObject.Properties['supportsDraft'] -or -not $settings.supportsDraft)) {
     throw '当前 XINGE 服务不支持登记待发布版本。'
 }
-$current = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/current"
+if ($fileDelta -and (-not $settings.PSObject.Properties['supportsFileDelta'] -or -not $settings.supportsFileDelta)) {
+    throw 'The release server does not support file deltas.'
+}
+$currentSuffix = if ($fileDelta) { '?fileDelta=1' } else { '' }
+$current = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/current$currentSuffix"
 $feed = Get-Content -LiteralPath $feedFile -Raw | ConvertFrom-Json
+if ($fileDelta -and [string]::IsNullOrWhiteSpace($Version)) { $Version = $feed.version }
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $full = @($feed.Assets) | Where-Object Type -eq "Full" |
         Sort-Object { [version]$_.Version } -Descending | Select-Object -First 1
@@ -99,7 +105,7 @@ if ($current.available -and [version]$Version -le [version]$current.version) {
     throw "新版本必须高于当前发布版本 $($current.version)。"
 }
 $releaseId = [guid]::NewGuid().ToString("N")
-$upload = @{ Done = 0; Total = @($feed.Assets).Count + 2; Bytes = 0L; TotalBytes = 0L }
+$upload = @{ Done = 0; Total = $(if ($fileDelta) { 2 } else { @($feed.Assets).Count + 2 }); Bytes = 0L; TotalBytes = 0L }
 
 function Send-ReleaseFile {
     param([Parameter(Mandatory = $true)][string]$Path, [string]$Name = [System.IO.Path]::GetFileName($Path), $Ticket)
@@ -158,6 +164,23 @@ function Show-UploadFile([string]$Name) {
 }
 
 $setupName = 'TikTok.ShortDramaAssistant-Setup.exe'
+if ($fileDelta) {
+    $patch = Get-Item -LiteralPath (Join-Path $releaseRoot 'file-delta.zip')
+    if ($feed.version -ne $Version -or $patch.Length -ne [long]$feed.patchSize -or
+        (Get-FileHash -LiteralPath $patch.FullName).Hash -ne $feed.patchSHA256) {
+        throw 'File delta does not match its manifest.'
+    }
+    $upload.TotalBytes = $patch.Length + (Get-Item -LiteralPath $feedFile).Length
+    Show-UploadFile $patch.Name
+    Send-ReleaseFile -Path $patch.FullName
+    Show-UploadFile 'file-delta.json'
+    Send-ReleaseFile -Path $feedFile
+    $payload = @{ releaseId = $releaseId; version = $Version; notes = $Notes; setupFile = $setupName; draft = [bool]$Draft; fileDelta = $true }
+    $published = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/releases" -Method POST -WebSession $session -ContentType "application/json" -Body ($payload | ConvertTo-Json)
+    & $OnProgress 100 "File delta $($published.version) registered"
+    return $published
+}
+
 $quickMarker = Join-Path $releaseRoot 'quick-release.json'
 $quick = Test-Path -LiteralPath $quickMarker -PathType Leaf
 $deltaUploadOnly = $false

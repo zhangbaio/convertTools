@@ -9,6 +9,9 @@ internal static class ClientUpdateCoordinator
     {
         ClientUpdateRuntime.CheckAsync = async (feedUrl, cancellationToken) =>
         {
+            if (Uri.TryCreate(feedUrl, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.AbsolutePath.EndsWith("/file-delta.json", StringComparison.Ordinal))
+                return await ClientFileDelta.CheckAsync(uri, hasActiveTasks, saveBeforeRestart, cancellationToken).ConfigureAwait(false);
+
             var manager = new UpdateManager(feedUrl);
             var currentVersion = manager.CurrentVersion?.ToString() ?? "";
             if (!manager.IsInstalled)

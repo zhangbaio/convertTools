@@ -17,6 +17,8 @@ $fixture = @{
     CurrentCalled = $false
     Quick = $false
     InstallerReused = $false
+    FileDelta = $false
+    FileDeltaUploads = [Collections.Generic.List[string]]::new()
     DeltaOnly = $false
     IndexLength = 0
     TestInstallerUpload = $false
@@ -29,6 +31,14 @@ function Send-FixtureStatus($Status) {
 }
 
 function Invoke-WebRequest($Uri, $Method, $ContentType, $Headers, $InFile) {
+    if ($fixture.FileDelta) {
+        $name = ([uri]$Uri).Segments[-1]
+        if ($Method -eq 'PUT') { $fixture.FileDeltaUploads.Add($name); return }
+        if ($Method -eq 'HEAD') {
+            return @{ Headers = @{ 'Content-Length' = (Get-Item -LiteralPath (Join-Path $testRoot $name)).Length } }
+        }
+        throw 'Unexpected file delta request.'
+    }
     if ($fixture.Quick) {
         if ($Method -eq 'HEAD') {
             $length = if ($Uri -eq 'https://release.test/get/index') { $fixture.IndexLength } else { 8 }
@@ -62,7 +72,11 @@ function Invoke-RestMethod($Uri, $Method, $WebSession, $ContentType, $Body, $Tim
                 throw 'The login session was not reused'
             }
             if ($fixture.SettingsFailure) { Send-FixtureStatus $fixture.SettingsFailure }
-            [pscustomobject]@{ configured = $fixture.SettingsConfigured; supportsDeltaRebuild = $true }
+            [pscustomobject]@{ configured = $fixture.SettingsConfigured; supportsDeltaRebuild = $true; supportsFileDelta = $true }
+        }
+        'https://release.test/api/client-update/current?fileDelta=1' {
+            if (-not $fixture.FileDelta) { throw 'Unexpected file delta capability' }
+            return @{ available = $true; version = '4.0.1' }
         }
         'https://release.test/api/client-update/current' {
             $fixture.CurrentCalled = $true
@@ -71,6 +85,11 @@ function Invoke-RestMethod($Uri, $Method, $WebSession, $ContentType, $Body, $Tim
             else { @{ available = $true; version = '4.0.0' } }
         }
         'https://release.test/api/client-update/upload-ticket' {
+            if ($fixture.FileDelta) {
+                $name = ($Body | ConvertFrom-Json).fileName
+                if ($name -notin @('file-delta.zip','file-delta.json')) { throw 'File delta attempted to upload a full package.' }
+                return [pscustomobject]@{ url = "https://release.test/put/$name"; publicUrl = "https://release.test/get/$name"; contentType = 'application/octet-stream'; headers = [pscustomobject]@{} }
+            }
             if ($fixture.Quick) {
                 $request = $Body | ConvertFrom-Json
                 if ($fixture.DeltaOnly -and $request.fileName -like '*-full.nupkg') { throw 'Delta-only must not request a full upload.' }
@@ -93,6 +112,11 @@ function Invoke-RestMethod($Uri, $Method, $WebSession, $ContentType, $Body, $Tim
             }
         }
         'https://release.test/api/client-update/releases' {
+            if ($fixture.FileDelta) {
+                $request = $Body | ConvertFrom-Json
+                if (-not $request.fileDelta -or $request.PSObject.Properties['rebuildFrom']) { throw 'File delta requested server rebuild.' }
+                return [pscustomobject]@{ version = '4.0.2' }
+            }
             if (-not $fixture.Quick -or -not $fixture.InstallerReused) { throw 'Unexpected release registration.' }
             if ($fixture.DeltaOnly) {
                 $request = $Body | ConvertFrom-Json
@@ -181,6 +205,15 @@ try {
     Set-Content -LiteralPath $marker -Value '{"baseVersion":"4.0.0","deltaUploadOnly":true}'
     & $publish -ServerUrl 'https://release.test' -ReleaseDir $testRoot -Version '4.0.1' -Credential $credential | Out-Null
     if (-not $fixture.InstallerReused) { throw 'Delta-only release did not reuse the installer.' }
+    $fixture.FileDelta = $true
+    $filePatch = Join-Path $testRoot 'file-delta.zip'
+    $fileIndex = Join-Path $testRoot 'file-delta.json'
+    $quickFiles += @($filePatch, $fileIndex)
+    Set-Content -LiteralPath $filePatch -Value 'file delta fixture'
+    @{ version = '4.0.2'; patchSize = (Get-Item $filePatch).Length; patchSHA256 = (Get-FileHash $filePatch).Hash } |
+        ConvertTo-Json | Set-Content -LiteralPath $fileIndex
+    & $publish -ServerUrl 'https://release.test' -ReleaseDir $testRoot -Version '4.0.2' -Credential $credential | Out-Null
+    if (($fixture.FileDeltaUploads -join ',') -ne 'file-delta.zip,file-delta.json') { throw 'Incorrect file-delta uploads.' }
     Write-Output 'Client release authentication, preflight and installer selection tests passed.'
 }
 finally {
