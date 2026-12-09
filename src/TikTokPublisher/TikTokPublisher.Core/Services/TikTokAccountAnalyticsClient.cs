@@ -9,6 +9,8 @@ namespace TikTokPublisher.Core.Services;
 public sealed class TikTokAccountAnalyticsClient
 {
     private const string Origin = "https://www.tiktokdramacenter.com";
+    public const string DailyStatsPath = "/api/content-partner/analytics/v2/institution/daily-stats";
+    private const string SeriesStatsPath = "/api/content-partner/analytics/v2/institution/contract-stats-list";
 
     internal Task<string> PostCatalogPageAsync(
         string site,
@@ -42,7 +44,7 @@ public sealed class TikTokAccountAnalyticsClient
         });
         return await SendAsync(
             HttpMethod.Post,
-            Origin + "/api/content-partner/analytics/institution/daily-stats",
+            Origin + DailyStatsPath,
             Origin + "/analytics/content-performance",
             cookieHeader,
             proxy,
@@ -61,12 +63,10 @@ public sealed class TikTokAccountAnalyticsClient
         {
             pageNum,
             pageSize,
-            sortField = "innerfeedVv",
-            sortOrder = "desc",
         });
         return await SendAsync(
             HttpMethod.Post,
-            Origin + "/api/content-partner/analytics/institution/contract-stats-list",
+            Origin + SeriesStatsPath,
             Origin + "/analytics/content-performance",
             cookieHeader,
             proxy,

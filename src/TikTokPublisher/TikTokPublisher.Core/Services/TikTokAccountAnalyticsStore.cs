@@ -225,7 +225,7 @@ public sealed class TikTokAccountAnalyticsStore
                 INSERT INTO account_daily_stats (account_id, event_date, total_views, valid_views, fetched_at, valid_views_reported)
                 VALUES ($id, $date, $total, $valid, $at, $reported)
                 ON CONFLICT(account_id, event_date) DO UPDATE SET
-                    total_views = excluded.total_views,
+                    total_views = CASE WHEN $totalReported = 1 THEN excluded.total_views ELSE account_daily_stats.total_views END,
                     valid_views = excluded.valid_views,
                     fetched_at = excluded.fetched_at,
                     valid_views_reported = excluded.valid_views_reported
@@ -235,6 +235,7 @@ public sealed class TikTokAccountAnalyticsStore
             cmd.Parameters.AddWithValue("$id", accountId);
             cmd.Parameters.AddWithValue("$date", row.Date.ToString("yyyy-MM-dd"));
             cmd.Parameters.AddWithValue("$total", row.TotalViews);
+            cmd.Parameters.AddWithValue("$totalReported", row.TotalViewsReported);
             cmd.Parameters.AddWithValue("$valid", row.ValidViews);
             cmd.Parameters.AddWithValue("$at", now);
             cmd.Parameters.AddWithValue("$reported", (object?)row.ValidViewsReported ?? DBNull.Value);

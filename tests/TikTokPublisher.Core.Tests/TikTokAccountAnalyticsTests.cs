@@ -39,17 +39,18 @@ public class TikTokAccountAnalyticsTests
     }
 
     [Fact]
-    public void First_sync_starts_at_the_platform_earliest_day_and_splits_180_day_windows()
+    public void First_sync_starts_at_the_platform_earliest_day_and_splits_60_day_windows()
     {
         var today = new DateOnly(2026, 10, 12);
         var start = TikTokAccountAnalyticsLogic.NextDailyStart(null, today);
         Assert.Equal(new DateOnly(2026, 3, 1), start);
         var windows = TikTokAccountAnalyticsLogic.Windows(start, today).ToList();
-        Assert.Equal(2, windows.Count);
+        Assert.Equal(4, windows.Count);
         Assert.Equal(new DateOnly(2026, 3, 1), windows[0].Start);
         Assert.Equal(windows[0].End.AddDays(1), windows[1].Start);
         Assert.Equal(today, windows[^1].End);
-        Assert.True(windows.All(item => item.End.DayNumber - item.Start.DayNumber + 1 <= 180));
+        Assert.True(windows.All(item => item.End.DayNumber - item.Start.DayNumber + 1 <= 60));
+        Assert.Equal(windows, TikTokAccountAnalyticsLogic.DailySyncWindows([], today).ToList());
     }
 
     [Fact]
@@ -166,6 +167,42 @@ public class TikTokAccountAnalyticsTests
             Assert.Equal(2, monthly.CoveredDays);
             Assert.Equal(rows[1].Date, monthly.LatestDate);
             Assert.Equal(100, Assert.Single(TikTokAccountAnalyticsLogic.SumByMonth(reopened.ListDaily("b"))).ValidViews);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void V2_daily_response_without_total_views_updates_valid_views_and_preserves_known_totals()
+    {
+        const string json = """
+            {"code":0,"data":{"latestEventDate":"2026-12-02",
+              "actualDateRangeStart":"2026-12-01","actualDateRangeEnd":"2026-12-02","dailyRows":[
+                {"eventDate":"2026-12-01","metrics":{"innerfeedVv":"22"}},
+                {"eventDate":"2026-12-02","metrics":{"innerfeedVv":"0"}}
+              ]}}
+            """;
+        var start = new DateOnly(2026, 12, 1);
+        var end = new DateOnly(2026, 12, 4);
+        var directory = Directory.CreateTempSubdirectory("tiktok-v2-daily-");
+        try
+        {
+            var store = new TikTokAccountAnalyticsStore(Path.Combine(directory.FullName, "analytics.db"));
+            store.UpsertDaily("a", [new(start, 150, 18)]);
+            store.UpsertDaily("a", TikTokAccountAnalyticsLogic.ParseDailyStats(json, start, end));
+            var saved = store.ListDaily("a");
+            Assert.Equal(2, saved.Count);
+            Assert.Equal(150, saved[0].TotalViews);
+            Assert.Equal(22, saved[0].ValidViews);
+            Assert.True(saved[1].HasValidViews);
+            Assert.Equal(0, saved[1].ValidViews);
+            var report = TikTokPublisher.Ui.Services.TikTokDailyAnalyticsService.Parse(json, start, end);
+            Assert.Equal(2, report.Rows.Count);
+            Assert.Null(report.Rows[0].TotalViews);
+            Assert.Equal(22, report.Rows[0].ValidViews);
         }
         finally
         {
