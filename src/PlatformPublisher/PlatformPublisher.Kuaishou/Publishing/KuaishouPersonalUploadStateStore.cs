@@ -11,6 +11,7 @@ public sealed class KuaishouPersonalUploadState
     public string CurrentStage { get; set; } = "pending";
     public string LastError { get; set; } = string.Empty;
     public string MiniSeriesId { get; set; } = string.Empty;
+    public KuaishouNativeDraftState? NativeDraft { get; set; }
     public bool FirstPageCompleted { get; set; }
     public bool EpisodeInfoCompleted { get; set; }
     public bool VideosUploaded { get; set; }
@@ -94,7 +95,8 @@ public sealed class KuaishouPersonalUploadStateStore
             var state = JsonSerializer.Deserialize<KuaishouPersonalUploadState>(json, JsonOptions)
                         ?? new KuaishouPersonalUploadState();
             using var document = JsonDocument.Parse(json);
-            ApplyLegacyState(document.RootElement, state);
+            if (state.NativeDraft is null)
+                ApplyLegacyState(document.RootElement, state);
             _databaseStore?.Save(workflowDirectory, documentType, state);
             return state;
         }

@@ -1,0 +1,182 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace PlatformPublisher.Kuaishou.Publishing;
+
+internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway)
+{
+    internal const string EntryUrl = KuaishouApiSession.Origin + "/page/content/content-management";
+    internal const string ApiRoot = KuaishouApiSession.Origin + "/rest/ad/native/series";
+    internal const string ListPath = "/rest/ad/native/series/content/query/list";
+    private const int Comic = 2;
+    private const int PendingSubmission = 1;
+    private const int SaveDraft = 1;
+    private const int LocalVideoResource = 1;
+
+    public async Task CheckAccountAsync(string expectedName, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(expectedName))
+            throw new InvalidOperationException("请在企业版发布配置中填写登录账号的快手昵称。");
+        var profile = ParseData(await gateway.GetAsync(
+            KuaishouApiSession.Origin + "/rest/ad/miniSeries/pc/teacher/info?withToken=false", ct));
+        if (!string.Equals(Text(profile, "name"), expectedName.Trim(), StringComparison.Ordinal))
+            throw new InvalidOperationException("快手会话的账号昵称与企业版发布配置不符，请重新登录当前账号。");
+        var result = ParseData(await gateway.GetAsync(ApiRoot + "/account/identity", ct));
+        if (Property(result, "hasCopyrightPermission").ValueKind != JsonValueKind.True)
+            throw new InvalidOperationException("当前快手经营者账号没有版权内容上传权限。");
+    }
+
+    public async Task<IReadOnlyList<long>> FindByTitleAsync(string title, CancellationToken ct)
+    {
+        const string firstPage = "";
+        var cursor = firstPage;
+        var ids = new List<long>();
+        for (var page = 0; page < 10; page++)
+        {
+            var data = await PostAsync("/content/query/suggest", new { keyword = title, cursor }, ct);
+            foreach (var row in Rows(data, "items"))
+                if (Text(row, "name") == title)
+                    ids.Add(RequiredId(row, "id"));
+
+            var nextCursor = Text(data, "nextCursor");
+            if (nextCursor is "" or "-1")
+                return ids.Distinct().ToArray();
+            if (nextCursor == cursor)
+                break;
+            cursor = nextCursor;
+        }
+
+        throw new InvalidOperationException("快手未能确认同名短剧查询完整，已暂停创建草稿。");
+    }
+
+    public async Task CheckDraftAsync(long id, KuaishouNativeDraftState draft, CancellationToken ct)
+    {
+        var filter = new
+        {
+            seriesIdList = new[] { id },
+            pageQueryParam = new { pageIndex = 1, pageSize = 1 },
+        };
+        JsonElement row = default;
+        for (var attempt = 0; attempt < 6; attempt++)
+        {
+            if (attempt > 0)
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            var list = await PostAsync("/content/query/list", filter, ct);
+            row = Rows(list, "data").SingleOrDefault(item => Number(item, "seriesId") == id);
+            if (row.ValueKind != JsonValueKind.Undefined)
+                break;
+        }
+        if (Number(row, "seriesAuditStatus") != PendingSubmission)
+        {
+            var status = Text(row, "seriesAuditStatusDesc");
+            throw new InvalidOperationException(status.Length > 0
+                ? $"快手短剧 {id} 当前为「{status}」，只有待提交草稿可以续传。"
+                : $"快手短剧 {id} 当前无法确认是待提交草稿，请在新版短剧列表核对。");
+        }
+        var info = await PostAsync("/content/manage/info/baseInfo", new { seriesId = id }, ct);
+        if (Number(info, "seriesId") != id || Number(info, "seriesContentType") != Comic ||
+            Text(info, "miniSeriesTitle") != draft.Title || Text(info, "coverImgKey") != draft.CoverKey ||
+            (!string.IsNullOrEmpty(draft.PosterKey) && Text(info, "posterImgKey") != draft.PosterKey))
+            throw new InvalidOperationException($"快手短剧 {id} 的内容类型、标题或封面与本地绑定不符。");
+    }
+
+    public async Task<long> CreateAsync(object fields, CancellationToken ct) =>
+        RequiredId(await PostAsync("/content/manage/create/baseInfo", fields, ct), "seriesId");
+
+    public async Task<string> UploadImageAsync(string path, string label, int byteLimit, CancellationToken ct)
+    {
+        var data = ParseData(await gateway.UploadFileAsync(ApiRoot + "/content/manage/uploadImg", path, label, byteLimit, ct));
+        var key = Text(data, "imgKey");
+        return key.Length > 0 ? key : throw new InvalidOperationException($"{label}上传未返回文件标识。");
+    }
+
+    public async Task<IReadOnlyList<KuaishouNativeEpisode>> ReadEpisodesAsync(long id, CancellationToken ct)
+    {
+        var data = await PostAsync("/content/manage/info/episodeInfo", new { seriesId = id }, ct);
+        if (Number(data, "seriesId") != id)
+            throw new InvalidOperationException($"快手未返回短剧 {id} 的分集信息。");
+        return Rows(data, "episodeInfoList")
+            .Select(row => new KuaishouNativeEpisode(
+                checked((int)Number(row, "episodeSeqNo")), RequiredId(row, "episodeId"), Text(row, "episodeTitle"),
+                Text(row, "coverImgKey"), Number(row, "videoResourceId"), Text(row, "videoPreviewUrl").Length > 0))
+            .OrderBy(row => row.Number).ToArray();
+    }
+
+    public async Task SaveEpisodesAsync(long id, IReadOnlyList<KuaishouNativeEpisode> episodes, bool update, CancellationToken ct)
+    {
+        var items = episodes.Select(episode =>
+        {
+            var item = new Dictionary<string, object>
+            {
+                ["episodeSeqNo"] = episode.Number,
+                ["episodeTitle"] = episode.Title,
+                ["coverImgKey"] = episode.CoverKey,
+            };
+            if (episode.Id > 0)
+                item["episodeId"] = episode.Id;
+            if (episode.ResourceId > 0)
+            {
+                item["videoResourceType"] = LocalVideoResource;
+                item["videoResourceId"] = episode.ResourceId;
+            }
+            return item;
+        });
+        await PostAsync(update ? "/content/manage/update/episodeInfo" : "/content/manage/create/episodeInfo",
+            new { seriesId = id, episodeInfoList = items, submitType = SaveDraft }, ct);
+    }
+
+    public async Task<long> UploadEpisodeAsync(string path, int number, int count, IProgress<string>? progress, CancellationToken ct)
+    {
+        var data = await PostAsync("/content/manage/create/videoUpload/start", new { }, ct);
+        var id = RequiredId(data, "videoResourceId");
+        var token = Text(data, "uploadToken");
+        var endpoint = Property(data, "httpEndpointList");
+        var host = endpoint.ValueKind == JsonValueKind.Array
+            ? endpoint.EnumerateArray().Select(e => e.GetString()).FirstOrDefault(e => !string.IsNullOrWhiteSpace(e))
+            : null;
+        if (token.Length == 0 || host is null ||
+            !Uri.TryCreate(KuaishouApiVideoUploader.EndpointOrigin(host), UriKind.Absolute, out var uploadUri) ||
+            uploadUri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidOperationException("快手未返回有效的 HTTPS 视频上传地址。");
+
+        var ticket = new KuaishouApiVideoUploader.UploadTicket(host, token, id.ToString(CultureInfo.InvariantCulture));
+        await KuaishouApiVideoUploader.TransferTicketAsync(gateway, ticket, path, number - 1, count, progress, ct);
+        await PostAsync("/content/manage/create/videoUpload/finish", new { videoResourceId = id, uploadToken = token, success = true }, ct);
+        return id;
+    }
+
+    private async Task<JsonElement> PostAsync(string path, object payload, CancellationToken ct) =>
+        ParseData(await gateway.PostJsonAsync(ApiRoot + path, JsonSerializer.Serialize(payload), ct));
+
+    private static JsonElement ParseData(string json)
+    {
+        using var body = JsonDocument.Parse(json);
+        KuaishouSeriesDraft.EnsureSuccess(body.RootElement);
+        var data = Property(body.RootElement, "data");
+        return data.ValueKind == JsonValueKind.Undefined ? default : data.Clone();
+    }
+
+    private static IEnumerable<JsonElement> Rows(JsonElement data, string name)
+    {
+        var items = Property(data, name);
+        if (items.ValueKind == JsonValueKind.Array)
+            return items.EnumerateArray();
+        if (items.ValueKind == JsonValueKind.Null)
+            return [];
+        throw new InvalidOperationException($"快手响应缺少 {name} 列表。");
+    }
+
+    private static JsonElement Property(JsonElement value, string key) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out var item) ? item : default;
+
+    private static string Text(JsonElement value, string key) =>
+        Property(value, key) is { ValueKind: JsonValueKind.String } item ? item.GetString() ?? "" : "";
+
+    private static long Number(JsonElement row, string key) =>
+        long.TryParse(Property(row, key).ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : 0;
+
+    private static long RequiredId(JsonElement row, string key) =>
+        Number(row, key) is > 0 and var value ? value : throw new InvalidOperationException($"快手未返回有效的 {key}。");
+}
+
+internal sealed record KuaishouNativeEpisode(int Number, long Id, string Title, string CoverKey, long ResourceId, bool HasPreview);

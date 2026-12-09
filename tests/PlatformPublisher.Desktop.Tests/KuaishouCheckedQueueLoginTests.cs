@@ -73,9 +73,10 @@ public sealed class KuaishouCheckedQueueLoginTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData(false)]
-    public async Task UploadWithoutDedupUsesOriginalsAndContinuesAfterLoginFailure(bool? remoteVideoDedup)
+    [InlineData(null, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task UploadWithoutDedupUsesOriginalsAndPausesTheKnownAccountAfterLoginFailure(bool? remoteVideoDedup, bool knownAccount)
     {
         var root = Directory.CreateTempSubdirectory("kuaishou-checked-login-");
         try
@@ -102,22 +103,35 @@ public sealed class KuaishouCheckedQueueLoginTests
                 await vm.Initialization.WaitAsync(timeout.Token);
                 var requestType = vmType.GetNestedType("KuaishouPipelineRequest", BindingFlags.NonPublic)!;
                 var request = Activator.CreateInstance(requestType,
-                    [PublishPlatform.KuaishouEnterpriseRevenue, "", "", "", false, false, false, false, false,
+                    [PublishPlatform.KuaishouEnterpriseRevenue, knownAccount ? "test-account" : "", "", "", false, false, false, false, false,
                         true, false, 1, "企业版", false, null, remoteVideoDedup])!;
                 var run = (Task<(int Succeeded, int Failed, string Error)>)vmType
                     .GetMethod("RunKuaishouCheckedProjectsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .Invoke(vm, [new[] { first.ProjectDirectory, second.ProjectDirectory }, "test", request, timeout.Token])!;
                 var result = await run.WaitAsync(timeout.Token);
 
-                Assert.Equal((1, 1, KuaishouPassTokenLogin.Message), result);
-                Assert.Equal(new[] { (first.Id, true), (second.Id, true) }, adapter.Attempts);
                 var saved = await jobs.LoadAsync(PublishJobScope.Kuaishou, timeout.Token);
                 var failed = saved.Single(job => job.Id == first.Id);
-                Assert.Equal(PublishJobStepStatus.Failed, failed.StepStates["weixin-upload"].Status);
-                Assert.Equal(KuaishouPassTokenLogin.Message, failed.StepStates["weixin-upload"].Message);
+                if (knownAccount)
+                {
+                    Assert.Equal((0, 0), (result.Succeeded, result.Failed));
+                    Assert.Contains("扫码", result.Error);
+                    Assert.Equal(new[] { (first.Id, true) }, adapter.Attempts);
+                    Assert.Equal(PublishJobStatus.Blocked, failed.Status);
+                    Assert.Equal(PublishJobStepStatus.Pending, failed.StepStates["weixin-upload"].Status);
+                    Assert.Equal(result.Error, failed.StepStates["weixin-upload"].Message);
+                    Assert.Equal(PublishJobStepStatus.Pending, saved.Single(job => job.Id == second.Id).StepStates["weixin-upload"].Status);
+                }
+                else
+                {
+                    Assert.Equal((1, 1, KuaishouPassTokenLogin.Message), result);
+                    Assert.Equal(new[] { (first.Id, true), (second.Id, true) }, adapter.Attempts);
+                    Assert.Equal(PublishJobStepStatus.Failed, failed.StepStates["weixin-upload"].Status);
+                    Assert.Equal(KuaishouPassTokenLogin.Message, failed.StepStates["weixin-upload"].Message);
+                    Assert.Equal(PublishJobStepStatus.Succeeded, saved.Single(job => job.Id == second.Id).StepStates["weixin-upload"].Status);
+                }
                 Assert.Equal(PublishJobStepStatus.Succeeded, failed.StepStates["download"].Status);
                 Assert.Equal("原下载结果", failed.StepStates["download"].Message);
-                Assert.Equal(PublishJobStepStatus.Succeeded, saved.Single(job => job.Id == second.Id).StepStates["weixin-upload"].Status);
                 Assert.All(saved, job => Assert.True(job.IsChecked));
             }
             finally
@@ -128,6 +142,7 @@ public sealed class KuaishouCheckedQueueLoginTests
             PublishJob NewJob(string name) => new()
             {
                 Platform = PublishPlatform.KuaishouEnterpriseRevenue,
+                AccountId = knownAccount ? "test-account" : "",
                 ProjectName = name,
                 ProjectDirectory = root.CreateSubdirectory(name).FullName,
                 IsChecked = true,

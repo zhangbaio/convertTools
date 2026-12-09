@@ -221,6 +221,8 @@ public sealed class KuaishouApiUploadService
         if (data.VideoPaths.Count == 0)
             throw new InvalidOperationException("这部本地剧没有可上传的视频。");
         var state = _stateStore.Load(data.WorkflowDirectory, job.Platform);
+        if (state.NativeDraft is not null)
+            throw new InvalidOperationException("新版草稿已绑定当前项目，请在任务队列继续上传。");
         var binding = KuaishouDraftReplace.BindingMessage(state.MiniSeriesId, id);
         if (binding.Length > 0)
             throw new InvalidOperationException(binding);

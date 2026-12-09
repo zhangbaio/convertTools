@@ -30,6 +30,13 @@ public sealed partial class MainWindowViewModel
                     throw new InvalidOperationException("这部剧正在执行，请稍后再检查草稿。");
                 try
                 {
+                    if (LoadKuaishouUploadState(job.ProjectDirectory, job.Platform).NativeDraft is not null)
+                    {
+                        summary = confirm is not null
+                            ? "新版漫剧草稿当前停在提审前。请使用「检查草稿」核对售卖配置。"
+                            : await _kuaishouUploadService.OpenNativeSalePreviewAsync(job, cancellationToken);
+                        return;
+                    }
                     var check = await _kuaishouUploadService.CheckBoundDraftAsync(job, cancellationToken);
                     var inspection = check.Inspection;
                     summary = inspection.Describe();
@@ -72,6 +79,8 @@ public sealed partial class MainWindowViewModel
         PublishJob job, PublishJobRowViewModel? row, CancellationToken cancellationToken)
     {
         var state = LoadKuaishouUploadState(job.ProjectDirectory, job.Platform);
+        if (state.NativeDraft is not null)
+            return;
         if (state is not { FirstPageCompleted: true, EpisodeInfoCompleted: true, ReviewSubmitted: false, ReplaceExistingVideos: false } ||
             !state.HasBoundDedupBatch() || state.VideoBatchEpisodeCount <= 0)
             return;

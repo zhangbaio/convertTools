@@ -286,7 +286,7 @@ public sealed class KuaishouPersonalPreparationService
         catch (JsonException) { }
     }
 
-    private static async Task EnsureCoverAsync(string source, string target, int width, int height, bool overwrite, CancellationToken ct)
+    internal static async Task EnsureCoverAsync(string source, string target, int width, int height, bool overwrite, CancellationToken ct)
     {
         if (!overwrite && File.Exists(target)) return;
         if (!File.Exists(source)) throw new FileNotFoundException("未找到海报图片，无法生成快手封面。", source);

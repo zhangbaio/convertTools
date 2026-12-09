@@ -86,8 +86,15 @@ public sealed class KuaishouApiVideoUploader
     private async Task TransferEpisodeAsync(KuaishouApiSession session, string episodeId, string path, int index,
         int count, IProgress<string>? progress, CancellationToken cancellationToken)
     {
-        const string label = "快手分账";
         var ticket = await StartAsync(session, episodeId, cancellationToken);
+        await TransferTicketAsync(session, ticket, path, index, count, progress, cancellationToken);
+        await session.PostJsonAsync(FinishUrl, FinishBody(ticket), cancellationToken);
+    }
+
+    internal static async Task TransferTicketAsync(IKuaishouKdjGateway session, UploadTicket ticket, string path,
+        int index, int count, IProgress<string>? progress, CancellationToken cancellationToken)
+    {
+        const string label = "快手分账";
         var length = new FileInfo(path).Length;
         var point = await ResumePointAsync(session, ticket, cancellationToken);
         var total = ChunkCount(length);
@@ -121,7 +128,6 @@ public sealed class KuaishouApiVideoUploader
         }
 
         await session.PostBytesAsync(CompleteUrl(ticket.Endpoint, ticket.UploadToken, total).AbsoluteUri, [], cancellationToken);
-        await session.PostJsonAsync(FinishUrl, FinishBody(ticket), cancellationToken);
     }
 
     public async Task SubmitAsync(IKuaishouKdjGateway session, string seriesId, CancellationToken cancellationToken)
@@ -251,7 +257,7 @@ public sealed class KuaishouApiVideoUploader
         return ReadTicket(response);
     }
 
-    private async Task<ResumePoint> ResumePointAsync(KuaishouApiSession session, UploadTicket ticket, CancellationToken cancellationToken)
+    private static async Task<ResumePoint> ResumePointAsync(IKuaishouKdjGateway session, UploadTicket ticket, CancellationToken cancellationToken)
     {
         try
         {

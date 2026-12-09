@@ -221,7 +221,7 @@ public sealed class KuaishouPersonalProjectDataService
         }
     }
 
-    private static Dictionary<string, string> ParseInfo(string path)
+    internal static Dictionary<string, string> ParseInfo(string path)
     {
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (!File.Exists(path)) return result;

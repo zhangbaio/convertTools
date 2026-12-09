@@ -1,0 +1,17 @@
+namespace PlatformPublisher.Kuaishou.Publishing;
+
+public enum KuaishouOperatorPortal
+{
+    Legacy,
+    Native,
+}
+
+public enum KuaishouOperatorLoginStatus
+{
+    ScanRequired,
+    AccountMismatch,
+    AccountUnverified,
+    Saved,
+    NewerStateKept,
+    OtherPortalOpened,
+}

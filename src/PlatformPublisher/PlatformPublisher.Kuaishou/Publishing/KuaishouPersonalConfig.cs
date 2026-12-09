@@ -99,6 +99,14 @@ public sealed class KuaishouPersonalConfig
     public bool RevenueShareFullSceneDisplay { get; set; } = true;
     public bool RevenueShareHeadless { get; set; }
     public string UploadTransport { get; set; } = "api";
+    public bool EnterpriseNativeDraft { get; set; }
+    public string NativeVersionName { get; set; } = "默认版本";
+    public string? NativeProducerName { get; set; }
+    public string NativeProducerGender { get; set; } = string.Empty;
+    [JsonIgnore] public (string Name, string Gender) NativeProducerCredit =>
+        NativeProducerName is { } producer
+            ? (producer.Trim(), NativeProducerGender)
+            : (!string.IsNullOrWhiteSpace(Username) ? Username.Trim() : RealName?.Trim() ?? "", Gender);
     public string BroadcastTimeMode { get; set; } = "today";
     public string SpecialTheme { get; set; } = string.Empty;
     [JsonIgnore] public bool Finished => true;

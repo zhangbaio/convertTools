@@ -107,6 +107,8 @@ public sealed class KuaishouPersonalUploadService
     private KuaishouPersonalUploadState ReadBoundDraft(PublishJob job, string workflow)
     {
         var state = _stateStore.Load(workflow, job.Platform);
+        if (state.NativeDraft is not null)
+            throw new InvalidOperationException("新版漫剧草稿停在提审前，请使用「检查草稿」打开新版售卖页。");
         if (!state.HasBoundDedupBatch() || state.VideoBatchEpisodeCount <= 0 ||
             !state.FirstPageCompleted || !state.EpisodeInfoCompleted || state.ReplaceExistingVideos)
             throw new InvalidOperationException("当前项目没有可核对的原草稿与去重批次，请先检查项目的草稿绑定。");
@@ -120,6 +122,12 @@ public sealed class KuaishouPersonalUploadService
     {
         using var account = KuaishouDailyUploadLimit.UseAccount(job.AccountId);
         var config = KuaishouPersonalConfig.Load(job);
+        if (UsesNativeDraft(job, config))
+        {
+            await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings)
+                .RunAsync(job, config, progress, cancellationToken);
+            return;
+        }
         var apiTransport = KuaishouUploadTransport.IsApi(config.UploadTransport);
         var boundId = "";
         var continueReplace = !apiTransport && TryBoundReplaceSeries(job, out boundId);
@@ -268,6 +276,37 @@ public sealed class KuaishouPersonalUploadService
         }
     }
 
+    public async Task<string> OpenNativeSalePreviewAsync(PublishJob job, CancellationToken cancellationToken)
+    {
+        var state = _stateStore.Load(BoundDraftWorkflow(job), job.Platform);
+        if (state.NativeDraft is not { Sale: { } sale } native || !state.VideosUploaded ||
+            !string.Equals(job.AccountId, native.AccountId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("请用绑定账号先执行新版漫剧上传，待分集保存后再检查售卖配置。");
+        var id = KuaishouNativeDraftUpload.ParseId(state.MiniSeriesId);
+        var config = KuaishouPersonalConfig.Load(job);
+        using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
+        var client = new KuaishouNativeDraftClient(session);
+        await client.CheckAccountAsync(config.KuaishouNickname, cancellationToken);
+        await client.CheckDraftAsync(id, native, cancellationToken);
+        var episodes = await client.ReadEpisodesAsync(id, cancellationToken);
+        KuaishouNativeDraftUpload.CheckLayout(episodes, native.Videos.Count);
+        if (episodes.Any(row => !row.HasPreview || native.FinishedResources.GetValueOrDefault(row.Number) != row.ResourceId))
+            throw new InvalidOperationException("平台上的草稿分集已变化，请重新执行新版漫剧上传以核对。");
+
+        await _sessionService.ExecuteAuthenticatedAsync(job,
+            (page, _, ct) => KuaishouNativeSalePreview.FillAsync(page, id, sale, ct),
+            cancellationToken, holdUntilClosed: true, headless: false, entryUrl: KuaishouNativeDraftClient.EntryUrl);
+        return $"新版漫剧草稿 {id} 已打开并核对售卖表单。{sale.Describe()}";
+    }
+
+    public bool UsesNativeDraft(PublishJob job, KuaishouPersonalConfig config)
+    {
+        if (job.Platform != PublishPlatform.KuaishouEnterpriseRevenue || !Directory.Exists(job.ProjectDirectory))
+            return false;
+        var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(job.ProjectDirectory).WorkflowDirectory;
+        return KuaishouNativeDraftUpload.ShouldUse(job, config, _stateStore.Load(workflow, job.Platform));
+    }
+
     public async Task<KuaishouDraftReplacePreview> PreviewReplaceAsync(
         PublishJob job,
         string seriesId,
@@ -282,6 +321,8 @@ public sealed class KuaishouPersonalUploadService
         if (data.VideoPaths.Count == 0)
             throw new InvalidOperationException("这部本地剧没有可上传的视频。");
         var state = _stateStore.Load(data.WorkflowDirectory, job.Platform);
+        if (state.NativeDraft is not null)
+            throw new InvalidOperationException("新版草稿已绑定当前项目，请在任务队列继续上传。");
         var binding = KuaishouDraftReplace.BindingMessage(state.MiniSeriesId, id);
         if (binding.Length > 0)
             throw new InvalidOperationException(binding);

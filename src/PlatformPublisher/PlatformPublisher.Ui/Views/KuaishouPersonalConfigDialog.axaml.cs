@@ -137,6 +137,9 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _directoryPlatform = null;
         _directoryDrafts.Clear();
         var edition = _account?.KuaishouAccountEdition ?? "";
+        EnterpriseNativeDraftOptions.IsVisible = _config.StoragePlatform == PublishPlatform.KuaishouEnterpriseRevenue;
+        EnterpriseNativeDraftBox.IsChecked = _config.EnterpriseNativeDraft;
+        NativeVersionNameBox.Text = _config.NativeVersionName;
         EditionPersonalBox.IsChecked = string.Equals(edition, "personal", StringComparison.OrdinalIgnoreCase);
         EditionEnterpriseBox.IsChecked = string.Equals(edition, "enterprise", StringComparison.OrdinalIgnoreCase);
         LoadDirectoryValues(SelectedDirectoryPlatform());
@@ -186,8 +189,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         AutoOnlineIntervalBox.Text = _config.AutoOnlineIntervalMinutes.ToString();
         AutoOnlineMaxItemsBox.Text = _config.AutoOnlineMaxItemsPerRound.ToString();
 
-        UsernameBox.Text = FirstNonEmpty(_config.Username, _config.RealName);
-        FillChoice(GenderBox, KuaishouFormChoices.Genders, _config.Gender, "");
+        var enterprise = _platform == PublishPlatform.KuaishouEnterpriseRevenue;
+        var (creditName, creditGender) = enterprise
+            ? _config.NativeProducerCredit : (FirstNonEmpty(_config.Username, _config.RealName), _config.Gender);
+        var nameLabel = enterprise ? "制片人" : "用户名";
+        UsernameLabel.Text = nameLabel;
+        Avalonia.Automation.AutomationProperties.SetName(UsernameBox, nameLabel);
+        UsernameBox.Watermark = enterprise ? "用于新版企业漫剧的制片人署名" : "用于人员署名和承诺函";
+        UsernameBox.Text = creditName;
+        FillChoice(GenderBox, KuaishouFormChoices.Genders, creditGender, "");
         CommitmentPdfBox.Text = _config.CommitmentPdfPath;
         var uploadTransports = KuaishouFormChoices.UploadTransports;
         var transport = KuaishouFormChoices.CanonicalValue(uploadTransports, _config.UploadTransport, KuaishouUploadTransport.Api);
@@ -495,11 +505,27 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _config.AutoOnlineIntervalMinutes = Positive(AutoOnlineIntervalBox.Text, 30);
         _config.AutoOnlineMaxItemsPerRound = Positive(AutoOnlineMaxItemsBox.Text, 30);
 
-        _config.Username = UsernameBox.Text?.Trim() ?? string.Empty;
-        _config.RealName = _config.Username;
-        _config.Gender = ChoiceValue(GenderBox, "");
+        var creditName = UsernameBox.Text?.Trim() ?? string.Empty;
+        var creditGender = ChoiceValue(GenderBox, "");
+        if (_platform == PublishPlatform.KuaishouEnterpriseRevenue)
+        {
+            _config.NativeProducerName = creditName;
+            _config.NativeProducerGender = creditGender;
+        }
+        else
+        {
+            _config.Username = creditName;
+            _config.RealName = creditName;
+            _config.Gender = creditGender;
+        }
         _config.CommitmentPdfPath = CommitmentPdfBox.Text?.Trim() ?? string.Empty;
         _config.UploadTransport = ChoiceValue(UploadTransportBox, KuaishouUploadTransport.Api);
+        if (EnterpriseNativeDraftOptions.IsVisible)
+        {
+            _config.EnterpriseNativeDraft = EnterpriseNativeDraftBox.IsChecked == true;
+            _config.NativeVersionName = string.IsNullOrWhiteSpace(NativeVersionNameBox.Text)
+                ? "默认版本" : NativeVersionNameBox.Text.Trim();
+        }
         _config.RevenueShareHeadless = ChoiceValue(RevenueShareBrowserModeBox, "false") == "true";
         _config.Headless = _config.RevenueShareHeadless;
         _config.KeepBrowserOpenOnFailure = KeepBrowserBox.IsChecked == true;

@@ -290,7 +290,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         return text;
     }
 
-    private static int? ReadAudienceGender(string workflowDirectory, bool enterprise)
+    internal static int? ReadAudienceGender(string workflowDirectory, bool enterprise)
     {
         if (!TryRead(workflowDirectory, enterprise, out var root)) return null;
         if (root.TryGetProperty("audience_gender", out var code) && code.TryGetInt32(out var value) && value is >= 1 and <= 3)
@@ -310,7 +310,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         return value.GetString()?.Trim() ?? string.Empty;
     }
 
-    private static (string Name, string Gender) ReadPerson(string workflowDirectory, string property, string defaultGender, bool enterprise)
+    internal static (string Name, string Gender) ReadPerson(string workflowDirectory, string property, string defaultGender, bool enterprise)
     {
         if (!TryRead(workflowDirectory, enterprise, out var root) ||
             !root.TryGetProperty(property, out var people) ||
@@ -326,6 +326,25 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         }
 
         return (string.Empty, defaultGender);
+    }
+
+    internal static (string Name, string Gender) ReadEnterpriseProducer(string workflowDirectory)
+    {
+        var info = KuaishouPersonalProjectDataService.ParseInfo(Path.Combine(workflowDirectory, "短剧信息.txt"));
+        var explicitName = First(info.GetValueOrDefault("制片人"), info.GetValueOrDefault("制片人姓名"));
+        if (explicitName.Length > 0)
+            return (explicitName, info.GetValueOrDefault("制片人性别", ""));
+
+        if (TryRead(workflowDirectory, enterprise: true, out var root) &&
+            root.TryGetProperty("producer_info", out var person) && person.ValueKind == JsonValueKind.Object)
+        {
+            var name = person.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString()?.Trim() : null;
+            var gender = person.TryGetProperty("gender", out var g) && g.ValueKind == JsonValueKind.String ? g.GetString()?.Trim() : null;
+            if (!string.IsNullOrWhiteSpace(name))
+                return (name, gender ?? "");
+        }
+
+        return ("", "");
     }
 
     private static bool TryRead(string workflowDirectory, bool enterprise, out JsonElement root)
