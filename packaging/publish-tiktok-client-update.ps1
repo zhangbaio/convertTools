@@ -134,6 +134,24 @@ function Complete-ReleaseFile([long]$Length) {
     & $OnProgress $percent ('{0:N1}/{1:N1} MiB ({2}/{3})' -f ($upload.Bytes / 1MB), ($upload.TotalBytes / 1MB), $upload.Done, $upload.Total)
 }
 
+function Get-ReleasePackageContentHash([string]$Path) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $records = [Collections.Generic.List[string]]::new()
+        foreach ($entry in $archive.Entries) {
+            if ($entry.FullName.EndsWith('/')) { continue }
+            $nameHex = [Convert]::ToHexString([Text.Encoding]::UTF8.GetBytes($entry.FullName)).ToLowerInvariant()
+            $stream = $entry.Open()
+            try { $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant() }
+            finally { $stream.Dispose() }
+            $records.Add("${nameHex}:$hash")
+        }
+        if ($records.Count -eq 0) { throw 'Full package has no files.' }
+        $records.Sort([StringComparer]::Ordinal)
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($records -join "`n"))))
+    } finally { $archive.Dispose() }
+}
+
 function Show-UploadFile([string]$Name) {
     $percent = 10 + [int][Math]::Floor(84 * $upload.Bytes / $upload.TotalBytes)
     & $OnProgress $percent "正在处理 $($upload.Done + 1)/$($upload.Total)：$Name"
@@ -170,6 +188,9 @@ if ($quick) {
 $upload.TotalBytes = $setupLength + (Get-Item -LiteralPath $feedFile).Length
 $uploadAssets = @($feed.Assets)
 if ($deltaUploadOnly) {
+    $fullPath = Join-Path $releaseRoot "TikTok.ShortDramaAssistant-$Version-full.nupkg"
+    & $OnProgress 9 'Checking the original full package contents'
+    $contentSHA = Get-ReleasePackageContentHash $fullPath
     $uploadAssets = @($uploadAssets | Where-Object { $_.Type -ne 'Full' -or $_.Version -ne $Version })
     $upload.Total = $uploadAssets.Count + 2
 }
@@ -230,8 +251,9 @@ if ($quick) {
 } else {
     Send-ReleaseFile -Path $setup.FullName -Name $setupName
 }
-Show-UploadFile $releaseIndexName
-Send-ReleaseFile -Path $feedFile
+$indexUploadName = if ($deltaUploadOnly) { 'rebuild.win.json' } else { $releaseIndexName }
+Show-UploadFile $indexUploadName
+Send-ReleaseFile -Path $feedFile -Name $indexUploadName
 & $OnProgress 96 $(if ($Draft) { '登记待发布版本' } else { '登记线上版本' })
 $releaseRequest = @{
     releaseId = $releaseId
@@ -240,7 +262,10 @@ $releaseRequest = @{
     setupFile = $setupName
     draft = [bool]$Draft
 }
-if ($deltaUploadOnly) { $releaseRequest.rebuildFrom = $baseVersion }
+if ($deltaUploadOnly) {
+    $releaseRequest.rebuildFrom = $baseVersion
+    $releaseRequest.contentSHA256 = $contentSHA
+}
 $deadline = [DateTimeOffset]::UtcNow.AddMinutes(25)
 do {
     $published = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/releases" -Method POST -WebSession $session -ContentType "application/json" -Body ($releaseRequest | ConvertTo-Json)

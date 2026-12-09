@@ -79,7 +79,7 @@ function Invoke-RestMethod($Uri, $Method, $WebSession, $ContentType, $Body, $Tim
                     $fixture.InstallerReused = $true
                     return [pscustomobject]@{ reused = $true; size = 8; publicUrl = 'https://release.test/reused/setup' }
                 }
-                $public = if ($request.fileName -eq 'releases.win.json') { 'https://release.test/get/index' } else { 'https://release.test/get/package' }
+                $public = if ($request.fileName -in @('releases.win.json','rebuild.win.json')) { 'https://release.test/get/index' } else { 'https://release.test/get/package' }
                 return [pscustomobject]@{ url = 'https://release.test/put/package'; publicUrl = $public; contentType = 'application/octet-stream'; headers = [pscustomobject]@{} }
             }
             if (-not $fixture.TestInstallerUpload -or
@@ -94,7 +94,10 @@ function Invoke-RestMethod($Uri, $Method, $WebSession, $ContentType, $Body, $Tim
         }
         'https://release.test/api/client-update/releases' {
             if (-not $fixture.Quick -or -not $fixture.InstallerReused) { throw 'Unexpected release registration.' }
-            if ($fixture.DeltaOnly -and ($Body | ConvertFrom-Json).rebuildFrom -ne '4.0.0') { throw 'Missing rebuild baseline.' }
+            if ($fixture.DeltaOnly) {
+                $request = $Body | ConvertFrom-Json
+                if ($request.rebuildFrom -ne '4.0.0' -or $request.contentSHA256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Missing rebuild validation fields.' }
+            }
             [pscustomobject]@{ version = '4.0.1'; setupUrl = 'https://release.test/reused/setup'; feedUrl = 'https://release.test/feed' }
         }
         default { throw 'Unexpected release request' }
@@ -160,6 +163,19 @@ try {
     $fixture.IndexLength = (Get-Item -LiteralPath $feed).Length
     & $publish -ServerUrl 'https://release.test' -ReleaseDir $testRoot -Version '4.0.1' -Credential $credential | Out-Null
     if (-not $fixture.InstallerReused) { throw 'Quick release did not reuse the online installer.' }
+    $fullPath = Join-Path $testRoot 'TikTok.ShortDramaAssistant-4.0.1-full.nupkg'
+    Remove-Item -LiteralPath $fullPath
+    $archive = [IO.Compression.ZipFile]::Open($fullPath, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $entry = $archive.CreateEntry('fixture.txt')
+        $writer = [IO.StreamWriter]::new($entry.Open())
+        try { $writer.Write('fixture') } finally { $writer.Dispose() }
+    } finally { $archive.Dispose() }
+    $full = $assets | Where-Object Type -eq 'Full'
+    $full.Size = (Get-Item -LiteralPath $fullPath).Length
+    $full.SHA256 = (Get-FileHash -LiteralPath $fullPath).Hash
+    @{ Assets = @($assets) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $feed
+    $fixture.IndexLength = (Get-Item -LiteralPath $feed).Length
     $fixture.DeltaOnly = $true
     $fixture.InstallerReused = $false
     Set-Content -LiteralPath $marker -Value '{"baseVersion":"4.0.0","deltaUploadOnly":true}'
