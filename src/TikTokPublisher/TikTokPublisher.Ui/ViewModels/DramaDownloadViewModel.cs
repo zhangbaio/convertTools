@@ -60,6 +60,7 @@ public sealed record TikTokQueueImportRequest(
     IReadOnlyList<string> ProjectDirs)
 {
     internal bool IsBatch { get; init; }
+    public Action<int, string>? ReportOutcome { get; init; }
 }
 
 internal sealed class QueueImportPartialException(IEnumerable<string> importedPaths)
@@ -451,6 +452,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
     public event Action<string>? LogRequested;
     public event Action<string>? QueueBatchStatusRequested;
+    public Func<string, Task>? ShowQueueBatchOutcomeAsync { get; set; }
     public event Func<TikTokQueueImportRequest, Task>? ImportToQueueRequested;
     public event Func<TikTokQueueImportTarget?>? TikTokQueueTargetRequested;
     public event Func<string, TikTokQueueImportTarget?>? PlatformQueueTargetRequested;
@@ -1227,6 +1229,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                 LogRequested?.Invoke($"入队跳过 · {issue.Target.Label} · {issue.Issue}");
             var options = new QueueImportOptions(episodes, DefaultQuality, DownloadConcurrent, EpisodeNumberMode);
             var addedCount = 0L;
+            var outcomes = new List<string>();
 
             while (true)
             {
@@ -1239,7 +1242,14 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                     if (cancellationToken.IsCancellationRequested) break;
                     QueueBatchStatus = $"正在入队 {processed + 1} / {pending.Length} 个账号 · {account.Target.Label}";
 
-                    var failedItems = await ImportQueueAccountAsync(account, options, import, errors);
+                    var failedItems = await ImportQueueAccountAsync(account, options, import, errors,
+                        (skipped, message) =>
+                        {
+                            // The default count below assumes every successfully prepared project was a new row.
+                            skippedCount += skipped;
+                            addedCount -= skipped;
+                            outcomes.Add(message);
+                        });
                     addedCount += account.Items.Count - failedItems.Count;
                     if (failedItems.Count > 0)
                         failures.Add(new QueueImportAccount(account.Target, failedItems));
@@ -1266,12 +1276,14 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                             ClearSearchItemSelection(item);
                         UpdateSelectedCount();
                     }
+                    if (outcomes.Count > 0 && ShowQueueBatchOutcomeAsync is { } showOutcome)
+                        await showOutcome($"{summary}\n\n{string.Join("\n\n", outcomes)}");
                     return;
                 }
 
                 var allowRetry = !cancellationToken.IsCancellationRequested;
                 if (ShowQueueBatchFailureAsync is not { } showFailure ||
-                    !await showFailure(summary, errors, allowRetry) ||
+                    !await showFailure(summary, errors.Concat(outcomes).ToArray(), allowRetry) ||
                     !allowRetry || cancellationToken.IsCancellationRequested)
                     return;
 
@@ -1303,7 +1315,8 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         QueueImportAccount account,
         QueueImportOptions options,
         Func<TikTokQueueImportRequest, Task> import,
-        List<string> errors)
+        List<string> errors,
+        Action<int, string> reportOutcome)
     {
         if ((account.Target.PlatformKey is "" or DramaQueuePlatforms.TikTok) && AccountProfileRequested is { } findAccount)
         {
@@ -1365,7 +1378,11 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         try
         {
             await import(new TikTokQueueImportRequest(account.Target, prepared.Select(item => item.ProjectDirectory!)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray()) { IsBatch = true });
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray())
+            {
+                IsBatch = true,
+                ReportOutcome = (added, message) => reportOutcome(prepared.Count - added, message),
+            });
         }
         catch (QueueImportPartialException ex)
         {

@@ -616,7 +616,16 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     {
         if (!await EnsureInitializedAsync())
             throw new InvalidOperationException(StartupError.Text ?? "快手工作区未就绪。");
-        if (await _viewModel!.ImportDownloadedProjectsAsync(request) == 0)
+        var reported = false;
+        var added = await _viewModel!.ImportDownloadedProjectsAsync(request with
+        {
+            ReportOutcome = (count, message) =>
+            {
+                reported = true;
+                request.ReportOutcome?.Invoke(count, message);
+            },
+        });
+        if (added == 0 && !reported)
             throw new InvalidOperationException(_viewModel.StatusMessage);
     }
 

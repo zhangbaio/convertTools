@@ -17,9 +17,13 @@ namespace PlatformPublisher.Desktop.Tests;
 public sealed class KuaishouCheckedQueueLoginTests
 {
     [Theory]
-    [InlineData(KuaishouAccountEdition.Personal, PublishPlatform.KuaishouPersonalRevenue)]
-    [InlineData(KuaishouAccountEdition.Enterprise, PublishPlatform.KuaishouEnterpriseRevenue)]
-    public async Task DownloadImportChecksOnlyNewJobsAndPersistsTheSelection(string edition, PublishPlatform platform)
+    [InlineData(KuaishouAccountEdition.Personal, PublishPlatform.KuaishouPersonalRevenue, false, false)]
+    [InlineData(KuaishouAccountEdition.Enterprise, PublishPlatform.KuaishouEnterpriseRevenue, false, false)]
+    [InlineData(KuaishouAccountEdition.Enterprise, PublishPlatform.KuaishouEnterpriseRevenue, true, false)]
+    [InlineData(KuaishouAccountEdition.Enterprise, PublishPlatform.KuaishouEnterpriseRevenue, false, true)]
+    [InlineData(KuaishouAccountEdition.Enterprise, PublishPlatform.KuaishouEnterpriseRevenue, true, true)]
+    public async Task DownloadImportChecksOnlyNewJobsAndPersistsTheSelection(
+        string edition, PublishPlatform platform, bool quotaReached, bool running)
     {
         var root = Directory.CreateTempSubdirectory("kuaishou-import-selection-");
         try
@@ -30,7 +34,7 @@ public sealed class KuaishouCheckedQueueLoginTests
             var accounts = new AccountStore(database, Path.Combine(root.FullName, "accounts.json"));
             var account = new ChannelsPublisher.Core.Models.PublishAccount
             {
-                Id = "test-account", Name = "测试账号", KuaishouAccountEdition = edition,
+                Id = Guid.NewGuid().ToString("N"), Name = "测试账号", KuaishouAccountEdition = edition,
             };
             var existingPath = root.CreateSubdirectory("已有剧集").FullName;
             var newPath = root.CreateSubdirectory("新剧集").FullName;
@@ -52,15 +56,53 @@ public sealed class KuaishouCheckedQueueLoginTests
             {
                 await vm.Initialization.WaitAsync(timeout.Token);
                 vm.UseGlobalAccounts([account], null);
+                if (quotaReached && !running)
+                    KuaishouDailyUploadLimit.TryNote(account.Id);
+
+                var gate = new KuaishouMachineGate(() => (1, QueueProjectSlotCoordinator.RoundRobinMode, 1, 1));
+                using var blocker = running ? await gate.AcquireProjectAsync(account.Id, 0, timeout.Token) : null;
+                Task<(int Succeeded, int Failed, string Error)>? run = null;
+                if (running)
+                {
+                    var vmType = typeof(MainWindowViewModel);
+                    var requestType = vmType.GetNestedType("KuaishouPipelineRequest", BindingFlags.NonPublic)!;
+                    var runRequest = Activator.CreateInstance(requestType,
+                        [platform, account.Id, account.Name, "", false, false, false, false, false,
+                            false, true, edition, false, null, null])!;
+                    run = (Task<(int Succeeded, int Failed, string Error)>)vmType
+                        .GetMethod("RunKuaishouCheckedProjectsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(vm, [new[] { existingPath }, $"{account.Id}|{(int)platform}", runRequest,
+                            gate, timeout.Token, new KuaishouPersonalConfig()])!;
+                    Assert.False(run.IsCompleted);
+                }
+                var outcomes = new List<(int Count, string Message)>();
                 var request = new TikTokQueueImportRequest(
                     new(account.Id, account.Name, root.FullName, DramaQueuePlatforms.Kuaishou, "快手"),
-                    [existingPath, newPath]);
+                    [existingPath, newPath])
+                {
+                    ReportOutcome = (count, message) => outcomes.Add((count, message)),
+                };
 
                 Assert.Equal(1, await vm.ImportDownloadedProjectsAsync(request).WaitAsync(timeout.Token));
+                var outcome = Assert.Single(outcomes);
+                Assert.Equal(1, outcome.Count);
+                var expectedMessage = running ? "本轮队尾" : quotaReached ? "等待额度恢复" : "等待下次执行";
+                Assert.Contains(expectedMessage, outcome.Message);
+                Assert.Equal(0, await vm.ImportDownloadedProjectsAsync(request).WaitAsync(timeout.Token));
+                Assert.Equal(0, outcomes[1].Count);
+                Assert.Contains("已跳过已有项目", outcomes[1].Message);
                 var saved = await jobs.LoadAsync(PublishJobScope.Kuaishou, timeout.Token);
                 Assert.Equal(2, saved.Count);
                 Assert.True(saved.Single(job => job.ProjectDirectory == newPath).IsChecked);
                 Assert.False(saved.Single(job => job.ProjectDirectory == existingPath).IsChecked);
+                if (run is not null)
+                {
+                    if (quotaReached)
+                        KuaishouDailyUploadLimit.TryNote(account.Id);
+                    blocker!.Dispose();
+                    var runResult = await run.WaitAsync(timeout.Token);
+                    Assert.Equal((quotaReached ? 0 : 2, 0), (runResult.Succeeded, runResult.Failed));
+                }
             }
             finally
             {
@@ -110,7 +152,7 @@ public sealed class KuaishouCheckedQueueLoginTests
                 var gate = new KuaishouMachineGate(() => (1, QueueProjectSlotCoordinator.RoundRobinMode, 2, 3));
                 var run = (Task<(int Succeeded, int Failed, string Error)>)vmType
                     .GetMethod("RunKuaishouCheckedProjectsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .Invoke(vm, [new[] { first.ProjectDirectory, second.ProjectDirectory }, "test", request, gate, timeout.Token])!;
+                    .Invoke(vm, [new[] { first.ProjectDirectory, second.ProjectDirectory }, "test", request, gate, timeout.Token, null])!;
                 var result = await run.WaitAsync(timeout.Token);
 
                 var saved = await jobs.LoadAsync(PublishJobScope.Kuaishou, timeout.Token);
