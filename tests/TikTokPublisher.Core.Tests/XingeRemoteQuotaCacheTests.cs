@@ -14,7 +14,7 @@ public sealed class XingeRemoteQuotaCacheTests
         var cache = new XingeRemoteQuotaCache();
         cache.Reset("original", original.Token);
         Assert.True(cache.Replace("original", original.Token, Accounts()));
-        Assert.Equal("已达上限 5/5", cache.GetText("profile", "original", Now));
+        Assert.Equal("XINGE 派单额度已满 5/5", cache.GetText("profile", "original", Now));
         Assert.False(cache.IsFull("profile", null, Now));
         Assert.Empty(cache.GetText("profile", null, Now));
         Assert.Empty(cache.GetFullAccountIds("another", Now));

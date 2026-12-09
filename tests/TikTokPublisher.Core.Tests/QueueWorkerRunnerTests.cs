@@ -1242,6 +1242,37 @@ public sealed class QueueWorkerRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Confirmed_platform_limit_only_stops_new_uploads_for_the_affected_account()
+    {
+        var limited = new TikTokAccountProfile { Id = "limited-account", Name = "Limited" };
+        var other = new TikTokAccountProfile { Id = "other-account", Name = "Other" };
+        var first = CreateReadyToUploadItem(1, limited);
+        var next = CreateReadyToUploadItem(2, limited);
+        var unaffected = CreateReadyToUploadItem(3, other);
+        var confirmations = new List<string?>();
+        var host = new ImmediatePublishHost(publishAsync: (item, _, _) =>
+            Task.FromResult(item.ProjectDir == first.ProjectDir
+                ? PublishResult.PlatformDailyLimit("平台确认单日创建剧集上限")
+                : PublishResult.Success()));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var summary = await CreateRunnerWithSerialUploads().RunAsync(
+            Path.Combine(Path.GetTempPath(), "queue-platform-limit-account-isolation"),
+            [first, next, unaffected],
+            new QueueRunOptions { EnabledSteps = [QueueStepRegistry.UploadSeries] },
+            host, CreateAccountStore([limited, other], limited.Id), FinalAction.None,
+            progress =>
+            {
+                if (progress.PlatformDailyLimitAccountId is not null)
+                    confirmations.Add(progress.PlatformDailyLimitAccountId);
+            }, null, timeout.Token);
+        host.PublishedProjectDirs.Should().BeEquivalentTo([first.ProjectDir, unaffected.ProjectDir]);
+        confirmations.Should().Equal(limited.Id);
+        summary.SuccessCount.Should().Be(1);
+        next.UploadSeriesStatus.Should().Be(QueueStepStatus.UploadDailyLimit);
+    }
+
+    [Fact]
     public async Task Platform_daily_limit_stops_admission_before_the_reporter_finishes_and_drains_active_uploads()
     {
         var root = Directory.CreateTempSubdirectory("queue-web-limit-");
@@ -1268,7 +1299,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
                     options.NotifyPlatformDailyLimit!();
                     // The browser can still be capturing the failure snapshot.
                     await finishLimited.Task.WaitAsync(ct);
-                    return PublishResult.FailAndStopQueue("TikTok 单日创建剧集上限：提交被拒绝", uploadConfirmationPending: true);
+                    return PublishResult.PlatformDailyLimit("TikTok 单日创建剧集上限：提交被拒绝", uploadConfirmationPending: true);
                 }
 
                 if (item.ProjectDir == active.ProjectDir)
@@ -2418,7 +2449,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
             var initial = new ImmediatePublishHost(attempt =>
             {
                 attempt.IsSeriesCreationQuotaFull.Should().NotBeNull();
-                return PublishResult.FailAndStopQueue("TikTok 单日创建剧集上限：提交受限", uploadConfirmationPending: true);
+                return PublishResult.PlatformDailyLimit("TikTok 单日创建剧集上限：提交受限", uploadConfirmationPending: true);
             });
             var stopped = await CreateRunner().RunAsync(root.FullName, [item], options, initial,
                 store, FinalAction.Publish, null, null, timeout.Token);
@@ -2949,7 +2980,7 @@ public sealed class QueueWorkerRunnerTests : IDisposable
             CancellationToken ct)
         {
             PublishedProjectDirs.Add(project.ProjectDir);
-            return Task.FromResult(PublishResult.FailAndStopQueue("TikTok 单日创建剧集上限：今日额度已用完"));
+            return Task.FromResult(PublishResult.PlatformDailyLimit("TikTok 单日创建剧集上限：今日额度已用完"));
         }
     }
 

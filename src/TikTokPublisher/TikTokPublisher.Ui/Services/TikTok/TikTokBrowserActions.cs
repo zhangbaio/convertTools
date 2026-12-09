@@ -15,10 +15,6 @@ public static partial class TikTokBrowserActions
         "今日创建剧集已达上限",
         "今日创建剧集数量已达上限",
     };
-    private static readonly string[] DailyLimitContextMarkers =
-    {
-        "请明天再进行操作",
-    };
     private static readonly string[] DailyLimitVisibleSelectors =
     {
         ".semi-toast",
@@ -380,14 +376,6 @@ public static partial class TikTokBrowserActions
         foreach (var marker in DailyLimitMarkers)
         {
             if (normalized.Contains(marker, StringComparison.Ordinal))
-                return normalized.Length <= 160 ? normalized : marker;
-        }
-
-        foreach (var marker in DailyLimitContextMarkers)
-        {
-            if (normalized.Contains(marker, StringComparison.Ordinal) &&
-                normalized.Contains("创建", StringComparison.Ordinal) &&
-                normalized.Contains("剧集", StringComparison.Ordinal))
                 return normalized.Length <= 160 ? normalized : marker;
         }
 

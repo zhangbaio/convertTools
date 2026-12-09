@@ -155,12 +155,12 @@ public sealed partial class MainViewModel : ViewModelBase
 
     public event Action<ManualInterventionDialogRequest>? ManualInterventionDialogRequested;
 
-    /// <summary>检测到 TikTok 单日创建剧集上限、队列已停止时触发（用于弹窗提示，对齐 Python）。</summary>
+    /// <summary>检测到 TikTok 单日创建剧集上限时触发，用于提示该账号暂停创建。</summary>
     public event Action<string>? DailyLimitReached;
     private bool _dailyLimitNotified;
     private bool _dailyLimitDraftNotified;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateOnly> _dailyLimitReportedAccounts =
-        new(StringComparer.OrdinalIgnoreCase);
+    private readonly TikTokPlatformDailyLimits _platformDailyLimits = new(AppPaths.AppDatabaseFile);
+    private DateTimeOffset? _scheduledPlatformLimitReset;
     private readonly HashSet<long> _autoPublishResumeAbandoned = new();
     private readonly HashSet<long> _restartStoredStarted = new();
     private readonly HashSet<long> _stoppedThisSession = new();
@@ -353,7 +353,7 @@ public sealed partial class MainViewModel : ViewModelBase
     private void WireQueueOrchestrator()
     {
         _xingeRemoteCommandService.IsLocalDailyLimitReached = IsTikTokLocalDailyLimitReached;
-        _queueOrchestrator.IsUploadQuotaFull = _xingeRemoteCommandService.IsAccountQuotaFull;
+        _queueOrchestrator.IsUploadQuotaFull = IsTikTokLocalDailyLimitReached;
         _queueOrchestrator.ManualInterventionPending += OnOrchestratorManualInterventionPending;
         _queueOrchestrator.QueueActivityChanged += () =>
             Avalonia.Threading.Dispatcher.UIThread.Post(() =>
@@ -1294,21 +1294,28 @@ public sealed partial class MainViewModel : ViewModelBase
             if (!TryNormalizeWorkspace(account.Model.ResolveWorkspacePath(), out var workspace))
                 continue;
             _dispatchScheduler.ClearPending(workspace);
-            lock (_checkedQueueFollowUpLock)
-            {
-                _checkedQueueFollowUps.Remove(workspace);
-                _checkedQueueFollowUpArmed.Remove(workspace);
-            }
             _queueOrchestrator.DisableAccountProjectsBeforeUpload(workspace, account.Id, autoPublishOnly: true);
         }
         RefreshAccountQueueActivities();
     }
 
     private bool IsTikTokLocalDailyLimitReached(string accountId) =>
-        _dailyLimitReportedAccounts.TryGetValue(accountId, out var day) && day == DateOnly.FromDateTime(DateTime.Today);
+        _platformDailyLimits.IsReached(accountId, DateTimeOffset.Now);
 
     internal void RefreshAccountQueueActivities()
     {
+        var now = DateTimeOffset.Now;
+        if (_platformDailyLimits.NextReset(now) is { } reset && _scheduledPlatformLimitReset != reset)
+        {
+            _scheduledPlatformLimitReset = reset;
+            Avalonia.Threading.DispatcherTimer.RunOnce(() =>
+            {
+                if (_scheduledPlatformLimitReset == reset)
+                    _scheduledPlatformLimitReset = null;
+                if (!_exiting)
+                    RefreshAccountQueueActivities();
+            }, reset - now);
+        }
         var running = _queueOrchestrator.Snapshot().Where(run => run.IsRunning).ToArray();
         var byAccount = new Dictionary<string, WorkspaceQueueActivity>(StringComparer.OrdinalIgnoreCase);
         var byWorkspace = new Dictionary<string, WorkspaceQueueActivity>(StringComparer.OrdinalIgnoreCase);
@@ -1340,10 +1347,8 @@ public sealed partial class MainViewModel : ViewModelBase
                 (waitingIds.Contains(account.Id) ||
                  (waitingRoots.Count > 0 && waitingRoots.Contains(NormalizeWorkspaceRootKey(account.Model.ResolveWorkspacePath())))))
                 activity = WorkspaceQueueActivity.WaitingForProjectSlot;
-            var remoteQuota = _xingeRemoteCommandService.QuotaReachedText(account.Id, dispatchIdentity);
-            account.QuotaReachedText = remoteQuota.Length > 0
-                ? remoteQuota
-                : IsTikTokLocalDailyLimitReached(account.Id) ? "已达上限" : "";
+            account.QuotaReachedText = IsTikTokLocalDailyLimitReached(account.Id) ? "TikTok 已达上限" : "";
+            account.XingeQuotaReachedText = _xingeRemoteCommandService.QuotaReachedText(account.Id, dispatchIdentity);
             account.QueueActivity = activity;
         }
     }
@@ -2426,6 +2431,7 @@ public sealed partial class MainViewModel : ViewModelBase
             Item = progress.Item,
             Message = progress.Message,
             StepKey = progress.StepKey,
+            PlatformDailyLimitAccountId = progress.PlatformDailyLimitAccountId,
         });
 
     private WorkspaceQueueExecutionContext? GetWorkspaceQueueExecutionContext(string workspaceRoot)
@@ -5363,22 +5369,13 @@ public sealed partial class MainViewModel : ViewModelBase
     private void NotifyDailyLimitIfPresent(QueueWorkerProgress progress, bool showInFooter)
     {
         var text = progress.Message ?? "";
-        if (!text.Contains("单日创建剧集上限", StringComparison.Ordinal) ||
-            !text.Contains("已停止", StringComparison.Ordinal))
+        if (progress.PlatformDailyLimitAccountId is not { Length: > 0 } accountId)
             return;
 
-        var accountId = progress.Item?.AccountProfileId?.Trim();
-        if (string.IsNullOrEmpty(accountId))
-            accountId = GetWorkspaceQueueExecutionContext(progress.WorkspaceRoot)?.Account?.Id;
-        if (!string.IsNullOrWhiteSpace(accountId))
+        if (_platformDailyLimits.Record(accountId, DateTimeOffset.Now))
         {
-            var today = DateOnly.FromDateTime(DateTime.Today);
-            if (!IsTikTokLocalDailyLimitReached(accountId))
-            {
-                _dailyLimitReportedAccounts[accountId] = today;
-                RefreshAccountQueueActivities();
-                _xingeRemoteCommandService.ReportDailySeriesLimit(accountId);
-            }
+            RefreshAccountQueueActivities();
+            _xingeRemoteCommandService.ReportDailySeriesLimit(accountId);
         }
 
         var draftPreserved = progress.Item is
@@ -5389,7 +5386,7 @@ public sealed partial class MainViewModel : ViewModelBase
         _dailyLimitNotified = true;
         _dailyLimitDraftNotified |= draftPreserved;
         if (showInFooter)
-            StatusMessage = "已达单日创建剧集上限，已停止启动后续任务";
+            StatusMessage = "TikTok 已达单日创建剧集上限，已暂停该账号新建剧集";
         DailyLimitReached?.Invoke(text);
     }
 

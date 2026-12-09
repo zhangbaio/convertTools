@@ -29,8 +29,12 @@ public sealed partial class AccountItemViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsQuotaReached), nameof(HasQueueActivity), nameof(QueueActivityText), nameof(QueueActivityBrush))]
     private string _quotaReachedText = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasXingeQuotaReached))]
+    private string _xingeQuotaReachedText = "";
 
     public bool IsQuotaReached => QuotaReachedText.Length > 0;
+    public bool HasXingeQuotaReached => XingeQuotaReachedText.Length > 0;
 
     public bool HasQueueActivity => IsQuotaReached || QueueActivity != WorkspaceQueueActivity.Idle;
 

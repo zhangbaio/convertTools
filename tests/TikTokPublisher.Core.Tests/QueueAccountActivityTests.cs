@@ -10,6 +10,24 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class QueueAccountActivityTests
 {
     [Fact]
+    public void Xinge_quota_is_displayed_separately_from_platform_status_and_queue_activity()
+    {
+        var account = new AccountItemViewModel(new TikTokAccountProfile())
+        {
+            QueueActivity = WorkspaceQueueActivity.Running,
+            XingeQuotaReachedText = "XINGE 派单额度已满 1/1",
+        };
+        Assert.True(account.HasXingeQuotaReached);
+        Assert.False(account.IsQuotaReached);
+        Assert.Equal("执行中", account.QueueActivityText);
+
+        account.QuotaReachedText = "TikTok 已达上限";
+        Assert.True(account.IsQuotaReached);
+        Assert.Equal("TikTok 已达上限 · 执行中", account.QueueActivityText);
+        Assert.Equal("XINGE 派单额度已满 1/1", account.XingeQuotaReachedText);
+    }
+
+    [Fact]
     public void Full_quota_badge_overrides_waiting_state_until_the_next_business_day()
     {
         var account = new AccountItemViewModel(new TikTokAccountProfile())

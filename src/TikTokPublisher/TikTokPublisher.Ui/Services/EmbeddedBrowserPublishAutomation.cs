@@ -187,7 +187,7 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
                 TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, message, payload.Title, snapshotDir);
             var hasDraft = seriesId is not null ||
                            !string.IsNullOrWhiteSpace(ResolveSubmitRecoveryDraftUrl(activePage?.Url, workflowDir));
-            return PublishResult.FailAndStopQueue(message, uploadConfirmationPending: submissionStarted || hasDraft);
+            return PublishResult.PlatformDailyLimit(message, uploadConfirmationPending: submissionStarted || hasDraft);
         }
 
         if (options.UseApiUpload)
@@ -229,9 +229,10 @@ public sealed class EmbeddedBrowserPublishAutomation : IPublishAutomation, IAsyn
             }
             catch (TikTokDailyLimitException ex)
             {
+                item.NotifyPlatformDailyLimit?.Invoke();
                 if (hasWorkflow)
                     TikTokUploadStateStore.MarkUploadStepFailed(workflowDir, ex.Message, payload.Title);
-                return PublishResult.FailAndStopQueue(ex.Message);
+                return PublishResult.PlatformDailyLimit(ex.Message);
             }
             catch (Exception ex) when (ex is TikTokApiUploadService.SeriesCreationReviewException or
                                         TikTokApiUploadService.PreviousUploadReviewException)

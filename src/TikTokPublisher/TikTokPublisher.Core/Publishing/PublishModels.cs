@@ -41,6 +41,7 @@ public sealed class PublishResult
     public string Message { get; init; } = "";
     public bool StopQueue { get; init; }
     public bool CreationQuotaBlocked { get; init; }
+    public bool PlatformDailyLimitReached { get; init; }
     public bool AlreadySubmitted { get; init; }
     public bool SkipManualIntervention { get; init; }
     public bool UploadConfirmationPending { get; init; }
@@ -49,6 +50,8 @@ public sealed class PublishResult
     public static PublishResult Fail(string message) => new() { Ok = false, Message = message };
     public static PublishResult FailAndStopQueue(string message, bool uploadConfirmationPending = false) =>
         new() { Message = message, StopQueue = true, UploadConfirmationPending = uploadConfirmationPending };
+    public static PublishResult PlatformDailyLimit(string message, bool uploadConfirmationPending = false) =>
+        new() { Message = message, StopQueue = true, PlatformDailyLimitReached = true, UploadConfirmationPending = uploadConfirmationPending };
     public static PublishResult BlockedByCreationQuota() =>
         new() { Message = "账号已达日上限，暂缓新建剧集。", CreationQuotaBlocked = true };
     public static PublishResult ConfirmedAlreadySubmitted() =>

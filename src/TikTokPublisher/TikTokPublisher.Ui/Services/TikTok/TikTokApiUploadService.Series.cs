@@ -221,11 +221,11 @@ public static partial class TikTokApiUploadService
                 TikTokApiSeriesDocument.BuildSubmitBody(seriesId),
                 ct);
         }
-        catch (PageFetchException ex) when (ex.Code == 3016009 || ex.Message.Contains("3016009", StringComparison.Ordinal))
+        catch (PageFetchException ex) when (ex.Code == 3016009)
         {
             var message = $"TikTok 单日创建剧集上限：提交被暂缓，草稿 {seriesId} 已保留。";
             log?.Invoke(message);
-            return PublishResult.FailAndStopQueue(message, uploadConfirmationPending: true);
+            return PublishResult.PlatformDailyLimit(message, uploadConfirmationPending: true);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

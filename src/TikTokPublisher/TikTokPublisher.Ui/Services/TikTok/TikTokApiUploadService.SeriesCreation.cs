@@ -130,7 +130,7 @@ public static partial class TikTokApiUploadService
                 log?.Invoke($"接口上传：已新建剧集 {seriesId}。");
                 return seriesId;
             }
-            catch (PageFetchException ex) when (ex.Code == 3016009 || ex.Message.Contains("3016009", StringComparison.Ordinal))
+            catch (PageFetchException ex) when (ex.Code == 3016009)
             {
                 if (!wasPending && retries == 0)
                     ClearPending();
