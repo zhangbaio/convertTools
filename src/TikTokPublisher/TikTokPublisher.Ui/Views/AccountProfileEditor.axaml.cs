@@ -1084,7 +1084,7 @@ public partial class AccountProfileEditor : UserControl
         CopyrightMaterials.RoleVectorMinimumCharacterCountBox.Value = TikTokAccountProfile.DefaultRoleVectorMinimumCharacterCount;
         CopyrightMaterials.Clear();
         SelectByTag(DramaMarketCombo, TikTokAccountProfile.DramaMarketLocal, TikTokAccountProfile.DramaMarketLocal);
-        LocalDramaEnglishPublishTextBox.IsChecked = false;
+        LocalDramaEnglishPublishTextBox.IsChecked = TikTokAccountProfile.DefaultLocalDramaEnglishPublishText;
         UpdateLocalDramaEnglishPublishTextVisibility();
         ZeroCostAdsBox.IsChecked = false;
         DayZeroRoiBox.Value = (decimal)TikTokPublishOptions.DefaultDayZeroRoi;

@@ -48,7 +48,7 @@ public sealed class TikTokAccountAiSettingsTests
     }
 
     [Fact]
-    public void Local_english_publish_text_defaults_off_and_persists_for_each_account()
+    public void Local_english_publish_text_defaults_on_and_preserves_explicit_opt_out()
     {
         var previous = AppPaths.DataRootOverride;
         var root = Directory.CreateTempSubdirectory("tiktok-account-publish-language-");
@@ -59,9 +59,10 @@ public sealed class TikTokAccountAiSettingsTests
             store.Load();
             var enabled = store.ActiveAccount!;
             var disabled = store.Add("另一个账号");
-            enabled.UsesEnglishPublishText().Should().BeFalse();
-            enabled.TiktokLocalDramaEnglishPublishText = true;
-            store.Update(enabled);
+            enabled.UsesEnglishPublishText().Should().BeTrue();
+            disabled.UsesEnglishPublishText().Should().BeTrue();
+            disabled.TiktokLocalDramaEnglishPublishText = false;
+            store.Update(disabled);
 
             var reloaded = new AccountStore();
             reloaded.Load();
@@ -71,7 +72,9 @@ public sealed class TikTokAccountAiSettingsTests
 
             restored.TiktokDramaMarket = TikTokAccountProfile.DramaMarketOverseas;
             restored.UsesEnglishPublishText().Should().BeFalse();
-            JsonSerializer.Deserialize<TikTokAccountProfile>("{}")!.UsesEnglishPublishText().Should().BeFalse();
+            JsonSerializer.Deserialize<TikTokAccountProfile>("{}")!.UsesEnglishPublishText().Should().BeTrue();
+            JsonSerializer.Deserialize<TikTokAccountProfile>("""{"TiktokLocalDramaEnglishPublishText":false}""")!
+                .UsesEnglishPublishText().Should().BeFalse();
         }
         finally
         {
