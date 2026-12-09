@@ -187,6 +187,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         AutoOnlineMaxItemsBox.Text = _config.AutoOnlineMaxItemsPerRound.ToString();
 
         var enterprise = _platform == PublishPlatform.KuaishouEnterpriseRevenue;
+        RandomizeCrewButton.IsEnabled = _account is not null;
         var (creditName, creditGender) = enterprise
             ? _config.NativeProducerCredit : (FirstNonEmpty(_config.Username, _config.RealName), _config.Gender);
         UsernameBox.Watermark = enterprise ? "用于新版企业漫剧的制片人署名" : "用于人员署名和承诺函";
@@ -212,6 +213,23 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         KeepBrowserBox.IsChecked = _config.KeepBrowserOpenOnFailure;
         UpdateSubmissionOptions();
 
+    }
+
+    private void RandomizeCrew_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_account is null || _saving || _importing) return;
+
+        var (director, screenwriter, producer) = KuaishouCrewSuggestions.Draw(
+            DirectorNameBox.Text, ScreenwriterNameBox.Text, UsernameBox.Text);
+        DirectorNameBox.Text = director.Name;
+        ScreenwriterNameBox.Text = screenwriter.Name;
+        UsernameBox.Text = producer.Name;
+        var genders = KuaishouFormChoices.Genders;
+        FillChoice(DirectorGenderBox, genders, director.Gender, "男");
+        FillChoice(ScreenwriterGenderBox, genders, screenwriter.Gender, "女");
+        FillChoice(GenderBox, genders, producer.Gender, "男");
+        FixedCommitmentCrewNotice.IsVisible = _platform == PublishPlatform.KuaishouPersonalRevenue &&
+            !string.IsNullOrWhiteSpace(CommitmentPdfBox.Text);
     }
 
     private async void PickCommitmentPdf_Click(object? sender, RoutedEventArgs e)
@@ -759,6 +777,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _cleanValues = CaptureFormValues().ToArray();
         AiEditor.CaptureClean();
         _legacyImportPending = false;
+        FixedCommitmentCrewNotice.IsVisible = false;
     }
 
     private IEnumerable<string> CaptureFormValues() => _editableFields.Select(control => control switch

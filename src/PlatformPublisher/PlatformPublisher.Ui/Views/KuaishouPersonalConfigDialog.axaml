@@ -141,7 +141,11 @@
                             </UniformGrid>
                             <Border Height="1" Background="#E4E9F0" Margin="0,4" />
 
-                            <TextBlock Classes="configurationHeading" Text="播出与人员" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <TextBlock Classes="configurationHeading" Text="播出与人员" VerticalAlignment="Center" />
+                                <Button x:Name="RandomizeCrewButton" Grid.Column="1" Content="随机填充人员"
+                                        Click="RandomizeCrew_Click" />
+                            </Grid>
                             <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="播出时间模式" />
@@ -180,6 +184,8 @@
                                     <ComboBox x:Name="GenderBox" Classes="configurationInput" AutomationProperties.Name="性别" />
                                 </StackPanel>
                             </UniformGrid>
+                            <TextBlock x:Name="FixedCommitmentCrewNotice" IsVisible="False" Foreground="#64748B" TextWrapping="Wrap"
+                                       Text="已配置固定承诺函 PDF，保存前请核对 PDF 署名与制片人姓名。" />
                             <Border Height="1" Background="#E4E9F0" Margin="0,4" />
 
                             <TextBlock Classes="configurationHeading" Text="承诺函与工程图" />
