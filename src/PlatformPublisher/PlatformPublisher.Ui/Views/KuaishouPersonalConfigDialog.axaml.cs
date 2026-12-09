@@ -192,9 +192,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         var enterprise = _platform == PublishPlatform.KuaishouEnterpriseRevenue;
         var (creditName, creditGender) = enterprise
             ? _config.NativeProducerCredit : (FirstNonEmpty(_config.Username, _config.RealName), _config.Gender);
-        var nameLabel = enterprise ? "制片人" : "用户名";
-        UsernameLabel.Text = nameLabel;
-        Avalonia.Automation.AutomationProperties.SetName(UsernameBox, nameLabel);
         UsernameBox.Watermark = enterprise ? "用于新版企业漫剧的制片人署名" : "用于人员署名和承诺函";
         UsernameBox.Text = creditName;
         FillChoice(GenderBox, KuaishouFormChoices.Genders, creditGender, "");
@@ -208,32 +205,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         KeepBrowserBox.IsChecked = _config.KeepBrowserOpenOnFailure;
         UpdateSubmissionOptions();
 
-        LoadContentPolicy();
-    }
-
-    private void LoadContentPolicy()
-    {
-        TitlePolicySummary.Text = KuaishouContentPolicyText.BaselineSummary(
-            KuaishouContentPolicyDefaults.TitlePolicyJson, "categories");
-        SynopsisTermsSummary.Text = KuaishouContentPolicyText.BaselineSummary(
-            KuaishouContentPolicyDefaults.SynopsisPolicyJson, "categories");
-        ConceptGroupsSummary.Text = KuaishouContentPolicyText.BaselineSummary(
-            KuaishouContentPolicyDefaults.SynopsisPolicyJson, "concept_groups");
-        TitlePolicyBox.Text = KuaishouContentPolicyText.FormatCategories(
-            _config.DramaTitlePolicyJson, KuaishouContentPolicyDefaults.TitlePolicyJson, "categories", "disabled");
-        SynopsisTermsBox.Text = KuaishouContentPolicyText.FormatCategories(
-            _config.SynopsisPolicyJson, KuaishouContentPolicyDefaults.SynopsisPolicyJson, "categories", "disabled");
-        ConceptGroupsBox.Text = KuaishouContentPolicyText.FormatCategories(
-            _config.SynopsisPolicyJson, KuaishouContentPolicyDefaults.SynopsisPolicyJson, "concept_groups", "disabled_concepts");
-        CombinationRulesBox.Text = KuaishouContentPolicyText.FormatRules(
-            _config.SynopsisPolicyJson, KuaishouContentPolicyDefaults.SynopsisPolicyJson);
-    }
-
-    private void RestoreContentPolicy_Click(object? sender, RoutedEventArgs e)
-    {
-        _config.DramaTitlePolicyJson = KuaishouContentPolicyDefaults.TitlePolicyJson;
-        _config.SynopsisPolicyJson = KuaishouContentPolicyDefaults.SynopsisPolicyJson;
-        LoadContentPolicy();
     }
 
     private async void PickCommitmentPdf_Click(object? sender, RoutedEventArgs e)
@@ -530,12 +501,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _config.Headless = _config.RevenueShareHeadless;
         _config.KeepBrowserOpenOnFailure = KeepBrowserBox.IsChecked == true;
 
-        _config.DramaTitlePolicyJson = KuaishouContentPolicyText.BuildTitlePolicy(
-            TitlePolicyBox.Text ?? string.Empty, KuaishouContentPolicyDefaults.TitlePolicyJson);
-        _config.SynopsisPolicyJson = KuaishouContentPolicyText.BuildSynopsisPolicy(
-            SynopsisTermsBox.Text ?? string.Empty, ConceptGroupsBox.Text ?? string.Empty,
-            CombinationRulesBox.Text ?? string.Empty, KuaishouContentPolicyDefaults.SynopsisPolicyJson);
-        _config.ContentPolicyMigrated = true;
         return true;
     }
 

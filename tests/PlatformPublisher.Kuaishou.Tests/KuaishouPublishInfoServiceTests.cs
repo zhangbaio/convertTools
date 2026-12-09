@@ -342,72 +342,36 @@ public sealed class KuaishouPublishInfoServiceTests
     }
 
     [Fact]
-    public void Compliance_prompt_keeps_a_short_rule_and_omits_the_lexicon()
+    public async Task Legacy_word_lists_are_ignored_without_retrying_a_valid_form()
     {
-        var json = KuaishouPublishInfoService.BuildCompliance().ToJsonString(
-            new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        const string title = "锆石旧词";
+        var config = JsonSerializer.Deserialize<KuaishouPersonalConfig>("""
+            {"Username":"保留原配置","DramaTitlePolicyJson":{"categories":{"自定义":["锆石旧词"]}},
+             "SynopsisPolicyJson":"旧词库格式不再校验","ContentPolicyMigrated":true}
+            """)!;
+        Assert.Equal("保留原配置", config.Username);
+        Assert.Empty(KuaishouConfigurationValidator.Validate(config));
+        var saved = JsonSerializer.Serialize(config);
+        Assert.DoesNotContain("DramaTitlePolicyJson", saved);
+        Assert.DoesNotContain("SynopsisPolicyJson", saved);
 
-        Assert.Contains("改成中性说法", json);
-        Assert.DoesNotContain("title_forbidden", json);
-        Assert.DoesNotContain("synopsis_forbidden", json);
-    }
-
-    [Fact]
-    public async Task Policy_hit_retry_does_not_send_the_matched_term_back_to_the_model()
-    {
-        const string forbidden = "锆石禁词";
-        var config = new KuaishouPersonalConfig
-        {
-            DramaTitlePolicyJson = "{\"categories\":{\"自定义\":[\"" + forbidden + "\"]}}",
-        };
-        var hit = JsonSerializer.Serialize(new
-        {
-            title = forbidden,
-            short_title = "灯火再亮起来",
-            description = Synopsis(),
-            tags = new[] { "家庭", "乡村", "年代" },
-        });
-        using var handler = new Replies(Completion(hit), Completion(ValidCompletion()));
+        var payload = PublishPayload();
+        payload["title"] = title;
+        using var handler = new Replies(Completion(payload.ToJsonString()));
         using var http = new HttpClient(handler);
-        var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
+        var directory = Directory.CreateTempSubdirectory("kuaishou-legacy-lexicon-");
         try
         {
-            CreateInfo(directory.FullName);
+            var path = CreateInfo(directory.FullName);
             await new KuaishouPublishInfoService(http).PrepareAsync(directory.FullName, config,
                 new("https://ark.cn-beijing.volces.com/api/v3", "test-key", "doubao-seed-2-1-lite-260915", 10, "只生成合法 JSON。"),
                 rewrite: true, autoFill: false, enterprise: true, progress: null, CancellationToken.None);
 
-            Assert.Equal(2, handler.Bodies.Count);
-            Assert.DoesNotContain(forbidden, UserPrompt(handler.Bodies[0]));
-            Assert.DoesNotContain("title_forbidden", UserPrompt(handler.Bodies[0]));
-            Assert.Contains("中性说法", UserPrompt(handler.Bodies[1]));
-            Assert.DoesNotContain(forbidden, UserPrompt(handler.Bodies[1]));
+            using var prompt = JsonDocument.Parse(UserPrompt(Assert.Single(handler.Bodies)));
+            Assert.False(prompt.RootElement.TryGetProperty("compliance", out _));
+            Assert.Contains($"新剧名：{title}", await File.ReadAllTextAsync(path));
         }
-        finally
-        {
-            directory.Delete(recursive: true);
-        }
-    }
-
-    [Fact]
-    public void Policy_hits_are_scoped_and_detect_combinations()
-    {
-        var config = new KuaishouPersonalConfig
-        {
-            DramaTitlePolicyJson = """{"categories":{"自定义":["剧名禁词"]}}""",
-            SynopsisPolicyJson = """
-                {"categories":{"自定义":["简介禁词"]},"concept_groups":{"甲":["阿一"],"乙":["阿二"]},
-                 "combination_rules":[{"category":"甲乙组合","required_groups":["甲","乙"]}]}
-                """,
-        };
-        var payload = Json("""{"title":"剧名禁词","short_title":"","description":"阿一遇见了阿二。","tags":[]}""");
-
-        var hits = KuaishouPublishInfoService.PolicyHits(payload, config, rewrite: true);
-        Assert.Contains(hits, hit => hit.Contains("剧名禁词", StringComparison.Ordinal));
-        Assert.Contains(hits, hit => hit.Contains("甲乙组合", StringComparison.Ordinal));
-
-        var keepTitle = KuaishouPublishInfoService.PolicyHits(payload, config, rewrite: false);
-        Assert.DoesNotContain(keepTitle, hit => hit.Contains("剧名禁词", StringComparison.Ordinal));
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]

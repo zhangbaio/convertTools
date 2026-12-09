@@ -1,6 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
@@ -21,14 +19,8 @@ public static class KuaishouConfigurationValidator
             if (!decimal.TryParse(price, NumberStyles.Number, CultureInfo.InvariantCulture, out var amount) || amount < 0)
                 issues.Add("企业版单集价格必须是大于或等于 0 的数字");
         }
-        ValidateJson(config.SynopsisPolicyJson, "简介策略 JSON", issues);
         return issues;
     }
 
-    private static void ValidateJson(string? value, string label, ICollection<string> issues)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return;
-        try { JsonNode.Parse(value); }
-        catch (JsonException ex) { issues.Add($"{label}格式错误：{ex.Message}"); }
-    }
+
 }

@@ -120,10 +120,6 @@ public static class KuaishouLegacyConfigImporter
         [nameof(KuaishouPersonalConfig.OssCleanupIntervalMinutes)] = "kuaishou_oss_cleanup_interval_minutes",
         [nameof(KuaishouPersonalConfig.OssCleanupMaxAttempts)] = "kuaishou_oss_cleanup_max_attempts",
         [nameof(KuaishouPersonalConfig.OssCleanupRetentionHours)] = "kuaishou_oss_cleanup_retention_hours",
-        [nameof(KuaishouPersonalConfig.AiComplianceReviewEnabled)] = "kuaishou_ai_compliance_review_enabled",
-        [nameof(KuaishouPersonalConfig.SynopsisAiRewriteEnabled)] = "kuaishou_synopsis_ai_rewrite_enabled",
-        [nameof(KuaishouPersonalConfig.DramaTitlePolicyJson)] = "drama_title_policy_json",
-        [nameof(KuaishouPersonalConfig.SynopsisPolicyJson)] = "kuaishou_synopsis_policy_json",
     };
 
     private static readonly HashSet<string> SensitiveProperties =

@@ -84,7 +84,7 @@ public sealed partial class MainWindowViewModel
             if (needsIdentity && string.IsNullOrWhiteSpace(config.AdvertiserId) && string.IsNullOrWhiteSpace(config.KuaishouId))
                 issues.Add("快手 → 发布配置 → 登录授权：缺少用户快手号 ID。");
             if (needsIdentity && !enterprise && string.IsNullOrWhiteSpace(config.Username) && string.IsNullOrWhiteSpace(config.RealName))
-                issues.Add("快手 → 发布配置 → 分账配置：缺少个人版用户名。");
+                issues.Add("快手 → 发布配置 → 播出与人员：缺少制片人姓名。");
             try
             {
                 if (KuaishouUploadTransport.IsApi(config.UploadTransport))

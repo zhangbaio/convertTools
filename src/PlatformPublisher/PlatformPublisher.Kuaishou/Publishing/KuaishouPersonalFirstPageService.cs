@@ -28,7 +28,7 @@ public sealed class KuaishouPersonalFirstPageService(Func<string, KuaishouPublis
         }
         else if (string.IsNullOrWhiteSpace(form.CreditName))
         {
-            throw new InvalidOperationException("请先在快手分账配置的“分账配置”中填写用户名。");
+            throw new InvalidOperationException("请先在快手「发布配置 → 播出与人员」中填写制片人姓名。");
         }
         else if (string.IsNullOrWhiteSpace(config.KuaishouNickname) || !form.ProductionOrg.Contains('+'))
         {

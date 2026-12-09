@@ -300,7 +300,7 @@ internal sealed class KuaishouNativeDraftUpload(
         if (string.IsNullOrWhiteSpace(name))
             (name, gender) = config.NativeProducerCredit;
         if (name.Length == 0)
-            throw new InvalidOperationException("请在企业版发布配置填写制片人和性别，或在项目「短剧信息.txt」填写这部剧的制片人资料。");
+            throw new InvalidOperationException("请在企业版「发布配置 → 播出与人员」填写制片人姓名和性别，或在项目「短剧信息.txt」填写制片人资料。");
         return (name, MapGender(gender, "制片人"));
     }
 

@@ -234,7 +234,7 @@ public static class ClientSettingsDefaults
         categories：从 category_options 中原样选择 1 至 3 个分类，不得重复。优先选覆盖主线的分类。
         plots：从 plot_options 中原样选择 1 至 3 个情节，不得重复。每一项都要有原简介中的情节依据。
 
-        用自然、克制的书面语表达。遵守输入 compliance 中的禁用词和组合规则。涉及敏感情节时，用合规表述保留剧情因果，不用近义词规避词库，不把炫富、羞辱、极端报复或低俗内容写成看点。若输入包含 retry.reason，先修正指出的问题，再检查全部字段。
+        用自然、克制的书面语表达。涉及敏感情节时，用中性表述保留剧情因果，不把炫富、羞辱、极端报复或低俗内容写成看点。若输入包含 retry.reason，先修正指出的问题，再检查全部字段。
 
         只返回一个合法 JSON 对象，不添加解释或 Markdown：
         {"title":"","short_title":"","description":"","tags":["","",""],"actors":[{"roleName":"","actorName":"","gender":""}],"audience":"","categories":[""],"plots":[""]}

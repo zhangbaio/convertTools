@@ -59,9 +59,7 @@ public sealed class KuaishouCloudConfigTransfer(
         nameof(Config.OnlineKeepManualOnlineDays), nameof(Config.OnlineNotifyEnabled),
         nameof(Config.OnlineNotifyRejectedEnabled), nameof(Config.OnlineNotifyRejectedOnce),
         nameof(Config.OnlineShowResultDialog), nameof(Config.OnlineNoticeConditions),
-        nameof(Config.SettlementFullInfoSystemPrompt), nameof(Config.SettlementFullInfoBatchPrompt),
-        nameof(Config.SettlementFullInfoRetryPrompt), nameof(Config.AiComplianceReviewEnabled),
-        nameof(Config.SynopsisAiRewriteEnabled), nameof(Config.DramaTitlePolicyJson), nameof(Config.SynopsisPolicyJson)
+        nameof(Config.SettlementFullInfoSystemPrompt), nameof(Config.SettlementFullInfoBatchPrompt), nameof(Config.SettlementFullInfoRetryPrompt),
     ];
 
     public KuaishouCloudConfigExport? Export()
