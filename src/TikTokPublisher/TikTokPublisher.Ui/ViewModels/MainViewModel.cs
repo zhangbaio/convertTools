@@ -2865,7 +2865,8 @@ public sealed partial class MainViewModel : ViewModelBase
         WorkspaceQueueTarget? targetOverride = null,
         DateTime? preserveProjectLogsSince = null,
         Action? onPrepared = null,
-        Func<TikTokAccountProfile, CancellationToken, Task<string?>>? checkContract = null)
+        Func<TikTokAccountProfile, CancellationToken, Task<string?>>? checkContract = null,
+        bool reviewPlatformBeforeUpload = false)
     {
         var target = targetOverride ?? CaptureCurrentWorkspaceQueueTarget();
         if (target is null || string.IsNullOrWhiteSpace(target.WorkspaceRoot))
@@ -2875,7 +2876,7 @@ public sealed partial class MainViewModel : ViewModelBase
         return await _queueExecution.InSessionAsync([target], _store,
             (executions, token) => RunQueueWorkerCoreAsync(
                 host, onProgress, onPersist, token, optionsOverride,
-                onStarted, executions[0], preserveProjectLogsSince, onPrepared, checkContract), ct).ConfigureAwait(true);
+                onStarted, executions[0], preserveProjectLogsSince, onPrepared, checkContract, reviewPlatformBeforeUpload), ct).ConfigureAwait(true);
     }
     private async Task<QueueWorkerSummary?> RunQueueWorkerCoreAsync(
         IQueuePublishHost host,
@@ -2887,7 +2888,8 @@ public sealed partial class MainViewModel : ViewModelBase
         QueueExecutionTarget execution,
         DateTime? preserveProjectLogsSince,
         Action? onPrepared,
-        Func<TikTokAccountProfile, CancellationToken, Task<string?>>? checkContract)
+        Func<TikTokAccountProfile, CancellationToken, Task<string?>>? checkContract,
+        bool reviewPlatformBeforeUpload)
     {
         var target = execution.Target;
         var root = target.WorkspaceRoot;
@@ -2907,6 +2909,7 @@ public sealed partial class MainViewModel : ViewModelBase
         var runOptions = optionsOverride?.Clone() ?? (isDisplayedWorkspace
             ? BuildQueueRunOptionsFromUi()
             : LoadQueueRunOptionsForAccountWorkspace(root, effectiveAccount));
+        runOptions.ReviewPlatformBeforeUpload = reviewPlatformBeforeUpload;
 
         var preparation = await _queueExecution.PrepareAsync(execution, runOptions, _store, displayedSnapshot, ct)
             .ConfigureAwait(true);

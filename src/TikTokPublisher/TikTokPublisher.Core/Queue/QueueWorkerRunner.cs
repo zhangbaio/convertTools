@@ -830,7 +830,7 @@ public sealed class QueueWorkerRunner
             downloadRetries.TryGetValue(item, out var retry) && retry.RetryAt > DateTimeOffset.UtcNow;
 
         bool IsBlockedByUploadQuota(string accountId) =>
-            !options.IsCopyrightProofOnlyRun() && !IsEditUploadRun(options) && !IsReplaceDraftRun(options) &&
+            !options.ReviewPlatformBeforeUpload && !options.IsCopyrightProofOnlyRun() && !IsEditUploadRun(options) && !IsReplaceDraftRun(options) &&
             IsUploadQuotaFull?.Invoke(accountId) == true;
 
         // 只登记本队列此刻能马上开始的剧，避免本队列自己的项目并发已满时还挡住其他账号。
@@ -1873,7 +1873,7 @@ public sealed class QueueWorkerRunner
         }
     }
 
-    private static async Task<bool> RunUploadPipelineAsync(
+    private async Task<bool> RunUploadPipelineAsync(
         string workspace,
         QueueProjectItem item,
         TikTokAccountProfile account,
@@ -2128,6 +2128,9 @@ public sealed class QueueWorkerRunner
         var failureMessage = "";
         var stopQueue = false;
         var skipManualIntervention = false;
+        var dailyLimitDraftPreserved = false;
+        var reviewBeforeUpload = options.ReviewPlatformBeforeUpload && !copyrightProofOnly &&
+                                 !IsEditUploadRun(options) && !IsReplaceDraftRun(options);
         var verifyPreviousUpload = item.UploadConfirmationPending && !copyrightProofOnly && !IsEditUploadRun(options);
         try
         {
@@ -2152,11 +2155,13 @@ public sealed class QueueWorkerRunner
                         : IsReplaceDraftRun(options) ? "开始新剧替换草稿…" : "开始上传发布…",
                     QueueStepRegistry.UploadSeries);
                 var attemptOptions = options;
-                if (verifyPreviousUpload)
+                if (verifyPreviousUpload || reviewBeforeUpload)
                 {
                     attemptOptions = options.Clone();
-                    attemptOptions.VerifyPreviousUpload = true;
-                    Report(onProgress, workspace, item, "上次上传结果待核对，先查询平台状态。", QueueStepRegistry.UploadSeries);
+                    attemptOptions.VerifyPreviousUpload = verifyPreviousUpload;
+                    if (reviewBeforeUpload)
+                        attemptOptions.IsSeriesCreationQuotaFull = () => IsUploadQuotaFull?.Invoke(account.Id) == true;
+                    Report(onProgress, workspace, item, "上传前核对平台上的剧集状态。", QueueStepRegistry.UploadSeries);
                 }
                 if (!copyrightProofOnly && !IsEditUploadRun(options))
                     mutate(() => item.UploadConfirmationPending = true);
@@ -2168,10 +2173,21 @@ public sealed class QueueWorkerRunner
                     uploadLog,
                     ct).ConfigureAwait(false);
 
-                if (!result.Ok && !result.UploadConfirmationPending && !verifyPreviousUpload)
-                    mutate(() => item.UploadConfirmationPending = false);
                 if (!result.Ok)
                     ct.ThrowIfCancellationRequested();
+                if (result.CreationQuotaBlocked)
+                {
+                    mutate(() =>
+                    {
+                        item.UploadConfirmationPending = false;
+                        MarkPendingUpload(item, QueueStepStatus.UploadDailyLimit);
+                    });
+                    Report(onProgress, workspace, item,
+                        $"账号「{account.DisplayName}」{result.Message}", QueueStepRegistry.UploadSeries);
+                    return false;
+                }
+                if (!result.Ok && !result.UploadConfirmationPending && !verifyPreviousUpload)
+                    mutate(() => item.UploadConfirmationPending = false);
 
                 if (result.Ok)
                 {
@@ -2181,7 +2197,7 @@ public sealed class QueueWorkerRunner
                         item.UploadConfirmationPending = false;
                         // Copyright-proof completion edits an existing TikTok series. It is not a
                         // new upload and must not move the historical upload time into today's count.
-                        if (!copyrightProofOnly)
+                        if (!copyrightProofOnly && !result.AlreadySubmitted)
                             item.UploadCompletedAt = DateTimeOffset.Now.ToString("o");
                         item.AccountProfileId = account.Id;
                         item.AccountProfileName = account.DisplayName;
@@ -2211,6 +2227,7 @@ public sealed class QueueWorkerRunner
                 }
                 failureMessage = result.Message;
                 stopQueue = result.StopQueue && !copyrightProofOnly;
+                dailyLimitDraftPreserved = result.UploadConfirmationPending;
                 if (copyrightProofOnly && result.StopQueue)
                 {
                     Report(
@@ -2255,15 +2272,16 @@ public sealed class QueueWorkerRunner
             {
                 mutate(() =>
                 {
-                    item.UploadConfirmationPending = false;
+                    item.UploadConfirmationPending = dailyLimitDraftPreserved;
                     MarkStopped(item, QueueStepRegistry.UploadSeries);
                     item.StatusText = QueueStepStatus.UploadDailyLimit;
                     item.StepStates[QueueStepRegistry.UploadSeries] = QueueStepStatus.UploadDailyLimit;
                 });
                 var accountLabel = DescribeDailyLimitAccount(account);
-                Report(onProgress, workspace, item,
-                    $"账号「{accountLabel}」已达单日创建剧集上限，任务队列已停止，请明天再继续上传。",
-                    QueueStepRegistry.UploadSeries);
+                var message = dailyLimitDraftPreserved
+                    ? $"账号「{accountLabel}」提交时触发单日创建剧集上限，任务队列已停止。平台草稿已保留，额度恢复后重新执行将按原草稿续传。"
+                    : $"账号「{accountLabel}」已达单日创建剧集上限，任务队列已停止，请在额度恢复后继续上传。";
+                Report(onProgress, workspace, item, message, QueueStepRegistry.UploadSeries);
             }
             else
             {

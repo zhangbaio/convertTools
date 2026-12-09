@@ -27,6 +27,8 @@ public sealed class PublishItem
     public string ReplaceDraftTarget { get; set; } = "";
     public bool CopyrightProofOnly { get; set; }
     public bool VerifyPreviousUpload { get; set; }
+    public Func<bool>? IsSeriesCreationQuotaFull { get; set; }
+    public bool RequiresPlatformReview => VerifyPreviousUpload || IsSeriesCreationQuotaFull is not null;
     public IReadOnlyList<string>? EnabledQueueSteps { get; set; }
 
     public string DisplayName => string.IsNullOrEmpty(VideoPath) ? "(空)" : Path.GetFileName(VideoPath);
@@ -37,12 +39,19 @@ public sealed class PublishResult
     public bool Ok { get; init; }
     public string Message { get; init; } = "";
     public bool StopQueue { get; init; }
+    public bool CreationQuotaBlocked { get; init; }
+    public bool AlreadySubmitted { get; init; }
     public bool SkipManualIntervention { get; init; }
     public bool UploadConfirmationPending { get; init; }
 
     public static PublishResult Success(string message = "完成") => new() { Ok = true, Message = message };
     public static PublishResult Fail(string message) => new() { Ok = false, Message = message };
-    public static PublishResult FailAndStopQueue(string message) => new() { Ok = false, Message = message, StopQueue = true };
+    public static PublishResult FailAndStopQueue(string message, bool uploadConfirmationPending = false) =>
+        new() { Message = message, StopQueue = true, UploadConfirmationPending = uploadConfirmationPending };
+    public static PublishResult BlockedByCreationQuota() =>
+        new() { Message = "账号已达日上限，暂缓新建剧集。", CreationQuotaBlocked = true };
+    public static PublishResult ConfirmedAlreadySubmitted() =>
+        new() { Ok = true, Message = "平台确认已提交，跳过重复上传。", AlreadySubmitted = true };
     public static PublishResult FailAndSkipManualIntervention(string message) => new() { Ok = false, Message = message, SkipManualIntervention = true };
     public static PublishResult AwaitingUploadConfirmation(string message) =>
         new() { Message = message, SkipManualIntervention = true, UploadConfirmationPending = true };

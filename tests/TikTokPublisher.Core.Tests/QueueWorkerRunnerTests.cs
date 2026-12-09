@@ -2321,6 +2321,69 @@ public sealed class QueueWorkerRunnerTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Checked_queue_can_resume_a_draft_at_the_creation_limit()
+    {
+        var root = Directory.CreateTempSubdirectory("queue-draft-quota-");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        try
+        {
+            var account = CreateCommandAccount(root.FullName);
+            var item = CreateReadyToUploadItem(1, account, root.FullName);
+            var store = CreateAccountStore(account);
+            var options = new QueueRunOptions
+            {
+                EnabledSteps = [QueueStepKeys.UploadSeries],
+                ReviewPlatformBeforeUpload = true,
+            };
+            var quotaChecks = 0;
+            QueueWorkerRunner CreateRunner() => new()
+            {
+                IsUploadQuotaFull = _ => { quotaChecks++; return true; },
+            };
+
+            var initial = new ImmediatePublishHost(attempt =>
+            {
+                attempt.IsSeriesCreationQuotaFull.Should().NotBeNull();
+                return PublishResult.FailAndStopQueue("TikTok 单日创建剧集上限：提交受限", uploadConfirmationPending: true);
+            });
+            var stopped = await CreateRunner().RunAsync(root.FullName, [item], options, initial,
+                store, FinalAction.Publish, null, null, timeout.Token);
+            stopped.Stopped.Should().BeTrue();
+            item.UploadConfirmationPending.Should().BeTrue();
+            item.UploadSeriesStatus.Should().Be(QueueStepStatus.UploadDailyLimit);
+            quotaChecks.Should().Be(0);
+
+            var resume = new ImmediatePublishHost(attempt =>
+            {
+                attempt.VerifyPreviousUpload.Should().BeTrue();
+                return PublishResult.ConfirmedAlreadySubmitted();
+            });
+            var completed = await CreateRunner().RunAsync(root.FullName, [item], options, resume,
+                store, FinalAction.Publish, null, null, timeout.Token);
+            completed.Stopped.Should().BeFalse();
+            item.UploadSeriesStatus.Should().Be(QueueStepStatus.Completed);
+            item.UploadConfirmationPending.Should().BeFalse();
+            item.UploadCompletedAt.Should().BeNullOrEmpty();
+            quotaChecks.Should().Be(0);
+
+            var newItem = CreateReadyToUploadItem(2, account, root.FullName);
+            var create = new ImmediatePublishHost(attempt =>
+                attempt.IsSeriesCreationQuotaFull!() ? PublishResult.BlockedByCreationQuota() : PublishResult.Success());
+            var deferred = await CreateRunner().RunAsync(root.FullName, [newItem], options, create,
+                store, FinalAction.Publish, null, null, timeout.Token);
+            deferred.Stopped.Should().BeFalse();
+            newItem.UploadSeriesStatus.Should().Be(QueueStepStatus.UploadDailyLimit);
+            newItem.UploadConfirmationPending.Should().BeFalse();
+            quotaChecks.Should().Be(1);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            root.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

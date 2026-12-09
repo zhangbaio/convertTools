@@ -106,8 +106,15 @@ public partial class TikTokQueueView : UserControl
         vm.NavigateRequested += OnNavigateRequested;
         vm.AccountSwitchRequested += OnAccountSwitchRequested;
         vm.ManualInterventionDialogRequested += OnManualInterventionDialogRequested;
+        vm.DailyLimitReached += OnDailyLimitReached;
         vm.PropertyChanged += OnQueueRunningPropertyChanged;
         RefreshQueueRunButtons();
+    }
+
+    private void OnDailyLimitReached(string message)
+    {
+        if (TopLevel.GetTopLevel(this) is Window owner)
+            _ = ShowMessageAsync(owner, "TikTok 剧集日上限", message, warning: true);
     }
 
     private void OnQueueRunningPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -3841,7 +3848,8 @@ public partial class TikTokQueueView : UserControl
                 runTarget,
                 preserveProjectLogsSince,
                 onPrepared: OnQueuePrepared,
-                checkContract: interactiveCheckedQueue ? (account, ct) => EnsureLicenseContractAsync(account, vm.AppendLog, ct) : null);
+                checkContract: interactiveCheckedQueue ? (account, ct) => EnsureLicenseContractAsync(account, vm.AppendLog, ct) : null,
+                reviewPlatformBeforeUpload: interactiveCheckedQueue);
             RefreshQueueRunButtons();
             var summary = await runTask;
             workerReturnedSummary = summary is not null;
@@ -4489,6 +4497,7 @@ public partial class TikTokQueueView : UserControl
 
         var item = QueuePublishHost.ToPublishItem(project);
         item.VerifyPreviousUpload = options.VerifyPreviousUpload;
+        item.IsSeriesCreationQuotaFull = options.IsSeriesCreationQuotaFull;
         item.EnabledQueueSteps = options.EnabledSteps.ToArray();
         item.ForceEditUpload = string.Equals(options.UploadEntryMode, "edit", StringComparison.OrdinalIgnoreCase);
         item.ReplaceDraftTarget = options.ResolveReplaceDraftTarget(project.ProjectDir);

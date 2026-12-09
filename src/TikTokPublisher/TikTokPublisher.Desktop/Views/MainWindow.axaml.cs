@@ -175,11 +175,6 @@ public partial class MainWindow : Window
         _accountInventorySync.Start();
         _viewModel.AccountProfileNetworkChanged += profile => _browserHost.InvalidateHostIfNetworkChanged(profile);
         _viewModel.AccountSwitchRequested += OnAccountSwitchRequested;
-        _viewModel.DailyLimitReached += message =>
-            _ = ConfirmDialog.ShowAsync(
-                this,
-                "单日创建剧集已达上限",
-                $"{message}\n\n任务队列已自动停止，请明天再继续上传。");
 
         ApplyAccountPanelLayout();
         NavigateTo("queue");

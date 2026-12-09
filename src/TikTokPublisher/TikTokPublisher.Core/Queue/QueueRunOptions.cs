@@ -102,6 +102,10 @@ public sealed class QueueRunOptions
     public bool IsXingeAutoPublish { get; set; }
     public bool PrioritizeFailedProjects { get; set; }
     public bool VerifyPreviousUpload { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ReviewPlatformBeforeUpload { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Func<bool>? IsSeriesCreationQuotaFull { get; internal set; }
     public bool SyncManagementAfterUpload { get; set; }
     public int ProjectConcurrency { get; set; } = 4;
     public string UploadEntryMode { get; set; } = "";
@@ -128,6 +132,8 @@ public sealed class QueueRunOptions
         IsXingeAutoPublish = IsXingeAutoPublish,
         PrioritizeFailedProjects = PrioritizeFailedProjects,
         VerifyPreviousUpload = VerifyPreviousUpload,
+        ReviewPlatformBeforeUpload = ReviewPlatformBeforeUpload,
+        IsSeriesCreationQuotaFull = IsSeriesCreationQuotaFull,
         SyncManagementAfterUpload = SyncManagementAfterUpload,
         ProjectConcurrency = ProjectConcurrency,
         UploadEntryMode = UploadEntryMode,
@@ -145,6 +151,8 @@ public sealed class QueueRunOptions
     public void ClearTransientRunState()
     {
         VerifyPreviousUpload = false;
+        ReviewPlatformBeforeUpload = false;
+        IsSeriesCreationQuotaFull = null;
         ForceRerunCompletedSteps = false;
         IsXingeAutoPublish = false;
         PrioritizeFailedProjects = false;

@@ -60,12 +60,65 @@ public sealed class TikTokApiUploadServiceTests
 
     private const string CreatePath = "/api/content-partner/series";
     private const string ListPath = "/api/content-partner/series/v2/list";
+    private const string SubmittedSeries = """{"code":0,"data":{"seriesList":[{"title":"测试建剧核对","seriesId":"1234567890123456789","status":"审核中"}],"total":1}}""";
     private const string ReviewTitle = "测试建剧核对";
     private const string ReviewDraftId = "1234567890123456789";
     private const string EmptySeriesList = """{"code":0,"data":{"seriesList":[],"total":0}}""";
     private const string MatchingDraft = """{"code":0,"data":{"seriesList":[{"title":"测试建剧核对","seriesId":"1234567890123456789","status":"Draft"}],"total":1}}""";
     private const string BusyCreate = """{"code":500,"message":"InternalError","extra":{"logId":"create-review"}}""";
     private const string CreatedSeries = """{"code":0,"data":{"seriesId":"1234567890123456789"}}""";
+
+    [Fact]
+    public async Task Checked_upload_skips_a_submitted_series_without_checking_creation_quota()
+    {
+        var page = CreateReviewPage((200, SubmittedSeries, null));
+        var item = new PublishItem { IsSeriesCreationQuotaFull = () => throw new InvalidOperationException("Quota checked") };
+
+        var result = await TikTokApiUploadService.PublishSeriesAsync(page, item, new() { Title = ReviewTitle },
+            new(), new(), "", null, FinalAction.Publish, null, CancellationToken.None);
+
+        result.Ok.Should().BeTrue();
+        result.AlreadySubmitted.Should().BeTrue();
+        PathsFor(page).Should().Equal(ListPath);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Creation_quota_is_checked_only_when_no_existing_draft_can_be_reused(bool hasDraft)
+    {
+        var page = CreateReviewPage((200, hasDraft ? MatchingDraft : EmptySeriesList, null));
+        var quotaChecks = 0;
+        var item = new PublishItem { IsSeriesCreationQuotaFull = () => { quotaChecks++; return true; } };
+        Func<Task<string>> resolve = () => TikTokApiUploadService.ResolveSeriesIdAsync(page, item, ReviewTitle,
+            new("1234567890123456788", null), null, CancellationToken.None, accountId: Guid.NewGuid().ToString("N"));
+
+        if (hasDraft)
+            (await resolve()).Should().Be(ReviewDraftId);
+        else
+            await resolve.Should().ThrowAsync<TikTokApiUploadService.SeriesCreationQuotaBlockedException>();
+
+        quotaChecks.Should().Be(hasDraft ? 0 : 1);
+        PathsFor(page).Should().Equal(ListPath);
+    }
+
+    [Fact]
+    public async Task Submit_limit_leaves_the_original_draft_available_for_review_and_retry()
+    {
+        var page = CreateReviewPage((200, """{"code":3016009,"message":"quota reached"}""", null),
+            (200, MatchingDraft, null), (200, """{"code":0,"data":{}}""", null));
+
+        var limited = await TikTokApiUploadService.SubmitSeriesAsync(page, ReviewDraftId, null, CancellationToken.None);
+        limited.StopQueue.Should().BeTrue();
+        limited.UploadConfirmationPending.Should().BeTrue();
+        var review = await TikTokApiUploadService.ReviewPreviousUploadAsync(page, ReviewTitle, null, null, CancellationToken.None);
+        review.DraftId.Should().Be(ReviewDraftId);
+        var retried = await TikTokApiUploadService.SubmitSeriesAsync(page, review.DraftId!, null, CancellationToken.None);
+        retried.Ok.Should().BeTrue();
+
+        var submitPath = $"{CreatePath}/{ReviewDraftId}/submit";
+        PathsFor(page).Should().Equal(submitPath, ListPath, submitPath);
+    }
 
     [Fact]
     public async Task Create_500_reuses_a_uniquely_confirmed_draft_without_posting_again()
