@@ -9,17 +9,14 @@ namespace PlatformPublisher.Materials.Tests;
 public sealed class KuaishouAccountQueueStatusTests
 {
     [Theory]
-    [InlineData(false, false, "")]
-    [InlineData(true, false, "执行中")]
-    [InlineData(false, true, "已达上限")]
-    [InlineData(true, true, "已达上限 · 执行中")]
-    public void Status_text_preserves_running_and_quota_as_independent_states(
-        bool running, bool quotaReached, string text)
+    [InlineData(false, "")]
+    [InlineData(true, "执行中")]
+    public void Status_text_is_visible_only_while_running(bool running, string text)
     {
-        var state = new KuaishouAccountQueueStatus(running, quotaReached);
+        var state = new KuaishouAccountQueueStatus(running);
 
         Assert.Equal(text, state.Text);
-        Assert.Equal(text.Length > 0, state.IsVisible);
+        Assert.Equal(running, state.IsVisible);
     }
 
     [Fact]
