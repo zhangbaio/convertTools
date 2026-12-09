@@ -51,7 +51,7 @@ public sealed partial class ClientUpdateViewModel(string serverUrl) : ViewModelB
         _update = null;
         _downloaded = false;
         Message = "正在检查更新…";
-        VersionSummary = "";
+        VersionSummary = $"当前版本 {ClientUpdateRuntime.CurrentVersion}";
         Notes = "";
         Stage = ClientUpdateStage.Checking;
 
@@ -74,13 +74,15 @@ public sealed partial class ClientUpdateViewModel(string serverUrl) : ViewModelB
                 ? await check(offer.FeedUrl, cancellationToken)
                 : new ClientUpdateCheckResult("", true, null);
 
+            if (!string.IsNullOrWhiteSpace(result.CurrentVersion))
+                VersionSummary = $"当前版本 {result.CurrentVersion}";
+
             if (result.NeedsInstaller)
             {
                 SetInformation("当前安装方式需要先切换到自动更新版。请从管理端获取首次安装包。");
                 return;
             }
 
-            VersionSummary = string.IsNullOrWhiteSpace(result.CurrentVersion) ? "" : $"当前版本 {result.CurrentVersion}";
             if (result.Update is not { } update)
             {
                 SetInformation("已是最新版本。");

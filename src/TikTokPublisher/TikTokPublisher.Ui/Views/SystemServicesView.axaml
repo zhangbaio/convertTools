@@ -57,6 +57,7 @@
 
             <Separator />
             <TextBlock Text="客户端更新" Classes="configurationHeading" />
+            <TextBlock Text="{Binding ClientVersion, StringFormat='当前版本 {0}'}" Classes="pageSummary" />
             <Button Content="检查更新" Click="OnCheckClientUpdateClick" Classes="primaryAction" HorizontalAlignment="Left" />
         </StackPanel>
     </ScrollViewer>

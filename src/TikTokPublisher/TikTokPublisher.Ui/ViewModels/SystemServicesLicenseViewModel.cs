@@ -1,11 +1,14 @@
 using TikTokPublisher.Core.Licensing;
 using PublisherShared.Licensing;
 using TikTokPublisher.Core.Services;
+using TikTokPublisher.Core.Updating;
 
 namespace TikTokPublisher.Ui.ViewModels;
 
 public sealed partial class SystemServicesViewModel
 {
+    public string ClientVersion => ClientUpdateRuntime.CurrentVersion;
+
     public int LicenseVerifyIntervalMinutes => LicenseAuthService.VerifyIntervalMinutes;
 
     public string ServiceSummaryText

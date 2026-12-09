@@ -34,7 +34,7 @@ internal static class ClientFileDelta
         Validate(manifestUri, manifest);
         var locator = VelopackLocator.CreateDefaultForPlatform();
         var manager = new UpdateManager(manifest.BaseFeedUrl, locator: locator);
-        var current = manager.CurrentVersion?.ToString() ?? "";
+        var current = ClientUpdateRuntime.CurrentVersion;
         if (!manager.IsInstalled)
             return new ClientUpdateCheckResult(current, true, null);
         if (!ClientUpdateFeed.IsNewerVersion(current, manifest.Version))

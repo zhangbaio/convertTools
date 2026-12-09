@@ -117,13 +117,13 @@ public partial class MainWindow : Window
         };
         LogView.Bind(_viewModel, _viewModel.Logs);
         SettingsView.Bind(_viewModel.SystemSettings);
-        SettingsView.BindServices(_viewModel.SystemServices);
-        AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices);
-        KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync);
         ClientUpdateCoordinator.Bind(
             () => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
                   WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning || _viewModel.DramaDownload.IsDownloading,
             _viewModel.FlushActiveAccountSelection);
+        SettingsView.BindServices(_viewModel.SystemServices);
+        AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices);
+        KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync);
         _viewModel.SystemServices.ConfigImported += () =>
         {
             _viewModel.ReloadAccountsFromDisk();

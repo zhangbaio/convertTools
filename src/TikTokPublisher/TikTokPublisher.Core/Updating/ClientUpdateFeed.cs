@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Net.Http.Headers;
 using System.Text.Json;
 
@@ -16,6 +17,11 @@ public sealed record ClientUpdatePlan(
 public static class ClientUpdateRuntime
 {
     public static Func<string, CancellationToken, Task<ClientUpdateCheckResult>>? CheckAsync { get; set; }
+    public static Func<string?>? ReadInstalledVersion { get; set; }
+
+    public static string CurrentVersion =>
+        ReadInstalledVersion?.Invoke() is { Length: > 0 } installed ? installed :
+        Assembly.GetEntryAssembly()?.GetName().Version is { } build ? build.ToString(3) : "版本未知";
 }
 
 public static class ClientUpdateFeed

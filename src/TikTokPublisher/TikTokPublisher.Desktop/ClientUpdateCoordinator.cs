@@ -1,5 +1,6 @@
 using TikTokPublisher.Core.Updating;
 using Velopack;
+using Velopack.Locators;
 
 namespace TikTokPublisher.Desktop;
 
@@ -7,13 +8,14 @@ internal static class ClientUpdateCoordinator
 {
     public static void Bind(Func<bool> hasActiveTasks, Action saveBeforeRestart)
     {
+        ClientUpdateRuntime.ReadInstalledVersion = () => VelopackLocator.CreateDefaultForPlatform().CurrentlyInstalledVersion?.ToString();
         ClientUpdateRuntime.CheckAsync = async (feedUrl, cancellationToken) =>
         {
             if (Uri.TryCreate(feedUrl, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps && uri.AbsolutePath.EndsWith("/file-delta.json", StringComparison.Ordinal))
                 return await ClientFileDelta.CheckAsync(uri, hasActiveTasks, saveBeforeRestart, cancellationToken).ConfigureAwait(false);
 
             var manager = new UpdateManager(feedUrl);
-            var currentVersion = manager.CurrentVersion?.ToString() ?? "";
+            var currentVersion = ClientUpdateRuntime.CurrentVersion;
             if (!manager.IsInstalled)
                 return new ClientUpdateCheckResult(currentVersion, true, null);
 
