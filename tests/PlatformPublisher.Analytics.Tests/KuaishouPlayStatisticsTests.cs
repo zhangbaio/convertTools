@@ -25,17 +25,7 @@ public sealed class KuaishouPlayStatisticsTests : IDisposable
     }
 
     [Fact]
-    public void RefreshKeepsSavedDaysExceptTheLatest()
-    {
-        var window = KuaishouPlayWindow.Dates(Today);
-        var refresh = KuaishouPlayWindow.DatesToRefresh(window, [window[0], window[^1]]);
-        Assert.Contains(window[^1], refresh);
-        Assert.DoesNotContain(window[0], refresh);
-        Assert.Contains(window[1], refresh);
-    }
-
-    [Fact]
-    public void StoreKeepsEditionsSeparateAndDropsDaysOutsideTheWindow()
+    public void StoreRefreshesReturnedDaysAndKeepsMissingDaysAndEditionsSeparate()
     {
         var repository = Repository();
         var personal = Account(PublishPlatform.KuaishouPersonalRevenue);
@@ -43,6 +33,7 @@ public sealed class KuaishouPlayStatisticsTests : IDisposable
         repository.UpsertDaily(Record(personal, new DateOnly(2026, 9, 1), 9));
         repository.UpsertDaily(Record(enterprise, new DateOnly(2026, 9, 1), 8));
         repository.UpsertDaily(Record(personal, new DateOnly(2026, 10, 2), 5));
+        repository.UpsertDaily(Record(personal, new DateOnly(2026, 10, 3), 6));
         repository.UpsertDaily(Record(personal, new DateOnly(2026, 10, 31), 1));
 
         var written = KuaishouPlayStore.Save(repository, personal, new Dictionary<DateOnly, long>
@@ -53,10 +44,11 @@ public sealed class KuaishouPlayStatisticsTests : IDisposable
             [new DateOnly(2026, 10, 30)] = 0,
         }, Today);
 
-        Assert.Equal(2, written);
+        Assert.Equal(3, written);
         var personalRows = repository.ListDaily(new DateOnly(2026, 9, 1), Today).Where(row => row.Platform == personal.Platform).ToArray();
         Assert.DoesNotContain(personalRows, row => row.MetricDate == new DateOnly(2026, 9, 1));
-        Assert.Equal(5, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 2)).SeriesViewsTotal);
+        Assert.Equal(9, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 2)).SeriesViewsTotal);
+        Assert.Equal(6, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 3)).SeriesViewsTotal);
         Assert.Equal(12, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 31)).SeriesViewsTotal);
         Assert.Equal(0, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 30)).SeriesViewsTotal);
         Assert.Equal(8, repository.ListDaily(new DateOnly(2026, 9, 1), Today).Single(row => row.Platform == enterprise.Platform).SeriesViewsTotal);

@@ -24,14 +24,6 @@ public static class KuaishouPlayWindow
         return dates.Skip(Days - count).ToArray();
     }
 
-    public static IReadOnlyList<DateOnly> DatesToRefresh(IReadOnlyList<DateOnly> window, IEnumerable<DateOnly> successfulDates)
-    {
-        if (window.Count == 0) return [];
-        var saved = successfulDates.ToHashSet();
-        var end = window[^1];
-        return window.Where(date => date == end || !saved.Contains(date)).ToArray();
-    }
-
     public static bool NeedsCollection(IReadOnlyList<DateOnly> window, IEnumerable<DateOnly> successfulDates, int hour)
     {
         if (window.Count == 0) return false;
@@ -115,18 +107,10 @@ public static class KuaishouPlayStore
     public static int Save(AnalyticsRepository repository, AnalyticsAccount account, IReadOnlyDictionary<DateOnly, long> plays, DateOnly today)
     {
         var window = KuaishouPlayWindow.Dates(today);
-        var saved = repository.ListDaily(window[0], window[^1])
-            .Where(record => record.Platform == account.Platform &&
-                             string.Equals(record.AccountId, account.Id, StringComparison.OrdinalIgnoreCase) &&
-                             record.Status == AnalyticsRecordStatus.Success &&
-                             record.SeriesViewsTotal.HasValue)
-            .Select(record => record.MetricDate)
-            .ToHashSet();
-        var refresh = KuaishouPlayWindow.DatesToRefresh(window, saved).ToHashSet();
         var written = 0;
         foreach (var pair in plays)
         {
-            if (!refresh.Contains(pair.Key)) continue;
+            if (pair.Key < window[0] || pair.Key > window[^1]) continue;
             repository.UpsertDaily(new DailyAnalyticsRecord
             {
                 Platform = account.Platform,
