@@ -576,6 +576,58 @@ public sealed class KuaishouNativeDraftTests
     }
 
     [Theory]
+    [InlineData("您今日的短剧上传已达上限", 0, false, true, "今日的短剧上传已达上限")]
+    [InlineData("您今日的短剧上传已达上限", -1, false, false, "上次创建草稿因快手单日上传限额被拒绝")]
+    [InlineData("请求超时", 0, false, false, "本次未查到同名短剧")]
+    [InlineData("请求超时", 0, true, true, "今日的短剧上传已达上限")]
+    public async Task Pending_creation_reports_confirmed_quota_without_overwriting_original_error(
+        string originalError, int dayOffset, bool accountLimited, bool expectQuota, string message)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var file = new FileInfo(Path.Combine(folder.FullName, "第1集.mp4"));
+            File.WriteAllText(file.FullName, "本地测试片段");
+            var store = new KuaishouPersonalUploadStateStore();
+            var flow = new KuaishouNativeDraftUpload(null!, store, null!, null);
+            var job = new PublishJob { AccountId = Guid.NewGuid().ToString(), Platform = PublishPlatform.KuaishouPersonalRevenue };
+            var config = new KuaishouPersonalConfig { KuaishouNickname = "测试企业", FreeEpisodeCount = 0 };
+            var data = new KuaishouPersonalProjectData(folder.FullName, folder.FullName, "新剧", "简介", "", [], "", "", "", [], [file.FullName], []);
+            var state = new KuaishouPersonalUploadState
+            {
+                Status = "failed", CurrentStage = "native_create_pending", LastError = originalError,
+                NativeDraft = new()
+                {
+                    AccountId = job.AccountId, Title = data.Title, CreationPending = true,
+                    Videos = [$"{file.Name}|{file.Length}|{file.LastWriteTimeUtc.Ticks}"],
+                },
+            };
+            await store.SaveAsync(folder.FullName, state, CancellationToken.None, job.Platform);
+            if (dayOffset < 0)
+            {
+                state.UpdatedAt = state.UpdatedAt.AddDays(dayOffset);
+                File.WriteAllText(KuaishouPersonalUploadStateStore.GetPath(folder.FullName, job.Platform), JsonSerializer.Serialize(state));
+            }
+            var originalUpdatedAt = state.UpdatedAt;
+            if (accountLimited)
+                KuaishouDailyUploadLimit.TryNote(job.AccountId);
+
+            var gateway = new ResumeGateway("accepted", 2);
+            var error = await Assert.ThrowsAnyAsync<InvalidOperationException>(() =>
+                flow.ExecuteAsync(gateway, job, config, data, state, null, CancellationToken.None));
+
+            Assert.Contains(message, error.Message);
+            Assert.Equal(expectQuota, KuaishouDailyUploadLimit.Is(error));
+            var saved = store.Load(folder.FullName, job.Platform);
+            Assert.Equal(originalError, saved.LastError);
+            Assert.Equal(originalUpdatedAt, saved.UpdatedAt);
+            Assert.Empty(saved.MiniSeriesId);
+            Assert.True(saved.NativeDraft!.CreationPending);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData("今日的短剧上传已达上限", true, false, true)]
     [InlineData("今日的短剧上传已达上限", true, true, false)]
     [InlineData("请求超时", true, false, false)]

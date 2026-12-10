@@ -112,6 +112,7 @@ internal sealed partial class KuaishouNativeDraftUpload(
             throw new InvalidOperationException("快手尚未确认上次新版提审结果。请在新版短剧列表核对审核与售卖版本状态。");
 
         var sale = KuaishouNativeSaleDraft.FromConfig(config, data.VideoPaths.Count);
+        var checkingPreviousCreation = native?.CreationPending == true;
         Task SaveAsync(CancellationToken token) => stateStore.SaveAsync(data.WorkflowDirectory, state, token, job.Platform);
         try
         {
@@ -145,8 +146,19 @@ internal sealed partial class KuaishouNativeDraftUpload(
             else if (native.CreationPending)
             {
                 var matches = await client.FindByTitleAsync(title, ct);
-                if (matches.Count != 1)
-                    throw new InvalidOperationException("上次创建草稿的结果待确认。请在新版短剧列表核对该剧，避免再次创建。");
+                if (matches.Count == 0)
+                {
+                    KuaishouDailyUploadLimit.ThrowIfNoted(job.AccountId);
+                    if (KuaishouDailyUploadLimit.Matches(state.LastError))
+                    {
+                        if (state.UpdatedAt.LocalDateTime.Date == DateTime.Today)
+                            throw new KuaishouDailyUploadLimitException();
+                        throw new InvalidOperationException("上次创建草稿因快手单日上传限额被拒绝，本次未查到同名短剧。请核对平台记录后再处理。");
+                    }
+                    throw new InvalidOperationException("本次未查到同名短剧，上次创建结果待确认。请在新版短剧列表核对，避免再次创建。");
+                }
+                if (matches.Count > 1)
+                    throw new InvalidOperationException("查到多部同名短剧，无法确认上次创建的草稿。请在新版短剧列表核对。");
                 await client.CheckDraftAsync(matches[0], native, ct);
                 state.MiniSeriesId = matches[0].ToString(CultureInfo.InvariantCulture);
                 native.CreationPending = false;
@@ -265,7 +277,7 @@ internal sealed partial class KuaishouNativeDraftUpload(
         {
             if (KuaishouDailyUploadLimit.Is(ex))
                 KuaishouDailyUploadLimit.TryNote(job.AccountId);
-            if (state.NativeDraft is not null)
+            if (state.NativeDraft is not null && !(checkingPreviousCreation && state.NativeDraft.CreationPending))
             {
                 state.Status = ex is OperationCanceledException ? "stopped" : "failed";
                 state.LastError = ex is OperationCanceledException ? "" : ex.Message;
