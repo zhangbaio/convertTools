@@ -111,7 +111,7 @@ internal sealed partial class KuaishouNativeDraftUpload(
         if (state.CurrentStage == SaleSubmissionPending)
             throw new InvalidOperationException("快手尚未确认上次新版提审结果。请在新版短剧列表核对审核与售卖版本状态。");
 
-        var sale = native?.Replacement is null ? KuaishouNativeSaleDraft.FromConfig(config, data.VideoPaths.Count) : null;
+        var sale = KuaishouNativeSaleDraft.FromConfig(config, data.VideoPaths.Count);
         Task SaveAsync(CancellationToken token) => stateStore.SaveAsync(data.WorkflowDirectory, state, token, job.Platform);
         try
         {
@@ -232,19 +232,11 @@ internal sealed partial class KuaishouNativeDraftUpload(
             await WaitForPreviewsAsync(client, id, episodes, ct);
             state.VideosUploaded = true;
             state.Status = "draft_saved";
-            if (replacing)
-            {
-                state.CurrentStage = ReplacementDraftReady;
-                await SaveAsync(CancellationToken.None);
-                progress?.Report($"快手新版草稿 {id} 已替换，{episodes.Count} 集视频已核对，待提交。");
-                return;
-            }
-
-            native.Sale = sale!;
+            native.Sale = sale;
             state.CurrentStage = "native_sale_ready";
             await SaveAsync(CancellationToken.None);
             await client.CheckCanCreateSaleAsync(id, native, ct);
-            progress?.Report($"正在通过新版接口创建售卖版本并提审。{sale!.Describe()}");
+            progress?.Report($"正在通过新版接口创建售卖版本并提审。{sale.Describe()}");
             state.CurrentStage = SaleSubmissionPending;
             await SaveAsync(ct);
             var rejected = await client.SubmitSaleAsync(id, sale, ct);
