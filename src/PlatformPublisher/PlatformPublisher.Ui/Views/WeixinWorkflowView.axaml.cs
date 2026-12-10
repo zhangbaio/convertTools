@@ -56,7 +56,7 @@ public partial class WeixinWorkflowView : UserControl
     public WeixinWorkflowView()
     {
         InitializeComponent();
-        QueueTableGrid.SetColumnWidths(KuaishouTableRoot, _kuaishouColumnWidths);
+        ApplyKuaishouColumnWidths();
         KuaishouQueueList.ContainerPrepared += (_, _) => ScheduleKuaishouQueueArtifactRefresh();
         AttachedToVisualTree += (_, _) =>
         {
@@ -175,26 +175,43 @@ public partial class WeixinWorkflowView : UserControl
         WorkflowQueueScroll.AllowAutoHide = false;
     }
 
-    private void OnWorkflowQueueViewportSizeChanged(object? sender, SizeChangedEventArgs e)
+    private void OnKuaishouQueueScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
-        if (_embeddedUploadLayout)
-            ApplyKuaishouColumnWidths(e.NewSize.Width);
+        if ((ReferenceEquals(e.Source, WorkflowQueueScroll) && e.ViewportDelta.X != 0) ||
+            (ReferenceEquals(e.Source, KuaishouQueueList.Scroll) && (e.ViewportDelta != default || e.ExtentDelta.Y != 0)))
+            ApplyKuaishouColumnWidths();
     }
 
-    private void ApplyKuaishouColumnWidths(double viewportWidth)
+    private void ApplyKuaishouColumnWidths()
     {
+        var viewportWidth = WorkflowQueueScroll.Viewport.Width;
+        var scrollbarWidth = KuaishouQueueList.Scroll is ScrollViewer { Viewport.Width: > 0 } listScroll
+            ? Math.Max(0, listScroll.Bounds.Width - listScroll.Viewport.Width)
+            : 0;
         var widths = _kuaishouColumnWidths.ToArray();
-        if (_embeddedUploadLayout)
+        var columnsWidth = widths.Sum();
+        if (_embeddedUploadLayout && !_kuaishouColumnsAdjusted)
         {
-            KuaishouTableRoot.MinWidth = viewportWidth;
-            if (!_kuaishouColumnsAdjusted)
-            {
-                var titleExtra = Math.Max(0, viewportWidth - widths.Sum()) / 2;
-                widths[2] += titleExtra;
-                widths[3] += titleExtra;
-            }
+            var titleExtra = Math.Max(0, viewportWidth - scrollbarWidth - columnsWidth) / 2;
+            widths[2] += titleExtra;
+            widths[3] += titleExtra;
+            columnsWidth += titleExtra * 2;
         }
-        QueueTableGrid.SetColumnWidths(KuaishouTableRoot, widths);
+        var minWidth = _embeddedUploadLayout ? viewportWidth : 0;
+        KuaishouTableRoot.MinWidth = Math.Max(minWidth, columnsWidth + scrollbarWidth);
+        if (QueueTableGrid.GetColumnWidths(KuaishouTableRoot) is not { } current || !widths.SequenceEqual(current))
+        {
+            QueueTableGrid.SetColumnWidths(KuaishouTableRoot, widths);
+            QueueTableGrid.SetColumnWidths(KuaishouQueueHeaderGrid, widths);
+            foreach (var row in KuaishouQueueList.GetVisualDescendants().OfType<QueueTableGrid>())
+                QueueTableGrid.SetColumnWidths(row, widths);
+        }
+    }
+
+    private void OnKuaishouQueueRowAttached(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        if (sender is QueueTableGrid row)
+            QueueTableGrid.SetColumnWidths(row, QueueTableGrid.GetColumnWidths(KuaishouTableRoot));
     }
 
     private void OnKuaishouColumnResizerPressed(object? sender, PointerPressedEventArgs e)
@@ -228,7 +245,7 @@ public partial class WeixinWorkflowView : UserControl
             _kuaishouColumnsAdjusted = true;
         }
         _kuaishouColumnWidths[_kuaishouResizeColumn] = width;
-        ApplyKuaishouColumnWidths(WorkflowQueueScroll.Bounds.Width);
+        ApplyKuaishouColumnWidths();
         e.Handled = true;
     }
 
