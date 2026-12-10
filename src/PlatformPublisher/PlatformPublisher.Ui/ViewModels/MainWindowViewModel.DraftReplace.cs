@@ -78,11 +78,16 @@ public sealed partial class MainWindowViewModel
         }
 
         var owner = (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        var details = preview.Portal == KuaishouOperatorPortal.Native
+            ? $"\n平台 {preview.PlatformEpisodeCount} 集 → 本地 {preview.EpisodeCount} 集。替换后保留为待提交草稿。"
+            : "";
+        if (preview.RebindingUncreatedDraft)
+            details += "\n已核对上次创建失败且平台没有同名短剧。确认后把本地项目绑定到该草稿。";
         var confirmed = await Dispatcher.UIThread.InvokeAsync(() =>
             ConfirmDialog.ShowAsync(
                 owner,
                 "新剧替换草稿",
-                $"将用《{preview.LocalTitle}》替换平台上的《{preview.PlatformTitle}》（{preview.SeriesId}）。原标题、封面、简介和视频会被覆盖。不新建短剧。",
+                $"将用《{preview.LocalTitle}》替换{(preview.Portal == KuaishouOperatorPortal.Native ? "新平台" : "旧平台")}草稿《{preview.PlatformTitle}》（{preview.SeriesId}）。沿用原短剧 ID，更新剧名、封面、简介和分集。{details}",
                 560,
                 240,
                 "开始替换"));
@@ -105,8 +110,22 @@ public sealed partial class MainWindowViewModel
             preview.SeriesId,
             preview.PlatformTitle,
             progress,
-            cancellationToken);
+            cancellationToken,
+            preview.Portal,
+            preview.PlatformEpisodeCount);
         var state = LoadKuaishouUploadState(job.ProjectDirectory, job.Platform);
+        if (preview.Portal == KuaishouOperatorPortal.Native && state?.HasNativeDraftReadyForReview() == true)
+        {
+            var saved = $"替换完成：《{preview.LocalTitle}》（{preview.SeriesId}）已保存为待提交草稿。";
+            job.Status = PublishJobStatus.Blocked;
+            job.StatusMessage = saved;
+            await UpdateStepStateAsync(job, RowForJob(job), "weixin-upload", "上传剧集",
+                PublishJobStepStatus.Pending, saved);
+            StatusMessage = saved;
+            AppendActivityLog(saved, preview.LocalTitle);
+            SetKuaishouLogTone(job.ProjectDirectory, "ok");
+            return saved;
+        }
         if (state is null ||
             !string.Equals(state.Status, "completed", StringComparison.OrdinalIgnoreCase) ||
             state.CurrentStage == "already_on_platform")

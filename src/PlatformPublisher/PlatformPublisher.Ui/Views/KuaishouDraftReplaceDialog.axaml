@@ -5,7 +5,7 @@
         MinWidth="460" MinHeight="210" WindowStartupLocation="CenterOwner"
         CanResize="False">
   <Grid RowDefinitions="Auto,Auto,Auto" Margin="16" RowSpacing="12">
-    <TextBlock Text="填写要占用的短剧 ID。只会更新这部已有短剧，不新建。审核未通过或待提交、并且没有上架的才能替换。集数必须和本地视频一样。"
+    <TextBlock Text="填写要替换的短剧 ID。新平台支持可编辑、待提交、无售卖版本的草稿，原草稿为 0 集或与本地集数相同均可替换。旧平台要求两边集数相同。"
                TextWrapping="Wrap" />
     <TextBox x:Name="SeriesIdBox" Grid.Row="1" Watermark="例如：56506737" />
     <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">

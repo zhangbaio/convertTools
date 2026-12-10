@@ -474,6 +474,108 @@ public sealed class KuaishouNativeDraftTests
     }
 
     [Theory]
+    [InlineData(true, "accepted")]
+    [InlineData(false, "existing-sale")]
+    [InlineData(false, "accepted")]
+    public async Task Native_replacement_requires_an_editable_pending_draft_without_a_sale(bool auditing, string outcome)
+    {
+        var gateway = new ResumeGateway(outcome, 1) { Submitted = auditing, CanEdit = auditing || outcome == "existing-sale" };
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new KuaishouNativeDraftClient(gateway).ReadReplaceTargetAsync(42, CancellationToken.None));
+        Assert.Contains("待提交", error.Message);
+        Assert.Equal(0, gateway.BaseUpdates);
+        Assert.Empty(gateway.EpisodeWrites);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Native_replacement_saves_draft_and_reconciles_lost_base_response(bool loseResponse, bool emptyDraft)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(folder.FullName, "第1集.mp4");
+            File.WriteAllText(path, "本地测试片段");
+            var file = new FileInfo(path);
+            var store = new KuaishouPersonalUploadStateStore();
+            var flow = new KuaishouNativeDraftUpload(null!, store, null!, null);
+            var job = new PublishJob { AccountId = "bound-account", Platform = PublishPlatform.KuaishouEnterpriseRevenue };
+            var config = new KuaishouPersonalConfig { KuaishouNickname = "测试企业", FreeEpisodeCount = 0 };
+            var data = new KuaishouPersonalProjectData(folder.FullName, folder.FullName, "新剧", "简介", "", [], "", "", "", [], [path], []);
+            var gateway = new ResumeGateway("accepted", 1) { LoseBaseResponse = loseResponse };
+            var original = new Dictionary<int, KuaishouNativeOriginalEpisode>();
+            if (!emptyDraft)
+            {
+                gateway.OnlineEpisodes.Add(new(1, 91, "旧剧 第1集", "old-cover", 52, true));
+                original.Add(1, new(91, 52));
+            }
+            var state = new KuaishouPersonalUploadState
+            {
+                MiniSeriesId = "42", ReplaceExistingVideos = true, SkipTodayUploadCount = true,
+                NativeDraft = new()
+                {
+                    AccountId = job.AccountId, Title = "新剧", CoverKey = "new-cover", EpisodeCoverKey = "new-episode",
+                    Videos = [$"{file.Name}|{file.Length}|{file.LastWriteTimeUtc.Ticks}"],
+                    Replacement = new("旧剧", "old-cover", "", original,
+                        JsonSerializer.SerializeToElement(new { miniSeriesTitle = "新剧", coverImgKey = "new-cover" })),
+                },
+            };
+            Task Run() => flow.ExecuteAsync(gateway, job, config, data, state, null, CancellationToken.None);
+            if (loseResponse)
+            {
+                await Assert.ThrowsAnyAsync<Exception>(Run);
+                state = store.Load(folder.FullName, job.Platform);
+            }
+            await Run();
+            Assert.Equal("42", state.MiniSeriesId);
+            Assert.Equal("draft_saved", state.Status);
+            Assert.True(state.HasNativeDraftReadyForReview());
+            Assert.True(state.FirstPageCompleted);
+            Assert.False(state.ReviewSubmitted);
+            Assert.True(state.SkipTodayUploadCount);
+            Assert.Equal(1, gateway.BaseUpdates);
+            Assert.Equal(!emptyDraft, Assert.Single(gateway.EpisodeWrites).Update);
+            var episode = Assert.Single(gateway.OnlineEpisodes);
+            if (!emptyDraft)
+                Assert.Equal(91, episode.Id);
+            Assert.Equal("新剧 第1集", episode.Title);
+            Assert.NotEqual(52, episode.ResourceId);
+            Assert.Equal(1, gateway.VideoStarts);
+            Assert.Equal(0, gateway.SaleCalls);
+            await Run();
+            Assert.Single(gateway.EpisodeWrites);
+            Assert.Equal(1, gateway.VideoStarts);
+            Assert.Equal(0, gateway.SaleCalls);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("今日的短剧上传已达上限", true, false, true)]
+    [InlineData("今日的短剧上传已达上限", true, true, false)]
+    [InlineData("请求超时", true, false, false)]
+    [InlineData("今日的短剧上传已达上限", false, false, false)]
+    public async Task Replacement_rebinds_only_confirmed_rejected_creations(string error, bool sameAccount, bool titleExists, bool allowed)
+    {
+        var gateway = new ResumeGateway("accepted", 1) { ReplacementTitleExists = titleExists };
+        var job = new PublishJob { AccountId = "active" };
+        var state = new KuaishouPersonalUploadState
+        {
+            Status = "failed", CurrentStage = "native_create_pending", LastError = error,
+            NativeDraft = new() { AccountId = sameAccount ? "active" : "other", Title = "已尝试创建", CreationPending = true },
+        };
+        Task Check() => KuaishouNativeDraftUpload.CheckReplacementBindingAsync(new(gateway), job, state, CancellationToken.None);
+        if (allowed) await Check();
+        else await Assert.ThrowsAsync<InvalidOperationException>(Check);
+        Assert.NotNull(state.NativeDraft);
+        Assert.Equal("", state.MiniSeriesId);
+        Assert.Equal(0, gateway.BaseUpdates);
+    }
+
+    [Theory]
     [InlineData(PublishPlatform.KuaishouPersonalRevenue, "accepted", false)]
     [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, "full-write-response-lost", false)]
     [InlineData(PublishPlatform.KuaishouPersonalRevenue, "partial-write-response-lost", false)]
@@ -744,6 +846,12 @@ public sealed class KuaishouNativeDraftTests
     {
         public List<KuaishouNativeEpisode> OnlineEpisodes { get; } = [];
         public List<(bool Update, string Body)> EpisodeWrites { get; } = [];
+        public bool LoseBaseResponse { get; init; }
+        public bool CanEdit { get; init; } = true;
+        public bool ReplacementTitleExists { get; init; }
+        public int BaseUpdates { get; private set; }
+        private string _title = "旧剧";
+        private string _cover = "old-cover";
         public string? Episodes => EpisodeWrites.LastOrDefault().Body;
         public Action? CancelEpisodeWrite { get; set; }
         public string? SaleBody { get; private set; }
@@ -818,6 +926,9 @@ public sealed class KuaishouNativeDraftTests
         {
             var result = new Uri(url).AbsolutePath.Replace("/rest/ad/native/series", "", StringComparison.Ordinal) switch
             {
+                "/content/query/suggest" => ReplacementTitleExists
+                    ? """{"result":1,"data":{"items":[{"id":10001,"name":"已尝试创建"}],"nextCursor":""}}"""
+                    : """{"result":1,"data":{"items":[],"nextCursor":""}}""",
                 "/content/query/list" => JsonSerializer.Serialize(new
                 {
                     result = 1,
@@ -829,11 +940,15 @@ public sealed class KuaishouNativeDraftTests
                             seriesAuditStatus = Submitted ? 2 : 1,
                             seriesAuditStatusDesc = Submitted ? "审核中" : "待提交",
                             assetCount = Submitted || outcome == "existing-sale" ? 1 : 0,
+                            canEdit = CanEdit,
                         } },
                     },
                 }),
-                "/content/manage/info/baseInfo" =>
-                    """{"result":1,"data":{"seriesId":42,"seriesContentType":2,"miniSeriesTitle":"旧剧","coverImgKey":"old-cover"}}""",
+                "/content/manage/info/baseInfo" => JsonSerializer.Serialize(new
+                {
+                    result = 1, data = new { seriesId = 42, seriesContentType = 2, miniSeriesTitle = _title, coverImgKey = _cover }
+                }),
+                "/content/manage/update/baseInfo" => UpdateBase(body),
                 "/content/manage/info/episodeInfo" => ReadEpisodes(),
                 "/content/manage/create/videoUpload/start" => StartVideo(),
                 "/content/manage/create/videoUpload/finish" => FinishVideo(body),
@@ -843,6 +958,17 @@ public sealed class KuaishouNativeDraftTests
                 _ => throw new InvalidOperationException($"旧草稿续传调用了意外接口 {url}。"),
             };
             return Task.FromResult(result);
+        }
+
+        private string UpdateBase(string body)
+        {
+            using var request = JsonDocument.Parse(body);
+            Assert.Equal(42, request.RootElement.GetProperty("seriesId").GetInt64());
+            _title = request.RootElement.GetProperty("miniSeriesTitle").GetString()!;
+            _cover = request.RootElement.GetProperty("coverImgKey").GetString()!;
+            BaseUpdates++;
+            if (LoseBaseResponse && BaseUpdates == 1) throw new HttpRequestException("基本信息更新响应丢失");
+            return """{"result":1}""";
         }
 
         private string ReadEpisodes() => JsonSerializer.Serialize(new

@@ -282,7 +282,7 @@ public sealed class KuaishouPersonalUploadService
     {
         var workflow = BoundDraftWorkflow(job);
         var state = _stateStore.Load(workflow, job.Platform);
-        if (state.NativeDraft is not { Sale: not null } draft ||
+        if (state.NativeDraft is not { } draft || (draft.Sale is null && draft.Replacement is null) ||
             !string.Equals(draft.AccountId, job.AccountId, StringComparison.OrdinalIgnoreCase))
             return false;
         if (state.ReviewSubmitted)
@@ -298,11 +298,12 @@ public sealed class KuaishouPersonalUploadService
     public async Task<string> OpenNativeSalePreviewAsync(PublishJob job, CancellationToken cancellationToken)
     {
         var state = _stateStore.Load(BoundDraftWorkflow(job), job.Platform);
-        if (state.NativeDraft is not { Sale: { } sale } native || !state.VideosUploaded ||
+        if (state.NativeDraft is not { } native || !state.HasNativeDraftReadyForReview() ||
             !string.Equals(job.AccountId, native.AccountId, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("请用绑定账号先执行新版漫剧上传，待分集保存后再检查售卖配置。");
         var id = KuaishouNativeDraftUpload.ParseId(state.MiniSeriesId);
         var config = KuaishouPersonalConfig.Load(job);
+        var sale = native.Sale ?? KuaishouNativeSaleDraft.FromConfig(config, native.Videos.Count);
         using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
         var client = new KuaishouNativeDraftClient(session);
         await client.CheckAccountAsync(config, job.Platform, cancellationToken);
@@ -343,11 +344,11 @@ public sealed class KuaishouPersonalUploadService
         if (data.VideoPaths.Count == 0)
             throw new InvalidOperationException("这部本地剧没有可上传的视频。");
         var state = _stateStore.Load(data.WorkflowDirectory, job.Platform);
-        if (state.NativeDraft is not null)
-            throw new InvalidOperationException("新版草稿已绑定当前项目，请在任务队列继续上传。");
         var binding = KuaishouDraftReplace.BindingMessage(state.MiniSeriesId, id);
         if (binding.Length > 0)
             throw new InvalidOperationException(binding);
+        if (KuaishouNativeDraftUpload.ShouldUse(job.Platform, config, state))
+            return await KuaishouNativeDraftUpload.PreviewReplacementAsync(job, config, data, state, id, cancellationToken);
         using var session = KuaishouApiSession.Open(config.SessionAuthStatePath);
         var listed = await session.PostJsonAsync(KuaishouShelfApi.ListUrl, KuaishouShelfApi.StatusBody(id), cancellationToken);
         using var document = JsonDocument.Parse(listed);
@@ -360,13 +361,26 @@ public sealed class KuaishouPersonalUploadService
         return new KuaishouDraftReplacePreview(id, target.Title, data.Title, data.VideoPaths.Count);
     }
 
-    public Task ReplaceDraftAsync(
+    public async Task ReplaceDraftAsync(
         PublishJob job,
         string seriesId,
         string platformTitle,
         IProgress<string>? progress,
-        CancellationToken cancellationToken) =>
-        ApiUpload().ReplaceDraftAsync(job, seriesId, platformTitle, progress, cancellationToken);
+        CancellationToken cancellationToken,
+        KuaishouOperatorPortal? verifiedPortal = null,
+        int? verifiedEpisodeCount = null)
+    {
+        var config = KuaishouPersonalConfig.Load(job);
+        var native = UsesNativeDraft(job.Platform, job.ProjectDirectory, config);
+        var portal = native ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy;
+        if (verifiedPortal is not null && verifiedPortal != portal)
+            throw new InvalidOperationException("上传平台已变更，请重新预览草稿并确认。");
+        if (native)
+            await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings)
+                .ReplaceAsync(job, config, seriesId, platformTitle, verifiedEpisodeCount, progress, cancellationToken);
+        else
+            await ApiUpload().ReplaceDraftAsync(job, seriesId, platformTitle, progress, cancellationToken);
+    }
 
     private KuaishouApiUploadService ApiUpload() =>
         new(_projectDataService, _stateStore, _commitmentService, _onlineQueueStore, _readAiSettings);

@@ -155,4 +155,9 @@ public sealed record KuaishouDraftReplacePreview(
     string SeriesId,
     string PlatformTitle,
     string LocalTitle,
-    int EpisodeCount);
+    int EpisodeCount)
+{
+    public KuaishouOperatorPortal Portal { get; init; } = KuaishouOperatorPortal.Legacy;
+    public int? PlatformEpisodeCount { get; init; }
+    public bool RebindingUncreatedDraft { get; init; }
+}

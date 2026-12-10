@@ -77,6 +77,32 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway,
         await ValidateDraftIdentityAsync(id, draft, ct);
     }
 
+    internal async Task<KuaishouNativeReplaceTarget> ReadReplaceTargetAsync(long id, CancellationToken ct)
+    {
+        var row = await ReadDraftRowAsync(id, ct);
+        if (Number(row, "seriesAuditStatus") != PendingSubmission ||
+            Property(row, "canEdit").ValueKind != JsonValueKind.True ||
+            Text(row, "seriesStatusDesc") == "已上架" ||
+            !long.TryParse(Property(row, "assetCount").ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var saleCount) ||
+            saleCount != 0)
+            throw new InvalidOperationException($"快手新版短剧 {id} 须为可编辑、待提交且没有售卖版本的草稿。");
+
+        var info = await PostAsync("/content/manage/info/baseInfo", new { seriesId = id }, ct);
+        var title = Text(info, "miniSeriesTitle");
+        var cover = Text(info, "coverImgKey");
+        if (Number(info, "seriesId") != id || Number(info, "seriesContentType") != Comic ||
+            Number(info, "defaultAssetId") != 0 || title.Length == 0 || cover.Length == 0)
+            throw new InvalidOperationException($"无法确认快手新版短剧 {id} 的草稿类型或基本信息。");
+        return new(title, cover, Text(info, "posterImgKey"));
+    }
+
+    internal Task UpdateBaseAsync(long id, JsonElement fields, CancellationToken ct)
+    {
+        var input = fields.EnumerateObject().ToDictionary(item => item.Name, item => (object)item.Value);
+        input["seriesId"] = id;
+        return PostAsync("/content/manage/update/baseInfo", input, ct);
+    }
+
     public async Task<bool> IsReviewSubmittedAsync(long id, KuaishouNativeDraftState draft, CancellationToken ct)
     {
         var row = await ReadDraftRowAsync(id, ct);
@@ -353,3 +379,4 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway,
 internal sealed record KuaishouNativeVideoUpload(long ResourceId, KuaishouApiVideoUploader.UploadTicket Ticket, bool TransferCompleted);
 
 internal sealed record KuaishouNativeEpisode(int Number, long Id, string Title, string CoverKey, long ResourceId, bool HasPreview);
+internal sealed record KuaishouNativeReplaceTarget(string Title, string CoverKey, string PosterKey);

@@ -152,7 +152,7 @@ public sealed partial class MainWindowViewModel
             }
             if (located.Directory is not null && located.Account is not null &&
                 KuaishouAccountEdition.TryGetPlatform(located.Account.KuaishouAccountEdition, out var platform) &&
-                LoadKuaishouUploadState(located.Directory, platform) is { NativeDraft: { Sale: not null }, ReviewSubmitted: false })
+                LoadKuaishouUploadState(located.Directory, platform).HasNativeDraftReadyForReview())
                 continue;
 
             if (_ksRecoverySession.HasSeen(item.Id) || IsKsRecoveryQuotaFull(item, located.Account?.Id, isQuotaFull))
@@ -725,7 +725,7 @@ public sealed partial class MainWindowViewModel
                         reportDispatchStep: (step, detail) => work.ReportAsync("running", step, detail, ""))
                         .ConfigureAwait(false);
                     if (work.Request.Upload && LoadKuaishouUploadState(directory, work.Request.Platform)
-                        is { NativeDraft: { Sale: not null }, ReviewSubmitted: false })
+                        .HasNativeDraftReadyForReview())
                     {
                         SetKuaishouLogTone(directory, "none");
                         AppendActivityLog("新版草稿已保存，待提审。", projectName);

@@ -2600,7 +2600,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     ct,
                     index);
                 if (projectRequest.Upload && item.Job?.Status == PublishJobStatus.Blocked &&
-                    LoadKuaishouUploadState(item.Directory, projectRequest.Platform).NativeDraft?.Sale is not null)
+                    LoadKuaishouUploadState(item.Directory, projectRequest.Platform).HasNativeDraftReadyForReview())
                 {
                     SetKuaishouLogTone(item.Directory, "none");
                     ReportRunStatus(item.Job.StatusMessage);
@@ -3356,7 +3356,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     trackedJob.UseOriginalUploadVideos = false;
                 }
                 var uploadState = LoadKuaishouUploadState(projectDirectory, request.Platform);
-                var nativeDraftReady = uploadState.NativeDraft?.Sale is not null && !uploadState.ReviewSubmitted;
+                var nativeDraftReady = uploadState.HasNativeDraftReadyForReview();
                 trackedJob.Status = nativeDraftReady ? PublishJobStatus.Blocked : PublishJobStatus.Succeeded;
                 trackedJob.StatusMessage = nativeDraftReady ? "新版草稿已保存，待提审" : "发布流程执行完成";
                 trackedJob.LastCompletedAt = DateTimeOffset.Now;
