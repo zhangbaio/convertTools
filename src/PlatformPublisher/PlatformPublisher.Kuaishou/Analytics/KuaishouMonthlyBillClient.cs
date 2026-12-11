@@ -13,10 +13,12 @@ public sealed class KuaishouMonthlyBillClient
     private const string Origin = "https://spacestation-icp.kuaishou.com";
     private const string AppKey = "aPJMRnQyNXZK";
     private const string Channel = "sa_commercial_playlet";
-    private const string Scene = "sc_commercial_playlet_month";
+    private const string EnterpriseScene = "sc_commercial_playlet_month";
+    private const string PersonalScene = "sc_commercial_playlet_person";
     private const string Page = Origin + "/app/" + AppKey + "/env/online/page/monthlybill?channel=" + Channel;
     private const string FlowApi = Origin + "/api/runtime/" + AppKey + "/env/online/executeFlow";
     private const string SupplierFlow = "0XcYXionjp0LfRfB";
+    private const string PersonalSupplierFlow = "3Lghe6b1mAS8vmX9";
     private const string BillListFlow = "ftT60cT2EAlGk4GV";
     private static readonly TimeSpan ChinaOffset = TimeSpan.FromHours(8);
 
@@ -34,7 +36,7 @@ public sealed class KuaishouMonthlyBillClient
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
-            return await CollectAsync(client, start, end, timeout.Token).ConfigureAwait(false);
+            return await CollectAsync(client, account.Platform, start, end, timeout.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
@@ -42,8 +44,19 @@ public sealed class KuaishouMonthlyBillClient
         }
     }
 
-    internal static async Task<KuaishouMonthlyBill> CollectAsync(HttpClient client, DateOnly start, DateOnly end, CancellationToken ct)
+    private static async Task<(string Id, string Name)> ReadSupplierAsync(HttpClient client, bool personal, CancellationToken ct)
     {
+        if (personal)
+        {
+            // The personal settlement flow resolves the signed-in account without a supplier hint.
+            var identity = await QueryAsync(client, PersonalSupplierFlow,
+                new { appCode = Channel, type = "monthlySettlement", channel = Channel }, ct);
+            var id = identity.ToString().Trim();
+            if (!long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number <= 0)
+                throw new InvalidOperationException("快手未返回当前个人账号的结算身份，请核对登录账号及个人结算权限。");
+            return (id, "");
+        }
+
         var organizations = await QueryAsync(client, SupplierFlow, new { appCode = Channel }, ct);
         if (organizations.ValueKind != JsonValueKind.Array)
             throw new InvalidOperationException("快手结算主体列表格式异常。");
@@ -54,7 +67,19 @@ public sealed class KuaishouMonthlyBillClient
             throw new InvalidOperationException("当前账号没有可查询的结算主体，请检查财务权限。");
         if (suppliers.Length != 1)
             throw new InvalidOperationException("当前账号关联多个结算主体，无法确定账单归属。");
-        var supplier = suppliers[0];
+        return suppliers[0];
+    }
+
+    internal static async Task<KuaishouMonthlyBill> CollectAsync(HttpClient client, PublishPlatform platform,
+        DateOnly start, DateOnly end, CancellationToken ct)
+    {
+        var scene = platform switch
+        {
+            PublishPlatform.KuaishouPersonalRevenue => PersonalScene,
+            PublishPlatform.KuaishouEnterpriseRevenue => EnterpriseScene,
+            _ => throw new ArgumentOutOfRangeException(nameof(platform)),
+        };
+        var supplier = await ReadSupplierAsync(client, scene == PersonalScene, ct);
         var bills = new Dictionary<string, (decimal Amount, string Status)>(StringComparer.Ordinal);
         const int pageSize = 20;
         int? expectedTotal = null;
@@ -63,7 +88,7 @@ public sealed class KuaishouMonthlyBillClient
             var data = await QueryAsync(client, BillListFlow, new
             {
                 appCode = supplier.Id,
-                sceneCode = Scene,
+                sceneCode = scene,
                 settlementStatusCode = "all",
                 pageInfo = new { pageNum = page, pageSize },
             }, ct);
@@ -78,7 +103,7 @@ public sealed class KuaishouMonthlyBillClient
                 throw new InvalidOperationException("快手月结账单分页发生变化，请重新更新。");
             foreach (var row in rows.EnumerateArray())
             {
-                if (Text(row, "appCode") != supplier.Id || Text(row, "sceneCode") != Scene)
+                if (Text(row, "appCode") != supplier.Id || Text(row, "sceneCode") != scene)
                     throw new InvalidOperationException("快手月结账单与当前结算主体或账单类型不符。");
                 if (BillDate(row, "settlementDateFrom") != start || BillDate(row, "settlementDateTo") != end)
                     continue;

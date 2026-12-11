@@ -13,6 +13,8 @@ public sealed class KuaishouMonthlyBillTests
 {
     private static readonly DateOnly Start = new(2026, 11, 1);
     private static readonly DateOnly End = new(2026, 11, 30);
+    private const PublishPlatform Enterprise = PublishPlatform.KuaishouEnterpriseRevenue;
+    private const PublishPlatform Personal = PublishPlatform.KuaishouPersonalRevenue;
 
     [Fact]
     public async Task Reads_all_pages_and_deduplicates_by_bill_number()
@@ -28,7 +30,7 @@ public sealed class KuaishouMonthlyBillTests
             Supply(1), Page(1, 22, first), Page(2, 22, [Bill("B", "10.000000", "Finish"), Bill("C", "0", "Finish")]));
         using var client = new HttpClient(handler);
 
-        var result = await KuaishouMonthlyBillClient.CollectAsync(client, Start, End, CancellationToken.None);
+        var result = await KuaishouMonthlyBillClient.CollectAsync(client, Enterprise, Start, End, CancellationToken.None);
 
         Assert.Equal(1679.84m, result.Amount);
         Assert.Equal("待确认、已完成", result.Status);
@@ -47,7 +49,7 @@ public sealed class KuaishouMonthlyBillTests
     {
         var handler = new BillHandler(new { code = 109 }, new { code = 0 }, Supply(1), Page(1, 1, [Bill("zero", "0", "Finish")]));
         using var client = new HttpClient(handler);
-        var result = await KuaishouMonthlyBillClient.CollectAsync(client, Start, End, CancellationToken.None);
+        var result = await KuaishouMonthlyBillClient.CollectAsync(client, Enterprise, Start, End, CancellationToken.None);
         Assert.Equal(0m, result.Amount);
         Assert.Equal(("id.kuaishou.com", HttpMethod.Get), handler.Requests[1]);
     }
@@ -56,10 +58,40 @@ public sealed class KuaishouMonthlyBillTests
     public async Task Valid_empty_page_has_no_amount_but_ambiguous_supplier_is_an_error()
     {
         using var empty = new HttpClient(new BillHandler(Supply(1), Page(1, 0, [])));
-        Assert.Null((await KuaishouMonthlyBillClient.CollectAsync(empty, Start, End, CancellationToken.None)).Amount);
+        Assert.Null((await KuaishouMonthlyBillClient.CollectAsync(empty, Enterprise, Start, End, CancellationToken.None)).Amount);
         using var ambiguous = new HttpClient(new BillHandler(Supply(2)));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            KuaishouMonthlyBillClient.CollectAsync(ambiguous, Start, End, CancellationToken.None));
+            KuaishouMonthlyBillClient.CollectAsync(ambiguous, Enterprise, Start, End, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Personal_bill_uses_the_identity_resolved_by_the_signed_in_session()
+    {
+        var handler = new BillHandler(Envelope("1000000001"),
+            Page(1, 1, [Bill("personal-bill", "758.180000", "Review", supplier: "1000000001", scene: "sc_commercial_playlet_person")]));
+        using var client = new HttpClient(handler);
+
+        var bill = await KuaishouMonthlyBillClient.CollectAsync(client, Personal, Start, End, CancellationToken.None);
+
+        Assert.Equal(758.18m, bill.Amount);
+        Assert.Equal("审核中", bill.Status);
+        Assert.Equal("1000000001", bill.SupplierId);
+        Assert.Equal("3Lghe6b1mAS8vmX9", handler.Payloads[0].GetProperty("flowId").GetString());
+        var identityParams = handler.Payloads[0].GetProperty("params");
+        Assert.Equal("monthlySettlement", identityParams.GetProperty("type").GetString());
+        Assert.False(identityParams.TryGetProperty("supplier", out _));
+        var query = handler.Payloads[1].GetProperty("params");
+        Assert.Equal("1000000001", query.GetProperty("appCode").GetString());
+        Assert.Equal("sc_commercial_playlet_person", query.GetProperty("sceneCode").GetString());
+    }
+
+    [Fact]
+    public async Task Personal_query_rejects_a_bill_for_a_different_identity()
+    {
+        using var client = new HttpClient(new BillHandler(Envelope("1000000001"),
+            Page(1, 1, [Bill("other-bill", "10.00", "Finish", supplier: "1000000002", scene: "sc_commercial_playlet_person")])));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            KuaishouMonthlyBillClient.CollectAsync(client, Personal, Start, End, CancellationToken.None));
     }
 
     [Fact]
@@ -88,9 +120,10 @@ public sealed class KuaishouMonthlyBillTests
 
     private static object Envelope(object payload) => new { code = 0, data = new { outputs = new { code = 0, data = payload } } };
 
-    private static object Bill(string id, string amount, string status, DateOnly? start = null, DateOnly? end = null) => new
+    private static object Bill(string id, string amount, string status, DateOnly? start = null, DateOnly? end = null,
+        string supplier = "supplier-1", string scene = "sc_commercial_playlet_month") => new
     {
-        appCode = "supplier-1", sceneCode = "sc_commercial_playlet_month", settlementNo = id, invoiceAmount = amount,
+        appCode = supplier, sceneCode = scene, settlementNo = id, invoiceAmount = amount,
         settlementStatusCode = status,
         settlementDateFrom = Epoch(start ?? Start), settlementDateTo = Epoch(end ?? End),
     };
