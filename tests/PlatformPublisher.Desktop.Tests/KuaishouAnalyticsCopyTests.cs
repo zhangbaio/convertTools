@@ -8,16 +8,18 @@ namespace PlatformPublisher.Desktop.Tests;
 
 public sealed class KuaishouAnalyticsCopyTests
 {
-    [Fact]
-    public void CopyUsesRawNumbersAndInvariantDecimalFormatting()
+    [Theory]
+    [InlineData("个人")]
+    [InlineData("企业")]
+    public void CopyIncludesAccountTypeAndUsesInvariantDecimalFormatting(string edition)
     {
         var previousCulture = CultureInfo.CurrentCulture;
         try
         {
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
-            var row = Row(hasCompleteMonth: true, sharedSupplier: false, amount: 356.04m);
+            var row = Row(hasCompleteMonth: true, sharedSupplier: false, amount: 356.04m, edition: edition);
             Assert.Equal(string.Join(Environment.NewLine,
-                "昵称：星糯剧场", "播放量：278266", "金额：356.04", "万播：12.79"), row.MonthlyCopyText);
+                $"昵称：星糯剧场（{edition}）", "播放量：278266", "金额：356.04", "万播：12.79"), row.MonthlyCopyText);
         }
         finally { CultureInfo.CurrentCulture = previousCulture; }
     }
@@ -31,12 +33,12 @@ public sealed class KuaishouAnalyticsCopyTests
     {
         var row = Row(complete, shared, nonzero ? 356.04m : 0m);
         Assert.Equal(string.Join(Environment.NewLine,
-            "昵称：星糯剧场", $"播放量：{views}", $"金额：{amount}", $"万播：{price}"), row.MonthlyCopyText);
+            "昵称：星糯剧场（个人）", $"播放量：{views}", $"金额：{amount}", $"万播：{price}"), row.MonthlyCopyText);
     }
 
-    private static KuaishouPlayCardViewModel Row(bool hasCompleteMonth, bool sharedSupplier, decimal amount)
+    private static KuaishouPlayCardViewModel Row(bool hasCompleteMonth, bool sharedSupplier, decimal amount, string edition = "个人")
     {
-        var card = new KuaishouPlayCard("a", "星糯剧场", "个人", "27.83万", "0", true, "", 278_266, hasCompleteMonth);
+        var card = new KuaishouPlayCard("a", "星糯剧场", edition, "27.83万", "0", true, "", 278_266, hasCompleteMonth);
         var bill = new KuaishouMonthlyBill(new(2026, 11, 1), "supplier", "主体", amount, "审核中", DateTimeOffset.UtcNow);
         return new(card, null!, bill, false, sharedSupplier, null, "2026-11-01 至 2026-11-30");
     }

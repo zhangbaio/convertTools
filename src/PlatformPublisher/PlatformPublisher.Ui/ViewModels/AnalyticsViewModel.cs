@@ -352,7 +352,7 @@ public sealed class KuaishouPlayCardViewModel
         var views = card.HasCompleteMonth ? card.MonthViews : null;
         var attributableAmount = sharedSupplier ? null : bill?.Amount;
         MonthlyCopyText = string.Join(Environment.NewLine,
-            $"昵称：{Title.ReplaceLineEndings(" ")}",
+            $"昵称：{Title.ReplaceLineEndings(" ")}（{Edition}）",
             $"播放量：{views?.ToString(CultureInfo.InvariantCulture) ?? "—"}",
             $"金额：{attributableAmount?.ToString("F2", CultureInfo.InvariantCulture) ?? "—"}",
             $"万播：{price?.ToString("F2", CultureInfo.InvariantCulture) ?? "—"}");
