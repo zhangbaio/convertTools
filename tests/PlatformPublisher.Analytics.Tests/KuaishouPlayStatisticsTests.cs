@@ -131,6 +131,8 @@ public sealed class KuaishouPlayStatisticsTests : IDisposable
         var board = KuaishouPlayBoard.Build([account], records, today, 30, null);
         var card = Assert.Single(board.Cards);
         Assert.Equal("10", card.TotalText);
+        Assert.Equal(10, card.MonthViews);
+        Assert.True(card.HasCompleteMonth);
         Assert.Empty(card.CoverageText);
         Assert.Equal("50", card.LatestText);
         var points = Assert.Single(board.Series).Points;
@@ -141,6 +143,29 @@ public sealed class KuaishouPlayStatisticsTests : IDisposable
         var partial = KuaishouPlayBoard.Build([account], [Record(account, nov30, 0)], today, 7, null);
         Assert.Equal("0", Assert.Single(partial.Cards).TotalText);
         Assert.Equal("已出 1/30 天", Assert.Single(partial.Cards).CoverageText);
+        Assert.False(Assert.Single(partial.Cards).HasCompleteMonth);
+    }
+
+    [Fact]
+    public void MonthlyPriceUsesRawViewsAndKeepsARealZeroBill()
+    {
+        var card = new KuaishouPlayCard("a", "测试账号", "个人", "68.31万", "0", true, "", 683_147, true);
+
+        Assert.Equal((24.44m, null), card.PricePerTenThousand(1669.84m, sharedSupplier: false));
+        Assert.Equal((0m, null), card.PricePerTenThousand(0, sharedSupplier: false));
+    }
+
+    [Theory]
+    [InlineData(683147, false, false, true, "上个月播放数据未齐全。")]
+    [InlineData(0, true, false, true, "上个月播放次数为 0。")]
+    [InlineData(683147, true, false, false, "暂无可计算的上个月账单金额。")]
+    [InlineData(683147, true, true, true, "共用结算主体，账单金额无法归属到单个账号。")]
+    public void MonthlyPriceIsUnavailableWhenTheBillAndViewsCannotBeCompared(
+        long views, bool complete, bool shared, bool hasBill, string reason)
+    {
+        var card = new KuaishouPlayCard("a", "测试账号", "个人", "", "", true, "", views, complete);
+
+        Assert.Equal((null, reason), card.PricePerTenThousand(hasBill ? 1669.84m : null, shared));
     }
 
     [Theory]

@@ -114,15 +114,18 @@ public static class KuaishouPlayBoard
                 .ToDictionary(group => group.Key, group => group.Last().SeriesViewsTotal!.Value);
             var values = mine.Where(pair => pair.Key >= monthStart && pair.Key <= monthEnd).Select(pair => pair.Value).ToArray();
             var hasData = values.Length > 0;
+            var totalViews = hasData ? values.Sum() : (long?)null;
             var latest = mine.TryGetValue(KuaishouPlayWindow.End(today), out var latestValue) ? KuaishouPlayFormat.Count(latestValue) : "未出数";
             cards.Add(new KuaishouPlayCard(
                 Key(account),
                 account.Name,
                 Edition(account.Platform),
-                hasData ? KuaishouPlayFormat.Count(values.Sum()) : "暂无数据",
+                hasData ? KuaishouPlayFormat.Count(totalViews) : "暂无数据",
                 latest,
                 hasData,
-                hasData && values.Length < monthDays ? $"已出 {values.Length}/{monthDays} 天" : ""));
+                hasData && values.Length < monthDays ? $"已出 {values.Length}/{monthDays} 天" : "",
+                totalViews,
+                values.Length == monthDays));
             if (!string.IsNullOrEmpty(selectedKey) && !string.Equals(selectedKey, Key(account), StringComparison.Ordinal))
                 continue;
             series.Add(new KuaishouPlaySeries(Key(account), Label(account), visible.Select(date =>
@@ -162,7 +165,18 @@ public static class KuaishouPlayStore
     }
 }
 
-public sealed record KuaishouPlayCard(string Key, string Name, string Edition, string TotalText, string LatestText, bool HasData, string CoverageText);
+public sealed record KuaishouPlayCard(string Key, string Name, string Edition, string TotalText, string LatestText,
+    bool HasData, string CoverageText, long? MonthViews, bool HasCompleteMonth)
+{
+    public (decimal? Price, string? UnavailableReason) PricePerTenThousand(decimal? billAmount, bool sharedSupplier)
+    {
+        if (sharedSupplier) return (null, "共用结算主体，账单金额无法归属到单个账号。");
+        if (!HasCompleteMonth) return (null, "上个月播放数据未齐全。");
+        if (MonthViews is not > 0) return (null, "上个月播放次数为 0。");
+        if (billAmount is not { } amount) return (null, "暂无可计算的上个月账单金额。");
+        return (decimal.Round(amount * 10_000m / MonthViews.Value, 2, MidpointRounding.AwayFromZero), null);
+    }
+}
 
 public sealed record KuaishouPlayPoint(DateOnly Date, long? Views);
 

@@ -49,20 +49,22 @@
             <Border Grid.Row="3" Background="White" CornerRadius="8" Padding="14">
                 <StackPanel Spacing="8">
                     <TextBlock Text="账号明细" FontSize="16" FontWeight="SemiBold" />
-                    <Grid ColumnDefinitions="2*,*,*,1.25*,*,92" Background="#F1F5F9" Height="30">
+                    <Grid ColumnDefinitions="2*,0.7*,*,1.25*,1.25*,*,92" Background="#F1F5F9" Height="30">
                         <TextBlock Text="账号" Margin="8,0" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1" Text="类型" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="2" Text="上个月播放" VerticalAlignment="Center"
                                    ToolTip.Tip="{Binding PreviousMonthRangeText}" />
                         <TextBlock Grid.Column="3" Text="上个月账单金额" VerticalAlignment="Center"
                                    ToolTip.Tip="{Binding PreviousMonthRangeText}" />
-                        <TextBlock Grid.Column="4" Text="最近一天" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="4" Text="上个月万播单价" VerticalAlignment="Center"
+                                   ToolTip.Tip="上个月账单金额 ÷ 上个月播放次数 × 10,000（元／万次播放）" />
+                        <TextBlock Grid.Column="5" Text="最近一天" VerticalAlignment="Center" />
                     </Grid>
                     <ItemsControl ItemsSource="{Binding Cards}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:KuaishouPlayCardViewModel">
                                 <Border BorderThickness="0,0,0,1" BorderBrush="#E2E8F0" Padding="0,4">
-                                    <Grid ColumnDefinitions="2*,*,*,1.25*,*,92">
+                                    <Grid ColumnDefinitions="2*,0.7*,*,1.25*,1.25*,*,92">
                                         <TextBlock Text="{Binding Title}" Margin="8,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                         <TextBlock Grid.Column="1" Text="{Binding Edition}" Foreground="{Binding EditionForeground}" VerticalAlignment="Center" />
                                         <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="2">
@@ -75,8 +77,10 @@
                                             <TextBlock Text="{Binding BillDetail}" IsVisible="{Binding HasBillDetail}"
                                                        FontSize="12" Foreground="#475569" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
-                                        <TextBlock Grid.Column="4" Text="{Binding LatestText}" VerticalAlignment="Center" />
-                                        <Button Grid.Column="5" Content="更新" Command="{Binding UpdateCommand}" CommandParameter="{Binding Key}" />
+                                        <TextBlock Grid.Column="4" Text="{Binding MonthlyPriceText}" VerticalAlignment="Center"
+                                                   ToolTip.Tip="{Binding MonthlyPriceTooltip}" />
+                                        <TextBlock Grid.Column="5" Text="{Binding LatestText}" VerticalAlignment="Center" />
+                                        <Button Grid.Column="6" Content="更新" Command="{Binding UpdateCommand}" CommandParameter="{Binding Key}" />
                                     </Grid>
                                 </Border>
                             </DataTemplate>

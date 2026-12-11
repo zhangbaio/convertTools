@@ -266,21 +266,24 @@ public sealed partial class AnalyticsViewModel : ObservableObject
             .GroupBy(item => item.Value.SupplierId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => (
                 Owner: group.Select(item => item.Key).OrderBy(key => key, StringComparer.Ordinal).First(),
-                Latest: group.MaxBy(item => item.Value.CollectedAt).Value), StringComparer.Ordinal);
+                Latest: group.MaxBy(item => item.Value.CollectedAt).Value,
+                Shared: group.Count() > 1), StringComparer.Ordinal);
         Replace(Cards, board.Cards.OrderByDescending(card => card.Key == SelectedKey).Select(card =>
         {
             _bills.TryGetValue(card.Key, out var bill);
             if (bill?.Month != monthStart) bill = null;
             _billAttempts.TryGetValue(card.Key, out var attempted);
-            var shared = false;
+            var hideSharedBill = false;
+            var sharedSupplier = false;
             if (bill is not null)
             {
                 var group = billGroups[bill.SupplierId];
-                shared = group.Owner != card.Key;
+                hideSharedBill = group.Owner != card.Key;
+                sharedSupplier = group.Shared;
                 bill = group.Latest;
             }
-            return new KuaishouPlayCardViewModel(card, UpdateAccountCommand, bill, shared,
-                attempted.Date == today ? attempted.Error : null);
+            return new KuaishouPlayCardViewModel(card, UpdateAccountCommand, bill, hideSharedBill, sharedSupplier,
+                attempted.Date == today ? attempted.Error : null, PreviousMonthRangeText);
         }));
         var accounts = board.Series.Select((item, index) => new AnalyticsAccountSeries(item.Key,
             new AnalyticsChartSeries(item.Name, Color.Parse(Palette[index % Palette.Length]),
@@ -323,7 +326,7 @@ public sealed partial class AnalyticsViewModel : ObservableObject
 public sealed class KuaishouPlayCardViewModel
 {
     public KuaishouPlayCardViewModel(KuaishouPlayCard card, IAsyncRelayCommand<string?> update,
-        KuaishouMonthlyBill? bill, bool shared, string? billError)
+        KuaishouMonthlyBill? bill, bool hideSharedBill, bool sharedSupplier, string? billError, string monthRange)
     {
         Key = card.Key;
         Title = card.Name;
@@ -331,12 +334,18 @@ public sealed class KuaishouPlayCardViewModel
         TotalText = card.TotalText;
         CoverageText = card.CoverageText;
         LatestText = card.LatestText;
-        BillText = shared ? "共用结算主体" : bill is null ? (billError is null ? "待更新" : "更新失败") :
+        BillText = hideSharedBill ? "共用结算主体" : bill is null ? (billError is null ? "待更新" : "更新失败") :
             bill.Amount is { } amount ? $"¥{amount:N2}" : "暂无账单";
         BillDetail = billError is not null ? (bill is null ? billError : "更新失败 · 显示缓存") : bill?.Status ?? "";
         BillTooltip = string.Join(Environment.NewLine, new[] { bill?.SupplierName, bill?.Status,
             bill is null ? null : $"最近核对 {bill.CollectedAt.ToLocalTime():yyyy-MM-dd HH:mm}", billError }
             .Where(text => !string.IsNullOrWhiteSpace(text)));
+        var (price, reason) = card.PricePerTenThousand(bill?.Amount, sharedSupplier);
+        MonthlyPriceText = price is { } value ? $"¥{value:N2}" : "—";
+        MonthlyPriceTooltip = price.HasValue
+            ? $"{monthRange}\n账单金额 ¥{bill!.Amount:N2}（{bill.Status}）\n播放次数 {card.MonthViews:N0}\n单位为元／万次播放" +
+              (billError is null ? "" : "\n账单金额来自上次成功查询")
+            : reason ?? "";
         EditionBackground = card.Edition == "企业" ? "#FFF7ED" : "#EFF6FF";
         EditionForeground = card.Edition == "企业" ? "#C2410C" : "#1D4ED8";
         UpdateCommand = update;
@@ -353,6 +362,8 @@ public sealed class KuaishouPlayCardViewModel
     public string BillDetail { get; }
     public bool HasBillDetail => BillDetail.Length > 0;
     public string BillTooltip { get; }
+    public string MonthlyPriceText { get; }
+    public string MonthlyPriceTooltip { get; }
     public string EditionBackground { get; }
     public string EditionForeground { get; }
     public IAsyncRelayCommand<string?> UpdateCommand { get; }
