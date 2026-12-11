@@ -31,6 +31,8 @@ public static class XingeRuntimeConnection
 
     public static XingeSoftwareSession? ReadSoftwareSession() => FromLicense(LicenseStore.Load());
 
+    internal static XingeSoftwareSession? ReadPermissionSession() => FromLicense(LicenseStore.Load(), allowExpired: true);
+
     public static XingeSoftwareSession? ReadDispatchSession() => FromDispatchLicense(LicenseStore.Load());
 
     public static XingeSoftwareSession? FromDispatchLicense(LicenseState state) =>
@@ -78,9 +80,9 @@ public static class XingeRuntimeConnection
         return string.IsNullOrWhiteSpace(machineId) ? Environment.MachineName : machineId.Trim();
     }
 
-    internal static XingeSoftwareSession? FromLicense(LicenseState state)
+    internal static XingeSoftwareSession? FromLicense(LicenseState state, bool allowExpired = false)
     {
-        if (!state.IsActivated() || state.IsExpired() || !LicenseServerTrust.IsTrustedOrigin(state.ServerUrl))
+        if (!state.IsActivated() || (!allowExpired && state.IsExpired()) || !LicenseServerTrust.IsTrustedOrigin(state.ServerUrl))
             return null;
 
         // The validated token and machine ID identify the account on XINGE even after a rename.

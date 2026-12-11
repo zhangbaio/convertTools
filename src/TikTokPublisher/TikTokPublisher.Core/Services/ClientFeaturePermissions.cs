@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using PublisherShared.Licensing;
 
 namespace TikTokPublisher.Core.Services;
 
@@ -20,7 +21,7 @@ public static class ClientFeaturePermissions
     public static bool Allows(string module) => !Volatile.Read(ref _current).Disabled.Contains(module);
 
     public static bool AllowsFromManagement(string module) =>
-        AllowsFromManagement(module, XingeRuntimeConnection.ReadSoftwareSession);
+        AllowsFromManagement(module, XingeRuntimeConnection.ReadPermissionSession);
 
     internal static bool AllowsFromManagement(string module, Func<XingeSoftwareSession?> readSession)
     {
@@ -30,10 +31,10 @@ public static class ClientFeaturePermissions
     }
 
     public static Task RefreshAsync(CancellationToken ct) =>
-        RefreshAsync(XingeRuntimeConnection.ReadSoftwareSession, Http, AppPaths.DataRoot, ct);
+        RefreshAsync(XingeRuntimeConnection.ReadPermissionSession, Http, AppPaths.DataRoot, ct, ReverifyAuthorizationAsync);
 
     internal static async Task RefreshAsync(
-        Func<XingeSoftwareSession?> readSession, HttpClient http, string dataRoot, CancellationToken ct)
+        Func<XingeSoftwareSession?> readSession, HttpClient http, string dataRoot, CancellationToken ct, Func<CancellationToken, Task>? reverify = null)
     {
         if (!await RefreshGate.WaitAsync(0, ct).ConfigureAwait(false))
             return;
@@ -56,27 +57,41 @@ public static class ClientFeaturePermissions
                     new HashSet<string>(cached ?? [], StringComparer.Ordinal), Confirmed: cached is not null));
             }
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, session.BaseUrl.TrimEnd('/') + "/client-api/account/features");
-            request.Headers.TryAddWithoutValidation("X-Xinge-Account", session.Account);
-            request.Headers.TryAddWithoutValidation("X-Xinge-Machine-ID", session.MachineId);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Token);
-            using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
-            if (readSession()?.SessionKey != session.SessionKey)
-                return;
-            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            string[]? disabled = null;
+            for (var attempt = 0; attempt < 2; attempt++)
             {
-                Volatile.Write(ref _current, Volatile.Read(ref _current) with { Confirmed = false });
-                File.Delete(path);
-                return;
-            }
-            if (!response.IsSuccessStatusCode)
-                return;
+                using var request = new HttpRequestMessage(HttpMethod.Get, session.BaseUrl.TrimEnd('/') + "/client-api/account/features");
+                request.Headers.TryAddWithoutValidation("X-Xinge-Account", session.Account);
+                request.Headers.TryAddWithoutValidation("X-Xinge-Machine-ID", session.MachineId);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Token);
+                using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+                var latest = readSession();
+                if (latest is null || PermissionScope(latest) != scope)
+                    return;
 
-            var raw = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var value = JsonSerializer.Deserialize<FeatureResponse>(raw);
-            if (value is null || readSession()?.SessionKey != session.SessionKey)
+                if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0 && reverify is not null)
+                {
+                    if (latest.SessionKey == session.SessionKey)
+                        await reverify(ct).ConfigureAwait(false);
+                    var verified = readSession();
+                    if (verified is null || PermissionScope(verified) != scope)
+                        return;
+                    session = verified;
+                    continue;
+                }
+
+                if (!response.IsSuccessStatusCode || latest.SessionKey != session.SessionKey)
+                    return;
+                var raw = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                var value = JsonSerializer.Deserialize<FeatureResponse>(raw);
+                if (value is null || readSession()?.SessionKey != session.SessionKey)
+                    return;
+                disabled = value.DisabledModules ?? [];
+                break;
+            }
+
+            if (disabled is null)
                 return;
-            var disabled = value.DisabledModules ?? [];
             Volatile.Write(ref _current, new Snapshot(scope, new HashSet<string>(disabled, StringComparer.Ordinal), Confirmed: true));
             Directory.CreateDirectory(directory);
             var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -90,7 +105,7 @@ public static class ClientFeaturePermissions
                 File.Delete(temporary);
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or JsonException or OperationCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or JsonException or OperationCanceledException or LicenseServiceException)
         {
             // Reuse the last permissions for this account on temporary connection or storage errors.
         }
@@ -98,6 +113,11 @@ public static class ClientFeaturePermissions
         {
             RefreshGate.Release();
         }
+    }
+
+    private static async Task ReverifyAuthorizationAsync(CancellationToken ct)
+    {
+        await LicenseQueueAccess.VerifyOnlineAsync(force: true, ct).ConfigureAwait(false);
     }
 
     private static string PermissionScope(XingeSoftwareSession session) =>

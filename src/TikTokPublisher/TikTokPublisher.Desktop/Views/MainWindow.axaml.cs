@@ -198,11 +198,13 @@ public partial class MainWindow : Window
         Opened += async (_, _) =>
         {
             _featurePermissionTimer.Tick += async (_, _) => await RefreshModulePermissionsAsync();
+            LicenseStore.StateChanged += OnFeaturePermissionSessionChanged;
             _featurePermissionTimer.Start();
             await RefreshModulePermissionsAsync();
         };
         Closed += (_, _) =>
         {
+            LicenseStore.StateChanged -= OnFeaturePermissionSessionChanged;
             _featurePermissionTimer.Stop();
             AnalyticsView.SetEnabled(false);
         };
@@ -903,6 +905,9 @@ public partial class MainWindow : Window
         "analytics" => ClientFeaturePermissions.AllowsFromManagement("analytics"),
         _ => true,
     };
+
+    private void OnFeaturePermissionSessionChanged() =>
+        Dispatcher.UIThread.Post(async () => await RefreshModulePermissionsAsync());
 
     private async Task RefreshModulePermissionsAsync()
     {
