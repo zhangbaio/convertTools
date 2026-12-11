@@ -48,8 +48,12 @@
 
             <Border Grid.Row="3" Background="White" CornerRadius="8" Padding="14">
                 <StackPanel Spacing="8">
-                    <TextBlock Text="账号明细" FontSize="16" FontWeight="SemiBold" />
-                    <Grid ColumnDefinitions="2*,0.7*,*,1.25*,1.25*,*,92" Background="#F1F5F9" Height="30">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                        <TextBlock Text="账号明细" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock x:Name="CopyStatus" Grid.Column="1" VerticalAlignment="Center" Foreground="#475569" />
+                        <Button x:Name="CopyAllAccountsButton" Grid.Column="2" Content="复制全部账号" Click="OnCopyAllAccountsClick" />
+                    </Grid>
+                    <Grid ColumnDefinitions="2*,0.7*,*,1.25*,1.25*,*,146" Background="#F1F5F9" Height="30">
                         <TextBlock Text="账号" Margin="8,0" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1" Text="类型" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="2" Text="上个月播放" VerticalAlignment="Center"
@@ -64,7 +68,7 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:KuaishouPlayCardViewModel">
                                 <Border BorderThickness="0,0,0,1" BorderBrush="#E2E8F0" Padding="0,4">
-                                    <Grid ColumnDefinitions="2*,0.7*,*,1.25*,1.25*,*,92">
+                                    <Grid ColumnDefinitions="2*,0.7*,*,1.25*,1.25*,*,146">
                                         <TextBlock Text="{Binding Title}" Margin="8,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                         <TextBlock Grid.Column="1" Text="{Binding Edition}" Foreground="{Binding EditionForeground}" VerticalAlignment="Center" />
                                         <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="2">
@@ -80,7 +84,10 @@
                                         <TextBlock Grid.Column="4" Text="{Binding MonthlyPriceText}" VerticalAlignment="Center"
                                                    ToolTip.Tip="{Binding MonthlyPriceTooltip}" />
                                         <TextBlock Grid.Column="5" Text="{Binding LatestText}" VerticalAlignment="Center" />
-                                        <Button Grid.Column="6" Content="更新" Command="{Binding UpdateCommand}" CommandParameter="{Binding Key}" />
+                                        <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                            <Button Content="更新" Command="{Binding UpdateCommand}" CommandParameter="{Binding Key}" />
+                                            <Button Content="复制" Click="OnCopyAccountClick" />
+                                        </StackPanel>
                                     </Grid>
                                 </Border>
                             </DataTemplate>

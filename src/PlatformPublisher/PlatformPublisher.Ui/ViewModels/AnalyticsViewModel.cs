@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Globalization;
 using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -348,6 +349,13 @@ public sealed class KuaishouPlayCardViewModel
             .Where(text => !string.IsNullOrWhiteSpace(text)));
         var (price, reason) = card.PricePerTenThousand(bill?.Amount, sharedSupplier);
         MonthlyPriceText = price is { } value ? $"¥{value:N2}" : "—";
+        var views = card.HasCompleteMonth ? card.MonthViews : null;
+        var attributableAmount = sharedSupplier ? null : bill?.Amount;
+        MonthlyCopyText = string.Join(Environment.NewLine,
+            $"昵称：{Title.ReplaceLineEndings(" ")}",
+            $"播放量：{views?.ToString(CultureInfo.InvariantCulture) ?? "—"}",
+            $"金额：{attributableAmount?.ToString("F2", CultureInfo.InvariantCulture) ?? "—"}",
+            $"万播：{price?.ToString("F2", CultureInfo.InvariantCulture) ?? "—"}");
         MonthlyPriceTooltip = price.HasValue
             ? $"{monthRange}\n账单金额 ¥{bill!.Amount:N2}（{bill.Status}）\n播放次数 {card.MonthViews:N0}\n单位为元／万次播放" +
               (billError is null ? "" : "\n账单金额来自上次成功查询")
@@ -370,6 +378,7 @@ public sealed class KuaishouPlayCardViewModel
     public string BillTooltip { get; }
     public string MonthlyPriceText { get; }
     public string MonthlyPriceTooltip { get; }
+    public string MonthlyCopyText { get; }
     public string EditionBackground { get; }
     public string EditionForeground { get; }
     public IAsyncRelayCommand<string?> UpdateCommand { get; }
