@@ -354,6 +354,8 @@
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <Button Content="执行勾选队列" Command="{Binding RunCheckedCommand}" Classes="primaryAction compactAction" />
                             <Button Content="停止" Command="{Binding StopCommand}" Classes="stopAction compactAction" />
+                            <Button x:Name="KuaishouManualShelfButton" Content="上架剧集" Click="OnKuaishouManualShelfClick"
+                                    Classes="repairAction compactAction" />
                         </StackPanel>
                     </Border>
                     <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" IsVisible="False">

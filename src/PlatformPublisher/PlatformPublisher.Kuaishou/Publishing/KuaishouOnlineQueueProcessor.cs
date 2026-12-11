@@ -28,23 +28,12 @@ public sealed class KuaishouOnlineQueueProcessor
         if (!config.AutoOnlineEnabled && !config.StepOnlineSeries) return 0;
 
         KuaishouApiSession? session = null;
-        KuaishouShelfApiClient? shelf = null;
+        KuaishouApiSession? nativeSession = null;
+        KuaishouNativeShelfApiClient? nativeShelf = null;
+        var shelf = KuaishouUploadTransport.IsApi(config.UploadTransport) ? new KuaishouShelfApiClient() : null;
         try
         {
-            if (KuaishouUploadTransport.IsApi(config.UploadTransport))
-            {
-                if (string.IsNullOrWhiteSpace(config.SessionAuthStatePath) || !File.Exists(config.SessionAuthStatePath))
-                    throw new InvalidOperationException("请先打开经营者管理平台登录。");
-                session = KuaishouApiSession.Open(config.SessionAuthStatePath);
-                shelf = new KuaishouShelfApiClient();
-            }
-            else
-            {
-                EnsureApiConfiguration(config);
-            }
-
-            var queue = _queueStore.Load(accountId, platform).ToList();
-            var due = queue
+            var due = _queueStore.Load(accountId, platform)
                 .Where(item => item.Status is "pending_audit" or "audit_passed" or "retry")
                 .Where(item => item.NextCheckAt <= DateTimeOffset.UtcNow)
                 .OrderBy(item => item.NextCheckAt)
@@ -54,8 +43,29 @@ public sealed class KuaishouOnlineQueueProcessor
             foreach (var item in due)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var previousUpdate = item.UpdatedAt;
                 try
                 {
+                    if (item.Portal == KuaishouOperatorPortal.Native)
+                    {
+                        if (nativeShelf is null)
+                        {
+                            nativeSession ??= KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
+                            await new KuaishouNativeDraftClient(nativeSession).CheckAccountAsync(config, platform, cancellationToken);
+                            nativeShelf = new KuaishouNativeShelfApiClient(nativeSession);
+                        }
+                        if (await ProcessNativeAsync(item, config, nativeShelf, cancellationToken))
+                        {
+                            onlineCount++;
+                            progress?.Report($"{platform.DisplayName()}：新版短剧《{item.Title}》已自动上架。");
+                        }
+                        continue;
+                    }
+                    if (shelf is null)
+                        EnsureApiConfiguration(config);
+                    else
+                        session ??= KuaishouApiSession.Open(config.SessionAuthStatePath);
+
                     var status = shelf is null
                         ? await QueryStatusAsync(item, config, cancellationToken)
                         : await QueryKdjStatusAsync(shelf, session!, item.MiniSeriesId, cancellationToken);
@@ -104,7 +114,7 @@ public sealed class KuaishouOnlineQueueProcessor
                 }
                 finally
                 {
-                    _queueStore.Save(accountId, platform, queue);
+                    _queueStore.SaveProcessed(accountId, platform, item, previousUpdate);
                 }
             }
 
@@ -113,7 +123,43 @@ public sealed class KuaishouOnlineQueueProcessor
         finally
         {
             session?.Dispose();
+            nativeSession?.Dispose();
         }
+    }
+
+    internal static async Task<bool> ProcessNativeAsync(KuaishouOnlineQueueItem item, KuaishouPersonalConfig config,
+        KuaishouNativeShelfApiClient shelf, CancellationToken ct)
+    {
+        var id = KuaishouNativeDraftUpload.ParseId(item.MiniSeriesId);
+        var row = await shelf.ReadAsync(id, ct)
+            ?? throw new InvalidOperationException($"快手新版当前账号未查到短剧 {id}。");
+        var changed = false;
+        if (row.AuditStatus == KuaishouNativeShelfApiClient.Rejected)
+        {
+            item.Status = "rejected";
+            item.LastError = "平台审核未通过";
+        }
+        else if (row.ShelfStatus == KuaishouNativeShelfApiClient.Online)
+        {
+            item.Status = "online";
+            item.LastError = "";
+        }
+        else if (row.CanShelf)
+        {
+            changed = await shelf.SetOnlineAsync(id, ct);
+            item.Status = "online";
+            item.LastError = "";
+        }
+        else
+        {
+            item.Status = row.AuditStatus == KuaishouNativeShelfApiClient.Published ? "audit_passed" : "pending_audit";
+            item.LastError = row.Scheduled ? "已预约上架" :
+                item.Status == "audit_passed" ? "平台当前未开放上架操作" : "";
+            item.NextCheckAt = NextCheck(config);
+        }
+        item.CheckedCount++;
+        item.UpdatedAt = DateTimeOffset.UtcNow;
+        return changed;
     }
 
     private static async Task<(int AuditStatus, int SellingStatus)> QueryKdjStatusAsync(

@@ -53,7 +53,8 @@ internal sealed partial class KuaishouNativeDraftUpload(
     KuaishouPersonalUploadStateStore stateStore,
     KuaishouCommitmentService commitmentService,
     Func<string, KuaishouPublishInfoAiSettings>? readAiSettings,
-    Func<TimeSpan, CancellationToken, Task>? delayVideoRetry = null)
+    Func<TimeSpan, CancellationToken, Task>? delayVideoRetry = null,
+    KuaishouOnlineQueueStore? onlineQueue = null)
 {
     private const int CoverLimit = 5 * 1024 * 1024;
     private const int EpisodeCoverLimit = 10 * 1024 * 1024;
@@ -104,6 +105,7 @@ internal sealed partial class KuaishouNativeDraftUpload(
         await client.CheckAccountAsync(config, job.Platform, ct);
         if (await ReconcileReviewAsync(client, stateStore, job, data.WorkflowDirectory, state, ct))
         {
+            onlineQueue?.Register(job, data, state, config);
             progress?.Report($"快手新版短剧 {state.MiniSeriesId} 已确认提审。");
             return;
         }
@@ -265,6 +267,7 @@ internal sealed partial class KuaishouNativeDraftUpload(
             {
                 if (await ReconcileReviewAsync(client, stateStore, job, data.WorkflowDirectory, state, ct))
                 {
+                    onlineQueue?.Register(job, data, state, config);
                     progress?.Report($"快手新版短剧 {id} 已确认提审。");
                     return;
                 }

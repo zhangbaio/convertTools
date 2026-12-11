@@ -513,6 +513,26 @@ public partial class WeixinWorkflowView : UserControl
     private void OnViewKuaishouLogsClick(object? sender, RoutedEventArgs e) =>
         ViewLogsRequested?.Invoke(this, EventArgs.Empty);
 
+    private async void OnKuaishouManualShelfClick(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel)
+            return;
+
+        KuaishouManualShelfButton.IsEnabled = false;
+        try
+        {
+            await viewModel.ShowKuaishouManualShelfAsync(owner);
+        }
+        catch (Exception ex)
+        {
+            await InfoDialog.ShowAsync(owner, ex.Message, "上架剧集", 540, 240);
+        }
+        finally
+        {
+            KuaishouManualShelfButton.IsEnabled = true;
+        }
+    }
+
     private async void OnKuaishouDraftActionClick(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel || sender is not Button button)

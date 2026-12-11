@@ -125,7 +125,7 @@ public sealed class KuaishouPersonalUploadService
         if (UsesNativeDraft(job.Platform, job.ProjectDirectory, config))
         {
             progress?.Report($"{job.Platform.DisplayName()}：使用新版经营者平台接口上传。");
-            await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings)
+            await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings, onlineQueue: _onlineQueueStore)
                 .RunAsync(job, config, progress, cancellationToken);
             return;
         }
@@ -285,14 +285,18 @@ public sealed class KuaishouPersonalUploadService
         if (state.NativeDraft is not { } draft || (draft.Sale is null && draft.Replacement is null) ||
             !string.Equals(draft.AccountId, job.AccountId, StringComparison.OrdinalIgnoreCase))
             return false;
-        if (state.ReviewSubmitted)
-            return true;
-
         var config = KuaishouPersonalConfig.Load(job);
-        using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
-        var client = new KuaishouNativeDraftClient(session);
-        await client.CheckAccountAsync(config, job.Platform, cancellationToken);
-        return await KuaishouNativeDraftUpload.ReconcileReviewAsync(client, _stateStore, job, workflow, state, cancellationToken);
+        if (!state.ReviewSubmitted)
+        {
+            using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
+            var client = new KuaishouNativeDraftClient(session);
+            await client.CheckAccountAsync(config, job.Platform, cancellationToken);
+            if (!await KuaishouNativeDraftUpload.ReconcileReviewAsync(client, _stateStore, job, workflow, state, cancellationToken))
+                return false;
+        }
+        var (source, _) = KuaishouArtifactColumnStatusReader.ResolveDirectories(job.ProjectDirectory);
+        _onlineQueueStore.Register(job, draft.Title, source, workflow, state, config);
+        return true;
     }
 
     public async Task<string> OpenNativeSalePreviewAsync(PublishJob job, CancellationToken cancellationToken)
@@ -376,7 +380,7 @@ public sealed class KuaishouPersonalUploadService
         if (verifiedPortal is not null && verifiedPortal != portal)
             throw new InvalidOperationException("上传平台已变更，请重新预览草稿并确认。");
         if (native)
-            await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings)
+            await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings, onlineQueue: _onlineQueueStore)
                 .ReplaceAsync(job, config, seriesId, platformTitle, verifiedEpisodeCount, progress, cancellationToken);
         else
             await ApiUpload().ReplaceDraftAsync(job, seriesId, platformTitle, progress, cancellationToken);
