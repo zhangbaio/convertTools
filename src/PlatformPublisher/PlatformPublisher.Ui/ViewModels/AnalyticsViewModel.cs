@@ -18,17 +18,22 @@ public sealed partial class AnalyticsViewModel : ObservableObject
     private readonly AnalyticsRepository _repository;
     private readonly AnalyticsCollectionCoordinator _coordinator;
     private readonly KuaishouWorksPlayCollector _collector;
+    private readonly KuaishouMonthlyBillClient _billClient;
+    private readonly Dictionary<string, (DateOnly Date, string? Error)> _billAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, KuaishouMonthlyBill> _bills = new(StringComparer.OrdinalIgnoreCase);
     private Func<IReadOnlyList<AnalyticsAccount>> _accountProvider = () => [];
     private CancellationTokenSource? _cts;
     private DispatcherTimer? _dailyTimer;
     private IReadOnlyList<AnalyticsAccount> _accounts = [];
     private IReadOnlyList<DailyAnalyticsRecord> _records = [];
 
-    public AnalyticsViewModel(AnalyticsRepository repository, AnalyticsCollectionCoordinator coordinator, KuaishouWorksPlayCollector collector)
+    public AnalyticsViewModel(AnalyticsRepository repository, AnalyticsCollectionCoordinator coordinator,
+        KuaishouWorksPlayCollector collector, KuaishouMonthlyBillClient billClient)
     {
         _repository = repository;
         _coordinator = coordinator;
         _collector = collector;
+        _billClient = billClient;
     }
 
     public ObservableCollection<KuaishouPlayCardViewModel> Cards { get; } = [];
@@ -38,6 +43,7 @@ public sealed partial class AnalyticsViewModel : ObservableObject
     [ObservableProperty] private string _chartScope = "全部账号";
     [ObservableProperty] private bool _compareAccounts = true;
     [ObservableProperty] private string _lastCollectedText = "最近拉取 · 暂无记录";
+    [ObservableProperty] private string _previousMonthRangeText = "";
 
     partial void OnCompareAccountsChanged(bool value) => Rebuild();
 
@@ -64,7 +70,7 @@ public sealed partial class AnalyticsViewModel : ObservableObject
         {
             StatusMessage = _accounts.Count == 0
                 ? "还没有快手分账账号。"
-                : "已显示本地保存的最近 30 天播放量。";
+                : "已显示本地保存的上个月及最近 30 天播放量。";
             _ = RefreshIfDueAsync();
         }
         return Task.CompletedTask;
@@ -75,34 +81,27 @@ public sealed partial class AnalyticsViewModel : ObservableObject
     private async Task RefreshIfDueAsync()
     {
         if (IsBusy || !CollectionDue()) return;
-        await CollectAsync(null);
+        await CollectAsync(null, refreshRollingWindow: false);
     }
 
     private bool CollectionDue()
     {
         var now = DateTime.Now;
-        var window = KuaishouPlayWindow.Dates(DateOnly.FromDateTime(now));
+        var today = DateOnly.FromDateTime(now);
         var accounts = Accounts();
         if (accounts.Count == 0) return false;
-        var records = _repository.ListDaily(window[0], window[^1]);
-        foreach (var account in accounts)
-        {
-            var saved = records
-                .Where(record => record.AccountId.Equals(account.Id, StringComparison.OrdinalIgnoreCase) &&
-                                 record.Platform == account.Platform &&
-                                 record.Status == AnalyticsRecordStatus.Success &&
-                                 record.SeriesViewsTotal.HasValue)
-                .Select(record => record.MetricDate);
-            if (KuaishouPlayWindow.NeedsCollection(window, saved, now.Hour)) return true;
-        }
-        return false;
+        var records = ReadCachedDays(today);
+        var month = KuaishouPlayWindow.PreviousMonth(today).Start;
+        return accounts.Any(account => KuaishouPlayWindow.CollectionRanges(
+            today, SuccessfulDays(records, account), now.Hour, refreshRollingWindow: false).Count > 0 ||
+            BillDue(account, today, month));
     }
 
     [RelayCommand(CanExecute = nameof(CanUpdate))]
-    private Task UpdateAll() => CollectAsync(null);
+    private Task UpdateAll() => CollectAsync(null, refreshRollingWindow: true);
 
     [RelayCommand(CanExecute = nameof(CanUpdateAccount))]
-    private Task UpdateAccount(string? key) => CollectAsync(key);
+    private Task UpdateAccount(string? key) => CollectAsync(key, refreshRollingWindow: true);
 
     [RelayCommand(CanExecute = nameof(CanStop))]
     private void Stop() => _cts?.Cancel();
@@ -145,13 +144,22 @@ public sealed partial class AnalyticsViewModel : ObservableObject
         Rebuild();
     }
 
-    private async Task CollectAsync(string? onlyKey)
+    private bool BillDue(AnalyticsAccount account, DateOnly today, DateOnly month)
+    {
+        var key = KuaishouPlayBoard.Key(account);
+        return (!_billAttempts.TryGetValue(key, out var attempted) || attempted.Date != today) &&
+            (KuaishouMonthlyBillCache.Load(_repository, account, month) is not { } cached ||
+             DateOnly.FromDateTime(cached.CollectedAt.LocalDateTime) != today);
+    }
+
+    private async Task CollectAsync(string? onlyKey, bool refreshRollingWindow)
     {
         if (IsBusy) return;
         IsBusy = true;
         _cts = new CancellationTokenSource();
         var failures = new List<string>();
         var written = 0;
+        var billsUpdated = 0;
         try
         {
             var accounts = Accounts().Where(account => onlyKey is null || KuaishouPlayBoard.Key(account) == onlyKey).ToArray();
@@ -160,32 +168,58 @@ public sealed partial class AnalyticsViewModel : ObservableObject
                 StatusMessage = "没有可更新的快手分账账号。";
                 return;
             }
-            var today = DateOnly.FromDateTime(DateTime.Now);
+            var now = DateTime.Now;
+            var today = DateOnly.FromDateTime(now);
+            var (monthStart, monthEnd) = KuaishouPlayWindow.PreviousMonth(today);
+            var records = ReadCachedDays(today);
             foreach (var account in accounts)
             {
                 _cts.Token.ThrowIfCancellationRequested();
                 var label = KuaishouPlayBoard.Label(account);
-                StatusMessage = "正在采集 " + label;
-                try
+                var ranges = KuaishouPlayWindow.CollectionRanges(
+                    today, SuccessfulDays(records, account), now.Hour, refreshRollingWindow);
+                foreach (var (start, end) in ranges)
                 {
-                    var window = KuaishouPlayWindow.Dates(today);
-                    var plays = await _coordinator.RunExclusiveAsync(
-                        KuaishouPlayBoard.Key(account),
-                        ct => _collector.CollectAsync(account, window[0], window[^1], ct),
-                        _cts.Token);
-                    written += KuaishouPlayStore.Save(_repository, account, plays, today);
-                    LoadCached();
+                    _cts.Token.ThrowIfCancellationRequested();
+                    StatusMessage = "正在采集 " + label;
+                    try
+                    {
+                        var plays = await _coordinator.RunExclusiveAsync(
+                            KuaishouPlayBoard.Key(account),
+                            ct => _collector.CollectAsync(account, start, end, ct),
+                            _cts.Token);
+                        written += KuaishouPlayStore.Save(_repository, account, plays, today);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        failures.Add($"{label}（{start:MM-dd} 至 {end:MM-dd}）：{ex.Message}");
+                        StatusMessage = failures[^1];
+                    }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                var updateBill = refreshRollingWindow || BillDue(account, today, monthStart);
+                if (updateBill)
                 {
-                    failures.Add(label + "：" + ex.Message);
-                    StatusMessage = failures[^1];
+                    var key = KuaishouPlayBoard.Key(account);
+                    StatusMessage = "正在查询月结账单 " + label;
+                    try
+                    {
+                        var bill = await _coordinator.RunExclusiveAsync(key,
+                            ct => _billClient.CollectAsync(account, monthStart, monthEnd, ct), _cts.Token);
+                        KuaishouMonthlyBillCache.Save(_repository, account, bill);
+                        _billAttempts[key] = (today, null);
+                        billsUpdated++;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _billAttempts[key] = (today, ex.Message);
+                        failures.Add($"{label}账单：{ex.Message}");
+                    }
                 }
+                if (ranges.Count > 0 || updateBill) LoadCached();
             }
             LoadCached();
-            StatusMessage = failures.Count == 0
-                ? $"更新完成，写入 {written} 天播放量。"
-                : $"更新结束，写入 {written} 天。{string.Join(" ", failures)}";
+            StatusMessage = $"更新结束，写入 {written} 天播放量，核对 {billsUpdated} 个账号的月结账单。" +
+                (failures.Count == 0 ? "" : $" {string.Join(" ", failures)}");
         }
         catch (OperationCanceledException)
         {
@@ -203,10 +237,14 @@ public sealed partial class AnalyticsViewModel : ObservableObject
     private void LoadCached()
     {
         var today = DateOnly.FromDateTime(DateTime.Now);
-        var dates = KuaishouPlayWindow.Dates(today);
         _accounts = Accounts();
+        _bills.Clear();
+        var month = KuaishouPlayWindow.PreviousMonth(today).Start;
+        foreach (var account in _accounts)
+            if (KuaishouMonthlyBillCache.Load(_repository, account, month) is { } bill)
+                _bills[KuaishouPlayBoard.Key(account)] = bill;
         var ids = _accounts.Select(account => account.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        _records = _repository.ListDaily(dates[0], dates[^1])
+        _records = ReadCachedDays(today)
             .Where(record => ids.Contains(record.AccountId) &&
                              record.Platform is PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue)
             .ToArray();
@@ -221,9 +259,29 @@ public sealed partial class AnalyticsViewModel : ObservableObject
     private void Rebuild()
     {
         var today = DateOnly.FromDateTime(DateTime.Now);
+        var (monthStart, monthEnd) = KuaishouPlayWindow.PreviousMonth(today);
+        PreviousMonthRangeText = $"{monthStart:yyyy-MM-dd} 至 {monthEnd:yyyy-MM-dd}";
         var board = KuaishouPlayBoard.Build(_accounts, _records, today, RangeDays, null);
-        Replace(Cards, board.Cards.OrderByDescending(card => card.Key == SelectedKey)
-            .Select(card => new KuaishouPlayCardViewModel(card, UpdateAccountCommand)));
+        var billGroups = _bills.Where(item => item.Value.Month == monthStart)
+            .GroupBy(item => item.Value.SupplierId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => (
+                Owner: group.Select(item => item.Key).OrderBy(key => key, StringComparer.Ordinal).First(),
+                Latest: group.MaxBy(item => item.Value.CollectedAt).Value), StringComparer.Ordinal);
+        Replace(Cards, board.Cards.OrderByDescending(card => card.Key == SelectedKey).Select(card =>
+        {
+            _bills.TryGetValue(card.Key, out var bill);
+            if (bill?.Month != monthStart) bill = null;
+            _billAttempts.TryGetValue(card.Key, out var attempted);
+            var shared = false;
+            if (bill is not null)
+            {
+                var group = billGroups[bill.SupplierId];
+                shared = group.Owner != card.Key;
+                bill = group.Latest;
+            }
+            return new KuaishouPlayCardViewModel(card, UpdateAccountCommand, bill, shared,
+                attempted.Date == today ? attempted.Error : null);
+        }));
         var accounts = board.Series.Select((item, index) => new AnalyticsAccountSeries(item.Key,
             new AnalyticsChartSeries(item.Name, Color.Parse(Palette[index % Palette.Length]),
                 item.Points.Select(point => AnalyticsChartPoint.ForPlayback(
@@ -241,6 +299,16 @@ public sealed partial class AnalyticsViewModel : ObservableObject
         OverviewSeries = accounts;
     }
 
+    private IReadOnlyList<DailyAnalyticsRecord> ReadCachedDays(DateOnly today) =>
+        _repository.ListDaily(KuaishouPlayWindow.CacheStart(today), KuaishouPlayWindow.End(today));
+
+    private static IEnumerable<DateOnly> SuccessfulDays(IReadOnlyList<DailyAnalyticsRecord> records, AnalyticsAccount account) =>
+        records.Where(record => record.AccountId.Equals(account.Id, StringComparison.OrdinalIgnoreCase) &&
+                                record.Platform == account.Platform &&
+                                record.Status == AnalyticsRecordStatus.Success &&
+                                record.SeriesViewsTotal.HasValue)
+            .Select(record => record.MetricDate);
+
     private IReadOnlyList<AnalyticsAccount> Accounts() => _accountProvider()
         .Where(account => account.Platform is PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue)
         .ToArray();
@@ -254,13 +322,21 @@ public sealed partial class AnalyticsViewModel : ObservableObject
 
 public sealed class KuaishouPlayCardViewModel
 {
-    public KuaishouPlayCardViewModel(KuaishouPlayCard card, IAsyncRelayCommand<string?> update)
+    public KuaishouPlayCardViewModel(KuaishouPlayCard card, IAsyncRelayCommand<string?> update,
+        KuaishouMonthlyBill? bill, bool shared, string? billError)
     {
         Key = card.Key;
         Title = card.Name;
         Edition = card.Edition;
         TotalText = card.TotalText;
+        CoverageText = card.CoverageText;
         LatestText = card.LatestText;
+        BillText = shared ? "共用结算主体" : bill is null ? (billError is null ? "待更新" : "更新失败") :
+            bill.Amount is { } amount ? $"¥{amount:N2}" : "暂无账单";
+        BillDetail = billError is not null ? (bill is null ? billError : "更新失败 · 显示缓存") : bill?.Status ?? "";
+        BillTooltip = string.Join(Environment.NewLine, new[] { bill?.SupplierName, bill?.Status,
+            bill is null ? null : $"最近核对 {bill.CollectedAt.ToLocalTime():yyyy-MM-dd HH:mm}", billError }
+            .Where(text => !string.IsNullOrWhiteSpace(text)));
         EditionBackground = card.Edition == "企业" ? "#FFF7ED" : "#EFF6FF";
         EditionForeground = card.Edition == "企业" ? "#C2410C" : "#1D4ED8";
         UpdateCommand = update;
@@ -270,7 +346,13 @@ public sealed class KuaishouPlayCardViewModel
     public string Title { get; }
     public string Edition { get; }
     public string TotalText { get; }
+    public string CoverageText { get; }
+    public bool HasPartialMonth => CoverageText.Length > 0;
     public string LatestText { get; }
+    public string BillText { get; }
+    public string BillDetail { get; }
+    public bool HasBillDetail => BillDetail.Length > 0;
+    public string BillTooltip { get; }
     public string EditionBackground { get; }
     public string EditionForeground { get; }
     public IAsyncRelayCommand<string?> UpdateCommand { get; }

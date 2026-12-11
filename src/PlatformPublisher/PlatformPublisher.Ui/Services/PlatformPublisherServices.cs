@@ -88,6 +88,7 @@ internal static class PlatformPublisherServices
         services.AddSingleton<WeixinAnalyticsCollector>();
         services.AddSingleton<KuaishouAnalyticsCollector>();
         services.AddSingleton<KuaishouWorksPlayCollector>();
+        services.AddSingleton<KuaishouMonthlyBillClient>();
         services.AddSingleton(provider => new WeixinWorkflowSettingsStore(
             provider.GetRequiredService<IJsonSettingStore>(), jobScope == PublishJobScope.Kuaishou));
         services.AddSingleton<LegacyAccountSessionImportService>();
