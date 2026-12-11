@@ -76,6 +76,12 @@ public sealed partial class AnalyticsViewModel : ObservableObject
         return Task.CompletedTask;
     }
 
+    internal void RefreshAccountNames()
+    {
+        _accounts = Accounts();
+        Rebuild();
+    }
+
     private void OnDailyTick(object? sender, EventArgs e) => _ = RefreshIfDueAsync();
 
     private async Task RefreshIfDueAsync()

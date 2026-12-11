@@ -1,12 +1,18 @@
 using PlatformPublisher.Analytics.Models;
 using PlatformPublisher.Common.Models;
+using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Kuaishou.Publishing;
+using PlatformPublisher.Persistence;
+using PublishAccount = ChannelsPublisher.Core.Models.PublishAccount;
 
 namespace PlatformPublisher.Desktop.ViewModels;
 
 public sealed partial class MainWindowViewModel
 {
-    public IReadOnlyList<AnalyticsAccount> ListAnalyticsAccounts() => _globalAccounts
+    public IReadOnlyList<AnalyticsAccount> ListAnalyticsAccounts() => ListAnalyticsAccounts(_globalAccounts);
+
+    internal static IReadOnlyList<AnalyticsAccount> ListAnalyticsAccounts(
+        IEnumerable<PublishAccount> accounts, AccountJsonSettingStore? configStore = null) => accounts
         .Select(account =>
         {
             if (!KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
@@ -17,7 +23,7 @@ public sealed partial class MainWindowViewModel
             return new AnalyticsAccount(
                 account.Id,
                 platform,
-                account.Name,
+                KuaishouAccountConfig.DisplayName(account, configStore),
                 Path.GetDirectoryName(configPath) ?? string.Empty,
                 configPath);
         })

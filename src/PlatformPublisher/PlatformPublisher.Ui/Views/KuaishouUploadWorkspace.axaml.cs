@@ -127,6 +127,11 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                     .ToArray());
             analytics.DataContext = analyticsModel;
         }
+        else if (analytics.IsVisible && analytics.DataContext is AnalyticsViewModel existingAnalytics)
+        {
+            // Re-entering statistics can show its parent without changing the child's IsVisible.
+            existingAnalytics.RefreshAccountNames();
+        }
         return true;
     }
 
@@ -348,7 +353,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                 }
 
                 var name = refreshNames && configStore is not null
-                    ? KuaishouAccountConfig.SidebarName(account, configStore)
+                    ? KuaishouAccountConfig.DisplayName(account, configStore)
                     : row.Name;
                 row.UpdateAccount(account, name, AccountSummary(account));
                 row.UploadCountText = FormatUploadCount(account);
@@ -596,8 +601,12 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     internal async Task<IServiceProvider?> GetEmbeddedPlatformServicesAsync() =>
         await EnsureInitializedAsync() ? _services : null;
 
-    public IReadOnlyList<TikTokQueueImportTarget> GetDownloadTargets() =>
-        WorkspaceAccounts.Select(CreateTarget).OfType<TikTokQueueImportTarget>().ToArray();
+    public IReadOnlyList<TikTokQueueImportTarget> GetDownloadTargets()
+    {
+        var configStore = _services?.GetRequiredService<AccountJsonSettingStore>();
+        return WorkspaceAccounts.Select(account => CreateTarget(account, configStore))
+            .OfType<TikTokQueueImportTarget>().ToArray();
+    }
 
     public async Task ShowKuaishouReleaseDispatchAsync(Window owner)
     {
@@ -607,23 +616,25 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     }
 
     public TikTokQueueImportTarget? SelectedDownloadTarget =>
-        _selectedAccount is { } account ? CreateTarget(account) : null;
+        _selectedAccount is { } account
+            ? CreateTarget(account, _services?.GetRequiredService<AccountJsonSettingStore>())
+            : null;
 
-    private TikTokQueueImportTarget? CreateTarget(Account account)
+    internal static TikTokQueueImportTarget? CreateTarget(Account account, AccountJsonSettingStore? configStore)
     {
         if (!KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
             return null;
         var enterprise = platform == PublishPlatform.KuaishouEnterpriseRevenue;
         var directory = enterprise ? account.KuaishouEnterpriseWorkRootDirectory : account.KuaishouPersonalWorkRootDirectory;
         if (!Directory.Exists(directory) &&
-            _services?.GetRequiredService<AccountJsonSettingStore>()
-                .TryLoad<KuaishouPersonalConfig>(account.Id, enterprise ? "kuaishou.enterprise.config" : "kuaishou.personal.config", out var config) == true &&
+            configStore?.TryLoad<KuaishouPersonalConfig>(
+                account.Id, enterprise ? "kuaishou.enterprise.config" : "kuaishou.personal.config", out var config) == true &&
             Directory.Exists(config?.LastWorkspace))
             directory = config!.LastWorkspace;
         if (!Directory.Exists(directory))
             directory = account.WorkRootDirectory;
         return Directory.Exists(directory)
-            ? new TikTokQueueImportTarget(account.Id, account.Name, Path.GetFullPath(directory),
+            ? new TikTokQueueImportTarget(account.Id, KuaishouAccountConfig.DisplayName(account, configStore), Path.GetFullPath(directory),
                 DramaQueuePlatforms.Kuaishou, "快手")
             : null;
     }

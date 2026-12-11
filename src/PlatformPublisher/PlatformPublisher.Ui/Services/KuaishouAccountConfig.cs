@@ -9,7 +9,7 @@ namespace PlatformPublisher.Desktop.Services;
 
 internal static class KuaishouAccountConfig
 {
-    internal static string SidebarName(PublishAccount account, AccountJsonSettingStore store)
+    internal static string DisplayName(PublishAccount account, AccountJsonSettingStore? store = null)
     {
         try
         {

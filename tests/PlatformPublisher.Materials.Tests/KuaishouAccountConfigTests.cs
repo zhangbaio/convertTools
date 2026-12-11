@@ -1,5 +1,8 @@
 using Microsoft.Data.Sqlite;
+using PlatformPublisher.Common.Models;
 using PlatformPublisher.Desktop.Services;
+using PlatformPublisher.Desktop.ViewModels;
+using PlatformPublisher.Desktop.Views;
 using PlatformPublisher.Kuaishou.Publishing;
 using PlatformPublisher.Persistence;
 using Xunit;
@@ -10,26 +13,50 @@ namespace PlatformPublisher.Materials.Tests;
 public sealed class KuaishouAccountConfigTests
 {
     [Fact]
-    public void Sidebar_uses_each_accounts_saved_nickname_and_reflects_changes()
+    public void SidebarAnalyticsAndDownloadUseTheSavedNicknameForTheSameAccount()
     {
         var root = Directory.CreateTempSubdirectory("kuaishou-sidebar-");
         try
         {
             var store = new AccountJsonSettingStore(new PlatformDatabase(Path.Combine(root.FullName, "app.db")));
-            var personal = new PublishAccount { Id = Guid.NewGuid().ToString(), Name = "个人档案", Nickname = "旧昵称" };
-            var enterprise = new PublishAccount { Id = Guid.NewGuid().ToString(), Name = "企业档案" };
+            var personal = new PublishAccount
+            {
+                Id = Guid.NewGuid().ToString(), Name = "个人档案", Nickname = "旧昵称",
+                KuaishouAccountEdition = KuaishouAccountEdition.Personal,
+                KuaishouPersonalWorkRootDirectory = root.CreateSubdirectory("personal").FullName,
+            };
+            var enterprise = new PublishAccount
+            {
+                Id = Guid.NewGuid().ToString(), Name = "企业档案",
+                KuaishouAccountEdition = KuaishouAccountEdition.Enterprise,
+                KuaishouEnterpriseWorkRootDirectory = root.CreateSubdirectory("enterprise").FullName,
+            };
             store.Save(personal.Id, "kuaishou.personal.config", new KuaishouPersonalConfig { KuaishouNickname = "  个人昵称  " });
             store.Save(enterprise.Id, "kuaishou.enterprise.config", new KuaishouPersonalConfig { KuaishouNickname = "企业昵称" });
 
-            Assert.Equal("个人昵称", KuaishouAccountConfig.SidebarName(personal, store));
-            Assert.Equal("企业昵称", KuaishouAccountConfig.SidebarName(enterprise, store));
+            AssertAccountName(personal, "个人昵称", PublishPlatform.KuaishouPersonalRevenue, personal.KuaishouPersonalWorkRootDirectory);
+            AssertAccountName(enterprise, "企业昵称", PublishPlatform.KuaishouEnterpriseRevenue, enterprise.KuaishouEnterpriseWorkRootDirectory);
 
             store.Save(personal.Id, "kuaishou.personal.config", new KuaishouPersonalConfig { KuaishouNickname = "新昵称" });
-            Assert.Equal("新昵称", KuaishouAccountConfig.SidebarName(personal, store));
-            Assert.Equal("企业昵称", KuaishouAccountConfig.SidebarName(enterprise, store));
+            AssertAccountName(personal, "新昵称", PublishPlatform.KuaishouPersonalRevenue, personal.KuaishouPersonalWorkRootDirectory);
+            AssertAccountName(enterprise, "企业昵称", PublishPlatform.KuaishouEnterpriseRevenue, enterprise.KuaishouEnterpriseWorkRootDirectory);
 
             store.Save(personal.Id, "kuaishou.personal.config", new KuaishouPersonalConfig { KuaishouNickname = "  " });
-            Assert.Equal("个人档案", KuaishouAccountConfig.SidebarName(personal, store));
+            AssertAccountName(personal, "个人档案", PublishPlatform.KuaishouPersonalRevenue, personal.KuaishouPersonalWorkRootDirectory);
+
+            void AssertAccountName(PublishAccount account, string name, PublishPlatform platform, string workspace)
+            {
+                Assert.Equal(name, KuaishouAccountConfig.DisplayName(account, store));
+                var analytics = Assert.Single(MainWindowViewModel.ListAnalyticsAccounts([account], store));
+                Assert.Equal(name, analytics.Name);
+                Assert.Equal(account.Id, analytics.Id);
+                Assert.Equal(platform, analytics.Platform);
+                var target = KuaishouUploadWorkspace.CreateTarget(account, store);
+                Assert.NotNull(target);
+                Assert.Equal(name, target.AccountProfileName);
+                Assert.Equal(account.Id, target.AccountProfileId);
+                Assert.Equal(workspace, target.WorkspaceRoot);
+            }
         }
         finally
         {
@@ -54,10 +81,10 @@ public sealed class KuaishouAccountConfigTests
                 KuaishouEnterpriseConfigPath = path,
             };
             File.WriteAllText(path, """{"kuaishouNickname":"旧配置昵称"}""");
-            Assert.Equal("旧配置昵称", KuaishouAccountConfig.SidebarName(account, store));
+            Assert.Equal("旧配置昵称", KuaishouAccountConfig.DisplayName(account, store));
 
             File.WriteAllText(path, "{");
-            Assert.Equal("旧档案", KuaishouAccountConfig.SidebarName(account, store));
+            Assert.Equal("旧档案", KuaishouAccountConfig.DisplayName(account, store));
         }
         finally
         {

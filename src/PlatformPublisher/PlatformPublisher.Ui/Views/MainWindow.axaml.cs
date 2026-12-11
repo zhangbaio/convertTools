@@ -272,6 +272,8 @@ public partial class MainWindow : Window
         KuaishouConfigPage.ConfigSaved += (accountId, platform, path) =>
         {
             ViewModel?.RememberKuaishouConfigPath(accountId, platform, path);
+            if (AnalyticsPage.DataContext is AnalyticsViewModel analytics)
+                analytics.RefreshAccountNames();
             return Task.CompletedTask;
         };
         KuaishouConfigPage.ConfirmAccountEdition += (account, edition) =>
@@ -398,7 +400,7 @@ public partial class MainWindow : Window
         if (workspace is null) return null;
         return new TikTokQueueImportTarget(
             account.Id,
-            account.Name,
+            DramaQueueAccountName(account, platformKey),
             workspace,
             platformKey,
             DramaQueuePlatformLabel(platformKey));
@@ -415,7 +417,7 @@ public partial class MainWindow : Window
                 if (workspace is null) continue;
                 targets.Add(new TikTokQueueImportTarget(
                     account.Id,
-                    account.Name,
+                    DramaQueueAccountName(account, platformKey),
                     workspace,
                     platformKey,
                     DramaQueuePlatformLabel(platformKey)));
@@ -426,9 +428,7 @@ public partial class MainWindow : Window
 
     private static string? ResolveDramaQueueWorkspace(ChannelsPublisher.Core.Models.PublishAccount account, string platformKey)
     {
-        var kuaishou = platformKey is DramaQueuePlatforms.Kuaishou
-            or DramaQueuePlatforms.KuaishouPersonal
-            or DramaQueuePlatforms.KuaishouEnterprise;
+        var kuaishou = IsKuaishouDramaQueue(platformKey);
         var configPath = kuaishou
             ? FirstExisting(account.KuaishouPersonalConfigPath, account.KuaishouEnterpriseConfigPath)
             : string.Empty;
@@ -445,6 +445,12 @@ public partial class MainWindow : Window
         if (Directory.Exists(configured)) return Path.GetFullPath(configured);
         return Directory.Exists(account.WorkRootDirectory) ? Path.GetFullPath(account.WorkRootDirectory) : null;
     }
+
+    private static string DramaQueueAccountName(ChannelsPublisher.Core.Models.PublishAccount account, string platformKey) =>
+        IsKuaishouDramaQueue(platformKey) ? KuaishouAccountConfig.DisplayName(account) : account.Name;
+
+    private static bool IsKuaishouDramaQueue(string platformKey) =>
+        platformKey is DramaQueuePlatforms.Kuaishou or DramaQueuePlatforms.KuaishouPersonal or DramaQueuePlatforms.KuaishouEnterprise;
 
     private static string FirstExisting(params string?[] paths) =>
         paths.Select(path => path?.Trim()).FirstOrDefault(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path)) ?? "";

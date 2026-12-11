@@ -83,7 +83,7 @@ public sealed partial class MainWindowViewModel
                 : account.KuaishouPersonalAuthStatePath;
             accounts.Add(new KsSettleRegistrationAccount(
                 account.Id,
-                KuaishouAccountConfig.SidebarName(account, configStore),
+                KuaishouAccountConfig.DisplayName(account, configStore),
                 edition,
                 workspace,
                 !string.IsNullOrWhiteSpace(authPath) && File.Exists(authPath),
