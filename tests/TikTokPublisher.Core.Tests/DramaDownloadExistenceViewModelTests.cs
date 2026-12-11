@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using TikTokPublisher.Core.Drama;
 using TikTokPublisher.Core.Models;
@@ -8,6 +9,88 @@ namespace TikTokPublisher.Core.Tests;
 
 public sealed class DramaDownloadExistenceViewModelTests
 {
+    [Fact]
+    public void DefaultsToKuaishouAndPersistsIndependentPlatformSwitches()
+    {
+        var legacy = new JsonObject();
+        var settings = ClientSettingsPolicy.Decode(legacy);
+        settings.DramaDownloadCheckKuaishou.Should().BeTrue();
+        settings.DramaDownloadCheckTikTok.Should().BeFalse();
+
+        settings.DramaDownloadCheckKuaishou = false;
+        settings.DramaDownloadCheckTikTok = true;
+        ClientSettingsPolicy.Merge(legacy, settings.Clone());
+        var reloaded = ClientSettingsPolicy.Decode(legacy);
+        reloaded.DramaDownloadCheckKuaishou.Should().BeFalse();
+        reloaded.DramaDownloadCheckTikTok.Should().BeTrue();
+    }
+
+    [Fact]
+    public void OnlyKuaishouRunsByDefaultAndBothCanBeTurnedOff()
+    {
+        var kuaishouCalls = 0;
+        var tiktokCalls = 0;
+        var viewModel = new DramaDownloadViewModel
+        {
+            CheckKuaishouExistenceAsync = (titles, _) =>
+            {
+                kuaishouCalls++;
+                titles.Should().Equal("匹配剧", "新剧");
+                return Task.FromResult(KuaishouAvailable("匹配剧"));
+            },
+            CheckExistenceAsync = (_, _, _) =>
+            {
+                tiktokCalls++;
+                return Task.FromResult(Unavailable());
+            },
+        };
+        var hit = AddRow(viewModel, "匹配剧");
+        var missing = AddRow(viewModel, "新剧");
+        viewModel.UpdateTikTokQueueTarget(null);
+
+        tiktokCalls.Should().Be(0);
+        kuaishouCalls.Should().Be(1);
+        hit.Existence.Text.Should().Be("快手已存在");
+        missing.Existence.Text.Should().Be("快手未发现同名");
+
+        viewModel.ApplyExistenceSettings(new ClientSettings { DramaDownloadCheckKuaishou = false });
+        viewModel.UpdateTikTokQueueTarget(null);
+        hit.Existence.Text.Should().Be("未开启查重");
+        missing.RetryExistenceCommand.CanExecute(null).Should().BeFalse();
+        kuaishouCalls.Should().Be(1);
+        tiktokCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task EnablingBothKeepsMatchesAndUsesCurrentPlatformSelectionOnRetry()
+    {
+        var kuaishouCalls = new List<string[]>();
+        var tiktokCalls = new List<string[]>();
+        var viewModel = new DramaDownloadViewModel
+        {
+            CheckKuaishouExistenceAsync = (titles, _) =>
+            {
+                kuaishouCalls.Add(titles.ToArray());
+                return Task.FromResult(KuaishouAvailable("快手命中剧"));
+            },
+            CheckExistenceAsync = (titles, _, _) =>
+            {
+                tiktokCalls.Add(titles.ToArray());
+                return Task.FromResult(Unavailable());
+            },
+        };
+        var hit = AddRow(viewModel, "快手命中剧");
+        var pending = AddRow(viewModel, "待核对剧");
+        viewModel.ApplyExistenceSettings(new ClientSettings { DramaDownloadCheckTikTok = true });
+
+        hit.Existence.Text.Should().Be("发现同名记录");
+        hit.Existence.Detail.Should().Contain("XINGE 快手上传记录").And.Contain("连接管理系统超时");
+        pending.Existence.Text.Should().Be("查重待确认");
+        await pending.RetryExistenceCommand.ExecuteAsync(null);
+        kuaishouCalls.Last().Should().Equal("待核对剧");
+        tiktokCalls.Last().Should().Equal("待核对剧");
+    }
+
     [Fact]
     public async Task RetryChecksOnlyTheSelectedTitleAndLeavesDownloadAvailable()
     {
@@ -23,6 +106,7 @@ public sealed class DramaDownloadExistenceViewModelTests
                 return calls.Count == 1 ? Task.FromResult(Unavailable()) : request.Task.WaitAsync(token);
             },
         };
+        viewModel.ApplyExistenceSettings(TikTokOnly());
         viewModel.LogRequested += messages.Add;
         var row = AddRow(viewModel, "待重试剧");
         var other = AddRow(viewModel, "另一部剧");
@@ -62,6 +146,7 @@ public sealed class DramaDownloadExistenceViewModelTests
                 ? Task.FromResult(Unavailable())
                 : Task.FromException<DramaDownloadAllAccountsExistenceResult>(new IOException("来源暂时不可用")),
         };
+        viewModel.ApplyExistenceSettings(TikTokOnly());
         var row = AddRow(viewModel, "待重试剧");
         viewModel.UpdateTikTokQueueTarget(null);
 
@@ -96,6 +181,7 @@ public sealed class DramaDownloadExistenceViewModelTests
                 }
             },
         };
+        viewModel.ApplyExistenceSettings(TikTokOnly());
         viewModel.ExistenceAccountsRequested += () => [account];
         var row = AddRow(viewModel, "待重试剧");
         viewModel.UpdateTikTokQueueTarget(null);
@@ -143,4 +229,13 @@ public sealed class DramaDownloadExistenceViewModelTests
         var matches = titles.ToHashSet(StringComparer.Ordinal);
         return new([new("账号一", new(true, "", true, "", matches, matches))], new HashSet<string>());
     }
+
+    private static TikTokManagementDuplicateCheckResult KuaishouAvailable(params string[] titles) =>
+        new(true, "", titles.ToHashSet(StringComparer.Ordinal));
+
+    private static ClientSettings TikTokOnly() => new()
+    {
+        DramaDownloadCheckKuaishou = false,
+        DramaDownloadCheckTikTok = true,
+    };
 }

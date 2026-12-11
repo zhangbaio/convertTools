@@ -16,14 +16,14 @@
         </ItemsPanelTemplate>
         <DataTemplate x:Key="ExistenceStatusTemplate" x:DataType="vm:DramaSearchRowViewModel">
             <Button Classes="existenceStatus" Foreground="{Binding ExistenceBrush}" HorizontalAlignment="Left"
-                    ToolTip.Tip="查看 TikTok 查重详情"
+                    ToolTip.Tip="查看查重详情"
                     AutomationProperties.Name="{Binding Existence.Text, StringFormat='查看查重详情，{0}'}">
                 <TextBlock Text="{Binding Existence.Text}" TextDecorations="Underline"
                            TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite" />
                 <Button.Flyout>
                     <Flyout Placement="TopEdgeAlignedLeft">
                         <StackPanel Width="320" Spacing="8">
-                            <TextBlock Text="TikTok 查重详情" FontWeight="SemiBold" />
+                            <TextBlock Text="查重详情" FontWeight="SemiBold" />
                             <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
                             <TextBlock Text="{Binding Existence.Text}" Foreground="{Binding ExistenceBrush}"
                                        FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />

@@ -148,7 +148,11 @@ public partial class MainWindow : Window
     {
         SharedSettingsView.Bind(viewModel);
         viewModel.Load();
-        viewModel.SettingsSaved += _ => ViewModel?.RefreshDramaSourceStatus();
+        viewModel.SettingsSaved += settings =>
+        {
+            ViewModel?.RefreshDramaSourceStatus();
+            _weixinDownloadSettingsTarget?.ApplyClientSettings(settings);
+        };
     }
 
     public void BindAdxSettings(AdxAutomationService service) => AdxSettingsView.Bind(service);
@@ -300,11 +304,14 @@ public partial class MainWindow : Window
         };
     }
 
+    private DramaDownloadViewModel? _weixinDownloadSettingsTarget;
+
     public void BindWeixinDownload(MainWindowViewModel mainViewModel)
     {
         var repository = YunfanClientSettingsRepository.Shared;
         var viewModel = new DramaDownloadViewModel(settingsRepository: repository,
             queueRepository: new YunfanDramaDownloadQueueRepository(new PlatformDatabase(repository.DatabasePath)));
+        _weixinDownloadSettingsTarget = viewModel;
         viewModel.ConfigurePlatformQueues(DramaQueuePlatformKeys()
             .Select(key => (key, DramaQueuePlatformLabel(key)))
             .ToArray());

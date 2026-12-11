@@ -63,6 +63,8 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     [ObservableProperty] private string _dramaSourceChain = VisibleDramaSource.DefaultChain;
     [ObservableProperty] private string _overseasDramaSourceChain = VisibleDramaSource.DefaultOverseasChain;
     [ObservableProperty] private string _dramaDownloadDefaultQuality = "1080P";
+    [ObservableProperty] private bool _dramaDownloadCheckKuaishou = true;
+    [ObservableProperty] private bool _dramaDownloadCheckTikTok;
     [ObservableProperty] private int _dramaDownloadConcurrent = 5;
     [ObservableProperty] private int _dramaDownloadMaxParallelProjects = 1;
     [ObservableProperty] private int _downloadFileSegments = 4;
@@ -354,6 +356,8 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         settings.DramaSourceChain = DramaSourceChain;
         settings.OverseasDramaSourceChain = OverseasDramaSourceChain;
         settings.DramaDownloadDefaultQuality = ClientSettingsPolicy.NormalizeDramaDownloadQuality(DramaDownloadDefaultQuality);
+        settings.DramaDownloadCheckKuaishou = DramaDownloadCheckKuaishou;
+        settings.DramaDownloadCheckTikTok = DramaDownloadCheckTikTok;
         settings.DramaDownloadConcurrent = DramaDownloadConcurrent;
         settings.DramaDownloadMaxParallelProjects = DramaDownloadMaxParallelProjects;
         settings.DownloadFileSegments = DownloadFileSegments;
@@ -1162,6 +1166,8 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         DramaSourceChain = settings.DramaSourceChain;
         OverseasDramaSourceChain = settings.OverseasDramaSourceChain;
         DramaDownloadDefaultQuality = ClientSettingsPolicy.NormalizeDramaDownloadQuality(settings.DramaDownloadDefaultQuality);
+        DramaDownloadCheckKuaishou = settings.DramaDownloadCheckKuaishou;
+        DramaDownloadCheckTikTok = settings.DramaDownloadCheckTikTok;
         DramaDownloadConcurrent = settings.DramaDownloadConcurrent;
         DramaDownloadMaxParallelProjects = settings.DramaDownloadMaxParallelProjects;
         DownloadFileSegments = settings.DownloadFileSegments;

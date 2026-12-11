@@ -501,6 +501,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
     public void ApplyClientSettings(ClientSettings settings, bool preferSavedWorkspace = false)
     {
+        ApplyExistenceSettings(settings);
         DefaultQuality = ClientSettingsPolicy.NormalizeDramaDownloadQuality(
             string.IsNullOrWhiteSpace(settings.DramaDownloadDefaultQuality)
                 ? DefaultQuality

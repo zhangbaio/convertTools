@@ -8,6 +8,18 @@ namespace TikTokPublisher.Core.Tests;
 
 public sealed class TikTokManagementUploadRecordSyncServiceTests
 {
+    [Fact]
+    public void KuaishouDuplicateCheckUsesTheCurrentSoftwareUsersUploadRecords()
+    {
+        var payload = TikTokManagementUploadRecordSyncService.BuildKuaishouDuplicateCheckPayload(
+            [" 待查短剧 ", "待查短剧", ""]);
+
+        payload["platform"].Should().Be("kuaishou");
+        payload["dedupe_scope"].Should().Be("software_user");
+        ((IEnumerable<string>)payload["original_names"]!).Should().Equal("待查短剧");
+        payload.Should().NotContainKey("tiktok_username");
+    }
+
     [Theory]
     [InlineData("software_user")]
     [InlineData("all_series")]

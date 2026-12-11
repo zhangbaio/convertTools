@@ -9,6 +9,8 @@ public sealed class ClientSettings
     /// <summary>海外剧账号使用的数据链路。空值按 DramaBox。</summary>
     public string OverseasDramaSourceChain { get; set; } = "dramabox";
     public string DramaDownloadDefaultQuality { get; set; } = "1080P";
+    public bool DramaDownloadCheckKuaishou { get; set; } = true;
+    public bool DramaDownloadCheckTikTok { get; set; }
     public int DramaDownloadConcurrent { get; set; } = 5;
     public int DramaDownloadMaxParallelProjects { get; set; } = 1;
     public int DownloadFileSegments { get; set; } = 4;
@@ -195,6 +197,8 @@ public sealed class ClientSettings
         DramaSourceChain = DramaSourceChain,
         OverseasDramaSourceChain = OverseasDramaSourceChain,
         DramaDownloadDefaultQuality = DramaDownloadDefaultQuality,
+        DramaDownloadCheckKuaishou = DramaDownloadCheckKuaishou,
+        DramaDownloadCheckTikTok = DramaDownloadCheckTikTok,
         DramaDownloadConcurrent = DramaDownloadConcurrent,
         DramaDownloadMaxParallelProjects = DramaDownloadMaxParallelProjects,
         DownloadFileSegments = DownloadFileSegments,

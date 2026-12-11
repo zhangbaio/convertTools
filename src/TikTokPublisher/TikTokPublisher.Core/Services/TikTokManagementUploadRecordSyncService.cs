@@ -202,6 +202,32 @@ public static partial class TikTokManagementUploadRecordSyncService
         if (payload["tiktok_username"] is "")
             return new(false, MissingLoginUsernameMessage, new HashSet<string>(StringComparer.Ordinal));
 
+        return await SendDuplicateCheckAsync(payload, ct).ConfigureAwait(false);
+    }
+
+    public static Task<TikTokManagementDuplicateCheckResult> CheckKuaishouOriginalNamesAsync(
+        IReadOnlyList<string> originalNames, CancellationToken ct)
+    {
+        var payload = BuildKuaishouDuplicateCheckPayload(originalNames);
+        if (((string[])payload["original_names"]!).Length == 0)
+            return Task.FromResult(new TikTokManagementDuplicateCheckResult(true, "", new HashSet<string>(StringComparer.Ordinal)));
+
+        ct.ThrowIfCancellationRequested();
+        return SendDuplicateCheckAsync(payload, ct);
+    }
+
+    internal static Dictionary<string, object?> BuildKuaishouDuplicateCheckPayload(IReadOnlyList<string> originalNames) =>
+        new()
+        {
+            ["platform"] = "kuaishou",
+            ["dedupe_scope"] = "software_user",
+            ["original_names"] = originalNames.Select(name => (name ?? "").Trim())
+                .Where(name => name.Length > 0).Distinct(StringComparer.Ordinal).ToArray(),
+        };
+
+    private static async Task<TikTokManagementDuplicateCheckResult> SendDuplicateCheckAsync(
+        Dictionary<string, object?> payload, CancellationToken ct)
+    {
         var settings = ClientSettingsStore.Load();
         var state = LicenseStore.Load();
         var baseUrl = CleanBaseUrl(state.ServerUrl);

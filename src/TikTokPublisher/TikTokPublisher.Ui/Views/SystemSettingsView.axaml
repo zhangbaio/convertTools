@@ -388,6 +388,14 @@
                                         </StackPanel>
                                     </WrapPanel>
                                 </StackPanel>
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="下载页自动查重" FontWeight="Bold" />
+                                    <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="6">
+                                        <CheckBox Content="快手" IsChecked="{Binding DramaDownloadCheckKuaishou, Mode=TwoWay}" />
+                                        <CheckBox Content="TikTok" IsChecked="{Binding DramaDownloadCheckTikTok, Mode=TwoWay}" />
+                                    </WrapPanel>
+                                    <TextBlock Text="适用于下载页的搜索和榜单。" Classes="pageSummary" TextWrapping="Wrap" />
+                                </StackPanel>
                                 <StackPanel Spacing="14">
                                     <TextBlock Text="并发管理" FontWeight="Bold" />
                                     <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="10">

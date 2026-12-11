@@ -9,8 +9,9 @@ namespace TikTokPublisher.Ui.ViewModels;
 public sealed record DramaDownloadExistenceStatus(
     string Text, string Detail, DramaExistenceTone Tone = DramaExistenceTone.Unknown, bool CanRetry = false)
 {
-    internal static readonly DramaDownloadExistenceStatus Checking = new("查重中", "正在核对 TikTok 账号的本地归档和管理系统。");
+    internal static readonly DramaDownloadExistenceStatus Checking = new("查重中", "正在核对已开启的平台。");
     internal static readonly DramaDownloadExistenceStatus Retrying = new("查重中", "正在重新核对这部剧。");
+    internal static readonly DramaDownloadExistenceStatus Disabled = new("未开启查重", "可在「系统设置 → 平台配置」选择查重平台。");
 
     internal static DramaDownloadExistenceStatus FromResult(DramaDownloadTitleExistence result)
     {
@@ -61,6 +62,26 @@ public sealed record DramaDownloadExistenceStatus(
 
     internal static DramaDownloadExistenceStatus Failed(string reason) =>
         new("查重待确认", $"查重失败\n{reason}", CanRetry: true);
+
+    internal static DramaDownloadExistenceStatus FromKuaishou(TikTokManagementDuplicateCheckResult result, string title)
+    {
+        if (!result.Ok)
+            return new("快手查重待确认", $"XINGE 快手上传记录\n{result.Message}", CanRetry: true);
+        if (result.Duplicates.Contains(title.Trim()))
+            return new("快手已存在", "XINGE 快手上传记录中发现同名剧。", DramaExistenceTone.Present);
+        return new("快手未发现同名", "XINGE 快手上传记录中未发现同名剧。", DramaExistenceTone.Absent);
+    }
+
+    internal static DramaDownloadExistenceStatus Combine(
+        DramaDownloadExistenceStatus kuaishou, DramaDownloadExistenceStatus tiktok)
+    {
+        var detail = $"快手 · {kuaishou.Text}\n{kuaishou.Detail}\n\nTikTok · {tiktok.Text}\n{tiktok.Detail}";
+        if (kuaishou.Tone == DramaExistenceTone.Present || tiktok.Tone == DramaExistenceTone.Present)
+            return new("发现同名记录", detail, DramaExistenceTone.Present);
+        if (kuaishou.Tone == DramaExistenceTone.Unknown || tiktok.Tone == DramaExistenceTone.Unknown)
+            return new("查重待确认", detail, CanRetry: kuaishou.CanRetry || tiktok.CanRetry);
+        return new("未发现同名记录", detail, DramaExistenceTone.Absent);
+    }
 }
 
 public sealed partial class DramaSearchRowViewModel
@@ -89,9 +110,9 @@ public sealed partial class DramaSearchRowViewModel
     private Task RetryExistenceAsync(CancellationToken cancellationToken) =>
         RetryExistenceRequested?.Invoke(this, cancellationToken) ?? Task.CompletedTask;
 
-    internal void ResetExistence()
+    internal void ResetExistence(DramaDownloadExistenceStatus? status = null)
     {
-        Existence = DramaDownloadExistenceStatus.Checking;
+        Existence = status ?? DramaDownloadExistenceStatus.Checking;
         RetryExistenceCommand.Cancel();
     }
 }
@@ -101,10 +122,46 @@ public sealed partial class DramaDownloadViewModel
     private CancellationTokenSource? _existenceCancellation;
     private string _existenceSignature = "";
     private readonly SemaphoreSlim _existenceRetryGate = new(1);
+    private ExistencePlatforms _existencePlatforms = new(Kuaishou: true, TikTok: false);
+
+    private readonly record struct ExistencePlatforms(bool Kuaishou, bool TikTok);
+
+    private sealed record PlatformExistenceResults(
+        TikTokManagementDuplicateCheckResult? Kuaishou,
+        DramaDownloadAllAccountsExistenceResult? TikTok,
+        string? TikTokError)
+    {
+        internal DramaDownloadExistenceStatus ForTitle(string title)
+        {
+            if (string.IsNullOrWhiteSpace(title))
+                return new("无法查重", "缺少剧名。");
+
+            var kuaishou = Kuaishou is null ? null : DramaDownloadExistenceStatus.FromKuaishou(Kuaishou, title);
+            var tiktok = TikTok is not null ? DramaDownloadExistenceStatus.FromResult(TikTok.DetailsFor(title)) :
+                TikTokError is not null ? DramaDownloadExistenceStatus.Failed(TikTokError) : null;
+
+            if (kuaishou is not null && tiktok is not null)
+                return DramaDownloadExistenceStatus.Combine(kuaishou, tiktok);
+            return kuaishou ?? tiktok ?? DramaDownloadExistenceStatus.Disabled;
+        }
+    }
 
     internal Func<IReadOnlyList<string>, IReadOnlyList<TikTokAccountProfile>, CancellationToken,
         Task<DramaDownloadAllAccountsExistenceResult>> CheckExistenceAsync { get; init; } =
         DramaDownloadExistenceService.CheckAllAsync;
+
+    internal Func<IReadOnlyList<string>, CancellationToken, Task<TikTokManagementDuplicateCheckResult>>
+        CheckKuaishouExistenceAsync { get; init; } = TikTokManagementUploadRecordSyncService.CheckKuaishouOriginalNamesAsync;
+
+    internal void ApplyExistenceSettings(ClientSettings settings)
+    {
+        var platforms = new ExistencePlatforms(settings.DramaDownloadCheckKuaishou, settings.DramaDownloadCheckTikTok);
+        if (platforms == _existencePlatforms)
+            return;
+
+        _existencePlatforms = platforms;
+        ScheduleExistenceCheck();
+    }
 
     private TikTokAccountProfile[] CaptureExistenceAccounts() =>
         (ExistenceAccountsRequested?.Invoke() ?? []).Select(account => new TikTokAccountProfile
@@ -122,19 +179,22 @@ public sealed partial class DramaDownloadViewModel
     private void ScheduleExistenceCheck()
     {
         var titles = SearchResults.Select(row => row.Title).ToArray();
-        if (titles.Length == 0)
+        var platforms = _existencePlatforms;
+        if (titles.Length == 0 || (!platforms.Kuaishou && !platforms.TikTok))
         {
             _existenceCancellation?.Cancel();
             _existenceCancellation = null;
             _existenceSignature = "";
+            foreach (var row in SearchResults)
+                row.ResetExistence(DramaDownloadExistenceStatus.Disabled);
             return;
         }
 
-        var accounts = CaptureExistenceAccounts();
+        var accounts = platforms.TikTok ? CaptureExistenceAccounts() : [];
         var accountSignature = string.Join('\n', accounts.Select(account =>
             string.Join('\u001f', account.Id, account.DisplayName, account.ResolveTikTokAccountName(),
                 account.TiktokUploadProfilePath, account.LastWorkspace, account.TiktokArchiveRootDir)));
-        var signature = string.Join('\n', titles) + "\u001e" + accountSignature;
+        var signature = $"{platforms.Kuaishou}:{platforms.TikTok}\u001e{string.Join('\n', titles)}\u001e{accountSignature}";
         if (string.Equals(signature, _existenceSignature, StringComparison.Ordinal) &&
             (_existenceCancellation is not null || SearchResults.All(row => row.Existence != DramaDownloadExistenceStatus.Checking)))
             return;
@@ -145,19 +205,20 @@ public sealed partial class DramaDownloadViewModel
         _existenceCancellation = cancellation;
         foreach (var row in SearchResults)
             row.ResetExistence();
-        _ = ApplyExistenceAsync(titles, accounts, cancellation);
+        _ = ApplyExistenceAsync(titles, accounts, platforms, cancellation);
     }
 
     private async Task ApplyExistenceAsync(
-        IReadOnlyList<string> titles, IReadOnlyList<TikTokAccountProfile> accounts, CancellationTokenSource cancellation)
+        IReadOnlyList<string> titles, IReadOnlyList<TikTokAccountProfile> accounts, ExistencePlatforms platforms,
+        CancellationTokenSource cancellation)
     {
         try
         {
-            var result = await CheckExistenceAsync(titles, accounts, cancellation.Token);
+            var result = await CheckPlatformsAsync(titles, accounts, platforms, cancellation.Token);
             if (!ReferenceEquals(_existenceCancellation, cancellation))
                 return;
             foreach (var row in SearchResults)
-                row.Existence = DramaDownloadExistenceStatus.FromResult(result.DetailsFor(row.Title));
+                row.Existence = result.ForTitle(row.Title);
             LogExistenceFailures(result);
         }
         catch (Exception ex)
@@ -183,14 +244,16 @@ public sealed partial class DramaDownloadViewModel
 
         var previous = row.Existence;
         var title = row.Title;
+        var platforms = _existencePlatforms;
         row.Existence = DramaDownloadExistenceStatus.Retrying;
         try
         {
             await _existenceRetryGate.WaitAsync(cancellationToken);
-            DramaDownloadAllAccountsExistenceResult result;
+            PlatformExistenceResults result;
             try
             {
-                result = await CheckExistenceAsync([title], CaptureExistenceAccounts(), cancellationToken);
+                result = await CheckPlatformsAsync([title], platforms.TikTok ? CaptureExistenceAccounts() : [],
+                    platforms, cancellationToken);
             }
             finally
             {
@@ -199,7 +262,7 @@ public sealed partial class DramaDownloadViewModel
 
             if (IsCurrentRetry())
             {
-                row.Existence = DramaDownloadExistenceStatus.FromResult(result.DetailsFor(title));
+                row.Existence = result.ForTitle(title);
                 LogExistenceFailures(result);
             }
         }
@@ -219,13 +282,60 @@ public sealed partial class DramaDownloadViewModel
 
         bool IsCurrentRetry() =>
             !cancellationToken.IsCancellationRequested && SearchResults.Contains(row) &&
+            _existencePlatforms == platforms &&
             ReferenceEquals(row.Existence, DramaDownloadExistenceStatus.Retrying) &&
             string.Equals(row.Title, title, StringComparison.Ordinal);
     }
 
-    private void LogExistenceFailures(DramaDownloadAllAccountsExistenceResult result)
+    private async Task<PlatformExistenceResults> CheckPlatformsAsync(IReadOnlyList<string> titles,
+        IReadOnlyList<TikTokAccountProfile> accounts, ExistencePlatforms platforms, CancellationToken token)
     {
-        foreach (var (name, check) in result.Accounts)
+        var kuaishou = CheckKuaishouAsync();
+        var tiktok = CheckTikTokAsync();
+        await Task.WhenAll(kuaishou, tiktok);
+        var (tiktokResult, error) = await tiktok;
+        return new(await kuaishou, tiktokResult, error);
+
+        async Task<TikTokManagementDuplicateCheckResult?> CheckKuaishouAsync()
+        {
+            if (!platforms.Kuaishou)
+                return null;
+            try
+            {
+                return await CheckKuaishouExistenceAsync(titles, token);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                return new(false, FailureMessage(ex), new HashSet<string>());
+            }
+        }
+
+        async Task<(DramaDownloadAllAccountsExistenceResult? Result, string? Error)> CheckTikTokAsync()
+        {
+            if (!platforms.TikTok)
+                return (null, null);
+            try
+            {
+                return (await CheckExistenceAsync(titles, accounts, token), null);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested)
+            {
+                return (null, FailureMessage(ex));
+            }
+        }
+
+        static string FailureMessage(Exception error) => error is OperationCanceledException
+            ? "连接管理系统超时。" : error.Message;
+    }
+
+    private void LogExistenceFailures(PlatformExistenceResults result)
+    {
+        if (result.Kuaishou is { Ok: false } kuaishou)
+            LogRequested?.Invoke($"快手查重失败 · {kuaishou.Message}");
+        if (result.TikTokError is { } tiktokError)
+            LogRequested?.Invoke($"TikTok 查重失败 · {tiktokError}");
+
+        foreach (var (name, check) in result.TikTok?.Accounts ?? [])
         {
             if (!check.ArchiveChecked && check.ArchiveMessage.Length > 0)
                 LogRequested?.Invoke($"「{name}」归档未核对 · {check.ArchiveMessage}");
