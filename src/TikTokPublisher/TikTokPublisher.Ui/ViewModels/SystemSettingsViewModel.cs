@@ -59,6 +59,9 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         "本土剧和海外剧数据链路是全局配置，账号按剧集类型选用；TikTok 登录信息请到账号管理的登录设置中维护。";
     [ObservableProperty] private string _hgnewProbeStatus = "";
     [ObservableProperty] private string _mainDatabasePath = "";
+    [ObservableProperty] private bool _showStartupPageSetting;
+    [ObservableProperty] private ClientStartupPage _selectedStartupPage = ClientStartupPage.FromTag(null);
+    public IReadOnlyList<ClientStartupPage> StartupPageOptions => ClientStartupPage.Options;
 
     [ObservableProperty] private string _dramaSourceChain = VisibleDramaSource.DefaultChain;
     [ObservableProperty] private string _overseasDramaSourceChain = VisibleDramaSource.DefaultOverseasChain;
@@ -288,6 +291,8 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
         MainDatabasePath = _settingsRepository.DatabasePath;
     }
 
+    public string ReadSavedStartupPage() => _settingsRepository.Load().StartupPage;
+
     private int _hongguoPlaybackIdentityStarted;
 
     /// <summary>
@@ -353,6 +358,8 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
     /// </summary>
     private ClientSettings ApplySystemSettingsForm(ClientSettings settings)
     {
+        if (ShowStartupPageSetting)
+            settings.StartupPage = ClientStartupPage.FromTag(SelectedStartupPage?.Tag).Tag;
         settings.DramaSourceChain = DramaSourceChain;
         settings.OverseasDramaSourceChain = OverseasDramaSourceChain;
         settings.DramaDownloadDefaultQuality = ClientSettingsPolicy.NormalizeDramaDownloadQuality(DramaDownloadDefaultQuality);
@@ -1163,6 +1170,7 @@ public sealed partial class SystemSettingsViewModel : ViewModelBase
 
     private void ApplyFromSettings(ClientSettings settings)
     {
+        SelectedStartupPage = ClientStartupPage.FromTag(settings.StartupPage);
         DramaSourceChain = settings.DramaSourceChain;
         OverseasDramaSourceChain = settings.OverseasDramaSourceChain;
         DramaDownloadDefaultQuality = ClientSettingsPolicy.NormalizeDramaDownloadQuality(settings.DramaDownloadDefaultQuality);

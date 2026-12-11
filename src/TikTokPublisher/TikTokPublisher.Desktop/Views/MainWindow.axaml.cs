@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private string _activeNavTag = "queue";
     private string _tikTokSubPage = "queue";
     private bool _navigationPending;
+    private bool _startupNavigationPending;
     private bool _exitPending;
     private bool _exitReady;
     private bool _licenseRequiresClose;
@@ -116,6 +117,7 @@ public partial class MainWindow : Window
                 ApplyHistoryPage(_activeNavTag);
         };
         LogView.Bind(_viewModel, _viewModel.Logs);
+        _viewModel.SystemSettings.ShowStartupPageSetting = true;
         SettingsView.Bind(_viewModel.SystemSettings);
         ClientUpdateCoordinator.Bind(
             () => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
@@ -194,6 +196,7 @@ public partial class MainWindow : Window
 
         ApplyAccountPanelLayout();
         NavigateTo("queue");
+        _startupNavigationPending = true;
         Closed += OnWindowClosed;
         Opened += async (_, _) =>
         {
@@ -201,6 +204,14 @@ public partial class MainWindow : Window
             LicenseStore.StateChanged += OnFeaturePermissionSessionChanged;
             _featurePermissionTimer.Start();
             await RefreshModulePermissionsAsync();
+            if (_startupNavigationPending && _featurePermissionTimer.IsEnabled && !_exitPending)
+            {
+                var savedPage = _viewModel.SystemSettings.ReadSavedStartupPage();
+                var startupPage = ClientStartupPage.Resolve(savedPage, IsModuleAllowed);
+                if (startupPage != _activeNavTag)
+                    await NavigateAsync(startupPage);
+            }
+            _startupNavigationPending = false;
         };
         Closed += (_, _) =>
         {
@@ -953,6 +964,7 @@ public partial class MainWindow : Window
 
     private async Task NavigateAsync(string tag, string? tikTokSubPage = null, Action? beforeShow = null)
     {
+        _startupNavigationPending = false;
         if (_navigationPending)
             return;
         if (tikTokSubPage == "upload-settings")

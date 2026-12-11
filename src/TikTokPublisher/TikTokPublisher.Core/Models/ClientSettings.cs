@@ -1,3 +1,5 @@
+using TikTokPublisher.Core.Services;
+
 namespace TikTokPublisher.Core.Models;
 
 /// <summary>与 Python <c>ClientSettings</c> / <c>app_settings.client_settings</c> 对齐的全局配置。</summary>
@@ -5,6 +7,7 @@ public sealed class ClientSettings
 {
     public const string DefaultHongguoClientVersion = "1.4.2";
 
+    public string StartupPage { get; set; } = ClientStartupPage.DefaultTag;
     public string DramaSourceChain { get; set; } = "hgnew";
     /// <summary>海外剧账号使用的数据链路。空值按 DramaBox。</summary>
     public string OverseasDramaSourceChain { get; set; } = "dramabox";
