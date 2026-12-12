@@ -10,6 +10,7 @@ internal sealed class KuaishouDispatchLoginCache
     private int _revision;
 
     public int Revision => Volatile.Read(ref _revision);
+    public event Action<string, string>? Invalidated;
 
     public KuaishouDispatchLoginState Read(string account, string edition, string? path) =>
         Capture(account, edition, path).State;
@@ -28,22 +29,36 @@ internal sealed class KuaishouDispatchLoginCache
                 entry = new(file, ++_generation, state);
                 _entries[key] = entry;
             }
-            return new(key, entry.File, entry.Generation, entry.State);
+            return new(key, entry.File, entry.Generation, entry.State, entry.CheckedAt, entry.ConfirmedAt, entry.Uncertain);
         }
     }
 
     public void Observe(Snapshot snapshot, KuaishouDispatchLoginState state)
     {
-        // A timeout or an ambiguous response does not overwrite a confirmed observation.
-        if (state == KuaishouDispatchLoginState.Unknown || !snapshot.File.Equals(FileStamp.Read(snapshot.File.Path)))
+        if (!snapshot.File.Equals(FileStamp.Read(snapshot.File.Path)))
             return;
         lock (_gate)
         {
-            if (!_entries.TryGetValue(snapshot.Key, out var entry) || entry.Generation != snapshot.Generation ||
-                entry.State == state)
+            if (!_entries.TryGetValue(snapshot.Key, out var entry) || entry.Generation != snapshot.Generation)
                 return;
-            _entries[snapshot.Key] = entry with { State = state };
-            NotifyChanged();
+
+            var now = DateTimeOffset.UtcNow;
+            var uncertain = state == KuaishouDispatchLoginState.Unknown;
+            _entries[snapshot.Key] = uncertain
+                ? entry with { CheckedAt = now, Uncertain = true }
+                : entry with { State = state, CheckedAt = now, ConfirmedAt = now, Uncertain = false };
+            if (!uncertain && entry.State != state)
+                NotifyChanged();
+        }
+    }
+
+    internal bool NeedsProbe(Snapshot snapshot, DateTimeOffset now, TimeSpan interval)
+    {
+        lock (_gate)
+        {
+            return _entries.TryGetValue(snapshot.Key, out var entry) && entry.Generation == snapshot.Generation &&
+                   entry.File.Exists != false &&
+                   (entry.CheckedAt is null || now - entry.CheckedAt.Value >= interval);
         }
     }
 
@@ -54,6 +69,7 @@ internal sealed class KuaishouDispatchLoginCache
             _entries.Remove(Key(account, edition));
             NotifyChanged();
         }
+        Invalidated?.Invoke(account, edition);
     }
 
     public void NotifyChanged() => Interlocked.Increment(ref _revision);
@@ -62,7 +78,7 @@ internal sealed class KuaishouDispatchLoginCache
         (account.Trim().ToUpperInvariant(), edition.Trim().ToUpperInvariant());
 
     internal readonly record struct Snapshot((string Account, string Edition) Key, FileStamp File,
-        long Generation, KuaishouDispatchLoginState State);
+        long Generation, KuaishouDispatchLoginState State, DateTimeOffset? CheckedAt, DateTimeOffset? ConfirmedAt, bool Uncertain);
 
     internal readonly record struct FileStamp(string? Path, DateTime LastWriteUtc, long Length, bool? Exists)
     {
@@ -86,5 +102,6 @@ internal sealed class KuaishouDispatchLoginCache
         }
     }
 
-    private sealed record Entry(FileStamp File, long Generation, KuaishouDispatchLoginState State);
+    private sealed record Entry(FileStamp File, long Generation, KuaishouDispatchLoginState State,
+        DateTimeOffset? CheckedAt = null, DateTimeOffset? ConfirmedAt = null, bool Uncertain = false);
 }

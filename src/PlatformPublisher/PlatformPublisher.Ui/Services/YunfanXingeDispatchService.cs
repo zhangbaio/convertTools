@@ -39,7 +39,6 @@ public sealed class YunfanXingeDispatchService
     }
 
     private readonly MainWindowViewModel _viewModel;
-    private readonly KuaishouDispatchLoginRefresh _loginRefresh;
     private readonly YunfanDramaSettingsProvider? _dramaSettings;
     private readonly CancellationTokenSource _cts = new();
     private readonly KuaishouDispatchQuota _dispatchQuota = new();
@@ -61,8 +60,6 @@ public sealed class YunfanXingeDispatchService
     public YunfanXingeDispatchService(MainWindowViewModel viewModel, YunfanDramaSettingsProvider? dramaSettings = null, bool followSoftwareLogin = false)
     {
         _viewModel = viewModel;
-        _loginRefresh = new(viewModel.KsSettleLogins, KuaishouApiSession.ProbeDispatchLoginAsync,
-            error => viewModel.LogKsSettleDispatch($"快手登录检查暂不可用（{error.GetType().Name}），等待下次检查。"));
         _dramaSettings = dramaSettings;
         _followSoftwareLogin = followSoftwareLogin;
     }
@@ -512,7 +509,7 @@ public sealed class YunfanXingeDispatchService
         var accounts = _viewModel.KsSettleRegistrationAccounts();
         var loginSnapshots = accounts.Select(account =>
             _viewModel.KsSettleLogins.Capture(account.Id, account.Edition, account.AuthStatePath)).ToArray();
-        _ = _loginRefresh.Schedule(loginSnapshots, DateTimeOffset.UtcNow, _cts.Token);
+        _ = _viewModel.KsSettleLoginRefresh.Schedule(loginSnapshots, DateTimeOffset.UtcNow, _cts.Token);
         var body = new
         {
             client_id = config.ClientId,

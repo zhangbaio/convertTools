@@ -22,6 +22,7 @@ public sealed partial class MainWindowViewModel
     private readonly SemaphoreSlim _ksSettleImportDeletionGate = new(1, 1);
     private string? _ksSettleDeletionKey;
     internal KuaishouDispatchLoginCache KsSettleLogins { get; } = new();
+    internal KuaishouDispatchLoginRefresh KsSettleLoginRefresh { get; }
     private void NotifyKsSettleLoginChanged() => KsSettleLogins.NotifyChanged();
     internal const string KsSettleLoginRequired = "登录失效，请重新扫码";
 
@@ -92,10 +93,10 @@ public sealed partial class MainWindowViewModel
         return accounts;
     }
 
-    private static string KsSettleEdition(PublishPlatform platform) =>
+    internal static string KsSettleEdition(PublishPlatform platform) =>
         platform == PublishPlatform.KuaishouEnterpriseRevenue ? "enterprise" : "personal";
 
-    private static string ReadKsSettleAuthPath(GlobalAccount account, PublishPlatform platform, AccountJsonSettingStore? store = null) =>
+    internal static string ReadKsSettleAuthPath(GlobalAccount account, PublishPlatform platform, AccountJsonSettingStore? store = null) =>
         KuaishouPersonalConfig.ReadAuthStatePath(new PublishJob
         {
             AccountId = account.Id,

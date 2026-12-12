@@ -157,6 +157,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         _store = store;
         _jobScope = jobScope;
+        KsSettleLoginRefresh = new(KsSettleLogins, KuaishouApiSession.ProbeDispatchLoginAsync,
+            error => LogKsSettleDispatch($"快手登录检查暂不可用（{error.GetType().Name}），等待下次检查。"));
         _persistJobScope = jobScope == PublishJobScope.Kuaishou ? PublishJobScope.All : jobScope;
         _accountStore = accountStore;
         _globalAccountStore = globalAccountStore;

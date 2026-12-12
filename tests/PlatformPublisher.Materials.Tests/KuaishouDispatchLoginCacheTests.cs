@@ -50,6 +50,62 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
     }
 
     [Fact]
+    public void UncertainProbeKeepsTheLastConfirmedStateAndRecordsTheAttempt()
+    {
+        var path = SaveState("personal");
+        var snapshot = _cache.Capture("account", "personal", path);
+        _cache.Observe(snapshot, KuaishouDispatchLoginState.Verified);
+        var confirmed = _cache.Capture("account", "personal", path);
+        _cache.Observe(snapshot, KuaishouDispatchLoginState.Unknown);
+        var uncertain = _cache.Capture("account", "personal", path);
+
+        Assert.Equal(KuaishouDispatchLoginState.Verified, uncertain.State);
+        Assert.NotNull(confirmed.ConfirmedAt);
+        Assert.Equal(confirmed.ConfirmedAt, uncertain.ConfirmedAt);
+        Assert.True(uncertain.Uncertain);
+        Assert.NotNull(uncertain.CheckedAt);
+        Assert.Equal(KuaishouDispatchLoginState.Unknown, _cache.Capture("new", "enterprise", path).State);
+    }
+
+    [Fact]
+    public async Task ReimportRefreshesOnlyTheInvalidatedAccountWithinThePollingInterval()
+    {
+        var personal = SaveState("personal");
+        var enterprise = SaveState("enterprise");
+        var missing = Path.Combine(_root, "missing.json");
+        var observed = new System.Collections.Concurrent.ConcurrentQueue<string?>();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var worker = new KuaishouDispatchLoginRefresh(_cache, (path, _) =>
+        {
+            observed.Enqueue(path);
+            return Task.FromResult(KuaishouDispatchLoginState.Verified);
+        });
+        KuaishouDispatchLoginCache.Snapshot[] Capture() =>
+        [
+            _cache.Capture("account", "personal", personal),
+            _cache.Capture("account", "enterprise", enterprise),
+            _cache.Capture("missing", "personal", missing),
+        ];
+
+        var initial = worker.Schedule(Capture(), DateTimeOffset.UtcNow, stop.Token);
+        Assert.NotNull(initial);
+        await initial.WaitAsync(stop.Token);
+        Assert.Equal(2, observed.Count);
+        Assert.DoesNotContain(missing, observed);
+
+        var invalidated = new List<(string Account, string Edition)>();
+        _cache.Invalidated += (account, edition) => invalidated.Add((account, edition));
+        _cache.Invalidate("account", "personal");
+        Assert.Equal(("account", "personal"), Assert.Single(invalidated));
+        var refresh = worker.Schedule(Capture(), DateTimeOffset.UtcNow, stop.Token);
+        Assert.NotNull(refresh);
+        await refresh.WaitAsync(stop.Token);
+        Assert.Equal(personal, observed.Last());
+        Assert.Equal(3, observed.Count);
+        Assert.Equal(KuaishouDispatchLoginState.Expired, _cache.Read("missing", "personal", missing));
+    }
+
+    [Fact]
     public async Task SlowLoginRefreshLeavesCachedResultsReadableAndCapsConcurrentProbes()
     {
         var accounts = Enumerable.Range(0, 6).Select(index => _cache.Capture(

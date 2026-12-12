@@ -9,18 +9,24 @@ internal sealed class KuaishouDispatchLoginRefresh(
 {
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
     private readonly object _gate = new();
-    private DateTimeOffset _nextRefresh;
     private Task _refresh = Task.CompletedTask;
+
+    internal Task Current
+    {
+        get { lock (_gate) return _refresh; }
+    }
 
     internal Task? Schedule(KuaishouDispatchLoginCache.Snapshot[] accounts, DateTimeOffset now, CancellationToken stop)
     {
         lock (_gate)
         {
-            if (accounts.Length == 0 || !_refresh.IsCompleted || now < _nextRefresh || stop.IsCancellationRequested)
+            if (!_refresh.IsCompleted || stop.IsCancellationRequested)
                 return null;
 
-            _nextRefresh = now + Interval;
-            _refresh = Task.Run(() => ProbeAsync(accounts, stop));
+            var due = accounts.Where(account => cache.NeedsProbe(account, now, Interval)).ToArray();
+            if (due.Length == 0)
+                return null;
+            _refresh = Task.Run(() => ProbeAsync(due, stop));
             return _refresh;
         }
     }
@@ -40,6 +46,7 @@ internal sealed class KuaishouDispatchLoginRefresh(
                     }
                     catch (Exception ex) when (!token.IsCancellationRequested)
                     {
+                        cache.Observe(account, KuaishouDispatchLoginState.Unknown);
                         onFailure?.Invoke(ex);
                     }
                 }).ConfigureAwait(false);

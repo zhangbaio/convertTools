@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.DependencyInjection;
@@ -45,6 +46,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     private bool _active;
     private bool _disposed;
     private Task? _initialization;
+    private CancellationTokenSource? _sidebarLoginLifetime;
 
     public event Action? SettingsRequested;
     public event Action? RuntimeChanged;
@@ -58,7 +60,11 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         InitializeComponent();
         _sidebarListState = new SidebarListState(AccountList);
         AccountList.ItemsSource = _visibleSidebarAccounts;
-        _queueStatusTimer.Tick += (_, _) => RefreshSidebarQueueStatuses();
+        _queueStatusTimer.Tick += (_, _) =>
+        {
+            RefreshSidebarQueueStatuses();
+            _ = RefreshSidebarLoginStatusesAsync();
+        };
         Workflow.UseEmbeddedUploadLayout();
         Configuration.UseWorkspaceNavigation();
         Workflow.KuaishouConfigRequested += async (_, _) => await ShowPageAsync("config");
@@ -209,6 +215,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             _services = services;
             _lease = lease;
             _viewModel = viewModel;
+            _sidebarLoginLifetime = new();
+            _viewModel.KsSettleLogins.Invalidated += OnSidebarLoginInvalidated;
             _viewModel.KuaishouTodayUploadCountsChanged += RefreshSidebarUploadCounts;
             _viewModel.KuaishouAccountRunChanged += RefreshSidebarQueueStatuses;
             lease = null;
@@ -378,6 +386,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         {
             _updatingSelection = false;
         }
+        if (refreshNames)
+            _ = RefreshSidebarLoginStatusesAsync();
     }
 
     private static string AccountSummary(Account account) =>
@@ -416,6 +426,69 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             if (accountId is null || string.Equals(row.Account.Id, accountId, StringComparison.OrdinalIgnoreCase))
                 row.QueueStatus = ReadQueueStatus(row.Account);
         }
+    }
+
+    private void OnSidebarLoginInvalidated(string accountId, string edition) =>
+        Dispatcher.UIThread.Post(() => _ = RefreshSidebarLoginStatusesAsync(accountId, edition));
+
+    private async Task RefreshSidebarLoginStatusesAsync(string? accountId = null, string? edition = null)
+    {
+        if (!_active || _disposed || _viewModel is not { } viewModel || _sidebarLoginLifetime is not { } lifetime ||
+            _services?.GetRequiredService<AccountJsonSettingStore>() is not { } configStore)
+            return;
+
+        var stop = lifetime.Token;
+        var snapshots = CaptureSidebarLogins(viewModel, configStore, accountId, edition);
+        var worker = viewModel.KsSettleLoginRefresh;
+        var refresh = worker.Schedule(snapshots, DateTimeOffset.UtcNow, stop);
+        if (refresh is null && worker.Current is { IsCompleted: false } running)
+        {
+            await running;
+            if (stop.IsCancellationRequested || !_active)
+                return;
+            snapshots = CaptureSidebarLogins(viewModel, configStore, accountId, edition);
+            refresh = worker.Schedule(snapshots, DateTimeOffset.UtcNow, stop);
+        }
+
+        if (refresh is not null)
+        {
+            await refresh;
+            if (!stop.IsCancellationRequested && _active)
+                CaptureSidebarLogins(viewModel, configStore, accountId, edition);
+        }
+    }
+
+    private KuaishouDispatchLoginCache.Snapshot[] CaptureSidebarLogins(
+        WorkspaceViewModel viewModel, AccountJsonSettingStore configStore, string? accountId, string? edition)
+    {
+        var snapshots = new List<KuaishouDispatchLoginCache.Snapshot>();
+        foreach (var row in _sidebarAccounts.Values)
+        {
+            var account = row.Account;
+            if (accountId is not null && !string.Equals(accountId, account.Id, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
+            {
+                row.UpdateLoginStatus(null);
+                continue;
+            }
+            var accountEdition = WorkspaceViewModel.KsSettleEdition(platform);
+            if (edition is not null && !string.Equals(edition, accountEdition, StringComparison.OrdinalIgnoreCase))
+                continue;
+            try
+            {
+                var path = WorkspaceViewModel.ReadKsSettleAuthPath(account, platform, configStore);
+                var snapshot = viewModel.KsSettleLogins.Capture(account.Id, accountEdition, path);
+                snapshots.Add(snapshot);
+                row.UpdateLoginStatus(snapshot);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                                      InvalidOperationException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                row.UpdateLoginStatus(null, "暂时无法读取快手登录态。");
+            }
+        }
+        return snapshots.ToArray();
     }
 
     private async void AccountList_SelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -676,6 +749,9 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     private void ReleaseRuntime()
     {
         _queueStatusTimer.Stop();
+        _sidebarLoginLifetime?.Cancel();
+        _sidebarLoginLifetime?.Dispose();
+        _sidebarLoginLifetime = null;
         if (_dispatch is not null)
         {
             _dispatch.Stop();
@@ -683,6 +759,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         }
         if (_viewModel is not null)
         {
+            _viewModel.KsSettleLogins.Invalidated -= OnSidebarLoginInvalidated;
             _viewModel.KuaishouDailyUploadLimitReached -= OnDailyLimitReached;
             _viewModel.KuaishouTodayUploadCountsChanged -= RefreshSidebarUploadCounts;
             _viewModel.KuaishouAccountRunChanged -= RefreshSidebarQueueStatuses;
@@ -697,13 +774,37 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     private sealed class SidebarAccount(Account account) : ObservableObject
     {
+        private static readonly IBrush ValidLogin = Brush.Parse("#16834A");
+        private static readonly IBrush InvalidLogin = Brush.Parse("#C63836");
+        private static readonly IBrush UnknownLogin = Brush.Parse("#748094");
         private string _name = account.Name;
         private string _summary = "";
         private string _uploadCountText = "—";
         private KuaishouAccountQueueStatus _queueStatus;
+        private IBrush _loginStatusBrush = UnknownLogin;
+        private string _loginStatusText = "快手登录态尚未核验";
         public Account Account { get; private set; } = account;
         public string Name => _name;
         public string Summary => _summary;
+        public IBrush LoginStatusBrush => _loginStatusBrush;
+        public string LoginStatusText => _loginStatusText;
+
+        public void UpdateLoginStatus(KuaishouDispatchLoginCache.Snapshot? snapshot, string? detail = null)
+        {
+            var (brush, text) = snapshot?.State switch
+            {
+                KuaishouDispatchLoginState.Verified => (ValidLogin, "快手登录态有效"),
+                KuaishouDispatchLoginState.Expired when snapshot.Value.File.Exists == false => (InvalidLogin, "未保存快手登录态"),
+                KuaishouDispatchLoginState.Expired => (InvalidLogin, "快手登录态已失效"),
+                _ => (UnknownLogin, detail ?? "快手登录态尚未核验"),
+            };
+            if (snapshot?.ConfirmedAt is { } confirmed)
+                text += $"\n最近确认 {confirmed.ToLocalTime():MM-dd HH:mm:ss}";
+            if (snapshot is { Uncertain: true, CheckedAt: { } checkedAt })
+                text += $"\n{checkedAt.ToLocalTime():HH:mm:ss} 本次核验超时或暂不可用";
+            SetProperty(ref _loginStatusBrush, brush, nameof(LoginStatusBrush));
+            SetProperty(ref _loginStatusText, text, nameof(LoginStatusText));
+        }
 
         public void UpdateAccount(Account value, string name, string summary)
         {
