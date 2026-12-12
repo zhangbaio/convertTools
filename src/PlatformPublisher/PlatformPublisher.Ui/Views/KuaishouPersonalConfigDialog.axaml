@@ -48,7 +48,6 @@
                             <Border Height="1" Background="#E4E9F0" Margin="0,4" />
 
                             <TextBlock Classes="configurationHeading" Text="账号与上传" />
-                            <TextBlock x:Name="LoginStatusText" Foreground="#64748B" TextWrapping="Wrap" />
                             <StackPanel Spacing="5">
                                 <TextBlock Classes="configurationLabel" Text="账号类型" />
                                 <StackPanel Spacing="18" Orientation="Horizontal">
@@ -83,9 +82,13 @@
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="登录密码" />
                                     <TextBox x:Name="LoginPasswordBox" Classes="configurationInput" AutomationProperties.Name="登录密码"
-                                             PasswordChar="●" Watermark="登录密码" ToolTip.Tip="留空保存表示不修改已保存的密码" />
+                                             PasswordChar="●" Watermark="登录密码" ToolTip.Tip="同一手机号留空可沿用已保存密码。更换手机号后留空保存会清除旧密码。" />
                                 </StackPanel>
+                                <Button x:Name="LoginKuaishouButton" Content="登录快手" Classes="primaryAction"
+                                        HorizontalAlignment="Left" VerticalAlignment="Bottom" MinWidth="110"
+                                        Click="LoginKuaishou_Click" />
                             </UniformGrid>
+                            <TextBlock x:Name="LoginStatusText" Foreground="#64748B" TextWrapping="Wrap" />
                             <StackPanel Spacing="4">
                                 <ToggleSwitch x:Name="VideoMetadataBox" OnContent="修改视频元数据" OffContent="修改视频元数据"
                                               AutomationProperties.Name="修改视频元数据" />

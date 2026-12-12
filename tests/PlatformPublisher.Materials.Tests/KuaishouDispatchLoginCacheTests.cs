@@ -144,6 +144,24 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
         Assert.Equal(KuaishouDispatchLoginState.Verified, _cache.Read("account-5", "personal", accounts[5].File.Path));
     }
 
+    [Fact]
+    public void ConfirmedLoginImmediatelyRefreshesOnlyTheMatchingSnapshot()
+    {
+        var path = SaveState("account");
+        var before = _cache.Capture("account", "personal", path);
+        var updates = new List<(string, string)>();
+        _cache.Invalidated += (account, edition) => updates.Add((account, edition));
+        var result = new KuaishouLoginResult("测试", "", path, File.GetLastWriteTimeUtc(path));
+        _cache.ConfirmLogin("account", "personal", result);
+        _cache.Observe(before, KuaishouDispatchLoginState.Expired);
+        Assert.Equal(("account", "personal"), Assert.Single(updates));
+        Assert.Equal(KuaishouDispatchLoginState.Verified, _cache.Read("account", "personal", path));
+        Assert.Equal(KuaishouDispatchLoginState.Unknown, _cache.Read("account", "enterprise", path));
+        File.Delete(path);
+        _cache.ConfirmLogin("account", "personal", result);
+        Assert.Equal(KuaishouDispatchLoginState.Expired, _cache.Read("account", "personal", path));
+    }
+
     private string SaveState(string name)
     {
         var path = Path.Combine(_root, name + ".json");

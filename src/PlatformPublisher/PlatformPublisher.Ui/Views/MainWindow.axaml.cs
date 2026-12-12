@@ -243,6 +243,7 @@ public partial class MainWindow : Window
     public void BindAccountDatabase(ChannelsPublisher.Core.Services.AccountStore accountStore)
     {
         WeixinPublisherView.UseAccountStore(accountStore);
+        KuaishouConfigPage.LoginHost = ViewModel;
         KuaishouConfigPage.UseAccountStore(accountStore);
         if (ViewModel is { } viewModel)
             KuaishouConfigPage.UseAccountAiStore(viewModel.AccountAiStore);

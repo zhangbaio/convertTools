@@ -226,6 +226,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             DataContext = _viewModel;
             Sidebar.DataContext = _viewModel;
             Workflow.Bind(() => _selectedAccount);
+            Configuration.LoginHost = _viewModel;
             Configuration.UseAccountStore(accounts);
             Configuration.UseAccountAiStore(_viewModel.AccountAiStore);
             Configuration.ConfigSaved += OnConfigSavedAsync;
@@ -749,6 +750,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     private void ReleaseRuntime()
     {
         _queueStatusTimer.Stop();
+        Configuration.LoginHost = null;
         _sidebarLoginLifetime?.Cancel();
         _sidebarLoginLifetime?.Dispose();
         _sidebarLoginLifetime = null;

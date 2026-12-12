@@ -176,7 +176,7 @@ public static class KuaishouAuthCookies
         return null;
     }
 
-    private static JsonObject ToNode(System.Net.Cookie cookie)
+    internal static JsonObject ToNode(System.Net.Cookie cookie)
     {
         var expires = cookie.Expires == DateTime.MinValue
             ? -1

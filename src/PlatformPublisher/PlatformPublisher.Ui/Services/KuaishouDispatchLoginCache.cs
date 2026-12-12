@@ -62,6 +62,28 @@ internal sealed class KuaishouDispatchLoginCache
         }
     }
 
+    public void ConfirmLogin(string account, string edition, KuaishouLoginResult login)
+    {
+        var snapshot = Capture(account, edition, login.StatePath);
+        if (snapshot.File.Exists == true && snapshot.File.LastWriteUtc == login.SavedAtUtc)
+        {
+            lock (_gate)
+            {
+                if (_entries.TryGetValue(snapshot.Key, out var entry) && entry.Generation == snapshot.Generation)
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    _entries[snapshot.Key] = entry with
+                    {
+                        Generation = ++_generation, State = KuaishouDispatchLoginState.Verified,
+                        CheckedAt = now, ConfirmedAt = now, Uncertain = false,
+                    };
+                    NotifyChanged();
+                }
+            }
+        }
+        Invalidated?.Invoke(account, edition);
+    }
+
     public void Invalidate(string account, string edition)
     {
         lock (_gate)

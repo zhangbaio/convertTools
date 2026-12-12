@@ -105,6 +105,16 @@ public sealed class KuaishouPersonalConfig
     public string LoginPhone { get; set; } = "";
     [JsonIgnore] public string LoginPassword { get; set; } = "";
 
+    internal void SetLoginCredentials(string? phone, string? password)
+    {
+        var number = KuaishouPasswordLogin.NormalizePhone(phone);
+        if (number.Length == 0)
+            LoginPassword = "";
+        else if (!string.IsNullOrEmpty(password) || number != KuaishouPasswordLogin.NormalizePhone(LoginPhone))
+            LoginPassword = password ?? "";
+        LoginPhone = phone?.Trim() ?? "";
+    }
+
     public KuaishouOperatorPortal ResolveUploadPortal() => UploadPortal == KuaishouOperatorPortal.Legacy
         ? KuaishouOperatorPortal.Legacy : KuaishouOperatorPortal.Native;
     public string? NativeProducerName { get; set; }
@@ -268,7 +278,8 @@ public sealed class KuaishouPersonalConfig
             config.RefreshToken = credentials.RefreshToken;
             if (string.IsNullOrWhiteSpace(config.LoginPhone))
                 config.LoginPhone = credentials.LoginPhone;
-            config.LoginPassword = credentials.LoginPassword;
+            if (KuaishouPasswordLogin.NormalizePhone(config.LoginPhone) == KuaishouPasswordLogin.NormalizePhone(credentials.LoginPhone))
+                config.LoginPassword = credentials.LoginPassword;
         }
 
         config.AuthStatePath = ResolveAuthStatePath(config, accountRoot, platform);
@@ -398,7 +409,8 @@ public sealed class KuaishouPersonalConfig
         if (string.IsNullOrWhiteSpace(AdvertiserId)) AdvertiserId = verified.UserId;
     }
 
-    internal static async Task BindIdentityAsync(PublishJob job, KuaishouOperatorIdentity verified, CancellationToken ct)
+    internal static async Task BindIdentityAsync(PublishJob job, KuaishouOperatorIdentity verified, CancellationToken ct,
+        string? nicknameAtLogin = null, string? enteredNickname = null)
     {
         var id = KuaishouOperatorIdentity.FromConfiguration(verified.UserId, null).UserId;
         if (id.Length == 0 || string.IsNullOrWhiteSpace(job.AccountId))
@@ -408,8 +420,12 @@ public sealed class KuaishouPersonalConfig
         try
         {
             var config = LoadSharedConfig(job);
+            // An explicit login may verify an edited nickname. Reject concurrent edits and always honor an existing ID.
+            if (nicknameAtLogin is not null && config.KuaishouNickname != nicknameAtLogin)
+                throw new KuaishouLoginValidationException("登录期间账号昵称已变更，请重新登录。");
+            var nickname = string.IsNullOrWhiteSpace(enteredNickname) ? config.KuaishouNickname : enteredNickname;
             var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId,
-                string.IsNullOrWhiteSpace(config.KuaishouNickname) ? job.AccountName : config.KuaishouNickname);
+                string.IsNullOrWhiteSpace(nickname) ? job.AccountName : nickname);
             if (!verified.Matches(expected) ||
                 (!string.IsNullOrWhiteSpace(config.KuaishouId) && expected.UserId.Length == 0))
                 throw new InvalidOperationException("快手身份与当前档案不匹配，请核对登录账号。");

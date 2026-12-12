@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using PlatformPublisher.Common.Models;
 using PlatformPublisher.Kuaishou.Publishing;
 using Xunit;
 
@@ -107,6 +108,40 @@ public sealed class KuaishouPasswordLoginTests : IDisposable
     }
 
     [Fact]
+    public void SavedPasswordBelongsToTheNormalizedPhoneOnly()
+    {
+        var config = Config(TempFolder(), "13200000000", "saved");
+        config.SetLoginCredentials("+86 132-0000-0000", "");
+        Assert.Equal("saved", config.LoginPassword);
+        config.SetLoginCredentials("13200000001", "");
+        Assert.Empty(config.LoginPassword);
+        config.SetLoginCredentials("13200000002", "new");
+        Assert.Equal("new", config.LoginPassword);
+        config.SetLoginCredentials("", "ignored");
+        Assert.Empty(config.LoginPassword);
+    }
+
+    [Fact]
+    public async Task FirstLoginCanVerifyEditedNicknameBeforeSavingTheForm()
+    {
+        var folder = TempFolder();
+        var config = Config(folder, "13200000000", "test-only");
+        var job = new PublishJob
+        {
+            AccountName = "账号1", AccountId = Path.GetFileName(folder), Platform = PublishPlatform.KuaishouPersonalRevenue,
+            ConfigPath = Path.Combine(folder, "config.json"),
+        };
+        config.KuaishouNickname = "账号1";
+        File.WriteAllText(job.ConfigPath, JsonSerializer.Serialize(config));
+        KuaishouPasswordLogin.Transport = () => new RecordingHandler();
+        KuaishouPasswordLogin.SessionTransport = _ => new IdentityHandler(2);
+        var result = await KuaishouPasswordLogin.SignInAsync(job, config, KuaishouOperatorPortal.Native,
+            config.LoginPhone, "", default, "测试剧场");
+        Assert.Equal("测试剧场", result.Nickname);
+        Assert.Equal("42", KuaishouPersonalConfig.ReadPortableConfigSource(job).KuaishouId);
+    }
+
+    [Fact]
     public async Task Captcha_is_reported_without_writing_a_session()
     {
         var login = new RecordingHandler { Result = 100110013 };
@@ -152,6 +187,85 @@ public sealed class KuaishouPasswordLoginTests : IDisposable
         var state = File.ReadAllText(config.SessionAuthStatePath);
         Assert.Contains("kuaishou.cebp.skit_st", state);
         Assert.DoesNotContain(password, state);
+    }
+
+    [Theory]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, 2, "")]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, 1, "测试公司")]
+    public async Task ManualLoginReplacesOnlyTheVerifiedAccount(PublishPlatform platform, int edition, string company)
+    {
+        var folder = TempFolder();
+        var config = Config(folder, "13200000000", "test-only");
+        var job = new PublishJob
+        {
+            AccountName = "测试剧场", AccountId = Path.GetFileName(folder), Platform = platform,
+            ConfigPath = Path.Combine(folder, "config.json"),
+        };
+        var before = SampleState("old", "previous");
+        File.WriteAllText(config.SessionAuthStatePath, before);
+        KuaishouPasswordLogin.Transport = () => new RecordingHandler();
+        KuaishouPasswordLogin.SessionTransport = _ => new IdentityHandler(edition);
+        var result = await KuaishouPasswordLogin.SignInAsync(job, config, KuaishouOperatorPortal.Native,
+            config.LoginPhone, "", default);
+        Assert.Equal("测试剧场", result.Nickname);
+        Assert.Equal(company, result.Company);
+        Assert.Equal(config.SessionAuthStatePath, result.StatePath);
+        Assert.Equal(File.GetLastWriteTimeUtc(result.StatePath), result.SavedAtUtc);
+        Assert.Equal("42", KuaishouPersonalConfig.ReadPortableConfigSource(job).KuaishouId);
+        var saved = File.ReadAllText(config.SessionAuthStatePath);
+        Assert.DoesNotContain("previous", saved);
+        Assert.DoesNotContain("test-only", saved);
+        Assert.NotEmpty(KuaishouAuthCookies.Load(config.SessionAuthStatePath).GetAllCookies().Cast<Cookie>());
+    }
+
+    [Theory]
+    [InlineData(1, "42")]
+    [InlineData(2, "43")]
+    public async Task IncorrectEditionOrAccountKeepsExistingSession(int edition, string userId)
+    {
+        var folder = TempFolder();
+        var config = Config(folder, "13200000000", "test-only");
+        config.KuaishouId = "42";
+        var job = new PublishJob { AccountId = "sample", Platform = PublishPlatform.KuaishouPersonalRevenue };
+        var before = SampleState("old", "previous");
+        File.WriteAllText(config.SessionAuthStatePath, before);
+        KuaishouPasswordLogin.Transport = () => new RecordingHandler();
+        KuaishouPasswordLogin.SessionTransport = _ => new IdentityHandler(edition, userId);
+        await Assert.ThrowsAsync<KuaishouLoginValidationException>(() =>
+            KuaishouPasswordLogin.SignInAsync(job, config, KuaishouOperatorPortal.Legacy, config.LoginPhone, "new", default));
+        Assert.Equal(before, File.ReadAllText(config.SessionAuthStatePath));
+    }
+
+    [Fact]
+    public async Task ChangedPhoneRequiresNewPasswordAndVerificationPreservesLogin()
+    {
+        var folder = TempFolder();
+        var config = Config(folder, "13200000000", "test-only");
+        var job = new PublishJob { AccountId = "sample", Platform = PublishPlatform.KuaishouPersonalRevenue };
+        var before = SampleState("old", "previous");
+        File.WriteAllText(config.SessionAuthStatePath, before);
+        var login = new RecordingHandler { Result = 100110013 };
+        KuaishouPasswordLogin.Transport = () => login;
+        await Assert.ThrowsAsync<KuaishouLoginValidationException>(() =>
+            KuaishouPasswordLogin.SignInAsync(job, config, KuaishouOperatorPortal.Native, "13200000001", "", default));
+        Assert.Empty(login.Urls);
+        await Assert.ThrowsAsync<KuaishouVerificationRequiredException>(() =>
+            KuaishouPasswordLogin.SignInAsync(job, config, KuaishouOperatorPortal.Native, config.LoginPhone, "", default));
+        Assert.Equal(before, File.ReadAllText(config.SessionAuthStatePath));
+    }
+
+    private sealed class IdentityHandler(int edition, string userId = "42") : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var body = path.EndsWith("/teacher/info", StringComparison.Ordinal)
+                ? JsonSerializer.Serialize(new { result = 1, data = new { userId, name = "测试剧场" } })
+                : path.EndsWith("/account/identity", StringComparison.Ordinal)
+                    ? JsonSerializer.Serialize(new { result = 1, data = new { settleType = edition } })
+                    : """{"result":1,"data":{"organizationName":"测试公司"}}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+        }
     }
 
     private string TempFolder()

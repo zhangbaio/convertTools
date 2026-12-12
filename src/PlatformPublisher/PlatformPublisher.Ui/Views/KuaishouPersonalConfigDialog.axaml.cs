@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Input.Platform;
 using Avalonia.LogicalTree;
 using Avalonia.Platform.Storage;
+using WorkspaceViewModel = PlatformPublisher.Desktop.ViewModels.MainWindowViewModel;
 using ChannelsAccount = ChannelsPublisher.Core.Models.PublishAccount;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Desktop.Services;
@@ -29,6 +30,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     private bool _usesWorkspaceNavigation;
     private bool _saving;
     private bool _importing;
+    private CancellationTokenSource? _login;
+    internal WorkspaceViewModel? LoginHost { get; set; }
     public event Func<string, PublishPlatform, string, Task>? ConfigSaved;
     public event Func<ChannelsAccount, string, Task<bool>>? ConfirmAccountEdition;
     public event Func<ChannelsAccount, string, Task>? AccountEditionApplied;
@@ -39,6 +42,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     {
         DataContext = this;
         InitializeComponent();
+        DetachedFromVisualTree += (_, _) => CancelLogin();
+        LoginPhoneBox.TextChanged += (_, _) => UpdatePasswordHint();
         _editableFields = ConfigurationTabs.Items.OfType<TabItem>()
             .SelectMany(tab => tab.GetLogicalDescendants())
             .OfType<Control>()
@@ -98,6 +103,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     public async Task<bool> TryLeaveAsync(Window owner)
     {
         if (_saving || _importing) return false;
+        CancelLogin();
         if (StandaloneDedupHost.Content is KuaishouVideoDedupView dedup && !await dedup.TryLeaveAsync(owner))
             return false;
         if (!HasUnsavedChanges()) return true;
@@ -114,6 +120,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
     public void LoadAccount(ChannelsAccount? account, PublishPlatform platform)
     {
+        CancelLogin();
         _account = account;
         _platform = platform is PublishPlatform.KuaishouEnterpriseRevenue
             ? PublishPlatform.KuaishouEnterpriseRevenue
@@ -205,7 +212,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         VideoMetadataBox.IsChecked = _config.VideoMetadataEnabled;
         LoginPhoneBox.Text = _config.LoginPhone;
         LoginPasswordBox.Text = "";
-        LoginPasswordBox.Watermark = string.IsNullOrEmpty(_config.LoginPassword) ? "登录密码" : "已保存，留空则不修改";
+        UpdatePasswordHint();
         var uploadTransports = KuaishouFormChoices.UploadTransports;
         var transport = KuaishouFormChoices.CanonicalValue(uploadTransports, _config.UploadTransport, KuaishouUploadTransport.Api);
         FillChoice(UploadTransportBox, uploadTransports,
@@ -361,7 +368,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     private void UpdateImportControls()
     {
         ConfigurationTabs.IsEnabled = ImportConfigButton.IsEnabled =
-            SaveConfigButton.IsEnabled = !_importing;
+            SaveConfigButton.IsEnabled = !_importing && _login is null;
     }
 
     private PublishPlatform SelectedDirectoryPlatform() =>
@@ -518,12 +525,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _config.CommitmentPdfPath = CommitmentPdfBox.Text?.Trim() ?? string.Empty;
         _config.UploadPortal = UploadPortalBox.SelectedIndex == 1 ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy;
         _config.VideoMetadataEnabled = VideoMetadataBox.IsChecked == true;
-        _config.LoginPhone = LoginPhoneBox.Text?.Trim() ?? "";
-        var loginPassword = LoginPasswordBox.Text ?? "";
-        if (loginPassword.Length > 0)
-            _config.LoginPassword = loginPassword;
-        if (_config.LoginPhone.Length == 0)
-            _config.LoginPassword = "";
         _config.UploadTransport = ChoiceValue(UploadTransportBox, KuaishouUploadTransport.Api);
         _config.RevenueShareHeadless = ChoiceValue(RevenueShareBrowserModeBox, "false") == "true";
         _config.Headless = _config.RevenueShareHeadless;
@@ -711,7 +712,10 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             return false;
         }
         var path = ResolveConfigPath(createDefault: true);
+        _config.SetLoginCredentials(LoginPhoneBox.Text, LoginPasswordBox.Text);
         await _config.SaveAsync(path);
+        LoginPasswordBox.Text = "";
+        UpdatePasswordHint();
         if (aiOptions is not null)
         {
             try { AiEditor.Save(accountId, aiOptions); }
@@ -792,8 +796,95 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _ => "",
     });
 
+    private void UpdatePasswordHint()
+    {
+        var samePhone = KuaishouPasswordLogin.NormalizePhone(LoginPhoneBox.Text) ==
+            KuaishouPasswordLogin.NormalizePhone(_config.LoginPhone);
+        LoginPasswordBox.Watermark = samePhone && !string.IsNullOrEmpty(_config.LoginPassword)
+            ? "已保存，留空则不修改" : "登录密码";
+    }
+
+    private void CancelLogin()
+    {
+        if (_login is not { } login) return;
+        _login = null;
+        login.Cancel();
+        UpdateImportControls();
+        UpdateLoginStatus();
+    }
+
+    private async void LoginKuaishou_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_saving || _importing || _login is not null || _account is not { } account || LoginHost is not { } host)
+            return;
+        if (!KuaishouAccountEdition.TryGetPlatform(SelectedEdition(), out var platform) ||
+            platform != _platform || !string.Equals(SelectedEdition(), account.KuaishouAccountEdition, StringComparison.OrdinalIgnoreCase))
+        {
+            LoginStatusText.Text = "请先选择并保存账号类型。";
+            return;
+        }
+        if (host.IsKuaishouPublishRunning(account.Id, platform))
+        {
+            LoginStatusText.Text = "当前账号正在上传，请在上传结束后登录。";
+            return;
+        }
+        var phone = LoginPhoneBox.Text?.Trim() ?? "";
+        var password = LoginPasswordBox.Text ?? "";
+        var nickname = NicknameBox.Text?.Trim();
+        var portal = UploadPortalBox.SelectedIndex == 1 ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy;
+        var job = new PublishJob
+        {
+            AccountId = account.Id, AccountName = account.Name, Platform = platform,
+            ConfigPath = ResolveConfigPath(createDefault: false),
+        };
+        using var login = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        _login = login;
+        UpdateImportControls();
+        LoginKuaishouButton.Content = "登录中…";
+        LoginStatusText.Text = "正在登录并核对快手账号…";
+        try
+        {
+            var result = await Task.Run(() => KuaishouPasswordLogin.SignInAsync(job, portal, phone, password, login.Token, nickname),
+                login.Token);
+            host.KsSettleLogins.ConfirmLogin(job.AccountId, WorkspaceViewModel.KsSettleEdition(platform), result);
+            if (_login != login) return;
+            var company = result.Company.Length == 0 ? "" : $" · {result.Company}";
+            LoginStatusText.Text = $"登录成功，已保存登录态。{result.Nickname} · {KuaishouAccountEdition.Label(SelectedEdition())}{company}";
+            LoginKuaishouButton.Content = "重新登录";
+        }
+        catch (KuaishouVerificationRequiredException)
+        {
+            if (_login != login) return;
+            LoginStatusText.Text = "请在快手窗口中完成安全验证。";
+            await host.OpenKuaishouManagementPlatformAsync(job, portal, nickname);
+        }
+        catch (Exception ex)
+        {
+            if (_login != login) return;
+            LoginStatusText.Text = ex switch
+            {
+                OperationCanceledException => "登录超时或已取消，请重试。",
+                HttpRequestException => "连接快手失败，请检查网络后重试。",
+                KuaishouLoginValidationException => ex.Message,
+                _ => "登录失败，请核对账号、密码和分账类型，或在快手平台扫码登录。",
+            };
+        }
+        finally
+        {
+            if (_login == login)
+            {
+                _login = null;
+                UpdateImportControls();
+                if (Equals(LoginKuaishouButton.Content, "登录中…"))
+                    LoginKuaishouButton.Content = "登录快手";
+            }
+        }
+    }
+
     private void UpdateLoginStatus()
     {
+        LoginKuaishouButton.Content = "登录快手";
+        LoginKuaishouButton.IsEnabled = _account is not null;
         LoginStatusText.Text = _account is null ? "请选择发布账号" : File.Exists(_config.SessionAuthStatePath)
             ? "检测到本地快手登录态文件（有效性待验证）"
             : "没有本地快手登录态文件";

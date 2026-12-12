@@ -4569,7 +4569,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         return OpenKuaishouManagementPlatformAsync(job, portal);
     }
 
-    private Task OpenKuaishouManagementPlatformAsync(PublishJob job, KuaishouOperatorPortal? portal)
+    internal Task OpenKuaishouManagementPlatformAsync(PublishJob job, KuaishouOperatorPortal? portal, string? nickname = null)
     {
         KuaishouOperatorPortal selectedPortal;
         try
@@ -4638,7 +4638,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
             {
                 try
                 {
-                    var saved = await _kuaishouSessionService.OpenLoginAsync(job, _managementBrowserLifetime.Token, selectedPortal, progress);
+                    var saved = await _kuaishouSessionService.OpenLoginAsync(job, _managementBrowserLifetime.Token,
+                        selectedPortal, progress, nickname);
                     await Dispatcher.UIThread.InvokeAsync(() => Report(saved
                         ? "窗口已关闭，登录态已保存。"
                         : logoutStatus switch

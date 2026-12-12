@@ -12,13 +12,15 @@ public sealed class KuaishouPersonalSessionService
     public KuaishouPersonalSessionService(WeixinBrowserRuntimeService runtimeService) => _runtimeService = runtimeService;
 
     public async Task<bool> OpenLoginAsync(PublishJob job, CancellationToken cancellationToken,
-        KuaishouOperatorPortal? portal = null, IProgress<KuaishouOperatorLoginStatus>? progress = null)
+        KuaishouOperatorPortal? portal = null, IProgress<KuaishouOperatorLoginStatus>? progress = null,
+        string? nickname = null)
     {
         var config = KuaishouPersonalConfig.Load(job);
         var timeout = Math.Clamp(config.LoginTimeoutSeconds, 30, 900) * 1000;
         var selected = portal ?? config.ResolveUploadPortal();
         var entryUrl = selected == KuaishouOperatorPortal.Native ? KuaishouNativeDraftClient.EntryUrl : config.EntryUrl;
-        var expectedName = string.IsNullOrWhiteSpace(config.KuaishouNickname) ? job.AccountName : config.KuaishouNickname;
+        var expectedName = string.IsNullOrWhiteSpace(nickname) ? config.KuaishouNickname : nickname.Trim();
+        if (string.IsNullOrWhiteSpace(expectedName)) expectedName = job.AccountName;
         var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId, expectedName);
         KuaishouOperatorIdentity? verified = null;
         var saved = false;
@@ -37,7 +39,8 @@ public sealed class KuaishouPersonalSessionService
                         return KuaishouOperatorLoginStatus.AccountUnverified;
                     verified = profile;
                     return null;
-                }, progress, writeTime, token => KuaishouPersonalConfig.BindIdentityAsync(job, verified!, token));
+                }, progress, writeTime, token => KuaishouPersonalConfig.BindIdentityAsync(job, verified!, token,
+                    nickname is null ? null : config.KuaishouNickname, nickname));
         }, cancellationToken, allowInvalidStateFallback: true, saveStorageState: false);
         return saved;
     }

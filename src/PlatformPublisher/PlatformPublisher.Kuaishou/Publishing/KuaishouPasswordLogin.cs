@@ -1,11 +1,18 @@
 using System.Net;
+using PlatformPublisher.Common.Models;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
-internal static class KuaishouPasswordLogin
+public sealed class KuaishouLoginValidationException(string message) : InvalidOperationException(message);
+
+public sealed class KuaishouVerificationRequiredException(string message) : InvalidOperationException(message);
+
+public sealed record KuaishouLoginResult(string Nickname, string Company, string StatePath, DateTime SavedAtUtc);
+
+public static class KuaishouPasswordLogin
 {
     internal const string Sid = "kuaishou.cebp.skit";
     private const string LoginUrl = "https://id.kuaishou.com/pass/kuaishou/login/phone/v2";
@@ -29,7 +36,15 @@ internal static class KuaishouPasswordLogin
             return;
 
         progress?.Report("登录态已失效，正在用账号密码登录。");
-        await LoginAsync(config, phone, password, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var cookies = await LoginAsync(config, phone, password, cancellationToken).ConfigureAwait(false);
+            KuaishouAuthCookies.Store(config.SessionAuthStatePath, cookies);
+        }
+        catch (KuaishouVerificationRequiredException ex)
+        {
+            throw new InvalidOperationException(ex.Message, ex);
+        }
         if (!await SessionWorksAsync(config, cancellationToken).ConfigureAwait(false))
             throw new InvalidOperationException("账号密码登录后仍无法访问经营者平台。");
         progress?.Report("账号密码登录成功。");
@@ -61,7 +76,78 @@ internal static class KuaishouPasswordLogin
         }
     }
 
-    private static async Task LoginAsync(KuaishouPersonalConfig config, string phone, string password, CancellationToken cancellationToken)
+    public static async Task<KuaishouLoginResult> SignInAsync(
+        PublishJob job, KuaishouOperatorPortal portal, string phone, string password, CancellationToken ct,
+        string? nickname = null)
+    {
+        var config = KuaishouPersonalConfig.Load(job);
+        return await SignInAsync(job, config, portal, phone, password, ct, nickname).ConfigureAwait(false);
+    }
+
+    internal static async Task<KuaishouLoginResult> SignInAsync(
+        PublishJob job, KuaishouPersonalConfig config, KuaishouOperatorPortal portal,
+        string phone, string password, CancellationToken ct, string? nickname = null)
+    {
+        ct.ThrowIfCancellationRequested();
+        phone = NormalizePhone(phone);
+        if (phone.Length != 11 || !phone.All(char.IsAsciiDigit))
+            throw new KuaishouLoginValidationException("请输入有效的快手登录手机号。");
+        if (password.Length == 0 && phone == NormalizePhone(config.LoginPhone))
+            password = config.LoginPassword;
+        if (string.IsNullOrEmpty(password))
+            throw new KuaishouLoginValidationException("请填写该手机号对应的登录密码。");
+
+        var path = config.SessionAuthStatePath;
+        var stamp = File.GetLastWriteTimeUtc(path);
+        config.UploadPortal = portal;
+        var cookies = await LoginAsync(config, phone, password, ct).ConfigureAwait(false);
+        var expectedName = string.IsNullOrWhiteSpace(nickname) ? config.KuaishouNickname : nickname.Trim();
+        if (string.IsNullOrWhiteSpace(expectedName)) expectedName = job.AccountName;
+        var verified = await VerifyAccountAsync(config, job.Platform, expectedName, cookies, ct).ConfigureAwait(false);
+        var identity = new KuaishouOperatorIdentity(verified.UserId, verified.Nickname);
+        var written = await SaveSessionAsync(path, cookies, stamp, ct,
+            token => KuaishouPersonalConfig.BindIdentityAsync(job, identity, token, config.KuaishouNickname, nickname)).ConfigureAwait(false);
+        return new(verified.Nickname, verified.Company, path, written);
+    }
+
+    private static async Task<KuaishouCookieImport.VerifiedAccount> VerifyAccountAsync(
+        KuaishouPersonalConfig config, PublishPlatform platform, string expectedName, CookieContainer cookies, CancellationToken ct)
+    {
+        using var handler = SessionTransport?.Invoke(config.SessionAuthStatePath) ?? new HttpClientHandler
+        {
+            CookieContainer = cookies, AllowAutoRedirect = false,
+        };
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
+        http.DefaultRequestHeaders.Referrer = new Uri(config.ResolveUploadPortal() == KuaishouOperatorPortal.Native
+            ? KuaishouNativeDraftClient.EntryUrl : config.EntryUrl);
+        var verified = await KuaishouCookieImport.VerifyAsync(http, cookies, ct).ConfigureAwait(false);
+        if (verified.Platform != platform)
+            throw new KuaishouLoginValidationException("登录账号的分账类型与当前档案不一致。");
+        var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId, expectedName);
+        var identity = new KuaishouOperatorIdentity(verified.UserId, verified.Nickname);
+        if (!identity.Matches(expected))
+            throw new KuaishouLoginValidationException("登录账号与当前档案不匹配，请核对手机号和快手昵称。");
+
+        return verified;
+    }
+
+    private static async Task<DateTime> SaveSessionAsync(string path, CookieContainer cookies, DateTime stamp,
+        CancellationToken ct, Func<CancellationToken, Task>? bindIdentity = null)
+    {
+        var state = JsonSerializer.Serialize(new
+        {
+            cookies = cookies.GetAllCookies().Cast<Cookie>().Where(cookie => !cookie.Expired)
+                .Select(KuaishouAuthCookies.ToNode),
+            origins = Array.Empty<object>(),
+        });
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var written = await KuaishouApiSession.SaveBrowserStateAsync(path, state, stamp, ct, bindIdentity).ConfigureAwait(false);
+        if (written is null)
+            throw new KuaishouLoginValidationException("登录态已被更新，请刷新后重试。");
+        return written.Value;
+    }
+
+    private static async Task<CookieContainer> LoginAsync(KuaishouPersonalConfig config, string phone, string password, CancellationToken cancellationToken)
     {
         var path = config.SessionAuthStatePath;
         if (string.IsNullOrWhiteSpace(path))
@@ -133,16 +219,16 @@ internal static class KuaishouPasswordLogin
             throw new InvalidOperationException("账号密码登录后换取经营者平台登录态失败。");
         if (!HasOperatorCookies(cookies))
             throw new InvalidOperationException("账号密码登录后没有写入经营者平台登录态。");
-        KuaishouAuthCookies.Store(path, cookies);
+        return cookies;
     }
 
     private static void EnsureLoginAccepted(JsonElement root)
     {
         var result = root.TryGetProperty("result", out var value) && value.TryGetInt32(out var code) ? code : 0;
         if (result is 100110013 or 101100128)
-            throw new InvalidOperationException("账号密码登录需要验证码，请先在窗口内扫码登录。");
+            throw new KuaishouVerificationRequiredException("账号密码登录需要验证码，请在快手窗口内完成验证。");
         if (result is >= 400001 and <= 410999)
-            throw new InvalidOperationException("账号密码登录需要身份验证，请先在窗口内扫码登录。");
+            throw new KuaishouVerificationRequiredException("账号密码登录需要身份验证，请在快手窗口内完成验证。");
         if (result == 1)
             return;
         var message = ReadString(root, "error_msg");
@@ -224,7 +310,7 @@ internal static class KuaishouPasswordLogin
         return new string(chars);
     }
 
-    private static string NormalizePhone(string? phone)
+    internal static string NormalizePhone(string? phone)
     {
         var text = (phone ?? "").Trim().Replace(" ", "").Replace("-", "");
         if (text.StartsWith("+86", StringComparison.Ordinal))
