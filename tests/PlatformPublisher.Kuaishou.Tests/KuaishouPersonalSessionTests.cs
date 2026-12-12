@@ -279,6 +279,32 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task LoginRedirectInAnOlderWindowCannotOverwriteAnImport()
+    {
+        await File.WriteAllTextAsync(StatePath, OldState);
+        File.SetLastWriteTimeUtc(StatePath, DateTime.UtcNow.AddMinutes(-2));
+        var opened = File.GetLastWriteTimeUtc(StatePath);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var browser = new LoginBrowser { Snapshot = OldState };
+        var statuses = Channel.CreateUnbounded<KuaishouOperatorLoginStatus>();
+        var login = KuaishouPersonalSessionService.OpenLoginInContextAsync(
+            browser.Page, browser.Context, EntryUrl, StatePath, 5000, timeout.Token,
+            progress: new InlineProgress<KuaishouOperatorLoginStatus>(status => statuses.Writer.TryWrite(status)));
+        await browser.PageChecked.Task.WaitAsync(timeout.Token);
+        Assert.NotNull(await KuaishouApiSession.SaveBrowserStateAsync(StatePath, NewState, opened, timeout.Token));
+
+        browser.Navigate("https://passport.kuaishou.com/pc/account/login");
+        Assert.Equal(KuaishouOperatorLoginStatus.ScanRequired, await statuses.Reader.ReadAsync(timeout.Token));
+        browser.Navigate(EntryUrl);
+        browser.Reply(KuaishouShelfApi.ListUrl, 200, SuccessfulList);
+
+        Assert.Equal(KuaishouOperatorLoginStatus.NewerStateKept, await statuses.Reader.ReadAsync(timeout.Token));
+        browser.Close();
+        Assert.False(await login);
+        Assert.Equal(NewState, await File.ReadAllTextAsync(StatePath, timeout.Token));
+    }
+
+    [Fact]
     public void OperatorIdentityUsesConfiguredUserIdBeforeNickname()
     {
         var remote = KuaishouOperatorIdentity.Parse("""{"result":1,"data":{"userId":123,"name":"已改昵称"}}""");

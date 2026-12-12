@@ -108,7 +108,7 @@ public sealed class KuaishouPersonalSessionService
                 var onLoginPage = context.Pages.Any(tab => IsLoginPage(tab.Url));
                 if (onLoginPage && !wasOnLoginPage)
                 {
-                    writeTime = File.GetLastWriteTimeUtc(authStatePath);
+                    // The open browser still owns the snapshot it originally loaded.
                     lastSnapshot = null;
                     if (lastStatus is not (KuaishouOperatorLoginStatus.LoggedOut or KuaishouOperatorLoginStatus.LogoutNewerStateKept))
                         Report(KuaishouOperatorLoginStatus.ScanRequired);

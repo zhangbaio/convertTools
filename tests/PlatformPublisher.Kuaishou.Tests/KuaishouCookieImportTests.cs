@@ -40,12 +40,23 @@ public sealed class KuaishouCookieImportTests
         try
         {
             var path = Path.Combine(folder.FullName, "state.json");
+            await File.WriteAllTextAsync(path, """
+                {"cookies":[{"name":"session","value":"old","domain":"kdj.kuaishou.com","path":"/"},
+                {"name":"oldOnly","value":"old","domain":"kdj.kuaishou.com","path":"/"}],"origins":[]}
+                """);
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-2));
             var before = File.GetLastWriteTimeUtc(path);
+            using var existing = KuaishouApiSession.Open(path, new TestHandler(2));
             await account.SaveAsync(path, before, CancellationToken.None);
             using var state = JsonDocument.Parse(File.ReadAllText(path));
             var cookie = state.RootElement.GetProperty("cookies")[0];
             Assert.Equal("kdj.kuaishou.com", cookie.GetProperty("domain").GetString());
             Assert.Equal("example==", cookie.GetProperty("value").GetString());
+            using var reopened = KuaishouApiSession.Open(path, new TestHandler(2));
+            Assert.Equal("session=example==", reopened.GetOperatorCookieHeader(KuaishouOperatorPortal.Native));
+            Assert.Equal("session=example==", reopened.GetOperatorCookieHeader(KuaishouOperatorPortal.Legacy));
+            await existing.GetAsync(KuaishouApiSession.OperatorIdentityUrl, CancellationToken.None);
+            Assert.Equal("session=example==", existing.GetOperatorCookieHeader(KuaishouOperatorPortal.Native));
             await Assert.ThrowsAsync<InvalidOperationException>(() => account.SaveAsync(path, before, CancellationToken.None));
         }
         finally { folder.Delete(recursive: true); }

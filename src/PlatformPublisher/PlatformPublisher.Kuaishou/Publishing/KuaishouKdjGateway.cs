@@ -56,6 +56,14 @@ public static class KuaishouAuthCookies
         AddFromFile(container, authStatePath);
     }
 
+    internal static void ReplaceFromFile(CookieContainer container, string authStatePath)
+    {
+        var replacement = Load(authStatePath);
+        foreach (System.Net.Cookie cookie in container.GetAllCookies())
+            cookie.Expired = true;
+        container.Add(replacement.GetAllCookies());
+    }
+
     public static void Save(string authStatePath, CookieContainer container)
     {
         if (string.IsNullOrWhiteSpace(authStatePath) || !File.Exists(authStatePath))
@@ -544,6 +552,18 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         bool validateBusinessResult = true)
     {
         var request = await BufferAsync(method, url, content, cancellationToken).ConfigureAwait(false);
+        if (Volatile.Read(ref _loadedGeneration) != Volatile.Read(ref _refreshGate.Generation))
+        {
+            await _refreshGate.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                ReloadCookiesIfReplaced();
+            }
+            finally
+            {
+                _refreshGate.Semaphore.Release();
+            }
+        }
         var text = await DispatchAsync(request, cancellationToken).ConfigureAwait(false);
         if (!KuaishouPassTokenLogin.IsRejected(text))
         {
@@ -572,8 +592,7 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         {
             if (Volatile.Read(ref gate.Generation) != seen)
             {
-                KuaishouAuthCookies.MergeInto(_cookies, _authStatePath);
-                Volatile.Write(ref _loadedGeneration, Volatile.Read(ref gate.Generation));
+                ReloadCookiesIfReplaced();
                 return;
             }
 
@@ -595,6 +614,15 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         {
             gate.Semaphore.Release();
         }
+    }
+
+    private void ReloadCookiesIfReplaced()
+    {
+        var generation = Volatile.Read(ref _refreshGate.Generation);
+        if (Volatile.Read(ref _loadedGeneration) == generation)
+            return;
+        KuaishouAuthCookies.ReplaceFromFile(_cookies, _authStatePath);
+        Volatile.Write(ref _loadedGeneration, generation);
     }
 
     private async Task<string> DispatchAsync(BufferedRequest request, CancellationToken cancellationToken)
