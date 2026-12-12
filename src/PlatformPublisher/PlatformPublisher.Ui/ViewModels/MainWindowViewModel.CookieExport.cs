@@ -12,11 +12,11 @@ public sealed partial class MainWindowViewModel
         if (!IsKuaishouPlatform || ResolveOperatorPlatformJob() is not { } job || string.IsNullOrWhiteSpace(job.AccountId))
             throw new InvalidOperationException("请先选择要提取 Cookie 的快手账号。");
 
-        var portal = KuaishouPersonalConfig.Load(job).ResolveUploadPortal();
+        const KuaishouOperatorPortal portal = KuaishouOperatorPortal.Native;
         var accountName = string.IsNullOrWhiteSpace(job.AccountName) ? job.ProjectName : job.AccountName;
         var edition = job.Platform == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版";
-        return KuaishouCookieExportDialog.ShowAsync(owner, accountName, edition, portal,
-            (selected, ct) => KuaishouCookieExport.ReadAsync(job, selected, ct),
-            selected => OpenKuaishouManagementPlatformAsync(job, selected));
+        return KuaishouCookieExportDialog.ShowAsync(owner, accountName, edition,
+            ct => KuaishouCookieExport.ReadAsync(job, portal, ct),
+            () => OpenKuaishouManagementPlatformAsync(job, portal));
     }
 }
