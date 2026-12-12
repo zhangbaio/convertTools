@@ -94,7 +94,7 @@ public sealed class KuaishouApiUploadService
             {
                 if (string.IsNullOrWhiteSpace(config.KuaishouNickname) ||
                     string.IsNullOrWhiteSpace(First(config.AdvertiserId, config.KuaishouId)))
-                    throw new InvalidOperationException("请先在快手分账配置的“登录授权”中填写快手昵称和用户快手号 ID。");
+                    throw new InvalidOperationException("请核对发布配置中的快手昵称，再登录或导入 Cookie 以绑定账号。");
             }
             else if (string.IsNullOrWhiteSpace(form.CreditName))
             {
@@ -102,7 +102,7 @@ public sealed class KuaishouApiUploadService
             }
             else if (string.IsNullOrWhiteSpace(config.KuaishouNickname) || !form.ProductionOrg.Contains('+'))
             {
-                throw new InvalidOperationException("请先在快手分账配置的“登录授权”中填写快手昵称和用户快手号 ID。");
+                throw new InvalidOperationException("请核对发布配置中的快手昵称，再登录或导入 Cookie 以绑定账号。");
             }
 
             var seriesId = state.MiniSeriesId?.Trim() ?? string.Empty;

@@ -28,7 +28,7 @@ public static class KuaishouCookieImport
         public PublishPlatform Platform { get; }
         public string Company { get; }
 
-        public async Task SaveAsync(string path, DateTime expectedWriteTime, CancellationToken ct)
+        public async Task SaveAsync(string path, DateTime expectedWriteTime, CancellationToken ct, PublishJob? job = null)
         {
             var state = JsonSerializer.Serialize(new
             {
@@ -40,7 +40,10 @@ public static class KuaishouCookieImport
                 origins = Array.Empty<object>(),
             });
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            if (await KuaishouApiSession.SaveBrowserStateAsync(path, state, expectedWriteTime, ct) is null)
+            if (job is not null && job.Platform != Platform)
+                throw new InvalidOperationException("快手分账类型与所选账号不符。");
+            if (await KuaishouApiSession.SaveBrowserStateAsync(path, state, expectedWriteTime, ct,
+                job is null ? null : token => KuaishouPersonalConfig.BindIdentityAsync(job, new(UserId, Nickname), token)) is null)
                 throw new InvalidOperationException("登录态已被其他操作更新，请重新验证后再导入。");
         }
     }
@@ -62,16 +65,21 @@ public static class KuaishouCookieImport
         if (!long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var number) || number <= 0 || nickname.Length == 0)
             throw new InvalidOperationException("快手未返回完整账号身份，请重新登录后重试。");
 
+        var platform = await ReadEditionAsync(http, ct);
+        var company = platform == PublishPlatform.KuaishouEnterpriseRevenue
+            ? Text(await ReadDataAsync(http, QualificationUrl, ct), "organizationName") : "";
+        return new(number.ToString(CultureInfo.InvariantCulture), nickname, platform, company, cookies);
+    }
+
+    internal static async Task<PublishPlatform> ReadEditionAsync(HttpClient http, CancellationToken ct)
+    {
         var identity = await ReadDataAsync(http, KuaishouNativeDraftClient.ApiRoot + "/account/identity", ct);
-        var platform = Text(identity, "settleType") switch
+        return Text(identity, "settleType") switch
         {
             "1" => PublishPlatform.KuaishouEnterpriseRevenue,
             "2" => PublishPlatform.KuaishouPersonalRevenue,
             _ => throw new InvalidOperationException("快手未返回可识别的分账账号类型。"),
         };
-        var company = platform == PublishPlatform.KuaishouEnterpriseRevenue
-            ? Text(await ReadDataAsync(http, QualificationUrl, ct), "organizationName") : "";
-        return new(number.ToString(CultureInfo.InvariantCulture), nickname, platform, company, cookies);
     }
 
     private static async Task<JsonElement> ReadDataAsync(HttpClient http, string url, CancellationToken ct)

@@ -62,6 +62,36 @@ public sealed class KuaishouCookieImportTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Theory]
+    [InlineData(1, PublishPlatform.KuaishouEnterpriseRevenue)]
+    [InlineData(2, PublishPlatform.KuaishouPersonalRevenue)]
+    public async Task ConfirmedImportBindsIdAndSurvivesSavingAnOlderForm(int type, PublishPlatform platform)
+    {
+        using var http = new HttpClient(new TestHandler(type));
+        var verified = await KuaishouCookieImport.VerifyAsync(http, KuaishouCookieImport.Parse("session=test"), default);
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(folder.FullName, "config.json");
+            var state = Path.Combine(folder.FullName, "state.json");
+            var job = new PublishJob { AccountId = folder.Name, Platform = platform, ConfigPath = path };
+            var form = new KuaishouPersonalConfig { KuaishouNickname = "测试昵称", AdvertiserId = "700" };
+            await form.SaveAsync(path);
+            await verified.SaveAsync(state, File.GetLastWriteTimeUtc(state), default, job);
+            Assert.Equal("42", KuaishouPersonalConfig.ReadPortableConfigSource(job).KuaishouId);
+            form.KuaishouNickname = "新昵称";
+            await form.SaveAsync(path);
+            var saved = KuaishouPersonalConfig.ReadPortableConfigSource(job);
+            Assert.Equal("42", saved.KuaishouId);
+            Assert.Equal("700", saved.AdvertiserId);
+            Assert.Equal("新昵称", saved.KuaishouNickname);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                KuaishouPersonalConfig.BindIdentityAsync(job, new("43", "新昵称"), default));
+            Assert.Equal("42", KuaishouPersonalConfig.ReadPortableConfigSource(job).KuaishouId);
+        }
+        finally { folder.Delete(true); }
+    }
+
     private sealed class TestHandler(int settleType, bool Expired = false) : HttpMessageHandler
     {
         public int Calls { get; private set; }

@@ -403,7 +403,7 @@ internal sealed partial class KuaishouNativeDraftUpload(
 
         if (string.IsNullOrWhiteSpace(config.KuaishouNickname) ||
             string.IsNullOrWhiteSpace(config.AdvertiserId) && string.IsNullOrWhiteSpace(config.KuaishouId))
-            throw new InvalidOperationException("请在个人版发布配置中填写快手昵称和用户快手号 ID。");
+            throw new InvalidOperationException("请核对个人版快手昵称，再登录或导入 Cookie 以绑定账号。");
         return form.ProductionOrg;
     }
 

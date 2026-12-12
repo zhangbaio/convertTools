@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Playwright;
+using PlatformPublisher.Common.Models;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
@@ -393,7 +394,8 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         RefreshGates.GetOrAdd(Path.GetFullPath(path), _ => new RefreshGate());
 
     internal static async Task<DateTime?> SaveBrowserStateAsync(
-        string path, string state, DateTime expectedWriteTime, CancellationToken cancellationToken)
+        string path, string state, DateTime expectedWriteTime, CancellationToken cancellationToken,
+        Func<CancellationToken, Task>? bindIdentity = null)
     {
         var gate = GetRefreshGate(path);
         await gate.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -404,6 +406,8 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
                 return null;
             await File.WriteAllTextAsync(pending, state, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
+            if (bindIdentity is not null)
+                await bindIdentity(cancellationToken).ConfigureAwait(false);
             File.Move(pending, path, overwrite: true);
             Interlocked.Increment(ref gate.Generation);
             return File.GetLastWriteTimeUtc(path);
@@ -445,7 +449,7 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
     }
 
     internal static async Task<KuaishouOperatorIdentity?> ReadOperatorIdentityAsync(
-        string state, string entryUrl, CancellationToken cancellationToken)
+        string state, string entryUrl, CancellationToken cancellationToken, PublishPlatform? requiredEdition = null)
     {
         var cookies = new CookieContainer();
         if (KuaishouAuthCookies.AddFromState(cookies, state) == 0)
@@ -460,7 +464,11 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         using var response = await http.GetAsync(OperatorIdentityUrl, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
             return null;
-        return KuaishouOperatorIdentity.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+        var profile = KuaishouOperatorIdentity.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+        if (profile is null || requiredEdition is null)
+            return profile;
+        var edition = await KuaishouCookieImport.ReadEditionAsync(http, cancellationToken).ConfigureAwait(false);
+        return edition == requiredEdition ? profile : null;
     }
 
     public static async Task<KuaishouDispatchLoginState> ProbeDispatchLoginAsync(string? path, CancellationToken cancellationToken)

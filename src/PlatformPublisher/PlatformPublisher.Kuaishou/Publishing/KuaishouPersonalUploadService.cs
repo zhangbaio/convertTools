@@ -123,6 +123,7 @@ public sealed class KuaishouPersonalUploadService
         using var account = KuaishouDailyUploadLimit.UseAccount(job.AccountId);
         var config = KuaishouPersonalConfig.Load(job);
         await KuaishouPasswordLogin.EnsureAsync(config, progress, cancellationToken);
+        await config.CompleteIdentityAsync(cancellationToken);
         if (UsesNativeDraft(job.Platform, job.ProjectDirectory, config))
         {
             progress?.Report($"{job.Platform.DisplayName()}：使用新版经营者平台接口上传。");
@@ -377,6 +378,7 @@ public sealed class KuaishouPersonalUploadService
     {
         var config = KuaishouPersonalConfig.Load(job);
         await KuaishouPasswordLogin.EnsureAsync(config, progress, cancellationToken);
+        await config.CompleteIdentityAsync(cancellationToken);
         var native = UsesNativeDraft(job.Platform, job.ProjectDirectory, config);
         var portal = native ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy;
         if (verifiedPortal is not null && verifiedPortal != portal)

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text;
 using System.Threading.Channels;
 using Microsoft.Playwright;
+using PlatformPublisher.Common.Models;
 using PlatformPublisher.Kuaishou.Publishing;
 using Xunit;
 
@@ -302,6 +303,34 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
         browser.Close();
         Assert.False(await login);
         Assert.Equal(NewState, await File.ReadAllTextAsync(StatePath, timeout.Token));
+    }
+
+    [Theory]
+    [InlineData(PublishPlatform.KuaishouEnterpriseRevenue)]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue)]
+    public async Task ConfirmedBrowserLoginPersistsAccountIdentityBeforeWindowCloses(PublishPlatform platform)
+    {
+        var job = new PublishJob
+        {
+            AccountId = _directory.Name, Platform = platform, AccountName = "测试剧场",
+            ConfigPath = Path.Combine(_directory.FullName, "config.json"),
+        };
+        var browser = new LoginBrowser();
+        browser.OnOpen = () => browser.Reply(KuaishouShelfApi.ListUrl, 200, SuccessfulList);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var statuses = Channel.CreateUnbounded<KuaishouOperatorLoginStatus>();
+        var login = KuaishouPersonalSessionService.OpenLoginInContextAsync(
+            browser.Page, browser.Context, EntryUrl, StatePath, 5000, timeout.Token,
+            progress: new InlineProgress<KuaishouOperatorLoginStatus>(status => statuses.Writer.TryWrite(status)),
+            bindIdentity: ct => KuaishouPersonalConfig.BindIdentityAsync(job, new("42", "测试剧场"), ct));
+
+        Assert.Equal(KuaishouOperatorLoginStatus.Saved, await statuses.Reader.ReadAsync(timeout.Token));
+        var stored = KuaishouPersonalConfig.ReadPortableConfigSource(job);
+        Assert.Equal("42", stored.KuaishouId);
+        Assert.Equal("42", stored.AdvertiserId);
+        Assert.Equal("测试剧场", stored.KuaishouNickname);
+        browser.Close();
+        Assert.True(await login);
     }
 
     [Fact]

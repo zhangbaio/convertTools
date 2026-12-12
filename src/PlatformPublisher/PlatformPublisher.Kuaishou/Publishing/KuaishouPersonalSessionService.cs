@@ -20,17 +20,24 @@ public sealed class KuaishouPersonalSessionService
         var entryUrl = selected == KuaishouOperatorPortal.Native ? KuaishouNativeDraftClient.EntryUrl : config.EntryUrl;
         var expectedName = string.IsNullOrWhiteSpace(config.KuaishouNickname) ? job.AccountName : config.KuaishouNickname;
         var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId, expectedName);
+        KuaishouOperatorIdentity? verified = null;
         var saved = false;
         await RunBrowserAsync(config, headless: false, async (page, context, writeTime, ct) =>
         {
             saved = await OpenLoginInContextAsync(page, context, entryUrl, config.SessionAuthStatePath, timeout, ct,
                 async (state, token) =>
                 {
-                    var profile = await KuaishouApiSession.ReadOperatorIdentityAsync(state, entryUrl, token);
+                    var profile = await KuaishouApiSession.ReadOperatorIdentityAsync(state, entryUrl, token,
+                        expected.UserId.Length == 0 ? job.Platform : null);
                     if (profile is null || expected.UserId.Length == 0 && expected.Nickname.Length == 0)
                         return KuaishouOperatorLoginStatus.AccountUnverified;
-                    return profile.Matches(expected) ? null : KuaishouOperatorLoginStatus.AccountMismatch;
-                }, progress, writeTime);
+                    if (!profile.Matches(expected))
+                        return KuaishouOperatorLoginStatus.AccountMismatch;
+                    if (KuaishouOperatorIdentity.FromConfiguration(profile.UserId, null).UserId.Length == 0)
+                        return KuaishouOperatorLoginStatus.AccountUnverified;
+                    verified = profile;
+                    return null;
+                }, progress, writeTime, token => KuaishouPersonalConfig.BindIdentityAsync(job, verified!, token));
         }, cancellationToken, allowInvalidStateFallback: true, saveStorageState: false);
         return saved;
     }
@@ -39,7 +46,8 @@ public sealed class KuaishouPersonalSessionService
         IPage page, IBrowserContext context, string entryUrl, string authStatePath, int timeout,
         CancellationToken cancellationToken,
         Func<string, CancellationToken, Task<KuaishouOperatorLoginStatus?>>? verifySnapshot = null,
-        IProgress<KuaishouOperatorLoginStatus>? progress = null, DateTime? initialWriteTime = null)
+        IProgress<KuaishouOperatorLoginStatus>? progress = null, DateTime? initialWriteTime = null,
+        Func<CancellationToken, Task>? bindIdentity = null)
     {
         var expectedListPath = entryUrl == KuaishouNativeDraftClient.EntryUrl
             ? KuaishouNativeDraftClient.ListPath : new Uri(KuaishouShelfApi.ListUrl).AbsolutePath;
@@ -143,7 +151,7 @@ public sealed class KuaishouPersonalSessionService
                         }, async () =>
                         {
                             var written = await KuaishouApiSession.SaveBrowserStateAsync(
-                                authStatePath, candidate!, writeTime, cancellationToken);
+                                authStatePath, candidate!, writeTime, cancellationToken, bindIdentity);
                             lastSnapshot = candidate;
                             if (written is { } stamp)
                             {
@@ -178,7 +186,8 @@ public sealed class KuaishouPersonalSessionService
         {
             return await verify(state, cancellationToken);
         }
-        catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException ||
+                                   ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             return KuaishouOperatorLoginStatus.AccountUnverified;
         }

@@ -20,7 +20,7 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway,
     {
         var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId, config.KuaishouNickname);
         if (expected.UserId.Length == 0 && expected.Nickname.Length == 0)
-            throw new InvalidOperationException("请在快手发布配置中填写用户快手号 ID 或快手昵称。");
+            throw new InvalidOperationException("请在快手发布配置中填写快手昵称，再登录或导入 Cookie。");
 
         var profile = KuaishouOperatorIdentity.Parse(await gateway.GetAsync(KuaishouApiSession.OperatorIdentityUrl, ct));
         if (profile is null)

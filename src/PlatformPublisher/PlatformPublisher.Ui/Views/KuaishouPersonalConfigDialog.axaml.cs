@@ -141,7 +141,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         EditionEnterpriseBox.IsChecked = string.Equals(edition, "enterprise", StringComparison.OrdinalIgnoreCase);
         LoadDirectoryValues(SelectedDirectoryPlatform());
         ApiBaseUrlBox.Text = _config.ApiBaseUrl;
-        AdvertiserIdBox.Text = FirstNonEmpty(_config.AdvertiserId, _config.KuaishouId);
         NicknameBox.Text = _config.KuaishouNickname;
         AccessTokenBox.Text = _config.AccessToken;
         TokenHeaderBox.Text = _config.TokenHeader;
@@ -460,8 +459,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         }
 
         _config.ApiBaseUrl = ApiBaseUrlBox.Text?.Trim() ?? string.Empty;
-        _config.AdvertiserId = AdvertiserIdBox.Text?.Trim() ?? string.Empty;
-        _config.KuaishouId = _config.AdvertiserId;
         _config.KuaishouNickname = NicknameBox.Text?.Trim() ?? string.Empty;
         _config.AccessToken = AccessTokenBox.Text ?? string.Empty;
         _config.TokenHeader = TokenHeaderBox.Text?.Trim() ?? "Access-Token";

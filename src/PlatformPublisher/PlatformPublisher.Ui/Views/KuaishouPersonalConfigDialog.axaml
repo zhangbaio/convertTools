@@ -60,11 +60,7 @@
                             <UniformGrid Classes="compactPublishFields" Columns="3" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="快手昵称" />
-                                    <TextBox x:Name="NicknameBox" Classes="configurationInput" AutomationProperties.Name="快手昵称" Watermark="个人版制作机构使用快手昵称和快手号 ID" />
-                                </StackPanel>
-                                <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="用户快手号 ID" />
-                                    <TextBox x:Name="AdvertiserIdBox" Classes="configurationInput" AutomationProperties.Name="用户快手号 ID" />
+                                    <TextBox x:Name="NicknameBox" Classes="configurationInput" AutomationProperties.Name="快手昵称" Watermark="首次登录时用于核对账号" />
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="上传方式" />

@@ -26,7 +26,7 @@ public sealed partial class MainWindowViewModel
                 throw new InvalidOperationException("账号档案已变更，请重新验证。");
             if (IsKuaishouAccountRunning(KuaishouRunKey(match.Id, verified.Platform)))
                 throw new InvalidOperationException("该账号正在执行任务，请稍后导入。");
-            await verified.SaveAsync(path, lastWrite, ct);
+            await verified.SaveAsync(path, lastWrite, ct, CookieImportJob(match, verified.Platform));
             KsSettleLogins.Invalidate(match.Id, KsSettleEdition(verified.Platform));
             StatusMessage = $"快手账号「{match.Name}」登录态已更新。";
         });
@@ -46,7 +46,26 @@ public sealed partial class MainWindowViewModel
         if (match is not null && (!KuaishouAccountEdition.TryGetPlatform(match.KuaishouAccountEdition, out var edition) ||
                                   edition != verified.Platform || match.KuaishouRemovedFromWorkspace))
             throw new InvalidOperationException("找到已绑定的档案，请先在账号管理核对分账类型和启用状态。");
-        return match;
+        if (match is not null)
+            return match;
+
+        var sameName = _globalAccountStore.Accounts.Where(account =>
+        {
+            if (account.KuaishouRemovedFromWorkspace ||
+                !KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform) ||
+                platform != verified.Platform)
+                return false;
+            var config = KuaishouPersonalConfig.ReadPortableConfigSource(CookieImportJob(account, platform));
+            var nickname = string.IsNullOrWhiteSpace(config.KuaishouNickname) ? account.Name : config.KuaishouNickname;
+            return string.Equals(nickname.Trim(), verified.Nickname, StringComparison.Ordinal);
+        }).ToArray();
+        if (sameName.Length > 1)
+            throw new InvalidOperationException("多个同类型档案使用该昵称，请先核对账号，或在对应档案中登录。");
+        var candidate = sameName.SingleOrDefault();
+        if (candidate is not null && !string.IsNullOrWhiteSpace(
+                KuaishouPersonalConfig.ReadPortableConfigSource(CookieImportJob(candidate, verified.Platform)).KuaishouId))
+            throw new InvalidOperationException("同名档案已绑定其他快手账号，请核对账号。");
+        return candidate;
     }
 
     private async Task SaveNewCookieAccountAsync(KuaishouCookieImport.VerifiedAccount verified, CancellationToken ct)
@@ -62,6 +81,7 @@ public sealed partial class MainWindowViewModel
             var config = new KuaishouPersonalConfig
             {
                 KuaishouId = verified.UserId,
+                AdvertiserId = verified.UserId,
                 KuaishouNickname = verified.Nickname,
                 UploadPortal = KuaishouOperatorPortal.Native,
             };

@@ -27,7 +27,7 @@ public sealed partial class MainWindowViewModel
         (artifactKey != "download" && job?.StepStates.TryGetValue(key, out var state) == true &&
             state.Status == PublishJobStepStatus.Succeeded);
 
-    private IReadOnlyList<string> CheckKuaishouQueueConfiguration(KuaishouPipelineRequest request,
+    private async Task<IReadOnlyList<string>> CheckKuaishouQueueConfiguration(KuaishouPipelineRequest request,
         KuaishouPersonalConfig config, IReadOnlyList<string> targets, PublishJob[] jobs, CancellationToken ct)
     {
         bool download = false, text = false, poster = false, upload = false, form = false, missingCommitment = false;
@@ -85,10 +85,12 @@ public sealed partial class MainWindowViewModel
             var needsIdentity = form || needsApiSession;
             if (missingCommitment)
                 issues.Add("上传资料：项目缺少承诺函，请在快手 → 发布配置选择有效的承诺函 PDF 或 Word 模板。");
+            if (needsIdentity && string.IsNullOrWhiteSpace(config.KuaishouId) && string.IsNullOrWhiteSpace(config.AdvertiserId))
+                await config.CompleteIdentityAsync(ct);
             if (needsIdentity && string.IsNullOrWhiteSpace(config.KuaishouNickname))
-                issues.Add("快手 → 发布配置 → 登录授权：缺少快手昵称。");
+                issues.Add("快手 → 发布配置 → 账号与上传：缺少快手昵称。");
             if (needsIdentity && string.IsNullOrWhiteSpace(config.AdvertiserId) && string.IsNullOrWhiteSpace(config.KuaishouId))
-                issues.Add("快手 → 发布配置 → 登录授权：缺少用户快手号 ID。");
+                issues.Add("请登录快手或导入 Cookie，以自动绑定当前账号。");
             if (needsIdentity && !enterprise && string.IsNullOrWhiteSpace(config.Username) && string.IsNullOrWhiteSpace(config.RealName))
                 issues.Add("快手 → 发布配置 → 播出与人员：缺少制片人姓名。");
             try

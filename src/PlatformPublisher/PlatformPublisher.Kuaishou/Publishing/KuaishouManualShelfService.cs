@@ -39,7 +39,7 @@ public sealed class KuaishouManualShelfService(KuaishouPersonalConfig config, Pu
                 var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId, config.KuaishouNickname);
                 var current = KuaishouOperatorIdentity.Parse(await gateway.GetAsync(KuaishouApiSession.OperatorIdentityUrl, ct));
                 if (current is null || !current.Matches(expected))
-                    throw new InvalidOperationException("无法核实快手旧平台登录账号，请在发布配置填写快手号或昵称并重新登录。");
+                    throw new InvalidOperationException("无法核实快手旧平台登录账号，请核对快手昵称并重新登录。");
             }
             return gateway;
         }

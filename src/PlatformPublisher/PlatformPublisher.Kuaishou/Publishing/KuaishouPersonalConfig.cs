@@ -10,6 +10,7 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 public sealed class KuaishouPersonalConfig
 {
     public string VideoDedupTemplateId { get; set; } = string.Empty;
+    private static readonly SemaphoreSlim ConfigWrites = new(1, 1);
     private static AccountJsonSettingStore? DatabaseStore;
     private static KuaishouCredentialStore? CredentialStore;
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -207,6 +208,7 @@ public sealed class KuaishouPersonalConfig
     public int OssCleanupMaxAttempts { get; set; } = 5;
     public int OssCleanupRetentionHours { get; set; } = 24;
     public bool LegacyImportCompleted { get; set; }
+    private string _storageConfigPath = "";
     [JsonIgnore] public string StorageAccountId { get; private set; } = string.Empty;
     [JsonIgnore] public PublishPlatform StoragePlatform { get; private set; } = PublishPlatform.KuaishouPersonalRevenue;
 
@@ -234,8 +236,20 @@ public sealed class KuaishouPersonalConfig
             : PublishPlatform.KuaishouPersonalRevenue;
         var accountRoot = AccountRoot(job.AccountId);
         Directory.CreateDirectory(accountRoot);
-        var config = LoadSharedConfig(job);
-        ApplyLegacySettings(config, platform);
+        KuaishouPersonalConfig config;
+        ConfigWrites.Wait();
+        try
+        {
+            config = LoadSharedConfig(job);
+            ApplyLegacySettings(config, platform);
+            if (DatabaseStore is not null && !string.IsNullOrWhiteSpace(job.AccountId))
+            {
+                DatabaseStore.Save(job.AccountId, PersonalDatabaseKey, config);
+                DatabaseStore.Save(job.AccountId, EnterpriseDatabaseKey, config);
+            }
+        }
+        finally { ConfigWrites.Release(); }
+        config._storageConfigPath = job.ConfigPath;
         config.StorageAccountId = job.AccountId;
         config.StoragePlatform = platform;
         if (CredentialStore is not null && !string.IsNullOrWhiteSpace(job.AccountId))
@@ -255,11 +269,6 @@ public sealed class KuaishouPersonalConfig
             if (string.IsNullOrWhiteSpace(config.LoginPhone))
                 config.LoginPhone = credentials.LoginPhone;
             config.LoginPassword = credentials.LoginPassword;
-        }
-        if (DatabaseStore is not null && !string.IsNullOrWhiteSpace(job.AccountId))
-        {
-            DatabaseStore.Save(job.AccountId, PersonalDatabaseKey, config);
-            DatabaseStore.Save(job.AccountId, EnterpriseDatabaseKey, config);
         }
 
         config.AuthStatePath = ResolveAuthStatePath(config, accountRoot, platform);
@@ -314,18 +323,22 @@ public sealed class KuaishouPersonalConfig
     public async Task SaveAsync(string path, CancellationToken cancellationToken = default)
     {
         var fullPath = Path.GetFullPath(path);
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-        var temporaryPath = fullPath + ".tmp";
-        await using (var stream = new FileStream(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            await JsonSerializer.SerializeAsync(stream, this, JsonOptions, cancellationToken);
-        File.Move(temporaryPath, fullPath, true);
         var accountId = string.IsNullOrWhiteSpace(StorageAccountId)
-            ? Path.GetFileName(Path.GetDirectoryName(fullPath))
+            ? Path.GetFileName(Path.GetDirectoryName(fullPath)) ?? ""
             : StorageAccountId;
+        await ConfigWrites.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(accountId))
+                PreserveStoredIdentity(LoadSharedConfig(new PublishJob
+                {
+                    AccountId = accountId, ConfigPath = fullPath, Platform = StoragePlatform,
+                }));
+            await WriteConfigAsync(fullPath, accountId, cancellationToken).ConfigureAwait(false);
+        }
+        finally { ConfigWrites.Release(); }
         if (!string.IsNullOrWhiteSpace(accountId))
         {
-            DatabaseStore?.Save(accountId, PersonalDatabaseKey, this);
-            DatabaseStore?.Save(accountId, EnterpriseDatabaseKey, this);
             var credentials = new KuaishouCredentials(AppSecret, AuthCode, AccessToken, RefreshToken)
             {
                 LoginPhone = LoginPhone,
@@ -338,6 +351,80 @@ public sealed class KuaishouPersonalConfig
                 CredentialWarning = "";
             }
         }
+    }
+
+    private void PreserveStoredIdentity(KuaishouPersonalConfig stored)
+    {
+        if (!string.IsNullOrWhiteSpace(stored.KuaishouId))
+            KuaishouId = stored.KuaishouId;
+        if (!string.IsNullOrWhiteSpace(stored.AdvertiserId))
+            AdvertiserId = stored.AdvertiserId;
+    }
+
+    private async Task WriteConfigAsync(string path, string accountId, CancellationToken ct)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var pending = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await File.WriteAllTextAsync(pending, JsonSerializer.Serialize(this, JsonOptions), ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            File.Move(pending, path, true);
+        }
+        finally { File.Delete(pending); }
+        if (!string.IsNullOrWhiteSpace(accountId))
+        {
+            DatabaseStore?.Save(accountId, PersonalDatabaseKey, this);
+            DatabaseStore?.Save(accountId, EnterpriseDatabaseKey, this);
+        }
+    }
+
+    public async Task CompleteIdentityAsync(CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(KuaishouId) || string.IsNullOrWhiteSpace(StorageAccountId) ||
+            string.IsNullOrWhiteSpace(KuaishouNickname) || !File.Exists(SessionAuthStatePath))
+            return;
+        var state = await File.ReadAllTextAsync(SessionAuthStatePath, ct).ConfigureAwait(false);
+        var verified = await KuaishouApiSession.ReadOperatorIdentityAsync(state, EntryUrl, ct, StoragePlatform)
+            .ConfigureAwait(false);
+        if (verified is null || !verified.Matches(new("", KuaishouNickname.Trim())))
+            throw new InvalidOperationException("未能核对当前快手账号和分账类型，请重新登录或导入 Cookie。");
+        var job = new PublishJob
+        {
+            AccountId = StorageAccountId, ConfigPath = _storageConfigPath, Platform = StoragePlatform,
+        };
+        await BindIdentityAsync(job, verified, ct).ConfigureAwait(false);
+        KuaishouId = verified.UserId;
+        if (string.IsNullOrWhiteSpace(AdvertiserId)) AdvertiserId = verified.UserId;
+    }
+
+    internal static async Task BindIdentityAsync(PublishJob job, KuaishouOperatorIdentity verified, CancellationToken ct)
+    {
+        var id = KuaishouOperatorIdentity.FromConfiguration(verified.UserId, null).UserId;
+        if (id.Length == 0 || string.IsNullOrWhiteSpace(job.AccountId))
+            throw new InvalidOperationException("未能确认快手账号身份，请重新登录。");
+
+        await ConfigWrites.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var config = LoadSharedConfig(job);
+            var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId,
+                string.IsNullOrWhiteSpace(config.KuaishouNickname) ? job.AccountName : config.KuaishouNickname);
+            if (!verified.Matches(expected) ||
+                (!string.IsNullOrWhiteSpace(config.KuaishouId) && expected.UserId.Length == 0))
+                throw new InvalidOperationException("快手身份与当前档案不匹配，请核对登录账号。");
+
+            if (!string.IsNullOrWhiteSpace(config.KuaishouId) && !string.IsNullOrWhiteSpace(config.AdvertiserId)
+                && !string.IsNullOrWhiteSpace(config.KuaishouNickname))
+                return;
+            if (string.IsNullOrWhiteSpace(config.KuaishouId)) config.KuaishouId = id;
+            if (string.IsNullOrWhiteSpace(config.AdvertiserId)) config.AdvertiserId = id;
+            if (string.IsNullOrWhiteSpace(config.KuaishouNickname)) config.KuaishouNickname = verified.Nickname;
+            var path = SharedConfigFiles(job).FirstOrDefault(File.Exists);
+            path ??= string.IsNullOrWhiteSpace(job.ConfigPath) ? DefaultConfigPath(job.AccountId, job.Platform) : job.ConfigPath;
+            await config.WriteConfigAsync(Path.GetFullPath(path), job.AccountId, ct).ConfigureAwait(false);
+        }
+        finally { ConfigWrites.Release(); }
     }
 
     private const string PersonalDatabaseKey = "kuaishou.personal.config";
