@@ -535,6 +535,9 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
     public Task<string> GetAsync(string url, CancellationToken cancellationToken) =>
         SendAsync(HttpMethod.Get, url, null, cancellationToken);
 
+    internal string GetOperatorCookieHeader(KuaishouOperatorPortal portal) =>
+        KuaishouCookieExport.GetHeader(_cookies, portal);
+
     public void Dispose() => _http.Dispose();
 
     private async Task<string> SendAsync(HttpMethod method, string url, HttpContent? content, CancellationToken cancellationToken,

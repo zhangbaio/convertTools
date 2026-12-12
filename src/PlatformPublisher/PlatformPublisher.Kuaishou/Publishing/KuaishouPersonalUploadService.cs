@@ -108,7 +108,7 @@ public sealed class KuaishouPersonalUploadService
     {
         var state = _stateStore.Load(workflow, job.Platform);
         if (state.NativeDraft is not null)
-            throw new InvalidOperationException("新版漫剧草稿停在提审前，请使用「检查草稿」打开新版售卖页。");
+            throw new InvalidOperationException("新版漫剧草稿停在提审前，请继续执行队列上传，或在快手新平台核对售卖信息。");
         if (!state.HasBoundDedupBatch() || state.VideoBatchEpisodeCount <= 0 ||
             !state.FirstPageCompleted || !state.EpisodeInfoCompleted || state.ReplaceExistingVideos)
             throw new InvalidOperationException("当前项目没有可核对的原草稿与去重批次，请先检查项目的草稿绑定。");

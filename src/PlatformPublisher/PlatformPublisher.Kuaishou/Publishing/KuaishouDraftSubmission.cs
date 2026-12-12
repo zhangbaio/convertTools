@@ -55,7 +55,7 @@ public static class KuaishouDraftSubmission
         var expected = state.VideoBatchEpisodeCount > 0 ? state.VideoBatchEpisodeCount : currentEpisodeCount;
         var inspection = await InspectAsync(gateway, state.MiniSeriesId, expected, ct);
         if (!inspection.AlreadySubmitted)
-            throw new InvalidOperationException("上次提审结果尚未确认，已保留原草稿。请先使用「检查草稿」核对平台状态。");
+            throw new InvalidOperationException("上次提审结果尚未确认，已保留原草稿。请先在快手经营者平台核对审核状态。");
         state.MarkAlreadyOnPlatform(inspection.SeriesId);
         await store.SaveAsync(workflow, state, ct, platform);
     }

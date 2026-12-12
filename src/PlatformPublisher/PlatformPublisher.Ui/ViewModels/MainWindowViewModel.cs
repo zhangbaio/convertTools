@@ -3371,7 +3371,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         if (LoadKuaishouUploadState(projectDirectory, request.Platform) is { NativeDraft: not null, ReviewSubmitted: false })
         {
             if (reportDispatchStep is not null)
-                await reportDispatchStep("upload_series", "新版草稿已保存，待通过「检查草稿」核对售卖并提审。");
+                await reportDispatchStep("upload_series", "新版草稿已保存，等待继续执行队列上传并提审。");
             return;
         }
         if (beforeArchive is not null)
@@ -4552,7 +4552,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
             StatusMessage = "请先选择账号后再打开经营者管理平台。";
             return Task.CompletedTask;
         }
+        return OpenKuaishouManagementPlatformAsync(job, portal);
+    }
 
+    private Task OpenKuaishouManagementPlatformAsync(PublishJob job, KuaishouOperatorPortal? portal)
+    {
         KuaishouOperatorPortal selectedPortal;
         try
         {
