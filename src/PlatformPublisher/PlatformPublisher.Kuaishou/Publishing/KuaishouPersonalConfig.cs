@@ -101,6 +101,8 @@ public sealed class KuaishouPersonalConfig
     public bool RevenueShareHeadless { get; set; }
     public string UploadTransport { get; set; } = "api";
     public KuaishouOperatorPortal? UploadPortal { get; set; }
+    public string LoginPhone { get; set; } = "";
+    [JsonIgnore] public string LoginPassword { get; set; } = "";
 
     public KuaishouOperatorPortal ResolveUploadPortal() => UploadPortal == KuaishouOperatorPortal.Legacy
         ? KuaishouOperatorPortal.Legacy : KuaishouOperatorPortal.Native;
@@ -250,6 +252,9 @@ public sealed class KuaishouPersonalConfig
             config.AuthCode = credentials.AuthCode;
             config.AccessToken = credentials.AccessToken;
             config.RefreshToken = credentials.RefreshToken;
+            if (string.IsNullOrWhiteSpace(config.LoginPhone))
+                config.LoginPhone = credentials.LoginPhone;
+            config.LoginPassword = credentials.LoginPassword;
         }
         if (DatabaseStore is not null && !string.IsNullOrWhiteSpace(job.AccountId))
         {
@@ -321,7 +326,11 @@ public sealed class KuaishouPersonalConfig
         {
             DatabaseStore?.Save(accountId, PersonalDatabaseKey, this);
             DatabaseStore?.Save(accountId, EnterpriseDatabaseKey, this);
-            var credentials = new KuaishouCredentials(AppSecret, AuthCode, AccessToken, RefreshToken);
+            var credentials = new KuaishouCredentials(AppSecret, AuthCode, AccessToken, RefreshToken)
+            {
+                LoginPhone = LoginPhone,
+                LoginPassword = LoginPassword,
+            };
             if (CredentialWarning.Length == 0 || HasCredentials(credentials))
             {
                 CredentialStore?.Save(accountId, PublishPlatform.KuaishouPersonalRevenue, credentials);
@@ -416,7 +425,9 @@ public sealed class KuaishouPersonalConfig
         !string.IsNullOrWhiteSpace(credentials.AppSecret) ||
         !string.IsNullOrWhiteSpace(credentials.AuthCode) ||
         !string.IsNullOrWhiteSpace(credentials.AccessToken) ||
-        !string.IsNullOrWhiteSpace(credentials.RefreshToken);
+        !string.IsNullOrWhiteSpace(credentials.RefreshToken) ||
+        !string.IsNullOrWhiteSpace(credentials.LoginPhone) ||
+        !string.IsNullOrWhiteSpace(credentials.LoginPassword);
 
     private static void ApplyLegacySettings(KuaishouPersonalConfig config, PublishPlatform platform)
     {

@@ -9,7 +9,11 @@ public sealed record KuaishouCredentials(
     string AppSecret,
     string AuthCode,
     string AccessToken,
-    string RefreshToken);
+    string RefreshToken)
+{
+    public string LoginPhone { get; init; } = "";
+    public string LoginPassword { get; init; } = "";
+}
 
 public sealed class KuaishouCredentialStore
 {
@@ -44,7 +48,9 @@ public sealed class KuaishouCredentialStore
         if (string.IsNullOrWhiteSpace(credentials.AppSecret) &&
             string.IsNullOrWhiteSpace(credentials.AuthCode) &&
             string.IsNullOrWhiteSpace(credentials.AccessToken) &&
-            string.IsNullOrWhiteSpace(credentials.RefreshToken))
+            string.IsNullOrWhiteSpace(credentials.RefreshToken) &&
+            string.IsNullOrWhiteSpace(credentials.LoginPhone) &&
+            string.IsNullOrWhiteSpace(credentials.LoginPassword))
         {
             _blobStore.Delete(key);
             return;

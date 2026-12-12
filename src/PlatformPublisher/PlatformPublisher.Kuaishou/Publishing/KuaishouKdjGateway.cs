@@ -64,6 +64,17 @@ public static class KuaishouAuthCookies
         container.Add(replacement.GetAllCookies());
     }
 
+    public static void Store(string authStatePath, CookieContainer container)
+    {
+        if (string.IsNullOrWhiteSpace(authStatePath))
+            throw new InvalidOperationException("快手登录态路径无效。");
+        var fullPath = Path.GetFullPath(authStatePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        if (!File.Exists(fullPath))
+            File.WriteAllText(fullPath, """{"cookies":[],"origins":[]}""");
+        Save(fullPath, container);
+    }
+
     public static void Save(string authStatePath, CookieContainer container)
     {
         if (string.IsNullOrWhiteSpace(authStatePath) || !File.Exists(authStatePath))

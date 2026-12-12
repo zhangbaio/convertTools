@@ -79,6 +79,16 @@
                                         <ComboBoxItem Content="新平台" />
                                     </ComboBox>
                                 </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="登录账号" />
+                                    <TextBox x:Name="LoginPhoneBox" Classes="configurationInput" AutomationProperties.Name="登录账号"
+                                             Watermark="手机号" ToolTip.Tip="登录态失效时，上传前用这个手机号自动登录" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="登录密码" />
+                                    <TextBox x:Name="LoginPasswordBox" Classes="configurationInput" AutomationProperties.Name="登录密码"
+                                             PasswordChar="●" Watermark="登录密码" ToolTip.Tip="留空保存表示不修改已保存的密码" />
+                                </StackPanel>
                             </UniformGrid>
                             <StackPanel x:Name="PageUploadOptions" Spacing="10" IsVisible="False">
                                 <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
