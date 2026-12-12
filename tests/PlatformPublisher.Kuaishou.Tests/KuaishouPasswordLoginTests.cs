@@ -142,6 +142,40 @@ public sealed class KuaishouPasswordLoginTests : IDisposable
     }
 
     [Fact]
+    public async Task AutomaticLoginCannotReplaceTheSessionOfAnotherBoundAccount()
+    {
+        var login = new RecordingHandler();
+        _disposables.Add(login);
+        KuaishouPasswordLogin.Transport = () => login;
+        var config = Config(TempFolder(), "13200000000", "test-only");
+        config.KuaishouId = "41";
+        var calls = 0;
+        KuaishouPasswordLogin.SessionTransport = _ => ++calls == 1
+            ? new SessionHandler(HttpStatusCode.OK, """{"result":1}""")
+            : new IdentityHandler(2, "42");
+        await Assert.ThrowsAsync<KuaishouLoginValidationException>(() =>
+            KuaishouPasswordLogin.EnsureAsync(config, null, CancellationToken.None));
+        Assert.False(File.Exists(config.SessionAuthStatePath));
+    }
+
+    [Fact]
+    public async Task RejectedReplacementKeepsPreviousSession()
+    {
+        var login = new RecordingHandler();
+        _disposables.Add(login);
+        KuaishouPasswordLogin.Transport = () => login;
+        KuaishouPasswordLogin.SessionTransport = _ => new SessionHandler(HttpStatusCode.Unauthorized, "");
+        var config = Config(TempFolder(), "13200000000", "test-only");
+        var previous = SampleState("userId", "1");
+        File.WriteAllText(config.SessionAuthStatePath, previous);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            KuaishouPasswordLogin.EnsureAsync(config, null, CancellationToken.None));
+
+        Assert.Equal(previous, File.ReadAllText(config.SessionAuthStatePath));
+    }
+
+    [Fact]
     public async Task Captcha_is_reported_without_writing_a_session()
     {
         var login = new RecordingHandler { Result = 100110013 };

@@ -30,36 +30,45 @@ public static class KuaishouPasswordLogin
         var password = config.LoginPassword ?? "";
         if (phone.Length == 0 && password.Length == 0)
             return;
-        if (phone.Length == 0 || password.Length == 0)
-            throw new InvalidOperationException("自动登录需要同时填写登录账号和登录密码。");
+        var path = config.SessionAuthStatePath;
+        if (string.IsNullOrWhiteSpace(path))
+            throw new InvalidOperationException("快手登录态路径无效。");
+        var stamp = File.GetLastWriteTimeUtc(path);
         if (await SessionWorksAsync(config, cancellationToken).ConfigureAwait(false))
             return;
+        if (phone.Length == 0 || password.Length == 0)
+            throw new InvalidOperationException("自动登录需要同时填写登录账号和登录密码。");
 
         progress?.Report("登录态已失效，正在用账号密码登录。");
         try
         {
             var cookies = await LoginAsync(config, phone, password, cancellationToken).ConfigureAwait(false);
-            KuaishouAuthCookies.Store(config.SessionAuthStatePath, cookies);
+            if (!await SessionWorksAsync(config, cancellationToken, cookies).ConfigureAwait(false))
+                throw new InvalidOperationException("账号密码登录后仍无法访问经营者平台。");
+            if (!string.IsNullOrWhiteSpace(config.KuaishouId) || !string.IsNullOrWhiteSpace(config.KuaishouNickname))
+                await VerifyAccountAsync(config, config.StoragePlatform, config.KuaishouNickname, cookies, cancellationToken)
+                    .ConfigureAwait(false);
+            await SaveSessionAsync(path, cookies, stamp, cancellationToken).ConfigureAwait(false);
         }
         catch (KuaishouVerificationRequiredException ex)
         {
             throw new InvalidOperationException(ex.Message, ex);
         }
-        if (!await SessionWorksAsync(config, cancellationToken).ConfigureAwait(false))
-            throw new InvalidOperationException("账号密码登录后仍无法访问经营者平台。");
         progress?.Report("账号密码登录成功。");
     }
 
-    private static async Task<bool> SessionWorksAsync(KuaishouPersonalConfig config, CancellationToken cancellationToken)
+    private static async Task<bool> SessionWorksAsync(KuaishouPersonalConfig config, CancellationToken cancellationToken,
+        CookieContainer? pending = null)
     {
         var path = config.SessionAuthStatePath;
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        if (string.IsNullOrWhiteSpace(path) || pending is null && !File.Exists(path))
             return false;
         try
         {
-            using var session = SessionTransport is null
-                ? KuaishouApiSession.Open(path)
-                : KuaishouApiSession.Open(path, SessionTransport(path));
+            var handler = SessionTransport?.Invoke(path);
+            using var session = pending is not null
+                ? KuaishouApiSession.OpenPending(pending, handler)
+                : handler is null ? KuaishouApiSession.Open(path) : KuaishouApiSession.Open(path, handler);
             var native = config.ResolveUploadPortal() == KuaishouOperatorPortal.Native;
             var url = native
                 ? KuaishouApiSession.Origin + KuaishouNativeDraftClient.ListPath

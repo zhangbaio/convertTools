@@ -390,6 +390,13 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         return new(CreateClient(handler), KuaishouAuthCookies.Load(authStatePath), authStatePath, gate, generation);
     }
 
+    // Keep any ticket refresh in memory until the candidate session has been verified.
+    internal static KuaishouApiSession OpenPending(CookieContainer cookies, HttpMessageHandler? handler)
+    {
+        handler ??= new HttpClientHandler { CookieContainer = cookies };
+        return new(CreateClient(handler), cookies, "", new RefreshGate(), 0);
+    }
+
     private static RefreshGate GetRefreshGate(string path) =>
         RefreshGates.GetOrAdd(Path.GetFullPath(path), _ => new RefreshGate());
 
@@ -408,6 +415,7 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             cancellationToken.ThrowIfCancellationRequested();
             if (bindIdentity is not null)
                 await bindIdentity(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(pending, path, overwrite: true);
             Interlocked.Increment(ref gate.Generation);
             return File.GetLastWriteTimeUtc(path);
@@ -622,7 +630,8 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
                 throw new InvalidOperationException(KuaishouPassTokenLogin.Message);
             try
             {
-                KuaishouAuthCookies.Save(_authStatePath, _cookies);
+                if (_authStatePath.Length > 0)
+                    KuaishouAuthCookies.Save(_authStatePath, _cookies);
                 Volatile.Write(ref _loadedGeneration, Interlocked.Increment(ref gate.Generation));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
