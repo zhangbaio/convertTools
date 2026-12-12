@@ -88,6 +88,7 @@
                         <Button x:Name="WeixinNavButton" Classes="nav" Content="视频号助手" Click="OnWeixinNavClick" />
                         <Button x:Name="DramaDownloadNavButton" Classes="nav" Content="短剧下载" Click="OnDramaDownloadNavClick" />
                         <Button x:Name="KuaishouNavButton" Classes="nav navActive" Content="快手分账" Click="OnKuaishouNavClick" />
+                        <Button x:Name="IqiyiNavButton" Classes="nav" Content="爱奇艺发布" Click="OnIqiyiNavClick" IsVisible="False" />
                         <Button x:Name="KuaishouConfigNavButton" Classes="nav" Content="快手分账配置" Click="OnKuaishouConfigNavClick" />
                         <Button x:Name="KuaishouArchiveNavButton" Classes="nav" Content="已归档项目" Click="OnKuaishouArchiveNavClick" />
                         <Button x:Name="AnalyticsNavButton" Classes="nav" Content="数据统计" Click="OnAnalyticsNavClick" />
@@ -360,6 +361,7 @@
         </Border>
         <views:KuaishouPersonalConfigDialog x:Name="KuaishouConfigPage" IsVisible="False" />
         <views:AnalyticsView x:Name="AnalyticsPage" IsVisible="False" />
+        <views:IqiyiWorkspaceView x:Name="IqiyiPage" IsVisible="False" />
         <TabControl x:Name="SettingsPage" Classes="secondaryTabs" IsVisible="False">
             <TabItem Header="通用配置">
                 <tiktokViews:SystemSettingsView x:Name="SharedSettingsView" />

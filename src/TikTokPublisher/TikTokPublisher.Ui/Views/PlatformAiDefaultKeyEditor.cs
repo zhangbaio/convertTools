@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Layout;
 using Avalonia.Media;
+using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.ViewModels;
 
@@ -81,10 +82,32 @@ public sealed class PlatformAiDefaultKeyEditor : UserControl
     {
         if (TopLevel.GetTopLevel(this) is not Window owner)
             return;
+        await EditPresetAsync(owner, settings, image, create, null, false);
+    }
+
+    public static async Task<string?> EditFromWorkspaceAsync(Window owner, IPlatformAiDefaultsStore store,
+        Func<ClientSettings?> loadTikTok, Func<ClientSettings?> loadKuaishou, bool image, bool create, string? presetId)
+    {
+        var settings = new PlatformAiKeySettingsViewModel(store, loadTikTok, loadKuaishou);
+        settings.Load();
+        var edited = await EditPresetAsync(owner, settings, image, create, presetId, true);
+        if (edited is not null && settings.PrepareSave() is { } pending)
+            settings.Save(pending);
+        return edited;
+    }
+
+    private static async Task<string?> EditPresetAsync(Window owner, PlatformAiKeySettingsViewModel settings,
+        bool image, bool create, string? selectedId, bool immediate)
+    {
         var systemId = image ? SharedPlatformAiModels.SystemImageId : SharedPlatformAiModels.SystemTextId;
-        var selected = (image ? settings.SelectedImagePreset : settings.SelectedTextPreset) ?? settings.FindPreset(image, systemId);
+        var selected = (string.IsNullOrWhiteSpace(selectedId) ? (image ? settings.SelectedImagePreset : settings.SelectedTextPreset)
+            : settings.FindPreset(image, selectedId)) ?? settings.FindPreset(image, systemId);
         if (selected is null)
-            return;
+        {
+            if (immediate)
+                throw new InvalidOperationException("无法读取共享模型预设，请检查系统设置。");
+            return null;
+        }
 
         var preset = selected.Model;
         var form = new AiModelPresetForm(preset, image, readOnly: false, create);
@@ -94,7 +117,8 @@ public sealed class PlatformAiDefaultKeyEditor : UserControl
         var originalOrigin = PlatformAiServiceKey.OriginOf(preset.Endpoint);
         var key = Secret(originalKey);
         var dialog = new AccountAiEditor.DetailWindow(owner, image ? "AI 图片详细配置" : "AI 文本详细配置", create,
-            "快手和 TikTok 共用此服务地址的 API Key。点「确定」保留修改，再点「保存设置」生效。");
+            immediate ? "点「确定」保存共享模型预设。返回发布配置后，可保存本方案所选模型。"
+                : "同一服务地址共用 API Key。点「确定」保留修改，再点「保存设置」生效。");
         form.AddTo(dialog);
         dialog.Fields.Children.Add(AccountAiEditor.KeyRow("API Key", key));
 
@@ -108,7 +132,7 @@ public sealed class PlatformAiDefaultKeyEditor : UserControl
             return null;
         };
         if (!await dialog.ShowDialog<bool>(owner))
-            return;
+            return null;
         var id = create ? $"platform-ai:{Guid.NewGuid():N}" : preset.Id;
         var edited = form.Build(preset, id);
         var entry = create ? new SharedPlatformAiPreset(edited) : selected with { Model = edited };
@@ -117,6 +141,7 @@ public sealed class PlatformAiDefaultKeyEditor : UserControl
         if (editedKey.Length > 0 ||
             string.Equals(PlatformAiServiceKey.OriginOf(edited.Endpoint), originalOrigin, StringComparison.OrdinalIgnoreCase))
             settings.SetServiceKey(edited.Endpoint, editedKey);
+        return id;
     }
 
     private static TextBox Secret(string value) => new()

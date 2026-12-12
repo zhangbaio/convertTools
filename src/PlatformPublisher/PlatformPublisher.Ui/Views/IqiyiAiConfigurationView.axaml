@@ -1,0 +1,62 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="PlatformPublisher.Desktop.Views.IqiyiAiConfigurationView">
+    <StackPanel Spacing="8">
+        <TextBlock Text="AI 生成" Classes="configurationHeading" />
+        <TextBlock Text="AI 文本模型" FontWeight="SemiBold" />
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <ComboBox x:Name="TextModelPicker" Classes="configurationInput" ItemsSource="{Binding TextChoices}"
+                      SelectedItem="{Binding SelectedText}" HorizontalAlignment="Stretch" AutomationProperties.Name="AI 文本模型">
+                <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Grid.Column="1" Content="详细配置…" Tag="text-edit" Click="OnModelClick" />
+            <Button Grid.Column="2" Content="新建预设…" Tag="text-new" Click="OnModelClick" />
+        </Grid>
+        <TextBlock Text="文本提示词" FontWeight="SemiBold" />
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <TextBox x:Name="TextPromptInput" Classes="configurationInput" Text="{Binding TextPrompt}" AcceptsReturn="True"
+                     TextWrapping="Wrap" MinHeight="124" MaxHeight="230" AutomationProperties.Name="文本提示词" />
+            <Button Grid.Column="1" Content="恢复默认" Tag="text" VerticalAlignment="Top" Click="OnResetClick" />
+        </Grid>
+        <Expander Header="分类、受众和标签候选" HorizontalContentAlignment="Stretch">
+            <StackPanel Spacing="7">
+                <TextBlock Text="候选每行填写「代码=名称」。没有可用候选时，可直接在单剧表单填写。" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="10">
+                    <TextBox Classes="configurationInput" Watermark="短剧分类" Text="{Binding CategoryOptions}" AcceptsReturn="True"
+                             MinHeight="68" MaxHeight="150" AutomationProperties.Name="短剧分类候选" />
+                    <TextBox Grid.Column="1" Classes="configurationInput" Watermark="漫剧受众" Text="{Binding AudienceOptions}"
+                             AcceptsReturn="True" MinHeight="68" MaxHeight="150" AutomationProperties.Name="漫剧受众候选" />
+                    <TextBox Grid.Column="2" Classes="configurationInput" Watermark="标签" Text="{Binding TagOptions}" AcceptsReturn="True"
+                             MinHeight="68" MaxHeight="150" AutomationProperties.Name="标签候选" />
+                </Grid>
+            </StackPanel>
+        </Expander>
+        <TextBlock Text="AI 图片模型" FontWeight="SemiBold" />
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <ComboBox x:Name="ImageModelPicker" Classes="configurationInput" ItemsSource="{Binding ImageChoices}"
+                      SelectedItem="{Binding SelectedImage}" HorizontalAlignment="Stretch" AutomationProperties.Name="AI 图片模型">
+                <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Grid.Column="1" Content="详细配置…" Tag="image-edit" Click="OnModelClick" />
+            <Button Grid.Column="2" Content="新建预设…" Tag="image-new" Click="OnModelClick" />
+        </Grid>
+        <TextBlock Text="海报模式" FontWeight="SemiBold" />
+        <WrapPanel ItemSpacing="12">
+            <RadioButton x:Name="DirectMode" Content="AI 直接生成" IsChecked="{Binding IsDirect, Mode=TwoWay}" />
+            <RadioButton x:Name="FixedTitleMode" Content="生成无字底图后用固定字体写入" IsChecked="{Binding IsFixedTitle, Mode=TwoWay}" />
+        </WrapPanel>
+        <TextBlock Text="3:4 竖版海报提示词" FontWeight="SemiBold" />
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <TextBox Classes="configurationInput" Text="{Binding PortraitPrompt}" AcceptsReturn="True"
+                     TextWrapping="Wrap" MinHeight="110" MaxHeight="230" AutomationProperties.Name="竖版海报提示词" />
+            <Button Grid.Column="1" Content="恢复默认" Tag="portrait" VerticalAlignment="Top" Click="OnResetClick" />
+        </Grid>
+        <TextBlock Text="16:9 横版海报提示词" FontWeight="SemiBold" />
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <TextBox Classes="configurationInput" Text="{Binding LandscapePrompt}" AcceptsReturn="True"
+                     TextWrapping="Wrap" MinHeight="110" MaxHeight="230" AutomationProperties.Name="横版海报提示词" />
+            <Button Grid.Column="1" Content="恢复默认" Tag="landscape" VerticalAlignment="Top" Click="OnResetClick" />
+        </Grid>
+        <TextBlock Classes="pageSummary" Text="{Binding Status}" TextWrapping="Wrap" />
+    </StackPanel>
+</UserControl>

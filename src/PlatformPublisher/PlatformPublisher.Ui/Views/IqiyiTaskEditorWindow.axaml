@@ -1,0 +1,73 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:PlatformPublisher.Desktop.Views"
+        x:Class="PlatformPublisher.Desktop.Views.IqiyiTaskEditorWindow"
+        Width="830" Height="720" MinWidth="530" MinHeight="430"
+        WindowStartupLocation="CenterOwner" Title="编辑爱奇艺发布表单">
+    <Grid Margin="16,12" RowDefinitions="*,Auto,Auto" RowSpacing="10">
+        <ScrollViewer>
+            <StackPanel Spacing="11" Margin="0,0,8,0">
+                <TextBlock x:Name="SourceLabel" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBox x:Name="VideoFolder" Watermark="默认使用项目下的 videos 或项目目录"
+                             AutomationProperties.Name="分集目录" />
+                    <Button Grid.Column="1" Content="选择分集目录" Click="OnVideoFolderClick" />
+                </Grid>
+                <Expander x:Name="Preview" Header="分集预检结果" HorizontalContentAlignment="Stretch">
+                    <StackPanel Spacing="8">
+                        <TextBlock x:Name="Validation" TextWrapping="Wrap" />
+                        <ListBox x:Name="EpisodeList" MaxHeight="150" AutomationProperties.Name="分集预检列表">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid ColumnDefinitions="58,*,72" ColumnSpacing="8">
+                                        <TextBlock Text="{Binding Number, StringFormat='第 {0} 集'}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding FileName}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Grid.Column="2" Text="{Binding Duration}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </Expander>
+                <Border x:Name="AiTextReviewPanel" IsVisible="False" Classes="controlsFrame" Padding="9">
+                    <StackPanel Spacing="7">
+                        <TextBlock Text="待确认的 AI 文本" FontWeight="SemiBold" />
+                        <TextBlock x:Name="AiTextPreview" TextWrapping="Wrap" />
+                        <WrapPanel ItemSpacing="8">
+                            <Button Content="应用 AI 文本" Click="OnApplyAiTextClick" />
+                            <Button Content="弃用 AI 文本" Click="OnDiscardAiTextClick" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+                <Border x:Name="AiPosterReviewPanel" IsVisible="False" Classes="controlsFrame" Padding="9">
+                    <StackPanel Spacing="7">
+                        <TextBlock Text="待确认的 AI 海报" FontWeight="SemiBold" />
+                        <TextBlock x:Name="PosterTitlePreview" TextWrapping="Wrap" />
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                            <Image x:Name="AiPortraitPreview" Height="160" Stretch="Uniform" AutomationProperties.Name="AI 竖版海报预览" />
+                            <Image Grid.Column="1" x:Name="AiLandscapePreview" Height="160" Stretch="Uniform" AutomationProperties.Name="AI 横版海报预览" />
+                        </Grid>
+                        <WrapPanel ItemSpacing="8">
+                            <Button x:Name="ApplyAiPosterButton" Content="应用 AI 海报" Click="OnApplyAiPosterClick" />
+                            <Button Content="弃用 AI 海报" Click="OnDiscardAiPosterClick" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+                <TextBox x:Name="SeriesTitle" Watermark="剧名" AutomationProperties.Name="剧名" />
+                <TextBox x:Name="Synopsis" Watermark="简介" AcceptsReturn="True" TextWrapping="Wrap"
+                         MinHeight="74" MaxHeight="220" AutomationProperties.Name="简介" />
+                <TextBox x:Name="Recommendation" Watermark="推荐语" AutomationProperties.Name="推荐语" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                    <TextBox x:Name="Category" Watermark="分类 / 受众" AutomationProperties.Name="分类或受众" />
+                    <TextBox Grid.Column="1" x:Name="Tags" Watermark="标签" AutomationProperties.Name="标签" />
+                </Grid>
+                <views:IqiyiPublishingOptionsView x:Name="OptionsView" />
+            </StackPanel>
+        </ScrollViewer>
+        <TextBlock Grid.Row="1" x:Name="Status" TextWrapping="Wrap" />
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="取消" Click="OnCancelClick" />
+            <Button Content="保存表单" Classes="accent" Click="OnSaveClick" />
+        </StackPanel>
+    </Grid>
+</Window>

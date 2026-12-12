@@ -1,0 +1,71 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="PlatformPublisher.Desktop.Views.IqiyiPublishingOptionsView">
+    <StackPanel Spacing="10">
+        <Border Classes="panel controlsFrame" Padding="12">
+            <StackPanel Spacing="8">
+                <TextBlock Text="类型、版权与授权" Classes="configurationHeading" />
+                <TextBlock Text="剧集类型" Classes="configurationLabel" />
+                <ComboBox Width="170" Classes="configurationInput" SelectedIndex="{Binding DramaTypeIndex}" AutomationProperties.Name="剧集类型">
+                    <ComboBoxItem Content="短剧" />
+                    <ComboBoxItem Content="漫剧" />
+                </ComboBox>
+                <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="版权方" Classes="configurationLabel" />
+                        <TextBox Classes="configurationInput" Text="{Binding CopyrightOwner}" AutomationProperties.Name="版权方" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="4">
+                        <TextBlock Text="声明人" Classes="configurationLabel" />
+                        <TextBox Classes="configurationInput" Text="{Binding Declarant}" AutomationProperties.Name="声明人" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Spacing="4">
+                        <TextBlock Text="制作方" Classes="configurationLabel" />
+                        <TextBox Classes="configurationInput" Text="{Binding Producer}" AutomationProperties.Name="制作方" />
+                    </StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="授权期限（年）" Classes="configurationLabel" />
+                        <TextBox Classes="configurationInput" Text="{Binding Years}" AutomationProperties.Name="授权期限" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="4">
+                        <TextBlock Text="授权地域" Classes="configurationLabel" />
+                        <TextBox Classes="configurationInput" Text="{Binding Territory}" AutomationProperties.Name="授权地域" />
+                    </StackPanel>
+                </Grid>
+                <WrapPanel ItemSpacing="12">
+                    <CheckBox Content="小程序投流" IsChecked="{Binding MiniProgram}" />
+                    <CheckBox Content="快手自建站" IsChecked="{Binding KuaishouSite}" />
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+        <Border Classes="panel controlsFrame" Padding="12">
+            <StackPanel Spacing="8">
+                <TextBlock Text="封面与版权材料" Classes="configurationHeading" />
+                <Grid ColumnDefinitions="122,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="8">
+                    <TextBlock Classes="configurationLabel" Text="3:4 竖版海报" VerticalAlignment="Center" />
+                    <TextBox Grid.Column="1" Classes="configurationInput" Text="{Binding PortraitPoster}" AutomationProperties.Name="竖版海报" />
+                    <Button Grid.Column="2" Content="选择竖版" Tag="Portrait" Click="OnMaterialClick" />
+                    <TextBlock Grid.Row="1" Classes="configurationLabel" Text="16:9 横版海报" VerticalAlignment="Center" />
+                    <TextBox Grid.Row="1" Grid.Column="1" Classes="configurationInput" Text="{Binding LandscapePoster}" AutomationProperties.Name="横版海报" />
+                    <Button Grid.Row="1" Grid.Column="2" Content="选择横版" Tag="Landscape" Click="OnMaterialClick" />
+                    <TextBlock Grid.Row="2" Classes="configurationLabel" Text="公章图片" VerticalAlignment="Center" />
+                    <TextBox Grid.Row="2" Grid.Column="1" Classes="configurationInput" Text="{Binding StampImage}" AutomationProperties.Name="公章图片" />
+                    <Button Grid.Row="2" Grid.Column="2" Content="选择公章" Tag="Stamp" Click="OnMaterialClick" />
+                    <TextBlock Grid.Row="3" Classes="configurationLabel" Text="版权材料" VerticalAlignment="Center" />
+                    <TextBox Grid.Row="3" Grid.Column="1" Classes="configurationInput" Text="{Binding CopyrightDocument}" AutomationProperties.Name="版权材料" />
+                    <Button Grid.Row="3" Grid.Column="2" Content="选择材料" Tag="Copyright" Click="OnMaterialClick" />
+                    <TextBlock Grid.Row="4" Classes="configurationLabel" Text="工程图" VerticalAlignment="Center" />
+                    <TextBox Grid.Row="4" Grid.Column="1" Classes="configurationInput" Text="{Binding ProjectImage}" AutomationProperties.Name="工程图" />
+                    <Button Grid.Row="4" Grid.Column="2" Content="选择工程图" Tag="Project" Click="OnMaterialClick" />
+                    <TextBlock Grid.Row="5" Classes="configurationLabel" Text="短剧预告或花絮" VerticalAlignment="Center" IsVisible="{Binding IsShortDrama}" />
+                    <TextBox Grid.Row="5" Grid.Column="1" Classes="configurationInput" Text="{Binding Trailer}" AutomationProperties.Name="短剧预告或花絮"
+                             IsVisible="{Binding IsShortDrama}" />
+                    <Button Grid.Row="5" Grid.Column="2" Content="选择预告" Tag="Trailer" Click="OnMaterialClick" IsVisible="{Binding IsShortDrama}" />
+                </Grid>
+                <TextBlock x:Name="MaterialError" IsVisible="False" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

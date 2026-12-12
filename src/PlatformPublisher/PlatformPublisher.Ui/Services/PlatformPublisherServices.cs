@@ -4,6 +4,7 @@ using PlatformPublisher.Common.Models;
 using PlatformPublisher.Common.Publishing;
 using PlatformPublisher.Common.Services;
 using PlatformPublisher.Kuaishou.Publishing;
+using PlatformPublisher.Iqiyi.Publishing;
 using PlatformPublisher.Weixin.Publishing;
 using PlatformPublisher.Desktop.ViewModels;
 using ShortDrama.Infrastructure.Automation;
@@ -60,6 +61,13 @@ internal static class PlatformPublisherServices
             return database;
         });
         services.AddSingleton<IJsonSettingStore, JsonSettingStore>();
+        services.AddSingleton<IqiyiWorkspaceStore>();
+        services.AddSingleton<IqiyiProjectImporter>();
+        services.AddSingleton<IqiyiPackageExporter>();
+        services.AddSingleton<IIqiyiAiCatalog, IqiyiSharedAiCatalog>();
+        services.AddSingleton<IIqiyiAiGenerator, IqiyiAiService>();
+        services.AddSingleton<IqiyiQueue>();
+        services.AddSingleton<IqiyiWorkspaceViewModel>();
         services.AddSingleton<ISecureBlobStore, SecureBlobStore>();
         if (OperatingSystem.IsMacOS())
             services.AddSingleton<IDataProtector, MacKeychainDataProtector>();

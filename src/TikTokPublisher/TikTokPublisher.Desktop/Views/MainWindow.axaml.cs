@@ -8,7 +8,13 @@ using Avalonia.Media;
 using Avalonia.Layout;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using PlatformPublisher.Common.Services;
 using PlatformPublisher.Desktop.Services;
+using PlatformPublisher.Desktop.ViewModels;
+using PlatformPublisher.Iqiyi.Publishing;
+using PlatformPublisher.Persistence;
+using ShortDrama.Infrastructure.Parsing;
+using ShortDrama.Infrastructure.Process;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
 using PublisherShared.Licensing;
@@ -27,6 +33,7 @@ public partial class MainWindow : Window
     private readonly AccountStore _accountStore = new();
     private readonly BrowserSessionHost _browserHost = new();
     private readonly MainViewModel _viewModel;
+    private readonly IqiyiWorkspaceViewModel _iqiyiWorkspace;
     private readonly TikTokAccountInventorySyncCoordinator _accountInventorySync;
     private readonly Dictionary<string, CancellationTokenSource> _accountLoginAttempts = new(StringComparer.Ordinal);
     private string _activeNavTag = "queue";
@@ -63,6 +70,12 @@ public partial class MainWindow : Window
         _accountInventorySync = new TikTokAccountInventorySyncCoordinator(_accountStore);
         InitializeComponent();
         DataContext = _viewModel;
+        var iqiyiStore = new IqiyiWorkspaceStore(new PlatformDatabase(PlatformPublisherPaths.MainDatabasePath));
+        var iqiyiQueue = new IqiyiQueue(
+            new IqiyiProjectImporter(new TxtProjectInfoParser(), new ExternalProcessRunner()),
+            new IqiyiPackageExporter(), iqiyiStore, new IqiyiAiService(new IqiyiSharedAiCatalog()));
+        _iqiyiWorkspace = new IqiyiWorkspaceViewModel(iqiyiQueue, iqiyiStore);
+        IqiyiWorkspace.DataContext = _iqiyiWorkspace;
 
         _browserHost.Attach(BrowserHostMount);
         _browserHost.PresentationLayoutChanged += () =>
@@ -121,7 +134,8 @@ public partial class MainWindow : Window
         SettingsView.Bind(_viewModel.SystemSettings);
         ClientUpdateCoordinator.Bind(
             () => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
-                  WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning || _viewModel.DramaDownload.IsDownloading,
+                  WeixinWorkspace.HasActiveUploads || _iqiyiWorkspace.IsBusy || MaterialClipPage.IsRunning ||
+                  _viewModel.DramaDownload.IsDownloading,
             _viewModel.FlushActiveAccountSelection);
         SettingsView.BindServices(_viewModel.SystemServices);
         _viewModel.SystemServices.BindManagementSeriesSync(async ct =>
@@ -393,6 +407,7 @@ public partial class MainWindow : Window
                 _viewModel.StopQueuesForExitAsync(),
                 _viewModel.DramaDownload.StopForExitAsync(),
                 KuaishouWorkspace.StopForExitAsync(),
+                _iqiyiWorkspace.StopAsync(),
                 WaitForOtherWorkToStopAsync(),
                 MediaProcessGroup.Shared.StopAsync());
 
@@ -530,6 +545,7 @@ public partial class MainWindow : Window
         _viewModel.StatusMessage = message;
         _viewModel.RequestStopQueue();
         WeixinWorkspace.StopUploads();
+        _iqiyiWorkspace.Cancel();
         HideForLicenseGate();
 
         var loggedIn = await ShowLicenseLoginDialogAsync(message, standalone: true);
@@ -912,6 +928,7 @@ public partial class MainWindow : Window
         "material-clip" => ClientFeaturePermissions.Allows("edit"),
         "queue" => ClientFeaturePermissions.Allows("tiktok"),
         "kuaishou" => ClientFeaturePermissions.Allows("kuaishou"),
+        "iqiyi" => ClientFeaturePermissions.Allows("iqiyi"),
         "weixin" => ClientFeaturePermissions.Allows("weixin"),
         "analytics" => ClientFeaturePermissions.AllowsFromManagement("analytics"),
         _ => true,
@@ -1037,6 +1054,9 @@ public partial class MainWindow : Window
                 DedupAccountView.RefreshSelectedAccount();
         }
         SetUploadWorkspacePresentation(KuaishouWorkspace, showUploadWorkspaces, kuaishouActive);
+        IqiyiWorkspace.IsVisible = tag == "iqiyi";
+        if (IqiyiWorkspace.IsVisible)
+            IqiyiWorkspace.Activate();
         WeixinWorkspace.IsVisible = tag == "weixin";
         if (WeixinWorkspace.IsVisible)
             _ = WeixinWorkspace.ActivateAsync();
