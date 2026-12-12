@@ -325,32 +325,6 @@
         <Setter Property="BorderThickness" Value="1,1,0,0" />
     </Style>
 
-    <!-- 顶部水平一级 TAB（对齐 Python Qt 客户端） -->
-    <Style Selector="Button.topNavItem">
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="BorderThickness" Value="0,0,0,3" />
-        <Setter Property="BorderBrush" Value="Transparent" />
-        <Setter Property="CornerRadius" Value="0" />
-        <Setter Property="Padding" Value="18,12,18,10" />
-        <Setter Property="Margin" Value="0,0,4,0" />
-        <Setter Property="FontSize" Value="22" />
-        <Setter Property="Foreground" Value="#111827" />
-    </Style>
-
-    <Style Selector="Button.topNavItem:pointerover /template/ ContentPresenter">
-        <Setter Property="Background" Value="#F4F8FC" />
-    </Style>
-
-    <Style Selector="Button.topNavItemActive">
-        <Setter Property="BorderBrush" Value="{StaticResource PythonPrimaryBrush}" />
-        <Setter Property="Foreground" Value="{StaticResource PythonPrimaryBrush}" />
-        <Setter Property="FontWeight" Value="Bold" />
-    </Style>
-
-    <Style Selector="Button.topNavItemActive /template/ ContentPresenter">
-        <Setter Property="Background" Value="{StaticResource PythonNavSelectedBg}" />
-    </Style>
-
     <Style Selector="TabControl">
         <Setter Property="Background" Value="Transparent" />
     </Style>
@@ -364,6 +338,32 @@
     <Style Selector="TabItem:selected">
         <Setter Property="Foreground" Value="{StaticResource PythonPrimaryBrush}" />
         <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <!-- 顶部水平一级 TAB（对齐 Python Qt 客户端） -->
+    <Style Selector="Button.topNavItem, TabControl.downloadTabs TabItem">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0,0,0,3" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="CornerRadius" Value="0" />
+        <Setter Property="Padding" Value="18,12,18,10" />
+        <Setter Property="Margin" Value="0,0,4,0" />
+        <Setter Property="FontSize" Value="22" />
+        <Setter Property="Foreground" Value="#111827" />
+    </Style>
+
+    <Style Selector="Button.topNavItem:pointerover /template/ ContentPresenter, TabControl.downloadTabs TabItem:pointerover /template/ ContentPresenter">
+        <Setter Property="Background" Value="#F4F8FC" />
+    </Style>
+
+    <Style Selector="Button.topNavItemActive, TabControl.downloadTabs TabItem:selected">
+        <Setter Property="BorderBrush" Value="{StaticResource PythonPrimaryBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource PythonPrimaryBrush}" />
+        <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+
+    <Style Selector="Button.topNavItemActive /template/ ContentPresenter, TabControl.downloadTabs TabItem:selected /template/ ContentPresenter">
+        <Setter Property="Background" Value="{StaticResource PythonNavSelectedBg}" />
     </Style>
 
     <Style Selector="TabControl.secondaryTabs">
@@ -410,7 +410,7 @@
         <Setter Property="Padding" Value="8,4" />
     </Style>
 
-    <Style Selector="Window.compact Button.topNavItem">
+    <Style Selector="Window.compact Button.topNavItem, Window.compact TabControl.downloadTabs TabItem">
         <Setter Property="FontSize" Value="15" />
         <Setter Property="Padding" Value="12,6,12,4" />
         <Setter Property="MinHeight" Value="0" />
