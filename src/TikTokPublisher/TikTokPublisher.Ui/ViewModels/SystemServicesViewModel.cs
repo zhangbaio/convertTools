@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using TikTokPublisher.Core.Archive;
 using PublisherShared.Licensing;
 using TikTokPublisher.Core.Models;
+using TikTokPublisher.Core.Licensing;
 using TikTokPublisher.Core.Queue;
 using TikTokPublisher.Core.Services;
 
@@ -16,7 +17,6 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     public event Action? ConfigImported;
     public event Action<bool>? PlatformCloudConfigImported;
     public event Action? ComputerNameSaved;
-
     [ObservableProperty] private bool _managementSeriesSyncAvailable;
     [ObservableProperty] private string _managementSeriesSyncStatus = "";
 
@@ -30,13 +30,11 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
 
     [ObservableProperty] private string _authServerUrl = "";
     [ObservableProperty] private string _computerAlias = "";
-    [ObservableProperty] private string _licenseSummary = "未登录";
     [ObservableProperty] private string _loginAccount = "";
     [ObservableProperty] private string _loginPassword = "";
     [ObservableProperty] private string _loginStatus = "";
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private bool _cloudConfigSyncEnabled;
-    [ObservableProperty] private string _xingeRemoteStatus = "XINGE 等待软件登录";
     [ObservableProperty] private string _videoTranslateEngine = "volc";
     [ObservableProperty] private string _videoTranslateSourceLanguage = "en";
     [ObservableProperty] private string _videoTranslateTargetLanguage = "zh";
@@ -57,10 +55,10 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     {
         var settings = ClientSettingsStore.Load();
         var state = LicenseStore.Load();
-        AuthServerUrl = FirstNonEmpty(settings.AuthServerUrl, state.ServerUrl, LicenseServerTrust.ProductionOrigin);
+        AuthServerUrl = LicenseServerTrust.ProductionOrigin;
         ComputerAlias = XingeRuntimeConnection.ReadComputerAlias();
         LoginAccount = settings.AuthAccount ?? "";
-        LoginPassword = settings.AuthPassword ?? "";
+        LoginPassword = LicenseSettingsBridge.ResolveSavedPassword(settings);
         VideoTranslateEngine = settings.VideoTranslateEngine;
         VideoTranslateSourceLanguage = settings.VideoTranslateSourceLanguage;
         VideoTranslateTargetLanguage = settings.VideoTranslateTargetLanguage;
@@ -73,28 +71,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
         VideoTranslateFontSize = settings.VideoTranslateFontSize;
         VideoTranslateMarginV = settings.VideoTranslateMarginV;
         VideoTranslateBilingual = settings.VideoTranslateBilingual;
-        RefreshLicenseSummary();
-    }
-
-    partial void OnXingeRemoteStatusChanged(string value) =>
-        OnPropertyChanged(nameof(ServiceSummaryText));
-
-    [RelayCommand]
-    private void RefreshLicenseSummary()
-    {
-        var state = LicenseStore.Load();
-        CloudConfigSyncEnabled = state.IsActivated();
-        if (!state.IsActivated())
-        {
-            LicenseSummary = "未登录";
-            return;
-        }
-
-        var account = string.IsNullOrWhiteSpace(state.AccountUsername) ? state.LicenseKey : state.AccountUsername;
-        var masked = string.IsNullOrWhiteSpace(state.LicenseKeyMasked)
-            ? LicenseStore.MaskLicenseKey(account)
-            : state.LicenseKeyMasked;
-        LicenseSummary = $"已登录：{masked} | 设备：{state.MachineId[..Math.Min(8, state.MachineId.Length)]}…";
+        UpdateLicenseDisplay(state);
     }
 
     [RelayCommand]
@@ -116,7 +93,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
             ClientSettingsStore.Save(settings);
 
             LoginStatus = "登录成功";
-            RefreshLicenseSummary();
+            RefreshLicenseSummaryDisplay();
             StatusRequested?.Invoke("授权登录成功");
         }
         catch (Exception ex)
@@ -134,24 +111,16 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     private Task LogoutAsync() => ClearLicenseLoginAsync();
 
     [RelayCommand]
-    private void SaveAuthServerUrl()
+    private void SaveComputerAlias()
     {
-        if (!LicenseServerTrust.IsTrustedOrigin(AuthServerUrl))
-        {
-            StatusRequested?.Invoke(LicenseServerTrust.InvalidServerMessage);
-            return;
-        }
         try { XingeRuntimeConnection.SaveComputerAlias(ComputerAlias); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             StatusRequested?.Invoke(ex.Message);
             return;
         }
-        var settings = ClientSettingsStore.Load();
-        ApplyAuthorizationSettings(settings);
-        ClientSettingsStore.Save(settings);
         ComputerNameSaved?.Invoke();
-        StatusRequested?.Invoke("授权配置已保存");
+        StatusRequested?.Invoke("本机名称已保存");
     }
 
     private void ApplyAuthorizationSettings(ClientSettings settings)

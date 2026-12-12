@@ -2,78 +2,113 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:converters="using:Avalonia.Data.Converters"
              xmlns:vm="using:TikTokPublisher.Ui.ViewModels"
-             xmlns:views="using:TikTokPublisher.Ui.Views"
              x:Class="TikTokPublisher.Ui.Views.SystemServicesView"
              x:DataType="vm:SystemServicesViewModel"
              Background="{StaticResource PythonPageBgBrush}">
     <UserControl.Styles>
         <StyleInclude Source="avares://TikTokPublisher.Ui/Themes/ConfigurationFormStyles.axaml" />
+        <Style Selector="Border.licenseCard">
+            <Setter Property="Background" Value="{StaticResource PythonPanelBgBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource PythonPanelBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="18" />
+        </Style>
+        <Style Selector="Border.licenseStatus">
+            <Setter Property="Background" Value="{StaticResource PythonPageBgBrush}" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="8,3" />
+        </Style>
+        <Style Selector="Border.licenseStatus.active">
+            <Setter Property="Background" Value="#DEF4EB" />
+        </Style>
+        <Style Selector="Border.licenseStatus.active TextBlock">
+            <Setter Property="Foreground" Value="#08694C" />
+        </Style>
     </UserControl.Styles>
 
-
-    <ScrollViewer>
-        <StackPanel Spacing="12" Margin="4" MaxWidth="1080">
-            <TextBlock Text="{Binding ServiceSummaryText}" Classes="pageSummary" TextWrapping="Wrap" />
-            <Grid ColumnDefinitions="120,*"
-                  RowDefinitions="Auto,Auto,Auto,Auto"
-                  RowSpacing="10"
-                  ColumnSpacing="10">
-                <TextBlock Grid.Row="0" Grid.Column="0" Text="授权状态" VerticalAlignment="Top" Margin="0,6,0,0" />
-                <TextBox Classes="configurationInput" Grid.Row="0"
-                         Grid.Column="1"
-                         Text="{Binding LicenseSummary}"
-                         IsReadOnly="True"
-                         AcceptsReturn="True"
-                         TextWrapping="Wrap"
-                         Height="120" />
-
-                <TextBlock Grid.Row="1" Grid.Column="0" Text="服务器地址" VerticalAlignment="Center" />
-                <TextBox Classes="configurationInput" Grid.Row="1"
-                         Grid.Column="1"
-                         Text="{Binding AuthServerUrl}" />
-
-                <TextBlock Grid.Row="2" Grid.Column="0" Text="联网校验间隔" VerticalAlignment="Center" />
-                <NumericUpDown Classes="configurationInput" Grid.Row="2"
-                               Grid.Column="1"
-                               Value="{Binding LicenseVerifyIntervalMinutes, Mode=OneWay}"
-                               Minimum="1"
-                               Maximum="60"
-                               IsEnabled="False"
-                               Width="170"
-                               HorizontalAlignment="Left"
-                               FormatString="0 分钟（系统固定）" />
-                <TextBlock Grid.Row="3" Text="本机电脑名称" VerticalAlignment="Center" />
-                <TextBox Classes="configurationInput" Grid.Row="3" Grid.Column="1"
-                         Text="{Binding ComputerAlias}" MaxLength="40" Watermark="留空使用系统电脑名" />
-            </Grid>
-
-            <StackPanel Orientation="Horizontal" Spacing="8">
-                <Button Content="保存授权配置" Command="{Binding SaveAuthServerUrlCommand}" />
-                <Button Content="登录 / 更换账号" Click="OnLicenseLoginClick" Classes="primaryAction" />
-                <Button Content="退出登录 / 清除本机登录" Click="OnLicenseLogoutClick" />
-                <Button Content="导出配置" Click="OnExportConfigClick" />
-                <Button Content="导入配置" Click="OnImportConfigClick" />
-            </StackPanel>
-            <TextBlock Text="{Binding LoginStatus}" Classes="pageSummary" TextWrapping="Wrap" />
-
-            <Border Classes="licenseCard" IsVisible="{Binding ManagementSeriesSyncAvailable}">
-                <StackPanel Spacing="8">
-                    <TextBlock Text="管理系统同步" Classes="configurationHeading" />
-                    <WrapPanel Orientation="Horizontal" ItemSpacing="8">
-                        <Button Content="同步剧集数据" Click="OnSyncManagementSeriesClick"
-                                IsEnabled="{Binding !IsBusy}" />
-                        <Button x:Name="CancelManagementSeriesSync" Content="停止同步" Click="OnCancelManagementSeriesClick"
-                                IsVisible="False" />
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <Grid x:Name="AuthorizationLayout" ColumnDefinitions="*" RowDefinitions="Auto,Auto,Auto,Auto"
+              ColumnSpacing="14" RowSpacing="14" Margin="4" MaxWidth="1080" SizeChanged="OnAuthorizationLayoutSizeChanged">
+            <Border Classes="licenseCard">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="当前账号" Classes="configurationHeading" />
+                    <TextBlock Text="{Binding AuthorizationAccount}" FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+                        <Button Content="{Binding AuthorizationLoginLabel}" Click="OnLicenseLoginClick"
+                                Classes="primaryAction" IsEnabled="{Binding !IsBusy}" />
+                        <Button Content="退出登录" Click="OnLicenseLogoutClick"
+                                IsVisible="{Binding HasAuthorizationSession}" IsEnabled="{Binding !IsBusy}" />
                     </WrapPanel>
-                    <TextBlock Text="{Binding ManagementSeriesSyncStatus}" Classes="pageSummary" TextWrapping="Wrap"
-                               IsVisible="{Binding ManagementSeriesSyncStatus, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
                 </StackPanel>
             </Border>
 
-            <Separator />
-            <TextBlock Text="客户端更新" Classes="configurationHeading" />
-            <TextBlock Text="{Binding ClientVersion, StringFormat='当前版本 {0}'}" Classes="pageSummary" />
-            <Button Content="检查更新" Click="OnCheckClientUpdateClick" Classes="primaryAction" HorizontalAlignment="Left" />
-        </StackPanel>
+            <Border x:Name="AuthorizationDeviceCard" Grid.Row="1" Classes="licenseCard">
+                <StackPanel Spacing="14">
+                    <TextBlock Text="授权与设备" Classes="configurationHeading" />
+                    <Grid ColumnDefinitions="Auto,*" RowDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="20" RowSpacing="12">
+                        <TextBlock Grid.Row="0" Text="授权状态" Classes="pageSummary" />
+                        <Border Grid.Row="0" Grid.Column="1" Classes="licenseStatus"
+                                Classes.active="{Binding AuthorizationActive}" HorizontalAlignment="Left">
+                            <TextBlock Text="{Binding AuthorizationStatus}" FontWeight="SemiBold" />
+                        </Border>
+                        <TextBlock Grid.Row="1" Text="设备编号" Classes="pageSummary" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding AuthorizationDevice}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="2" Text="最近成功校验" Classes="pageSummary" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding AuthorizationLastVerified}" TextWrapping="Wrap" />
+                        <TextBlock Grid.Row="3" Text="有效期至" Classes="pageSummary" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding AuthorizationExpiresAt}" TextWrapping="Wrap" />
+                    </Grid>
+                    <Button Content="刷新状态" Command="{Binding RefreshAuthorizationCommand}"
+                            IsEnabled="{Binding !IsBusy}" HorizontalAlignment="Left" />
+                    <TextBlock Text="{Binding LoginStatus}" Classes="pageSummary" TextWrapping="Wrap"
+                               IsVisible="{Binding LoginStatus, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="ClientVersionCard" Grid.Row="2" Classes="licenseCard">
+                <StackPanel Spacing="10">
+                    <TextBlock Text="客户端更新" Classes="configurationHeading" />
+                    <TextBlock Text="{Binding ClientVersion, StringFormat='当前版本 {0}'}" Classes="pageSummary" />
+                    <Button Content="检查更新" Click="OnCheckClientUpdateClick" HorizontalAlignment="Left" />
+                </StackPanel>
+            </Border>
+
+            <StackPanel x:Name="AuthorizationSettings" Grid.Row="3" Spacing="8">
+                <Border Classes="licenseCard">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="本机设置" Classes="configurationHeading" />
+                        <TextBlock Text="本机电脑名称" Classes="pageSummary" />
+                        <TextBox Classes="configurationInput" Text="{Binding ComputerAlias}" MaxLength="40"
+                                 Watermark="留空使用系统电脑名" />
+                        <Button Content="保存本机名称" Command="{Binding SaveComputerAliasCommand}" HorizontalAlignment="Left" />
+                    </StackPanel>
+                </Border>
+                <Border Classes="licenseCard" IsVisible="{Binding ManagementSeriesSyncAvailable}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="管理系统同步" Classes="configurationHeading" />
+                        <WrapPanel Orientation="Horizontal" ItemSpacing="8">
+                            <Button Content="同步剧集数据" Click="OnSyncManagementSeriesClick"
+                                    IsEnabled="{Binding !IsBusy}" />
+                            <Button x:Name="CancelManagementSeriesSync" Content="停止同步" Click="OnCancelManagementSeriesClick"
+                                    IsVisible="False" />
+                        </WrapPanel>
+                        <TextBlock Text="{Binding ManagementSeriesSyncStatus}" Classes="pageSummary" TextWrapping="Wrap"
+                                   IsVisible="{Binding ManagementSeriesSyncStatus, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" />
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="licenseCard">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="配置备份" Classes="configurationHeading" />
+                        <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+                            <Button Content="导出配置" Click="OnExportConfigClick" />
+                            <Button Content="导入配置" Click="OnImportConfigClick" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </UserControl>

@@ -18,14 +18,14 @@ public sealed record LicenseLoginDialogResult(
 
 public sealed class LicenseLoginDialog : Window
 {
-    private readonly TextBox _serverUrlBox;
+    private readonly TextBox? _serverUrlBox;
     private readonly TextBox _accountBox;
     private readonly TextBox _passwordBox;
     private readonly TextBox? _licenseCodeBox;
     private readonly TextBlock _statusText;
     private readonly Button _loginButton;
     private readonly Button _cancelButton;
-    private readonly Expander _serverSettings;
+    private readonly Expander? _serverSettings;
     private readonly Button _revealPasswordButton;
     private readonly Dictionary<TextBox, TextBlock> _fieldErrors = new();
     private bool _busy;
@@ -37,7 +37,8 @@ public sealed class LicenseLoginDialog : Window
         string password,
         string message,
         bool requireLicenseCode = false,
-        string licenseCode = "")
+        string licenseCode = "",
+        bool showServerSettings = true)
     {
         Title = "软件授权登录";
         Width = 460;
@@ -91,15 +92,18 @@ public sealed class LicenseLoginDialog : Window
             _licenseCodeBox = new TextBox { Text = licenseCode, Watermark = "请输入授权码" };
             card.Children.Add(BuildField("授权码", _licenseCodeBox));
         }
-        _serverUrlBox = new TextBox { Text = serverUrl, Watermark = "https://服务器地址" };
-        _serverSettings = new Expander
+        if (showServerSettings)
         {
-            Header = "服务器设置",
-            Content = BuildField("服务器地址", _serverUrlBox),
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-        };
-        card.Children.Add(_serverSettings);
+            _serverUrlBox = new TextBox { Text = serverUrl, Watermark = "https://服务器地址" };
+            _serverSettings = new Expander
+            {
+                Header = "服务器设置",
+                Content = BuildField("服务器地址", _serverUrlBox),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            };
+            card.Children.Add(_serverSettings);
+        }
 
         _statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, IsVisible = false };
         card.Children.Add(_statusText);
@@ -162,12 +166,13 @@ public sealed class LicenseLoginDialog : Window
         string serverUrl,
         string account,
         string password,
-        string message = "")
+        string message = "",
+        bool showServerSettings = true)
     {
         if (owner is null)
-            return ShowStandaloneAsync(serverUrl, account, password, message);
+            return ShowStandaloneAsync(serverUrl, account, password, message, showServerSettings: showServerSettings);
 
-        var dialog = new LicenseLoginDialog(serverUrl, account, password, message) { Icon = owner.Icon };
+        var dialog = new LicenseLoginDialog(serverUrl, account, password, message, showServerSettings: showServerSettings) { Icon = owner.Icon };
         return dialog.ShowDialog<LicenseLoginDialogResult?>(owner);
     }
 
@@ -177,9 +182,10 @@ public sealed class LicenseLoginDialog : Window
         string password,
         string message = "",
         bool requireLicenseCode = false,
-        string licenseCode = "")
+        string licenseCode = "",
+        bool showServerSettings = true)
     {
-        var dialog = new LicenseLoginDialog(serverUrl, account, password, message, requireLicenseCode, licenseCode)
+        var dialog = new LicenseLoginDialog(serverUrl, account, password, message, requireLicenseCode, licenseCode, showServerSettings)
         {
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
         };
@@ -197,13 +203,14 @@ public sealed class LicenseLoginDialog : Window
         foreach (var error in _fieldErrors.Values)
             error.IsVisible = false;
         _statusText.IsVisible = false;
-        var serverUrl = string.IsNullOrWhiteSpace(_serverUrlBox.Text)
-            ? LicenseServerTrust.ProductionOrigin : _serverUrlBox.Text.Trim().TrimEnd('/');
+        var configuredServer = _serverUrlBox?.Text?.Trim();
+        var serverUrl = string.IsNullOrWhiteSpace(configuredServer)
+            ? LicenseServerTrust.ProductionOrigin : configuredServer.TrimEnd('/');
         var account = (_accountBox.Text ?? "").Trim();
         var password = _passwordBox.Text ?? "";
         var licenseCode = (_licenseCodeBox?.Text ?? "").Trim();
 
-        if (!LicenseServerTrust.IsTrustedOrigin(serverUrl))
+        if (_serverUrlBox is not null && _serverSettings is not null && !LicenseServerTrust.IsTrustedOrigin(serverUrl))
         {
             _serverSettings.IsExpanded = true;
             ShowFieldError(_serverUrlBox, LicenseServerTrust.InvalidServerMessage);
@@ -232,7 +239,13 @@ public sealed class LicenseLoginDialog : Window
         catch (Exception ex)
         {
             _statusText.Foreground = Brushes.Firebrick;
-            _statusText.Text = ex.Message;
+            _statusText.Text = _serverUrlBox is not null ? ex.Message : ex switch
+            {
+                LicenseNetworkException => "联网失败，请检查网络后再试。",
+                LicenseRejectedException when !ex.Message.Contains("://", StringComparison.Ordinal) &&
+                    !ex.Message.Contains("服务器", StringComparison.Ordinal) => ex.Message,
+                _ => "授权登录失败，请检查账号和密码后重试。",
+            };
             SetBusy(false);
         }
     }
@@ -244,7 +257,8 @@ public sealed class LicenseLoginDialog : Window
         _loginButton.IsEnabled = !busy;
         _revealPasswordButton.IsEnabled = !busy;
         _cancelButton.IsEnabled = !busy;
-        _serverUrlBox.IsEnabled = !busy;
+        if (_serverUrlBox is not null)
+            _serverUrlBox.IsEnabled = !busy;
         _accountBox.IsEnabled = !busy;
         _passwordBox.IsEnabled = !busy;
         if (_licenseCodeBox is not null)

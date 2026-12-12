@@ -132,6 +132,7 @@ public partial class MainWindow : Window
         LogView.Bind(_viewModel, _viewModel.Logs);
         _viewModel.SystemSettings.ShowStartupPageSetting = true;
         SettingsView.Bind(_viewModel.SystemSettings);
+        _viewModel.SystemServices.VerifyAuthorizationAsync = VerifyLicenseOnlineAsync;
         ClientUpdateCoordinator.Bind(
             () => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
                   WeixinWorkspace.HasActiveUploads || _iqiyiWorkspace.IsBusy || MaterialClipPage.IsRunning ||
@@ -486,10 +487,13 @@ public partial class MainWindow : Window
         _licenseVerifyTimer.Start();
     }
 
-    private async void OnLicenseVerifyTimerTick(object? sender, EventArgs e)
+    private async void OnLicenseVerifyTimerTick(object? sender, EventArgs e) =>
+        await VerifyLicenseOnlineAsync();
+
+    private async Task<string> VerifyLicenseOnlineAsync()
     {
         if (_licenseVerifyRunning)
-            return;
+            return "授权正在校验，请稍后刷新。";
 
         _licenseVerifyRunning = true;
         try
@@ -507,7 +511,7 @@ public partial class MainWindow : Window
                 if (_licenseVerifyTimer is { } recoveryTimer)
                     recoveryTimer.Interval = LicenseQueueAccess.RecoveryInterval;
                 _viewModel.StatusMessage = "授权服务暂时无法连接，等待联网复验后继续上传。";
-                return;
+                return "无法联网，已保留上次成功校验记录。";
             }
             catch (LicenseServiceException)
             {
@@ -517,20 +521,21 @@ public partial class MainWindow : Window
             if (state is not null)
             {
                 if (current.Token != state.Token)
-                    return;
+                    return "授权账号已变更，请重新刷新。";
                 SaveVerifiedLicenseState(state);
                 _viewModel.StatusMessage = "软件授权联网校验通过";
-                return;
+                return "授权状态已刷新。";
             }
 
             if (current.IsActivated() && current.Token != previousToken)
-                return;
+                return "授权账号已变更，请重新刷新。";
             _licenseVerifyTimer?.Stop();
             _viewModel.StopXingeRemoteCommandService();
             _viewModel.StatusMessage = "软件授权联网校验失败，软件即将退出。";
             _viewModel.RequestStopQueue();
             _licenseRequiresClose = true;
             Close();
+            return "软件授权已失效，请重新登录。";
         }
         finally
         {
@@ -575,13 +580,15 @@ public partial class MainWindow : Window
                     login.ServerUrl,
                     login.Account,
                     login.Password,
-                    message)
+                    message,
+                    showServerSettings: false)
                 : await LicenseLoginDialog.ShowAsync(
                     this,
                     login.ServerUrl,
                     login.Account,
                     login.Password,
-                    message);
+                    message,
+                    showServerSettings: false);
             if (result is null)
                 return false;
 
@@ -607,7 +614,6 @@ public partial class MainWindow : Window
     {
         LicenseGate.SaveVerifiedState(state);
         _ = RefreshModulePermissionsAsync();
-        _viewModel.SystemServices.Load();
         _viewModel.SystemServices.RefreshLicenseSummaryDisplay();
         _viewModel.StartXingeRemoteCommandService();
     }

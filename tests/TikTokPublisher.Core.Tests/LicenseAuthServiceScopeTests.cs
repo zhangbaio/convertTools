@@ -121,6 +121,22 @@ public sealed class LicenseAuthServiceScopeTests
         transport.RequestCount.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData("https://xinge.dramaflow.vip", true)]
+    [InlineData("https://manjushortdrama.dramaflow.vip", false)]
+    [InlineData("", false)]
+    public void LoginFormDoesNotPrefillPasswordsSavedForAnUntrustedOrigin(string origin, bool allowsPrefill)
+    {
+        var settings = new TikTokPublisher.Core.Models.ClientSettings
+        {
+            AuthServerUrl = origin,
+            AuthPassword = "test-only",
+        };
+
+        TikTokPublisher.Core.Licensing.LicenseSettingsBridge.ResolveSavedPassword(settings)
+            .Should().Be(allowsPrefill ? "test-only" : "");
+    }
+
     [Fact]
     public void ImportedUntrustedServerCannotCarryItsCredentialsToTheOfficialServer()
     {

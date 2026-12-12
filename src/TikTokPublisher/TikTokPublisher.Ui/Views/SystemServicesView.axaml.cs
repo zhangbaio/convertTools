@@ -16,6 +16,22 @@ public partial class SystemServicesView : UserControl
 
     public SystemServicesView() => InitializeComponent();
 
+    private void OnAuthorizationLayoutSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        const double minimumTwoColumnWidth = 740;
+        var useTwoColumns = e.NewSize.Width >= minimumTwoColumnWidth;
+        if (useTwoColumns == (Grid.GetColumn(AuthorizationDeviceCard) == 1))
+            return;
+
+        AuthorizationLayout.ColumnDefinitions = new ColumnDefinitions(useTwoColumns ? "*,*" : "*");
+        AuthorizationLayout.RowDefinitions = new RowDefinitions(useTwoColumns ? "Auto,Auto" : "Auto,Auto,Auto,Auto");
+        Grid.SetColumn(AuthorizationDeviceCard, useTwoColumns ? 1 : 0);
+        Grid.SetRow(AuthorizationDeviceCard, useTwoColumns ? 0 : 1);
+        Grid.SetRow(ClientVersionCard, useTwoColumns ? 1 : 2);
+        Grid.SetColumn(AuthorizationSettings, useTwoColumns ? 1 : 0);
+        Grid.SetRow(AuthorizationSettings, useTwoColumns ? 1 : 3);
+    }
+
     public void Bind(SystemServicesViewModel vm)
     {
         if (_vm is not null)
@@ -29,11 +45,11 @@ public partial class SystemServicesView : UserControl
 
     private async void OnStatusRequested(string message)
     {
-        if (!message.Contains("授权配置已保存", StringComparison.Ordinal))
+        if (!message.Contains("本机名称已保存", StringComparison.Ordinal))
             return;
 
         var owner = TopLevel.GetTopLevel(this) as Window;
-        await InfoDialog.ShowSaveSuccessAsync(owner, "授权配置已保存成功。");
+        await InfoDialog.ShowSaveSuccessAsync(owner, "本机名称已保存。");
     }
 
     private async void OnCheckClientUpdateClick(object? sender, RoutedEventArgs e)
@@ -67,7 +83,8 @@ public partial class SystemServicesView : UserControl
             vm.AuthServerUrl,
             vm.LoginAccount,
             vm.LoginPassword,
-            "登录后将在本机保存授权状态。");
+            "登录后将在本机保存授权状态。",
+            showServerSettings: false);
         if (result is null)
             return;
 
@@ -80,7 +97,7 @@ public partial class SystemServicesView : UserControl
             return;
 
         var owner = TopLevel.GetTopLevel(this) as Window;
-        var confirmed = await ConfirmDialog.ShowAsync(owner, "确认清除", "确认清除本机软件授权登录？");
+        var confirmed = await ConfirmDialog.ShowAsync(owner, "退出登录", "确认退出软件授权账号？");
         if (!confirmed)
             return;
 

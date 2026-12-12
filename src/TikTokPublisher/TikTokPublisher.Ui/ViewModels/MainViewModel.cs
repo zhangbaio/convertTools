@@ -492,7 +492,6 @@ public sealed partial class MainViewModel : ViewModelBase
     {
         var message = XingeRemoteCommandService.StatusWithoutDispatch(LicenseStore.Load()) ??
             _xingeRemoteCommandService.CurrentStatus;
-        SystemServices.XingeRemoteStatus = message;
         if (!string.IsNullOrWhiteSpace(message))
             StatusMessage = message;
     }
