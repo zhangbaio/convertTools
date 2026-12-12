@@ -38,7 +38,6 @@ public static class KuaishouLegacyConfigImporter
         [nameof(KuaishouPersonalConfig.CategoryLevel1)] = "kuaishou_category_level1",
         [nameof(KuaishouPersonalConfig.CategoryLevel2)] = "kuaishou_category_level2",
         [nameof(KuaishouPersonalConfig.CategoryLevel3)] = "kuaishou_category_level3",
-        [nameof(KuaishouPersonalConfig.ProductionYear)] = "kuaishou_production_year",
         [nameof(KuaishouPersonalConfig.ProductionCost)] = "kuaishou_production_cost",
         [nameof(KuaishouPersonalConfig.AverageEpisodeMinutes)] = "kuaishou_episode_average_duration_minutes",
         [nameof(KuaishouPersonalConfig.DirectorInfoJson)] = "kuaishou_director_info_json",

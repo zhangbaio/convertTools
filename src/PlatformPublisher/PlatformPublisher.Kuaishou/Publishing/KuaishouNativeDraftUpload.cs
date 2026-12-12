@@ -374,7 +374,7 @@ internal sealed partial class KuaishouNativeDraftUpload(
             },
             hasFilingNo = false,
             productionForm = MapProductionForm(form.ProductionForm),
-            productionDate = KuaishouSeriesDraft.ChinaMidnightUnixMilliseconds(new DateTime(form.ProductionYear, 1, 1)),
+            productionDate = form.ProductionDate,
             productionCost = cost,
             episodeAvgTime = form.AverageDurationMinutes,
             productionOrg = org,

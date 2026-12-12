@@ -139,7 +139,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
             ProductionForm = form.ProductionForm,
             ProductionCost = double.TryParse(form.ProductionCost, out var cost) ? cost : KuaishouPersonalConfig.DefaultProductionCost,
             EpisodeAvgTime = form.AverageDurationMinutes,
-            ProductionDate = KuaishouSeriesDraft.ChinaMidnightUnixMilliseconds(new DateTime(form.ProductionYear, 1, 1)),
+            ProductionDate = form.ProductionDate,
             DisplayDate = KuaishouSeriesDraft.ChinaMidnightUnixMilliseconds(broadcastDate),
             BroadcastPlatform = form.BroadcastPlatform,
             BroadcastChannel = form.BroadcastChannel,

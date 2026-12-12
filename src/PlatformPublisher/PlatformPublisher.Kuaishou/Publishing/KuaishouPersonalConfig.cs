@@ -62,7 +62,6 @@ public sealed class KuaishouPersonalConfig
     public string ProductMethod { get; set; } = "1";
     public string SeriesContentType { get; set; } = "1";
     [JsonIgnore] public string ProductionForm => "auto";
-    public string ProductionYear { get; set; } = DateTime.Now.Year.ToString();
     public const int DefaultProductionCost = 10;
     public string ProductionCost { get; set; } = DefaultProductionCost.ToString();
     public string AverageEpisodeMinutes { get; set; } = "1";

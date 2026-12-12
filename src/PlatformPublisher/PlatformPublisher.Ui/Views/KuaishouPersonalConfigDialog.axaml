@@ -110,16 +110,19 @@
                             <TextBlock Classes="configurationHeading" Text="剧集与售卖" />
                             <UniformGrid Classes="compactPublishFields" Columns="3" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="出品年份" />
-                                    <TextBox x:Name="ProductionYearBox" Classes="configurationInput" AutomationProperties.Name="出品年份" />
-                                </StackPanel>
-                                <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="制作成本（万元）" />
                                     <TextBox x:Name="ProductionCostBox" Classes="configurationInput" AutomationProperties.Name="制作成本（万元）" />
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="单集平均时长" />
                                     <TextBox x:Name="AverageDurationBox" Classes="configurationInput" AutomationProperties.Name="单集平均时长" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="是否全场景展示" />
+                                    <ComboBox x:Name="RevenueShareFullSceneBox" Classes="configurationInput" SelectedIndex="0" AutomationProperties.Name="是否全场景展示">
+                                        <ComboBoxItem Content="否" />
+                                        <ComboBoxItem Content="是" />
+                                    </ComboBox>
                                 </StackPanel>
                             </UniformGrid>
                             <UniformGrid Classes="compactPublishFields" Columns="3" ColumnSpacing="12" RowSpacing="10">
@@ -142,13 +145,6 @@
                                 <StackPanel Spacing="5" x:Name="SeriesPriceField">
                                     <TextBlock Classes="configurationLabel" Text="整剧价格（元）" />
                                     <TextBox x:Name="SeriesPriceBox" Classes="configurationInput" AutomationProperties.Name="整剧价格（元）" Watermark="例如 1.00" />
-                                </StackPanel>
-                                <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="是否全场景展示" />
-                                    <ComboBox x:Name="RevenueShareFullSceneBox" Classes="configurationInput" SelectedIndex="0" AutomationProperties.Name="是否全场景展示">
-                                        <ComboBoxItem Content="否" />
-                                        <ComboBoxItem Content="是" />
-                                    </ComboBox>
                                 </StackPanel>
                             </UniformGrid>
                             <Border Height="1" Background="#E4E9F0" Margin="0,4" />

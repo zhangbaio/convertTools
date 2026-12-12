@@ -27,7 +27,7 @@ public sealed class KuaishouCloudConfigTransfer(
         nameof(Config.CommitmentRecipientCompanyName), nameof(Config.RealName), nameof(Config.Gender),
         nameof(Config.KuaishouNickname), nameof(Config.KuaishouId), nameof(Config.Username),
         nameof(Config.Category), nameof(Config.CategoryLevel1), nameof(Config.CategoryLevel2), nameof(Config.CategoryLevel3),
-        nameof(Config.ProductMethod), nameof(Config.SeriesContentType), nameof(Config.ProductionYear),
+        nameof(Config.ProductMethod), nameof(Config.SeriesContentType),
         nameof(Config.ProductionCost), nameof(Config.AverageEpisodeMinutes), nameof(Config.BroadcastDate),
         nameof(Config.SaleType), nameof(Config.FreeEpisodeCount), nameof(Config.UnlockEpisodeCount),
         nameof(Config.EpisodePrice), nameof(Config.SeriesPrice), nameof(Config.Actors), nameof(Config.Directors),

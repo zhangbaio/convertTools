@@ -74,6 +74,7 @@ public sealed class KuaishouCloudConfigTransferTests
             var exported = source.Transfer.Export()!;
             var pdf = Assert.Single(exported.PDFs);
             Assert.DoesNotContain(root.FullName, Encoding.UTF8.GetString(exported.Data));
+            Assert.DoesNotContain("ProductionYear", Encoding.UTF8.GetString(exported.Data), StringComparison.OrdinalIgnoreCase);
             var downloads = 0;
             Task<byte[]> Download(string hash, CancellationToken _)
             {

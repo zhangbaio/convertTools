@@ -157,17 +157,15 @@ public sealed class KuaishouPersonalPreparationService
         string horizontal,
         string vertical)
     {
+        var form = KuaishouPersonalFormResolver.ClampToEpisodeCount(
+            KuaishouPersonalFormResolver.Resolve(config), data.VideoPaths.Count);
         var episodes = new JsonArray();
         for (var index = 0; index < data.VideoPaths.Count; index++)
             episodes.Add(new JsonObject
             {
                 ["cover_img_key"] = vertical,
                 ["episode_title"] = data.Title,
-                ["free"] = index < Math.Min(
-                    KuaishouPersonalFormResolver.ClampToEpisodeCount(
-                        KuaishouPersonalFormResolver.Resolve(config),
-                        data.VideoPaths.Count).FreeEpisodeCount,
-                    Math.Max(0, data.VideoPaths.Count - 1)),
+                ["free"] = index < Math.Min(form.FreeEpisodeCount, Math.Max(0, data.VideoPaths.Count - 1)),
             });
         var projectImages = new JsonArray(data.ProjectImagePaths.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
         var now = DateTimeOffset.Now;
@@ -196,9 +194,9 @@ public sealed class KuaishouPersonalPreparationService
             ["is_finished"] = autoFill["is_finished"]?.DeepClone(),
             ["update_end"] = autoFill["is_finished"]?.DeepClone(),
             ["episode_count"] = data.VideoPaths.Count,
-            ["production_date"] = displayDate,
+            ["production_date"] = form.ProductionDate,
             ["sale_type"] = autoFill["sale_type"]?.DeepClone(),
-            ["production_year"] = autoFill["production_year"]?.DeepClone(),
+            ["production_year"] = form.ProductionYear,
             ["audience_gender"] = autoFill["audience_gender"]?.DeepClone(),
             ["audience_gender_label"] = autoFill["audience_gender_label"]?.DeepClone(),
             ["plot_list"] = autoFill["plot_list"]?.DeepClone(),

@@ -6,6 +6,30 @@ namespace PlatformPublisher.Kuaishou.Tests;
 
 public sealed class KuaishouSeriesDraftTests
 {
+    [Fact]
+    public void ProductionYearFollowsThePublishDateAcrossYearsForAnExistingAccount()
+    {
+        var config = JsonSerializer.Deserialize<KuaishouPersonalConfig>(
+            """{"ProductionYear":"2020","BroadcastTimeMode":"2022-05-06"}""")!;
+        var december = KuaishouPersonalFormResolver.Resolve(config, today: new DateTime(2026, 12, 31));
+        var january = KuaishouPersonalFormResolver.Resolve(config, today: new DateTime(2027, 1, 1));
+
+        Assert.Equal(2026, december.ProductionYear);
+        Assert.Equal(2027, january.ProductionYear);
+        Assert.Equal(new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds(),
+            january.ProductionDate);
+        Assert.Equal("2022-05-06", january.BroadcastDate);
+        Assert.DoesNotContain("ProductionYear", JsonSerializer.Serialize(config));
+    }
+
+    [Fact]
+    public void ProductionYearChangesAtBeijingMidnight()
+    {
+        var midnight = new DateTimeOffset(2026, 12, 31, 16, 0, 0, TimeSpan.Zero);
+        Assert.Equal(2026, KuaishouPersonalFormResolver.ProductionYearAt(midnight.AddTicks(-1)));
+        Assert.Equal(2027, KuaishouPersonalFormResolver.ProductionYearAt(midnight));
+    }
+
     [Theory]
     [InlineData("{}", false)]
     [InlineData("{\"RevenueShareFullSceneDisplay\":false}", false)]

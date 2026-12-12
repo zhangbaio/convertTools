@@ -34,7 +34,12 @@ public static class KuaishouPersonalFormResolver
         int FreeEpisodeCount,
         int UnlockCount,
         string EpisodePrice,
-        bool SmallAmountUnlock);
+        bool SmallAmountUnlock)
+    {
+        internal long ProductionDate => KuaishouSeriesDraft.ChinaMidnightUnixMilliseconds(new DateTime(ProductionYear, 1, 1));
+    }
+
+    internal static int ProductionYearAt(DateTimeOffset instant) => instant.ToOffset(TimeSpan.FromHours(8)).Year;
 
     public static Resolved ClampToEpisodeCount(Resolved form, int episodeCount)
     {
@@ -58,7 +63,7 @@ public static class KuaishouPersonalFormResolver
         var creditName = First(config.Username, config.RealName);
         var gender = First(config.Gender, "男");
         if (gender is not ("男" or "女")) gender = "男";
-        var year = Math.Max(2000, ParseInt(config.ProductionYear, DateTime.Now.Year));
+        var year = today?.Year ?? ProductionYearAt(DateTimeOffset.UtcNow);
         var duration = Math.Max(1, ParseInt(config.AverageEpisodeMinutes, 1));
         var cost = string.IsNullOrWhiteSpace(config.ProductionCost)
             ? KuaishouPersonalConfig.DefaultProductionCost.ToString() : config.ProductionCost.Trim();
@@ -366,7 +371,7 @@ public static class KuaishouPersonalFormResolver
             ["kuaishou_comic_production_method"] = int.TryParse(comic, out var comicCode) ? comicCode : 3,
             ["kuaishou_author_declaration"] = int.TryParse(author, out var authorCode) ? authorCode : 1,
             ["kuaishou_production_form"] = config.ProductionForm,
-            ["kuaishou_production_year"] = ParseInt(config.ProductionYear, DateTime.Now.Year),
+            ["kuaishou_production_year"] = ProductionYearAt(DateTimeOffset.UtcNow),
             ["kuaishou_episode_average_duration_minutes"] = Math.Max(1, ParseInt(config.AverageEpisodeMinutes, 1)),
             ["kuaishou_production_cost"] = double.TryParse(config.ProductionCost, out var cost) ? cost : KuaishouPersonalConfig.DefaultProductionCost,
             ["kuaishou_sale_type"] = sale,

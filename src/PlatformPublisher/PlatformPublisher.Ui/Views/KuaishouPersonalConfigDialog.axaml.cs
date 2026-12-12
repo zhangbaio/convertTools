@@ -147,7 +147,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
         CommitmentRecipientBox.Text = _config.CommitmentRecipientCompanyName;
 
-        ProductionYearBox.Text = _config.ProductionYear;
         AverageDurationBox.Text = _config.AverageEpisodeMinutes;
         ProductionCostBox.Text = FirstNonEmpty(_config.ProductionCost, KuaishouPersonalConfig.DefaultProductionCost.ToString());
         RevenueShareFullSceneBox.SelectedIndex = _config.RevenueShareFullSceneDisplay ? 1 : 0;
@@ -466,7 +465,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
         _config.CommitmentRecipientCompanyName = CommitmentRecipientBox.Text?.Trim() ?? string.Empty;
 
-        _config.ProductionYear = ProductionYearBox.Text?.Trim() ?? string.Empty;
         _config.AverageEpisodeMinutes = AverageDurationBox.Text?.Trim() ?? string.Empty;
         _config.ProductionCost = FirstNonEmpty(ProductionCostBox.Text, KuaishouPersonalConfig.DefaultProductionCost.ToString());
         _config.RevenueShareFullSceneDisplay = RevenueShareFullSceneBox.SelectedIndex == 1;
