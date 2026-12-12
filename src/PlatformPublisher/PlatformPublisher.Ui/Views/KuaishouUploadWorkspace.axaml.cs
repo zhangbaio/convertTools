@@ -62,6 +62,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         Workflow.UseEmbeddedUploadLayout();
         Configuration.UseWorkspaceNavigation();
         Workflow.KuaishouConfigRequested += async (_, _) => await ShowPageAsync("config");
+        Workflow.KuaishouCookieImported += (_, _) => RefreshSidebar();
         Workflow.SettingsRequested += (_, _) => SettingsRequested?.Invoke();
         Workflow.ViewLogsRequested += async (_, _) => await ShowPageAsync("logs");
         LogView.ReturnRequested += async (_, _) => await ShowPageAsync("queue");

@@ -1,0 +1,22 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PlatformPublisher.Desktop.Views.KuaishouCookieImportDialog"
+        Title="导入快手 Cookie" Width="540" SizeToContent="Height"
+        WindowStartupLocation="CenterOwner">
+    <StackPanel Margin="20" Spacing="12">
+        <TextBox x:Name="CookieInput" Watermark="粘贴快手新平台 Cookie" PasswordChar="●"
+                 AutomationProperties.Name="快手 Cookie" TextChanged="OnInputChanged" />
+        <StackPanel x:Name="Preview" IsVisible="False" Spacing="6">
+            <TextBlock x:Name="NicknameText" TextWrapping="Wrap" />
+            <TextBlock x:Name="EditionText" />
+            <TextBlock x:Name="CompanyText" TextWrapping="Wrap" />
+        </StackPanel>
+        <TextBlock x:Name="ImportStatus" TextWrapping="Wrap" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="取消" Click="OnCancelClick" />
+            <Button x:Name="VerifyButton" Content="验证登录态" Click="OnVerifyClick" IsEnabled="False" />
+            <Button x:Name="ImportButton" Content="确认导入" Click="OnImportClick"
+                    IsEnabled="False" Classes="primaryAction" />
+        </StackPanel>
+    </StackPanel>
+</Window>

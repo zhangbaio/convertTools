@@ -41,6 +41,7 @@ public partial class WeixinWorkflowView : UserControl
     public event EventHandler? ViewLogsRequested;
     public event EventHandler? ArchiveRequested;
     public event EventHandler? KuaishouConfigRequested;
+    public event EventHandler? KuaishouCookieImported;
     public event EventHandler<KuaishouAdxRequestedEventArgs>? KuaishouAdxRequested;
 
     public bool IsKuaishouMode
@@ -531,6 +532,13 @@ public partial class WeixinWorkflowView : UserControl
         {
             KuaishouManualShelfButton.IsEnabled = true;
         }
+    }
+
+    private async void OnKuaishouCookieImportClick(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is Window owner && ViewModel is { } viewModel &&
+            await viewModel.ShowKuaishouCookieImportAsync(owner))
+            KuaishouCookieImported?.Invoke(this, EventArgs.Empty);
     }
 
     private async void OnKuaishouCookieExportClick(object? sender, RoutedEventArgs e)
