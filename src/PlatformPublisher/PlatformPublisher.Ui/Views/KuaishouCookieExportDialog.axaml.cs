@@ -60,7 +60,7 @@ public partial class KuaishouCookieExportDialog : Window
             operation.Token.ThrowIfCancellationRequested();
             await clipboard.SetTextAsync(header);
             if (!_closed)
-                StatusText.Text = "已复制，可粘贴到 SDPwh 的「认证 Cookie」。";
+                StatusText.Text = "已复制。";
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception)
