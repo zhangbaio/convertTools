@@ -362,7 +362,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     private void UpdateImportControls()
     {
         ConfigurationTabs.IsEnabled = ImportConfigButton.IsEnabled =
-            DiscardConfigButton.IsEnabled = SaveConfigButton.IsEnabled = !_importing;
+            SaveConfigButton.IsEnabled = !_importing;
     }
 
     private PublishPlatform SelectedDirectoryPlatform() =>
@@ -648,8 +648,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
     private static int Positive(string? value, int fallback) =>
         int.TryParse(value, out var parsed) && parsed > 0 ? parsed : fallback;
-
-    private void Cancel_Click(object? sender, RoutedEventArgs e) => LoadAccount(_account, _platform);
 
     private async Task<bool> SaveCurrentAsync()
     {
