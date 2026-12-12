@@ -27,27 +27,40 @@ public sealed class KuaishouPersonalProjectDataService
     private readonly IProjectScanner _projectScanner;
     private readonly KuaishouPersonalUploadStateStore _uploadStates;
     private readonly Func<int, string>? _validateUploadEpisodeCount;
+    private readonly KuaishouVideoMetadataService _metadata;
 
     public KuaishouPersonalProjectDataService(
         IProjectScanner projectScanner,
         KuaishouPersonalUploadStateStore? uploadStates = null,
-        Func<int, string>? validateUploadEpisodeCount = null)
+        Func<int, string>? validateUploadEpisodeCount = null,
+        Func<Func<Task>, CancellationToken, Task>? runWithVideoSlot = null)
     {
         _projectScanner = projectScanner;
         _uploadStates = uploadStates ?? new KuaishouPersonalUploadStateStore();
         _validateUploadEpisodeCount = validateUploadEpisodeCount;
+        _metadata = new KuaishouVideoMetadataService(runWithVideoSlot);
     }
 
     public async Task<KuaishouPersonalProjectData> ResolveForUploadAsync(
         PublishJob job, KuaishouPersonalConfig config, CancellationToken cancellationToken)
     {
-        var (data, lease) = await OpenForUploadAsync(job, config, cancellationToken);
+        // Previewing a draft replacement must not rewrite the selected files.
+        var (data, lease) = await OpenForUploadAsync(job, config, cancellationToken, preview: true);
+        await lease.DisposeAsync();
+        return data;
+    }
+
+    internal async Task<KuaishouPersonalProjectData> PrepareFormVideosAsync(
+        PublishJob job, KuaishouPersonalConfig config, CancellationToken cancellationToken, IProgress<string>? progress)
+    {
+        var (data, lease) = await OpenForUploadAsync(job, config, cancellationToken, progress);
         await lease.DisposeAsync();
         return data;
     }
 
     internal async Task<(KuaishouPersonalProjectData Data, FileStream Lease)> OpenForUploadAsync(
-        PublishJob job, KuaishouPersonalConfig config, CancellationToken cancellationToken, IProgress<string>? progress = null)
+        PublishJob job, KuaishouPersonalConfig config, CancellationToken cancellationToken,
+        IProgress<string>? progress = null, bool preview = false)
     {
         var data = await ResolveAsync(job.ProjectDirectory, config, cancellationToken, readVideos: false);
         var lease = await KuaishouSettlementEpisodeVideoService.AcquireOutputLockAsync(data.WorkflowDirectory, cancellationToken);
@@ -68,27 +81,37 @@ public sealed class KuaishouPersonalProjectDataService
                     if (!file.Exists || file.Length == 0)
                         throw new InvalidOperationException($"第 {index + 1} 集原片缺失或为空：{file.Name}。");
                 }
-                EnsureUploadEpisodeCount(data.VideoPaths.Count);
                 progress?.Report($"{label}：本次使用原片，共 {data.VideoPaths.Count} 集。");
-                return (data, lease);
             }
-
-            var batch = bound
-                ? KuaishouSettlementEpisodeVideoService.ReadBoundDedupBatch(data.WorkflowDirectory, job.AccountId, upload.VideoBatchIdentity)
-                : KuaishouSettlementEpisodeVideoService.ReadCurrentDedupBatch(data.WorkflowDirectory, job.AccountId);
-            if (job.PreparedUploadVideos is { } expected && expected.Identity != batch?.Identity)
-                throw new InvalidOperationException("去重成片批次已变更，请确认最新成片后重新执行上传。");
-            if (batch is null)
-                data = await ResolveAsync(job.ProjectDirectory, config, cancellationToken);
             else
             {
-                if (bound)
-                    upload.BindVideoBatch(batch);
-                data = data with { VideoPaths = batch.Paths, VideoBatchIdentity = batch.Identity };
-                var source = bound ? "沿用草稿绑定的去重批次" : "本次使用已校验去重成片";
-                progress?.Report($"{label}：{source}，共 {batch.Paths.Count} 集。");
+                var batch = bound
+                    ? KuaishouSettlementEpisodeVideoService.ReadBoundDedupBatch(data.WorkflowDirectory, job.AccountId, upload.VideoBatchIdentity)
+                    : KuaishouSettlementEpisodeVideoService.ReadCurrentDedupBatch(data.WorkflowDirectory, job.AccountId);
+                if (job.PreparedUploadVideos is { } expected && expected.Identity != batch?.Identity)
+                    throw new InvalidOperationException("去重成片批次已变更，请确认最新成片后重新执行上传。");
+                if (batch is null)
+                    data = await ResolveAsync(job.ProjectDirectory, config, cancellationToken);
+                else
+                {
+                    if (bound)
+                        upload.BindVideoBatch(batch);
+                    data = data with { VideoPaths = batch.Paths, VideoBatchIdentity = batch.Identity };
+                    var source = bound ? "沿用草稿绑定的去重批次" : "本次使用已校验去重成片";
+                    progress?.Report($"{label}：{source}，共 {batch.Paths.Count} 集。");
+                }
             }
             EnsureUploadEpisodeCount(data.VideoPaths.Count);
+            if (!preview && config.VideoMetadataEnabled && data.VideoPaths.Count > 0)
+            {
+                // Native drafts bind file names, lengths and write times before a series ID is available.
+                if (upload.NativeDraft is not null || !string.IsNullOrWhiteSpace(upload.MiniSeriesId) ||
+                    upload.FirstPageCompleted || upload.EpisodeInfoCompleted || upload.VideosUploaded ||
+                    upload.ReviewSubmitted || upload.IsReviewResultPending || upload.CurrentStage == "state_load")
+                    progress?.Report("已有快手上传记录，沿用原分集文件，跳过元数据修改。");
+                else
+                    await _metadata.UpdateAsync(data, job.AccountId, progress, cancellationToken);
+            }
             return (data, lease);
         }
         catch

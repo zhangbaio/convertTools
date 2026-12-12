@@ -203,6 +203,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         FillChoice(ScreenwriterGenderBox, KuaishouFormChoices.Genders, screenwriter.Gender, "女");
         CommitmentPdfBox.Text = _config.CommitmentPdfPath;
         UploadPortalBox.SelectedIndex = _config.ResolveUploadPortal() == KuaishouOperatorPortal.Native ? 1 : 0;
+        VideoMetadataBox.IsChecked = _config.VideoMetadataEnabled;
         LoginPhoneBox.Text = _config.LoginPhone;
         LoginPasswordBox.Text = "";
         LoginPasswordBox.Watermark = string.IsNullOrEmpty(_config.LoginPassword) ? "登录密码" : "已保存，留空则不修改";
@@ -518,6 +519,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _config.ScreenwriterInfoJson = SaveCrewMember(_config.ScreenwriterInfoJson, ScreenwriterNameBox, ScreenwriterGenderBox, "女");
         _config.CommitmentPdfPath = CommitmentPdfBox.Text?.Trim() ?? string.Empty;
         _config.UploadPortal = UploadPortalBox.SelectedIndex == 1 ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy;
+        _config.VideoMetadataEnabled = VideoMetadataBox.IsChecked == true;
         _config.LoginPhone = LoginPhoneBox.Text?.Trim() ?? "";
         var loginPassword = LoginPasswordBox.Text ?? "";
         if (loginPassword.Length > 0)

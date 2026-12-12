@@ -101,6 +101,7 @@ public sealed class KuaishouPersonalConfig
     public bool RevenueShareFullSceneDisplay { get; set; }
     public bool RevenueShareHeadless { get; set; }
     public string UploadTransport { get; set; } = "api";
+    public bool VideoMetadataEnabled { get; set; }
     public KuaishouOperatorPortal? UploadPortal { get; set; }
     public string LoginPhone { get; set; } = "";
     [JsonIgnore] public string LoginPassword { get; set; } = "";
@@ -490,7 +491,7 @@ public sealed class KuaishouPersonalConfig
 
     private static bool LooksConfigured(KuaishouPersonalConfig? config) =>
         config is not null && (
-            config.LegacyImportCompleted ||
+            config.LegacyImportCompleted || config.VideoMetadataEnabled ||
             !string.IsNullOrWhiteSpace(config.KuaishouNickname) ||
             !string.IsNullOrWhiteSpace(config.AdvertiserId) ||
             !string.IsNullOrWhiteSpace(config.KuaishouId) ||

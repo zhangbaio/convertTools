@@ -19,6 +19,22 @@ public static class VideoProcessingConcurrency
 
     public static int ActiveLanes => VideoDedupEncodeGate.ReadUsage().Active;
 
+    public static async Task RunWithSlotAsync(Func<Task> processEpisode, CancellationToken ct)
+    {
+        await EnsureAppliedAsync(ct).ConfigureAwait(false);
+        using var series = VideoDedupEncodeGate.BeginSeries();
+        var slot = await VideoDedupEncodeGate.WaitAsync(series, ct).ConfigureAwait(false);
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            await processEpisode().ConfigureAwait(false);
+        }
+        finally
+        {
+            VideoDedupEncodeGate.Release(slot);
+        }
+    }
+
     private static string SettingsPath => Path.Combine(AppPaths.DataRoot, "video-processing-concurrency.json");
 
     /// <summary>Returns the hardware recommendation for either mode.</summary>

@@ -68,6 +68,7 @@ public sealed class KuaishouCloudConfigTransferTests
                     new KuaishouPersonalConfig
                     {
                         CommitmentPdfPath = path,
+                        VideoMetadataEnabled = edition == "enterprise",
                         UploadPortal = edition == "personal" ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy,
                     });
             var exported = source.Transfer.Export()!;
@@ -93,6 +94,8 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Equal(personal.CommitmentPdfPath, enterprise.CommitmentPdfPath);
             Assert.Equal(KuaishouOperatorPortal.Native, personal.UploadPortal);
             Assert.Equal(KuaishouOperatorPortal.Legacy, enterprise.UploadPortal);
+            Assert.False(personal.VideoMetadataEnabled);
+            Assert.True(enterprise.VideoMetadataEnabled);
             Assert.Equal(bytes, await File.ReadAllBytesAsync(personal.CommitmentPdfPath));
         }
         finally { root.Delete(recursive: true); }

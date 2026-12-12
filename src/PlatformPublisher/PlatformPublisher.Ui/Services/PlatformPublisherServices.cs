@@ -12,6 +12,7 @@ using ShortDrama.Infrastructure.DependencyInjection;
 using ShortDrama.Core.Interfaces;
 using ShortDrama.Infrastructure.Rendering;
 using TikTokPublisher.Core.Drama;
+using TikTokPublisher.Core.Services.VideoDedup;
 using OverLimitEpisodePolicy = TikTokPublisher.Core.Services.OverLimitEpisodePolicy;
 using TikTokPublisher.Ui.ViewModels;
 using PlatformPublisher.Adx.Automation;
@@ -164,7 +165,8 @@ internal static class PlatformPublisherServices
             {
                 var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds();
                 return UploadTitleImportService.ResolveEpisodeLimitError(count, minimum, maximum);
-            }));
+            },
+            VideoProcessingConcurrency.RunWithSlotAsync));
         services.AddSingleton<KuaishouPersonalPreparationService>();
         services.AddSingleton<Func<string, KuaishouPublishInfoAiSettings>>(provider => accountId =>
         {

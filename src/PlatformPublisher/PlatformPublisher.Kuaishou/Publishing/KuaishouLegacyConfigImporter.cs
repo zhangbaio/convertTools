@@ -70,6 +70,7 @@ public static class KuaishouLegacyConfigImporter
         [nameof(KuaishouPersonalConfig.PrepareGenerateGuaranteeLetter)] = "kuaishou_prepare_generate_guarantee_letter",
         [nameof(KuaishouPersonalConfig.PrepareGenerateProjectImages)] = "kuaishou_prepare_generate_project_images",
         [nameof(KuaishouPersonalConfig.PrepareAutoFillInfo)] = "kuaishou_prepare_auto_fill_info",
+        [nameof(KuaishouPersonalConfig.VideoMetadataEnabled)] = "kuaishou_video_metadata_enabled",
         [nameof(KuaishouPersonalConfig.PrepareForceRerunCompletedSteps)] = "kuaishou_prepare_force_rerun_completed_steps",
         [nameof(KuaishouPersonalConfig.SeriesCreatePath)] = "kuaishou_series_create_path",
         [nameof(KuaishouPersonalConfig.SeriesBaseInfoPath)] = "kuaishou_series_base_info_path",

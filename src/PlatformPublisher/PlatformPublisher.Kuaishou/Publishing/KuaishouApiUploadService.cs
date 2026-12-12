@@ -217,7 +217,7 @@ public sealed class KuaishouApiUploadService
             throw new InvalidOperationException("短剧 ID 只能是数字。");
         var config = KuaishouPersonalConfig.Load(job);
         var label = job.Platform.DisplayName();
-        var data = await _projectDataService.ResolveForUploadAsync(job, config, cancellationToken);
+        var data = await _projectDataService.PrepareFormVideosAsync(job, config, cancellationToken, progress);
         if (data.VideoPaths.Count == 0)
             throw new InvalidOperationException("这部本地剧没有可上传的视频。");
         var state = _stateStore.Load(data.WorkflowDirectory, job.Platform);

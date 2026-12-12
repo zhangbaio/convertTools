@@ -2948,13 +2948,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
         PublishVideoBatch? preparedVideos = null;
         if (enabled.Length > 0)
         {
-            var config = KuaishouPersonalConfig.Load(new PublishJob
+            var preparationJob = new PublishJob
             {
                 Platform = request.Platform,
                 AccountId = request.AccountId,
                 ConfigPath = request.ConfigPath,
                 ProjectDirectory = projectDirectory,
-            });
+                UseOriginalUploadVideos = !request.RunVideoDedup,
+            };
+            var config = KuaishouPersonalConfig.Load(preparationJob);
             var preserved = new HashSet<string>(StringComparer.Ordinal);
             if (!request.Force)
             {
@@ -3174,11 +3176,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         await UpdateStepStateAsync(trackedJob, trackedRow, "rewrite", "改写信息", PublishJobStepStatus.Succeeded, "执行完成");
                         MarkPrepareStep("rewrite_info");
                     }
-                    if (request.AutoFill && !preserved.Contains("auto-fill-info"))
-                    {
-                        await UpdateStepStateAsync(trackedJob, trackedRow, "auto-fill-info", "补齐字段", PublishJobStepStatus.Succeeded, "执行完成");
-                        MarkPrepareStep("auto_fill_info");
-                    }
+                }
+                if (request.AutoFill && config.VideoMetadataEnabled && !skipDedupForCompletedUpload &&
+                    (!request.Upload || !preserved.Contains("auto-fill-info")))
+                {
+                    preparationJob.PreparedUploadVideos = preparedVideos;
+                    preserved.Remove("auto-fill-info");
+                    await UpdateStepStateAsync(trackedJob, trackedRow, "auto-fill-info", "补齐字段",
+                        PublishJobStepStatus.Running, "正在修改视频元数据");
+                    await _kuaishouPersonalProjectDataService.PrepareFormVideosAsync(
+                        preparationJob, config, cancellationToken, new Progress<string>(message => AppendActivityLog(message, projectName)));
+                }
+                if (request.AutoFill && !preserved.Contains("auto-fill-info"))
+                {
+                    await UpdateStepStateAsync(trackedJob, trackedRow, "auto-fill-info", "补齐字段", PublishJobStepStatus.Succeeded, "执行完成");
+                    MarkPrepareStep("auto_fill_info");
                 }
                 await SkipIfCompletedMeanwhileAsync("poster-rename");
                 if (request.Poster && !preserved.Contains("poster-rename"))
