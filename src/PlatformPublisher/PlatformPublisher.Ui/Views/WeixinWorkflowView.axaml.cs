@@ -514,26 +514,6 @@ public partial class WeixinWorkflowView : UserControl
     private void OnViewKuaishouLogsClick(object? sender, RoutedEventArgs e) =>
         ViewLogsRequested?.Invoke(this, EventArgs.Empty);
 
-    private async void OnKuaishouManualShelfClick(object? sender, RoutedEventArgs e)
-    {
-        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel)
-            return;
-
-        KuaishouManualShelfButton.IsEnabled = false;
-        try
-        {
-            await viewModel.ShowKuaishouManualShelfAsync(owner);
-        }
-        catch (Exception ex)
-        {
-            await InfoDialog.ShowAsync(owner, ex.Message, "上架剧集", 540, 240);
-        }
-        finally
-        {
-            KuaishouManualShelfButton.IsEnabled = true;
-        }
-    }
-
     private async void OnKuaishouCookieImportClick(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is Window owner && ViewModel is { } viewModel &&
@@ -555,13 +535,32 @@ public partial class WeixinWorkflowView : UserControl
         }
     }
 
+    private async void OnKuaishouManualShelfClick(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel)
+            return;
+
+        KuaishouManualShelfButton.IsEnabled = false;
+        try
+        {
+            await viewModel.ShowKuaishouManualShelfAsync(owner);
+        }
+        catch (Exception ex)
+        {
+            await InfoDialog.ShowAsync(owner, ex.Message, "上架剧集", 540, 240);
+        }
+        finally
+        {
+            KuaishouManualShelfButton.IsEnabled = true;
+        }
+    }
+
     private async void OnResubmitKuaishouCommitmentClick(object? sender, RoutedEventArgs e)
     {
         var owner = TopLevel.GetTopLevel(this) as Window;
-        if (owner is null || ViewModel is null)
+        if (owner is null || ViewModel is null || sender is not MenuItem item)
             return;
-        KuaishouResubmitButton.IsEnabled = false;
-        KuaishouResubmitButton.Content = "正在提交…";
+        item.IsEnabled = false;
         try
         {
             var message = await ViewModel.ResubmitKuaishouCommitmentAsync();
@@ -569,17 +568,16 @@ public partial class WeixinWorkflowView : UserControl
         }
         finally
         {
-            KuaishouResubmitButton.Content = "重新提交";
-            KuaishouResubmitButton.IsEnabled = true;
+            item.IsEnabled = true;
         }
     }
 
     private async void OnResubmitKuaishouAuditTimeoutClick(object? sender, RoutedEventArgs e)
     {
-        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel)
+        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel || sender is not MenuItem item)
             return;
 
-        KuaishouAuditTimeoutButton.IsEnabled = false;
+        item.IsEnabled = false;
         try
         {
             var message = await viewModel.ResubmitKuaishouAuditTimeoutAsync(owner);
@@ -588,20 +586,19 @@ public partial class WeixinWorkflowView : UserControl
         }
         finally
         {
-            KuaishouAuditTimeoutButton.IsEnabled = true;
+            item.IsEnabled = true;
         }
     }
 
     private async void OnReplaceKuaishouDraftClick(object? sender, RoutedEventArgs e)
     {
         var owner = TopLevel.GetTopLevel(this) as Window;
-        if (owner is null || ViewModel is null)
+        if (owner is null || ViewModel is null || sender is not MenuItem item)
             return;
         var seriesId = await KuaishouDraftReplaceDialog.ShowAsync(owner);
         if (string.IsNullOrWhiteSpace(seriesId))
             return;
-        KuaishouReplaceDraftButton.IsEnabled = false;
-        KuaishouReplaceDraftButton.Content = "正在替换…";
+        item.IsEnabled = false;
         try
         {
             var message = await ViewModel.ReplaceKuaishouDraftAsync(seriesId);
@@ -609,30 +606,25 @@ public partial class WeixinWorkflowView : UserControl
         }
         finally
         {
-            KuaishouReplaceDraftButton.Content = "新剧替换草稿";
-            KuaishouReplaceDraftButton.IsEnabled = true;
+            item.IsEnabled = true;
         }
     }
 
     private async void OnRepairKuaishouVideosClick(object? sender, RoutedEventArgs e)
     {
-        var owner = TopLevel.GetTopLevel(this) as Window;
-        if (owner is null || ViewModel is null)
+        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel || sender is not MenuItem item)
             return;
         var titles = await KuaishouVideoRepairDialog.ShowAsync(owner);
-        if (string.IsNullOrWhiteSpace(titles))
-            return;
-        KuaishouRepairVideosButton.IsEnabled = false;
-        KuaishouRepairVideosButton.Content = "正在补传…";
+        if (string.IsNullOrWhiteSpace(titles)) return;
+        item.IsEnabled = false;
         try
         {
-            var message = await ViewModel.RepairKuaishouVideosAsync(titles);
+            var message = await viewModel.RepairKuaishouVideosAsync(titles);
             await InfoDialog.ShowAsync(owner, message, "视频补传", 560, 320);
         }
         finally
         {
-            KuaishouRepairVideosButton.Content = "视频补传";
-            KuaishouRepairVideosButton.IsEnabled = true;
+            item.IsEnabled = true;
         }
     }
 
