@@ -68,7 +68,7 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="vm:KuaishouPlayCardViewModel">
                                 <Border BorderThickness="0,0,0,1" BorderBrush="#E2E8F0" Padding="0,4">
-                                    <Grid ColumnDefinitions="2*,0.7*,*,1.25*,1.25*,*,146">
+                                    <Grid ColumnDefinitions="2*,0.7*,*,1.25*,1.25*,*,146" RowDefinitions="Auto,Auto">
                                         <TextBlock Text="{Binding Title}" Margin="8,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                         <TextBlock Grid.Column="1" Text="{Binding Edition}" Foreground="{Binding EditionForeground}" VerticalAlignment="Center" />
                                         <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="2">
@@ -85,9 +85,12 @@
                                                    ToolTip.Tip="{Binding MonthlyPriceTooltip}" />
                                         <TextBlock Grid.Column="5" Text="{Binding LatestText}" VerticalAlignment="Center" />
                                         <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                            <Button Content="更新" Command="{Binding UpdateCommand}" CommandParameter="{Binding Key}" />
+                                            <Button Content="{Binding UpdateText}" Command="{Binding UpdateCommand}" CommandParameter="{Binding Key}" />
                                             <Button Content="复制" Click="OnCopyAccountClick" />
                                         </StackPanel>
+                                        <TextBlock Grid.Row="1" Grid.ColumnSpan="7" Text="{Binding UpdateError}"
+                                                   IsVisible="{Binding HasUpdateError}" TextWrapping="Wrap"
+                                                   Foreground="#B91C1C" Margin="8,4,8,0" FontSize="12" />
                                     </Grid>
                                 </Border>
                             </DataTemplate>
