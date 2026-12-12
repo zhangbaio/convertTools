@@ -328,6 +328,8 @@ public sealed class KuaishouPageGateway : IKuaishouKdjGateway
     };
 }
 
+public enum KuaishouDispatchLoginState { Unknown, Verified, Expired }
+
 public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
 {
     public const string Origin = "https://kdj.kuaishou.com";
@@ -440,6 +442,51 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         if (!response.IsSuccessStatusCode)
             return null;
         return KuaishouOperatorIdentity.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+    }
+
+    public static async Task<KuaishouDispatchLoginState> ProbeDispatchLoginAsync(string? path, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return KuaishouDispatchLoginState.Expired;
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            var state = await File.ReadAllTextAsync(path, timeout.Token).ConfigureAwait(false);
+            var cookies = new CookieContainer();
+            if (KuaishouAuthCookies.AddFromState(cookies, state) == 0)
+                return KuaishouDispatchLoginState.Expired;
+            using var http = CreateClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false });
+            using var response = await http.GetAsync(OperatorIdentityUrl, timeout.Token).ConfigureAwait(false);
+            var text = response.IsSuccessStatusCode
+                ? await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false)
+                : "";
+            return AssessDispatchLoginResponse(response.StatusCode, response.Headers.Location, text);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return KuaishouDispatchLoginState.Expired;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+            ex is HttpRequestException or OperationCanceledException or IOException or UnauthorizedAccessException or JsonException)
+        {
+            return KuaishouDispatchLoginState.Unknown;
+        }
+    }
+
+    internal static KuaishouDispatchLoginState AssessDispatchLoginResponse(HttpStatusCode status, Uri? redirect, string body)
+    {
+        if (status == HttpStatusCode.Unauthorized ||
+            ((int)status is >= 300 and < 400 && KuaishouPassTokenLogin.IsPassportLogin(redirect)))
+            return KuaishouDispatchLoginState.Expired;
+        if ((int)status is < 200 or >= 300)
+            return KuaishouDispatchLoginState.Unknown;
+        if (KuaishouOperatorIdentity.Parse(body) is not null)
+            return KuaishouDispatchLoginState.Verified;
+        if (KuaishouPassTokenLogin.IsRejected(body) && !KuaishouPassTokenLogin.TryGetPassTokenUrl(body, out _))
+            return KuaishouDispatchLoginState.Expired;
+        return KuaishouDispatchLoginState.Unknown;
     }
 
     internal const string OperatorIdentityUrl = Origin + "/rest/ad/miniSeries/pc/teacher/info?withToken=false";

@@ -700,6 +700,126 @@ public sealed class HongguoAppDirectClientTests
         }
     }
 
+    [Fact]
+    public async Task EpisodeListUsesProvidedLocalIdentityForSeriesDetail()
+    {
+        var urls = new List<string>();
+        var headers = new List<string>();
+        const string payload = """
+            {"code":0,"data":{"7716875636026903577":{"video_data":{"video_list":[{"vid":"7600111222333444","vid_index":1,"title":"第1集"},{"vid":"7600111222333555","vid_index":2}]}}}}
+            """;
+        using var http = new HttpClient(Script(urls, _ => Json(payload), headers));
+        var client = new HongguoAppDirectClient(http);
+        string? savedDevice = null;
+        string? savedInstall = null;
+        HongguoAppDirectClient.ReadEmulatorDevice = NoEmulator;
+        try
+        {
+            var episodes = await client.GetEpisodesAsync(
+                "7716875636026903577",
+                CancellationToken.None,
+                "1234567890123456",
+                "1234567890123457",
+                (device, install) =>
+                {
+                    savedDevice = device;
+                    savedInstall = install;
+                });
+            Assert.Equal(2, episodes.Count);
+            Assert.Equal(1, episodes[0].EpisodeNumber);
+            Assert.Equal("第1集", episodes[0].Title);
+            Assert.Equal(2, episodes[1].EpisodeNumber);
+            Assert.True(HongguoHighCrypto.TryDecodeEpisodeId(episodes[0].VideoId, out _, out _, out var videoId));
+            Assert.Equal("7600111222333444", videoId);
+            Assert.Null(savedDevice);
+            Assert.Null(savedInstall);
+            Assert.Contains(urls, url => url.Contains("https://reading.snssdk.com/novel/player/multi_video_detail/v1/?", StringComparison.Ordinal));
+            Assert.Contains(urls, url => url.Contains("version_code=74732", StringComparison.Ordinal));
+            Assert.Contains(urls, url => url.Contains("version_name=7.4.7.32", StringComparison.Ordinal));
+            Assert.Contains(urls, url => url.Contains("device_id=1234567890123456", StringComparison.Ordinal));
+            Assert.Contains(headers, header => header.Equals("User-Agent", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(urls, url => url.Contains("multi_video_detail/preload", StringComparison.Ordinal));
+        }
+        finally
+        {
+            HongguoAppDirectClient.ReadEmulatorDevice = null;
+        }
+    }
+
+    [Fact]
+    public async Task EpisodeListWithoutLocalIdentityUsesTheExistingFallbackWithoutWritingSettings()
+    {
+        var urls = new List<string>();
+        const string payload = """
+            {"code":0,"data":{"7716875636026903577":{"video_data":{"video_list":[{"vid":"7600111222333444","vid_index":1,"title":"第1集"}]}}}}
+            """;
+        using var http = new HttpClient(Script(urls, _ => Json(payload)));
+        var client = new HongguoAppDirectClient(http);
+        var settingsWritten = false;
+        var auditPath = Path.Combine(Path.GetTempPath(), $"hongguo-review-{Guid.NewGuid():N}.json");
+        HongguoAppDirectClient.AuditDevicePathOverride = auditPath;
+        HongguoAppDirectClient.ReadEmulatorDevice = NoEmulator;
+        try
+        {
+            var episodes = await client.GetEpisodesAsync(
+                "7716875636026903577",
+                CancellationToken.None,
+                persist: (_, _) => settingsWritten = true);
+            Assert.Single(episodes);
+            Assert.False(settingsWritten);
+            Assert.Contains("/multi_video_detail/preload/", Assert.Single(urls), StringComparison.Ordinal);
+        }
+        finally
+        {
+            HongguoAppDirectClient.ReadEmulatorDevice = null;
+            HongguoAppDirectClient.AuditDevicePathOverride = null;
+            File.Delete(auditPath);
+        }
+    }
+
+    [Fact]
+    public async Task CheckedPlaybackWithoutLocalIdentityStopsBeforeAnyRequestOrWrite()
+    {
+        var urls = new List<string>();
+        using var http = new HttpClient(Script(urls, _ => throw new InvalidOperationException("unexpected request")));
+        HongguoAppDirectClient.ReadEmulatorDevice = NoEmulator;
+        var saved = false;
+        try
+        {
+            var client = new HongguoAppDirectClient(http);
+            var episodeId = HongguoHighCrypto.EncodeEpisodeId("7707221895057247257", 1, "7600111222333444");
+            var ex = await Assert.ThrowsAsync<HongguoHighException>(() => client.GetPlaybackModelAsync(episodeId,
+                CancellationToken.None, persist: (_, _) => saved = true, plan: "1"));
+            Assert.Contains("缺少播放设备号和安装号", ex.Message);
+            Assert.Empty(urls);
+            Assert.False(saved);
+        }
+        finally
+        {
+            HongguoAppDirectClient.ReadEmulatorDevice = null;
+        }
+    }
+
+    [Theory]
+    [InlineData("""{"video_list":{"1":{"vid":"7600111222333444","vid_index":1}}}""")]
+    [InlineData("""{"video_list":[{"vid":"7600111222333444","vid_index":1}]}""")]
+    [InlineData("""[{"video_id":"7600111222333444","number":1}]""")]
+    [InlineData("""{"metadata":{"label":"ignore"},"one":{"id":"7600111222333444","index":1}}""")]
+    public async Task EpisodeDetailReadsNestedMapsAndArraysWithoutRetrying(string videoData)
+    {
+        const string seriesId = "7716875636026903577";
+        var urls = new List<string>();
+        using var http = new HttpClient(Script(urls, _ => Json("{\"data\":{\"video_data\":" + videoData + "}}")));
+        var client = new HongguoAppDirectClient(http);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var episodes = await client.GetEpisodesAsync(seriesId, timeout.Token, "1234567890123456", "1234567890123457");
+        var episode = Assert.Single(episodes);
+        Assert.Equal(1, episode.EpisodeNumber);
+        Assert.True(HongguoHighCrypto.TryDecodeEpisodeId(episode.VideoId, out _, out _, out var videoId));
+        Assert.Equal("7600111222333444", videoId);
+        Assert.Contains(HongguoAppDirectClient.SeriesDetailPath, Assert.Single(urls), StringComparison.Ordinal);
+    }
+
     private const string RankPayload = """
         {"code":0,"data":{"has_more":true,"next_offset":10,"cell_view":{"cell_data":[{"video_data":[{"series_id":"7123456789","title":"归墟第一季","episode_cnt":64}]}]}}}
         """;

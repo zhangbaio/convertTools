@@ -2630,6 +2630,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             catch (Exception ex) when (projectRequest.Upload && !string.IsNullOrWhiteSpace(projectRequest.AccountId) && IsKuaishouLoginFailure(ex))
             {
                 var first = Interlocked.Exchange(ref waitingForLogin, 1) == 0;
+                if (first) NotifyKsSettleLoginChanged();
                 liveQueue?.StopAccepting();
                 Interlocked.Increment(ref counts[2]);
                 if (item.Job is { } job)
@@ -4590,6 +4591,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             if (status is KuaishouOperatorLoginStatus.LoggedOut or KuaishouOperatorLoginStatus.LogoutNewerStateKept)
                 logoutStatus = status;
+            if (status is KuaishouOperatorLoginStatus.Saved or KuaishouOperatorLoginStatus.NewerStateKept
+                or KuaishouOperatorLoginStatus.LoggedOut or KuaishouOperatorLoginStatus.LogoutNewerStateKept)
+                KsSettleLogins.Invalidate(job.AccountId, KsSettleEdition(job.Platform));
             Report(status switch
             {
                 KuaishouOperatorLoginStatus.ScanRequired => "登录态已过期，请在窗口内扫码登录。",

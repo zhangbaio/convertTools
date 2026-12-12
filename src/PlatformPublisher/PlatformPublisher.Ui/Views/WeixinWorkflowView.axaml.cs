@@ -537,16 +537,17 @@ public partial class WeixinWorkflowView : UserControl
     {
         if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel || sender is not Button button)
             return;
-        var submit = button.Tag as string == "submit";
+        var submit = Equals(button.Tag, "submit");
+        var title = submit ? "仅提交审核" : "检查草稿";
         KuaishouCheckDraftButton.IsEnabled = false;
         KuaishouSubmitDraftButton.IsEnabled = false;
         try
         {
             var message = await viewModel.CheckKuaishouDraftAsync(submit
-                ? inspection => ConfirmDialog.ShowAsync(owner, "仅提交审核", inspection.Describe() + "\n\n确认提交原草稿？",
+                ? inspection => ConfirmDialog.ShowAsync(owner, title, inspection.Describe() + "\n\n确认提交原草稿？",
                     560, 300, "确认提交")
                 : null);
-            await InfoDialog.ShowAsync(owner, message, submit ? "仅提交审核" : "检查草稿", 620, 370);
+            await InfoDialog.ShowAsync(owner, message, title, 620, 370);
         }
         finally
         {

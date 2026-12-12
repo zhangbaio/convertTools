@@ -21,6 +21,9 @@ public sealed partial class MainWindowViewModel
     private bool _ksRestartResumeConfirmed;
     private readonly SemaphoreSlim _ksSettleImportDeletionGate = new(1, 1);
     private string? _ksSettleDeletionKey;
+    internal KuaishouDispatchLoginCache KsSettleLogins { get; } = new();
+    private void NotifyKsSettleLoginChanged() => KsSettleLogins.NotifyChanged();
+    internal const string KsSettleLoginRequired = "登录失效，请重新扫码";
 
     private static readonly string[] DefaultKsSettleDispatchSteps =
     [
@@ -37,7 +40,8 @@ public sealed partial class MainWindowViewModel
         string Edition,
         string Workspace,
         bool AuthReady,
-        bool QueueRunning = false);
+        bool QueueRunning = false,
+        string? AuthStatePath = null);
 
     public sealed record KsSettleCommand(
         string Command,
@@ -74,23 +78,30 @@ public sealed partial class MainWindowViewModel
         {
             if (!KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
                 continue;
-            var edition = platform == PublishPlatform.KuaishouEnterpriseRevenue
-                ? "enterprise"
-                : "personal";
+            var edition = KsSettleEdition(platform);
             var workspace = ResolveKuaishouWorkRoot(account, platform);
-            var authPath = platform == PublishPlatform.KuaishouEnterpriseRevenue
-                ? account.KuaishouEnterpriseAuthStatePath
-                : account.KuaishouPersonalAuthStatePath;
+            var authPath = ReadKsSettleAuthPath(account, platform, configStore);
             accounts.Add(new KsSettleRegistrationAccount(
                 account.Id,
                 KuaishouAccountConfig.DisplayName(account, configStore),
                 edition,
                 workspace,
                 !string.IsNullOrWhiteSpace(authPath) && File.Exists(authPath),
-                IsKuaishouAccountRunning(KuaishouRunKey(account.Id, platform))));
+                IsKuaishouAccountRunning(KuaishouRunKey(account.Id, platform)), authPath));
         }
         return accounts;
     }
+
+    private static string KsSettleEdition(PublishPlatform platform) =>
+        platform == PublishPlatform.KuaishouEnterpriseRevenue ? "enterprise" : "personal";
+
+    private static string ReadKsSettleAuthPath(GlobalAccount account, PublishPlatform platform, AccountJsonSettingStore? store = null) =>
+        KuaishouPersonalConfig.ReadAuthStatePath(new PublishJob
+        {
+            AccountId = account.Id,
+            Platform = platform,
+            ConfigPath = ResolveGlobalConfigPath(account, platform)
+        }, store);
 
     internal void NoteKsSettleAssignmentReceived(long assignmentId) => _ksRecoverySession.TryRecord(assignmentId);
 
@@ -673,6 +684,7 @@ public sealed partial class MainWindowViewModel
             return;
         await Task.Delay(1).ConfigureAwait(false);
         var token = lane.Cts.Token;
+        KuaishouDispatchLoginCache.Snapshot? login = null;
         try
         {
             var remaining = work.Directories.Count;
@@ -685,6 +697,15 @@ public sealed partial class MainWindowViewModel
                     KuaishouAccountOrder(work.Account.Id),
                     token,
                     () => AppendActivityLog($"等待全局剧集名额：{work.Command.Title}"));
+                if (work.Request.Upload)
+                    login = KsSettleLogins.Capture(work.Account.Id, KsSettleEdition(work.Request.Platform),
+                        ReadKsSettleAuthPath(work.Account, work.Request.Platform));
+                if (login?.State == KuaishouDispatchLoginState.Expired)
+                {
+                    KsSettleMarker.WriteFinal(directory, work.Command.AssignmentId, "failed");
+                    await work.ReportAsync("failed", "", KsSettleLoginRequired, "account_login").ConfigureAwait(false);
+                    return;
+                }
                 await work.ReportAsync("running", "download", $"开始执行「{work.Command.Title}」", "").ConfigureAwait(false);
                 if (!ClientFeaturePermissions.Allows("kuaishou"))
                     throw new InvalidOperationException("当前用户无快手功能权限，暂停新项目。");
@@ -783,15 +804,9 @@ public sealed partial class MainWindowViewModel
                 KsSettleMarker.WriteFinal(dir, work.Command.AssignmentId, "failed");
             }
 
-            try
-            {
-                lane.Cts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-
-            await work.ReportAsync("failed", "", ex.Message, KsSettleAutoPublishRecovery.FailureKindForPipeline(ex.Message)).ConfigureAwait(false);
+            if (login is { } snapshot)
+                KsSettleLogins.Observe(snapshot, KuaishouDispatchLoginState.Expired);
+            await work.ReportAsync("failed", "", KsSettleLoginRequired, "account_login").ConfigureAwait(false);
         }
         catch (Exception ex)
         {

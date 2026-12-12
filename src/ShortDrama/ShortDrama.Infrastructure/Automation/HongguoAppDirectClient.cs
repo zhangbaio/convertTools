@@ -10,7 +10,9 @@ namespace ShortDrama.Infrastructure.Automation;
 /// <summary>
 /// 红果 APP 下载的搜索、剧集、榜单和播放地址。
 /// 榜单走 reading 的 bookmall/cell/change，漫剧和 AI 剧的榜单键跟已安装红果的排行榜一致。
-/// 方案1：只有本机模拟器里读到的设备号才走 preload。设置里保存或自动注册的号不走这条链路。
+/// 剧集列表优先使用设置中保存的本机身份请求详情接口。没有已保存的身份时，沿用本机模拟器或原有回退链路。
+/// 方案1的播放优先使用已保存的本机身份，也可使用当前模拟器的身份。
+/// 只有本机模拟器里读到的设备号才走 preload。设置里保存或自动注册的号不走这条链路。
 /// 查询保持已安装的 7.4.3.32 精简参数；机型、品牌和系统版本读模拟器自身。
 /// 没有模拟器设备时，播放用单集接口。连续空包就更换本机 audit 设备号并马上重试，仍失败再按勾选走链路 1 和链路 2。
 /// 模拟器设备在时，播放空包只在 preload 上退避重试，仍失败再试一次单集接口，不再注册新设备。
@@ -23,6 +25,7 @@ internal sealed class HongguoAppDirectClient
     internal const string ReadingHost = "https://reading.snssdk.com";
     private const string SearchPath = "/reading/bookapi/search/tab/v";
     private const string EpisodePath = "/novel/player/multi_video_detail/preload/v1";
+    internal const string SeriesDetailPath = "/novel/player/multi_video_detail/v1/";
     private const string PlaybackPath = "/novel/player/multi_video_model/preload/v1/";
     private const string EmulatorBuildId = "TE1A.220922.034";
 
@@ -51,6 +54,38 @@ internal sealed class HongguoAppDirectClient
 
     private const string DesktopModelUserAgent =
         "com.phoenix.read/74532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
+
+    private const string SdpwhUserAgent =
+        "com.phoenix.read/74732 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
+
+    private static readonly (string Key, string Value)[] SdpwhDetailQuery =
+    [
+        ("device_platform", "android"),
+        ("channel", "update_64"),
+        ("aid", "8662"),
+        ("app_name", "novelread"),
+        ("os", "android"),
+        ("ssmix", "a"),
+        ("language", "zh"),
+        ("version_code", "74732"),
+        ("version_name", "7.4.7.32"),
+        ("manifest_version_code", "74732"),
+        ("update_version_code", "74732"),
+        ("resolution", "1280*2772"),
+        ("dpi", "520"),
+        ("device_type", "25053RT47C"),
+        ("device_brand", "Redmi"),
+        ("os_api", "36"),
+        ("os_version", "16"),
+        ("ac", "wifi"),
+        ("pv_player", "74732"),
+        ("host_abi", "arm64-v8a"),
+        ("dragon_device_type", "phone"),
+        ("compliance_status", "0"),
+        ("need_personal_recommend", "1"),
+        ("player_so_load", "1"),
+        ("is_android_pad_screen", "0"),
+    ];
 
     private static readonly (string Key, string Value)[] DesktopQuery =
     [
@@ -233,7 +268,19 @@ internal sealed class HongguoAppDirectClient
                 return episodes;
             }
         }
-        else if (!desktop && TryReadEmulator(out var did, out var iid))
+
+        if (!desktop && HongguoGuestPlayback.IsSavedIdentity(deviceId, installId))
+        {
+            var episodes = await ReadEpisodesAttempts(
+                () => SendEmulatorAsync(HttpMethod.Post, ReadingHost, SeriesDetailPath, SeriesDetailBody(seriesId), null,
+                    deviceId!.Trim(), installId!.Trim(), cancellationToken, attempts: 1, sdpwh: true),
+                seriesId,
+                cancellationToken);
+            if (episodes.Count > 0)
+                return episodes;
+        }
+
+        if (!desktop && TryReadEmulator(out var did, out var iid))
         {
             var episodes = await ReadEpisodesAttempts(
                 () => SendEmulatorAsync(HttpMethod.Post, ReadingHost, EpisodePath, body, null, did, iid, cancellationToken, attempts: 1),
@@ -390,8 +437,15 @@ internal sealed class HongguoAppDirectClient
             streamLink2 = true;
         }
 
-        if (IsDesktopPlan(plan) || string.Equals(plan?.Trim(), "1", StringComparison.Ordinal))
+        var desktop = IsDesktopPlan(plan);
+        if (desktop || string.Equals(plan?.Trim(), "1", StringComparison.Ordinal))
+        {
+            if (!desktop && !HongguoGuestPlayback.IsSavedIdentity(deviceId, installId) &&
+                TryReadEmulator(out var emulatorDevice, out var emulatorInstall))
+                return await PlayCheckedLinksAsync(rawVideoId, cancellationToken, emulatorDevice, emulatorInstall,
+                    persist, streamLink1, streamLink2);
             return await PlayCheckedLinksAsync(rawVideoId, cancellationToken, deviceId, installId, persist, streamLink1, streamLink2);
+        }
 
         if (TryReadEmulator(out var did, out var iid))
         {
@@ -1144,14 +1198,46 @@ internal sealed class HongguoAppDirectClient
         return host + path + "?" + string.Join("&", parts);
     }
 
+    internal static string BuildSdpwhUrl(
+        string host,
+        string path,
+        IReadOnlyList<KeyValuePair<string, string>>? extra,
+        string deviceId,
+        string installId,
+        long rticket)
+    {
+        var parts = new List<string>();
+        foreach (var (key, value) in SdpwhDetailQuery)
+            parts.Add(key + "=" + Uri.EscapeDataString(value));
+        if (extra is not null)
+        {
+            foreach (var pair in extra)
+                parts.Add(pair.Key + "=" + Uri.EscapeDataString(pair.Value));
+        }
+
+        parts.Add("device_id=" + Uri.EscapeDataString(deviceId));
+        parts.Add("iid=" + Uri.EscapeDataString(installId));
+        parts.Add("_rticket=" + rticket);
+        return host + path + "?" + string.Join("&", parts);
+    }
+
     internal static string UserAgent(HongguoAppEmulatorIdentity.DeviceProfile profile) =>
         "com.phoenix.read/74332 (Linux; U; Android " + profile.OsVersion
         + "; zh_CN; " + profile.Model + "; Build/" + EmulatorBuildId + ")";
 
+    private static byte[] SeriesDetailBody(string seriesId)
+    {
+        var json = "{\"biz_param\":{\"caller_scene\":\"three_col\",\"detail_page_version\":0,"
+                   + "\"need_all_video_definition\":false,\"need_mp4_align\":false,"
+                   + "\"screen_width_px\":\"1280\",\"source\":7,\"use_os_player\":false},"
+                   + "\"series_id\":\"" + seriesId + "\"}";
+        return Encoding.UTF8.GetBytes(json);
+    }
+
     private static bool TryReadEmulator(out string deviceId, out string installId)
     {
         EmulatorDeviceReader read = ReadEmulatorDevice ?? HongguoAppEmulatorIdentity.TryRead;
-        return read(out deviceId, out installId);
+        return read(out deviceId, out installId) && HongguoGuestPlayback.IsSavedIdentity(deviceId, installId);
     }
 
     private static void Remember(
@@ -1202,29 +1288,26 @@ internal sealed class HongguoAppDirectClient
         string installId,
         CancellationToken cancellationToken,
         int attempts = 3,
-        bool desktop = false)
+        bool desktop = false,
+        bool sdpwh = false)
     {
         Exception? last = null;
         var rticket = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var maxAttempts = Math.Clamp(attempts, 1, 8);
-        var profile = desktop ? default : HongguoAppEmulatorIdentity.CurrentProfile();
+        var profile = desktop || sdpwh ? default : HongguoAppEmulatorIdentity.CurrentProfile();
         for (var attempt = 0; attempt < maxAttempts; attempt++)
         {
             var khronos = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var url = desktop
-                ? BuildDesktopUrl(host, path, extra, deviceId, installId, rticket)
-                : BuildEmulatorUrl(host, path, extra, deviceId, installId, rticket, profile);
+            var url = RequestUrl(sdpwh, desktop, host, path, extra, deviceId, installId, rticket, profile);
             for (var guard = 0; HongguoPureSign.BranchOf(url, body, khronos) == 1 && guard < 32; guard++)
             {
                 rticket++;
-                url = desktop
-                    ? BuildDesktopUrl(host, path, extra, deviceId, installId, rticket)
-                    : BuildEmulatorUrl(host, path, extra, deviceId, installId, rticket, profile);
+                url = RequestUrl(sdpwh, desktop, host, path, extra, deviceId, installId, rticket, profile);
             }
 
             using var request = new HttpRequestMessage(method, url);
-            request.Headers.TryAddWithoutValidation("user-agent", desktop ? DesktopUserAgent : UserAgent(profile));
-            request.Headers.TryAddWithoutValidation("passport-sdk-version", desktop ? "50561" : "5051452");
+            request.Headers.TryAddWithoutValidation("user-agent", sdpwh ? SdpwhUserAgent : desktop ? DesktopUserAgent : UserAgent(profile));
+            request.Headers.TryAddWithoutValidation("passport-sdk-version", desktop || sdpwh ? "50561" : "5051452");
             request.Headers.TryAddWithoutValidation("sdk-version", "2");
             if (body is { Length: > 0 })
             {
@@ -1376,15 +1459,25 @@ internal sealed class HongguoAppDirectClient
         }
     }
 
+    private static string RequestUrl(
+        bool sdpwh,
+        bool desktop,
+        string host,
+        string path,
+        IReadOnlyList<KeyValuePair<string, string>>? extra,
+        string deviceId,
+        string installId,
+        long rticket,
+        HongguoAppEmulatorIdentity.DeviceProfile profile) =>
+        sdpwh
+            ? BuildSdpwhUrl(host, path, extra, deviceId, installId, rticket)
+            : desktop
+                ? BuildDesktopUrl(host, path, extra, deviceId, installId, rticket)
+                : BuildEmulatorUrl(host, path, extra, deviceId, installId, rticket, profile);
+
     private static List<HongguoNewApiService.HongguoEpisodeInfo> ReadEpisodes(JsonNode root, string seriesId)
     {
-        var videoData = root["data"]?[seriesId]?["video_data"] as JsonObject;
-        var list = videoData?["video_list"];
-        var rows = new List<JsonObject>();
-        if (list is JsonArray array)
-            rows.AddRange(array.OfType<JsonObject>());
-        else if (list is JsonObject obj)
-            rows.AddRange(obj.Select(pair => pair.Value).OfType<JsonObject>());
+        var rows = EpisodeRows(root, seriesId);
         if (rows.Count == 0)
             return [];
 
@@ -1392,7 +1485,7 @@ internal sealed class HongguoAppDirectClient
         var fallback = 0;
         foreach (var row in rows.OrderBy(IndexOf))
         {
-            var videoId = Text(row, "vid");
+            var videoId = EpisodeVideoId(row);
             if (string.IsNullOrWhiteSpace(videoId))
                 continue;
             fallback++;
@@ -1411,13 +1504,61 @@ internal sealed class HongguoAppDirectClient
         return episodes;
     }
 
+    private static List<JsonObject> EpisodeRows(JsonNode root, string seriesId)
+    {
+        var rows = new List<JsonObject>();
+        if (root is not JsonObject response || response["data"] is not JsonObject data)
+            return rows;
+        var seriesVideoData = (data[seriesId] as JsonObject)?["video_data"];
+        var directVideoData = data["video_data"];
+        AddCandidates(seriesVideoData);
+        if (rows.Count == 0)
+            AddCandidates(directVideoData);
+        return rows;
+
+        void AddCandidates(JsonNode? videoData)
+        {
+            if (videoData is JsonObject wrapper)
+                AddEpisodeRows(rows, wrapper["video_list"]);
+            if (rows.Count == 0)
+                AddEpisodeRows(rows, videoData);
+        }
+    }
+
+    private static void AddEpisodeRows(List<JsonObject> rows, JsonNode? list)
+    {
+        if (list is JsonArray array)
+        {
+            rows.AddRange(array.OfType<JsonObject>().Where(row => EpisodeVideoId(row) is not null));
+            return;
+        }
+
+        if (list is not JsonObject obj)
+            return;
+        if (EpisodeVideoId(obj) is not null)
+        {
+            rows.Add(obj);
+            return;
+        }
+
+        rows.AddRange(obj.Select(pair => pair.Value).OfType<JsonObject>().Where(row => EpisodeVideoId(row) is not null));
+    }
+
+    private static string? EpisodeVideoId(JsonObject row) => Text(row, "vid") ?? Text(row, "video_id") ?? Text(row, "id");
+
     private static int IndexOf(JsonObject row)
     {
-        if (row["vid_index"] is not JsonValue value)
-            return 0;
-        if (value.TryGetValue<int>(out var number))
-            return number;
-        return int.TryParse(value.ToString(), out var parsed) ? parsed : 0;
+        foreach (var key in new[] { "vid_index", "number", "index" })
+        {
+            if (row[key] is not JsonValue value)
+                continue;
+            if (value.TryGetValue<int>(out var number))
+                return number;
+            if (int.TryParse(value.ToString(), out var parsed))
+                return parsed;
+        }
+
+        return 0;
     }
 
     private static JsonObject? FirstVideo(JsonObject cell)

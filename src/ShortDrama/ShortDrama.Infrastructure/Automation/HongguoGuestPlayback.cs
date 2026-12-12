@@ -113,8 +113,17 @@ internal sealed class HongguoGuestPlayback
         return new TrackProbe(count, allUrl, allSpade);
     }
 
-    internal static bool IsSavedIdentity(string? deviceId, string? installId) =>
-        IsIdentityPart(deviceId) && IsIdentityPart(installId);
+    // Ignore copies already written by earlier local builds without keeping the old identity itself.
+    private const string RetiredSharedIdentityFingerprint = "9A2272F44DD77BFF555FC32B293CB3DCE393481526173EC0D6B337A219C90ED6";
+
+    internal static bool IsSavedIdentity(string? deviceId, string? installId)
+    {
+        if (!IsIdentityPart(deviceId) || !IsIdentityPart(installId))
+            return false;
+        var identity = Encoding.UTF8.GetBytes($"{deviceId!.Trim()}:{installId!.Trim()}");
+        return !string.Equals(Convert.ToHexString(SHA256.HashData(identity)),
+            RetiredSharedIdentityFingerprint, StringComparison.Ordinal);
+    }
 
     internal async Task<(string DeviceId, string InstallId)> SharedIdentityAsync(
         bool refresh,
