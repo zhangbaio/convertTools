@@ -2479,7 +2479,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         if (id.Length == 0)
             return;
         KuaishouDailyUploadLimit.TryNote(id);
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var today = KuaishouDailyUploadLimit.CurrentBusinessDay;
         var first = false;
         lock (_ksDailyLimitGate)
         {
@@ -3333,13 +3333,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             await RunTrackedStepAsync(trackedJob, trackedRow, "weixin-upload", "上传剧集", rerunUploadStep, async () =>
             {
-                if (reportDispatchStep is not null && request.RunVideoDedup)
-                    await reportDispatchStep("upload_series", "正在上传剧集");
                 var adapter = _coordinator.GetAdapter(trackedJob.Platform);
                 if (!adapter.IsAvailable)
                     throw new InvalidOperationException(adapter.AvailabilityMessage);
                 await PublisherShared.Licensing.LicenseQueueAccess.WaitBeforeUploadAsync(
                     message => AppendActivityLog(message, projectName), cancellationToken);
+                if (reportDispatchStep is not null)
+                    await reportDispatchStep("upload_series", "正在上传剧集");
                 trackedJob.AttemptCount++;
                 trackedJob.LastStartedAt = DateTimeOffset.Now;
                 trackedJob.Status = PublishJobStatus.Running;

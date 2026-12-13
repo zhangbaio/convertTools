@@ -10,6 +10,30 @@ public static class KuaishouDailyUploadLimit
     private const string LegacyDetail = "快手分账今日新建短剧已达 10 部。还没有草稿的剧今天不再创建，上传失败的草稿可以继续。";
     private static readonly AsyncLocal<string?> Account = new();
     private static readonly object NotedGate = new();
+    private static DateOnly? _dispatchBusinessDay;
+    private static DateTimeOffset _businessDayObservedAt;
+    public static DateOnly CurrentBusinessDay
+    {
+        get
+        {
+            lock (NotedGate)
+                return _dispatchBusinessDay is { } day &&
+                    DateTimeOffset.UtcNow - _businessDayObservedAt <= TimeSpan.FromMinutes(2)
+                    ? day : DateOnly.FromDateTime(DateTime.Now);
+        }
+    }
+
+    public static void UpdateDispatchBusinessDay(DateOnly day, bool onlyAdvance = false)
+    {
+        lock (NotedGate)
+        {
+            if (!onlyAdvance || _dispatchBusinessDay is null || day >= _dispatchBusinessDay)
+            {
+                _dispatchBusinessDay = day;
+                _businessDayObservedAt = DateTimeOffset.UtcNow;
+            }
+        }
+    }
     private static readonly Dictionary<string, DateOnly> NotedDays = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> CreateGates = new(StringComparer.OrdinalIgnoreCase);
 
@@ -26,7 +50,7 @@ public static class KuaishouDailyUploadLimit
         if (id.Length == 0)
             return false;
         lock (NotedGate)
-            return NotedDays.TryGetValue(id, out var day) && day == DateOnly.FromDateTime(DateTime.Now);
+            return NotedDays.TryGetValue(id, out var day) && day == CurrentBusinessDay;
     }
 
     public static bool TryNote(string? accountId)
@@ -34,9 +58,9 @@ public static class KuaishouDailyUploadLimit
         var id = (accountId ?? "").Trim();
         if (id.Length == 0)
             return false;
-        var today = DateOnly.FromDateTime(DateTime.Now);
         lock (NotedGate)
         {
+            var today = CurrentBusinessDay;
             if (NotedDays.TryGetValue(id, out var day) && day == today)
                 return false;
             NotedDays[id] = today;
