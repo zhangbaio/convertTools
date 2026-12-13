@@ -7,7 +7,7 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAiSettings>? readAiSettings = null)
 {
     private const string Origin = "https://kdj.kuaishou.com";
-    private const string CreateUrl = Origin + "/rest/ad/miniSeries/product/pc/create";
+    internal const string CreateUrl = Origin + "/rest/ad/miniSeries/product/pc/create";
     private const string UpdateUrl = Origin + "/rest/ad/miniSeries/product/pc/update";
     private const string QueryListUrl = Origin + "/rest/ad/miniSeries/product/pc/queryList";
     private const string EpisodeDetailUrl = Origin + "/rest/ad/miniSeries/product/pc/episode/videoUpload/detail";
@@ -281,7 +281,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         var text = wrapper.RootElement.TryGetProperty("text", out var textElement) && textElement.ValueKind == JsonValueKind.String
             ? textElement.GetString() ?? string.Empty
             : string.Empty;
-        if (status == 401 || status == 403)
+        if (status == 401 || KuaishouPassTokenLogin.IsRejected(text))
             throw new InvalidOperationException("快手登录态无效，请先扫码登录。");
         if (status >= 500)
             throw new HttpRequestException($"{label}返回 HTTP {status}。");

@@ -359,6 +359,7 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
     private readonly string _authStatePath;
     private readonly RefreshGate _refreshGate;
     private int _loadedGeneration;
+    internal KuaishouQueueSessionManager? QueueSession { get; set; }
 
     private KuaishouApiSession(HttpClient http, CookieContainer cookies, string authStatePath, RefreshGate refreshGate, int generation)
     {
@@ -579,6 +580,22 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         bool validateBusinessResult = true)
     {
         var request = await BufferAsync(method, url, content, cancellationToken).ConfigureAwait(false);
+        if (QueueSession is { } queue)
+        {
+            // Creation and submission need draft reconciliation. Let their caller resume from its checkpoint.
+            if (url == KuaishouApiVideoUploader.SubmitUrl || url == KuaishouSeriesDraftClient.CreateUrl ||
+                url == KuaishouNativeDraftClient.ApiRoot + "/content/manage/create/baseInfo" ||
+                url == KuaishouNativeDraftClient.ApiRoot + "/content/asset/manage/create")
+                await queue.WaitAsync(cancellationToken).ConfigureAwait(false);
+            else
+                return await queue.RunAsync(() => SendBufferedAsync(request, validateBusinessResult, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+        }
+        return await SendBufferedAsync(request, validateBusinessResult, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> SendBufferedAsync(BufferedRequest request, bool validateBusinessResult, CancellationToken cancellationToken)
+    {
         if (Volatile.Read(ref _loadedGeneration) != Volatile.Read(ref _refreshGate.Generation))
         {
             await _refreshGate.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -626,6 +643,8 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             using var request = new HttpRequestMessage(HttpMethod.Get, loginUrl);
             using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
             await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            if ((int)response.StatusCode is >= 500 or 408 or 429)
+                throw new HttpRequestException($"快手会话刷新返回 HTTP {(int)response.StatusCode}。", null, response.StatusCode);
             if ((int)response.StatusCode >= 400)
                 throw new InvalidOperationException(KuaishouPassTokenLogin.Message);
             try
@@ -669,8 +688,12 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         using var response = await _http.SendAsync(message, cancellationToken).ConfigureAwait(false);
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         var status = (int)response.StatusCode;
-        if (status is 401 or 403 || KuaishouPassTokenLogin.IsPassportLogin(response.RequestMessage?.RequestUri))
+        if (status is 401 or 403 && KuaishouPassTokenLogin.IsRejected(text)) return text;
+        if (KuaishouPassTokenLogin.IsPassportLogin(response.RequestMessage?.RequestUri) ||
+            status == 401 && request.Url.StartsWith(Origin + "/", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("快手登录态无效，请先扫码登录。");
+        if (status == 403)
+            throw new InvalidOperationException("快手接口拒绝访问，请核对当前账号权限。");
         if (status >= 500 || status is 408 or 429)
             throw new HttpRequestException($"快手接口返回 HTTP {status}。", null, response.StatusCode);
         if (status is < 200 or >= 300)

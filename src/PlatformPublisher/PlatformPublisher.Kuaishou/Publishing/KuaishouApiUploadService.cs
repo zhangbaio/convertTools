@@ -25,10 +25,13 @@ public sealed class KuaishouApiUploadService
         _drafts = new KuaishouSeriesDraftClient(readAiSettings);
     }
 
-    public async Task RunAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken)
+    public Task RunAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken) =>
+        RunAsync(job, progress, cancellationToken, KuaishouPersonalConfig.Load(job), null);
+
+    internal async Task RunAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken,
+        KuaishouPersonalConfig config, KuaishouQueueSessionManager? queue)
     {
         using var account = KuaishouDailyUploadLimit.UseAccount(job.AccountId);
-        var config = KuaishouPersonalConfig.Load(job);
         var configurationIssues = KuaishouConfigurationValidator.Validate(config);
         if (configurationIssues.Count > 0)
             throw new InvalidOperationException("快手配置校验失败：" + string.Join("；", configurationIssues));
@@ -84,6 +87,7 @@ public sealed class KuaishouApiUploadService
         try
         {
             using var session = KuaishouApiSession.Open(config.SessionAuthStatePath);
+            session.QueueSession = queue;
             var size = await KuaishouPersonalFirstPageService.ProbeVideoSizeAsync(data.VideoPaths.FirstOrDefault(), cancellationToken);
             var resolved = KuaishouPersonalFormResolver.Resolve(config, size.Width, size.Height);
             var form = KuaishouPersonalFormResolver.ClampToEpisodeCount(resolved, data.VideoPaths.Count);
@@ -163,7 +167,18 @@ public sealed class KuaishouApiUploadService
             state.CurrentStage = "submission_pending";
             await _stateStore.SaveAsync(data.WorkflowDirectory, state, cancellationToken, job.Platform);
             progress?.Report($"{label}：正在提交快手审核。");
-            await SubmitDespiteDailyCapAsync(session, seriesId, label, progress, cancellationToken);
+            async Task SubmitAsync(bool retry)
+            {
+                if (retry)
+                {
+                    var check = await KuaishouDraftSubmission.InspectAsync(session, seriesId, data.VideoPaths.Count, cancellationToken);
+                    if (check.AlreadySubmitted) return;
+                    if (!check.CanSubmit) throw new InvalidOperationException(check.Describe());
+                }
+                await SubmitDespiteDailyCapAsync(session, seriesId, label, progress, cancellationToken);
+            }
+            if (queue is null) await SubmitAsync(false);
+            else await queue.RunAsync(SubmitAsync, cancellationToken);
             state.ReviewSubmitted = true;
             state.CurrentStage = "review_submitted";
             progress?.Report($"{label}：已提交审核。 ");

@@ -120,15 +120,39 @@ public sealed class KuaishouPersonalUploadService
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
+        await RunUploadAsync(job, progress, cancellationToken, null, false);
+    }
+
+    internal Task RunQueuedAsync(PublishJob job, KuaishouQueueSessionManager queue,
+        IProgress<string>? progress, CancellationToken ct) =>
+        queue.RunAsync(resuming =>
+        {
+            if (resuming) progress?.Report("登录已恢复，正在核对草稿并从上传断点继续。");
+            return RunUploadAsync(job, progress, ct, queue, resuming);
+        }, ct);
+
+    private async Task RunUploadAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken,
+        KuaishouQueueSessionManager? queue, bool resuming)
+    {
         using var account = KuaishouDailyUploadLimit.UseAccount(job.AccountId);
         var config = KuaishouPersonalConfig.Load(job);
-        await KuaishouPasswordLogin.EnsureAsync(config, progress, cancellationToken);
-        await config.CompleteIdentityAsync(cancellationToken);
+        if (queue is null)
+        {
+            await KuaishouPasswordLogin.EnsureAsync(config, progress, cancellationToken);
+            await config.CompleteIdentityAsync(cancellationToken);
+        }
+        else
+            queue.CheckScope(job, config);
+        if (resuming)
+        {
+            config.ForceRerun = false;
+            config.RunMode = "auto";
+        }
         if (UsesNativeDraft(job.Platform, job.ProjectDirectory, config))
         {
             progress?.Report($"{job.Platform.DisplayName()}：使用新版经营者平台接口上传。");
             await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings, onlineQueue: _onlineQueueStore)
-                .RunAsync(job, config, progress, cancellationToken);
+                .RunAsync(job, config, progress, cancellationToken, queue);
             return;
         }
         progress?.Report($"{job.Platform.DisplayName()}：使用旧平台上传。");
@@ -139,7 +163,7 @@ public sealed class KuaishouPersonalUploadService
         {
             if (continueReplace)
                 progress?.Report($"{job.Platform.DisplayName()}：这部已绑定短剧 {boundId}，继续用接口替换，不打开浏览器。");
-            await ApiUpload().RunAsync(job, progress, cancellationToken);
+            await ApiUpload().RunAsync(job, progress, cancellationToken, config, queue);
             return;
         }
 
@@ -193,7 +217,7 @@ public sealed class KuaishouPersonalUploadService
         {
             await _sessionService.ExecuteUploadAsync(job, async (page, effectiveConfig, ct) =>
             {
-                var resume = ShouldResume(effectiveConfig, state) &&
+                var resume = ShouldResume(config, state) &&
                     (string.IsNullOrEmpty(data.VideoBatchIdentity) || !string.IsNullOrWhiteSpace(state.MiniSeriesId));
                 if (resume)
                 {
@@ -251,7 +275,7 @@ public sealed class KuaishouPersonalUploadService
                     else if (effectiveConfig.AutoOnlineEnabled || effectiveConfig.StepOnlineSeries)
                         progress?.Report($"{label}：未取得短剧 ID，无法加入自动上架队列，请在视频管理中补录。 ");
                 }
-            }, cancellationToken, progress);
+            }, cancellationToken, progress, queue is null ? null : config);
         }
         catch (KuaishouExistingSeriesNotEditableException ex)
         {

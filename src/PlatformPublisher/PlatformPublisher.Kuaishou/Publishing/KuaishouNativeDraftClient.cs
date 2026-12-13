@@ -16,7 +16,7 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway,
     private const int LocalVideoResource = 1;
     private static readonly int[] RetryDelays = [2, 5, 10];
 
-    public async Task CheckAccountAsync(KuaishouPersonalConfig config, PublishPlatform platform, CancellationToken ct)
+    public async Task<KuaishouOperatorIdentity> CheckAccountAsync(KuaishouPersonalConfig config, PublishPlatform platform, CancellationToken ct)
     {
         var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId, config.KuaishouNickname);
         if (expected.UserId.Length == 0 && expected.Nickname.Length == 0)
@@ -39,6 +39,7 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway,
             var configured = expectedSettleType == 1 ? "企业版" : "个人版";
             throw new InvalidOperationException($"快手新版账号核验失败：平台识别为{remote}，发布配置为{configured}。");
         }
+        return profile;
     }
 
     public async Task<IReadOnlyList<long>> FindByTitleAsync(string title, CancellationToken ct)

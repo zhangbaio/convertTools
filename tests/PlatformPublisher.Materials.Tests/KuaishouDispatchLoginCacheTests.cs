@@ -68,6 +68,23 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task RunningQueueSuppressesOnlyItsOwnBackgroundLoginProbe()
+    {
+        var personal = _cache.Capture("account", "personal", SaveState("personal"));
+        var enterprise = _cache.Capture("account", "enterprise", SaveState("enterprise"));
+        var active = true;
+        var worker = new KuaishouDispatchLoginRefresh(_cache,
+            (_, _) => Task.FromResult(KuaishouDispatchLoginState.Verified),
+            queueRunning: (account, edition) => active && (account, edition) == personal.Key);
+        await worker.Schedule([personal, enterprise], DateTimeOffset.UtcNow, default)!;
+        Assert.Equal(KuaishouDispatchLoginState.Unknown, _cache.Read("account", "personal", personal.File.Path));
+        Assert.Equal(KuaishouDispatchLoginState.Verified, _cache.Read("account", "enterprise", enterprise.File.Path));
+        active = false;
+        await worker.Schedule([personal], DateTimeOffset.UtcNow, default)!;
+        Assert.Equal(KuaishouDispatchLoginState.Verified, _cache.Read("account", "personal", personal.File.Path));
+    }
+
+    [Fact]
     public async Task ReimportRefreshesOnlyTheInvalidatedAccountWithinThePollingInterval()
     {
         var personal = SaveState("personal");

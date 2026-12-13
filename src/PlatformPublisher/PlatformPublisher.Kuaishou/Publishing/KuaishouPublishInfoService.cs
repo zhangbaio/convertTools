@@ -84,6 +84,13 @@ public sealed class KuaishouPublishInfoService
 
     public KuaishouPublishInfoService() => _client = DefaultClient;
 
+    internal KuaishouPublishInfoService(KuaishouQueueSessionManager? queue) : this()
+    {
+        if (queue is not null)
+            _loadCatalog = (config, ct) => queue.RunAsync(
+                () => KuaishouClassificationCatalog.LoadForPreparationAsync(config, ct), ct);
+    }
+
     internal KuaishouPublishInfoService(HttpClient http,
         Func<KuaishouPersonalConfig, CancellationToken, Task<KuaishouSeriesCatalog>>? loadCatalog = null)
     {

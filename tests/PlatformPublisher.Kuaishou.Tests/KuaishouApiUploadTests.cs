@@ -351,6 +351,65 @@ public sealed class KuaishouApiUploadTests
     }
 
     [Fact]
+    public async Task QueueRestoresExpiredSessionAtSecondEpisodeWithoutRestartingFirst()
+    {
+        var storage = Storage();
+        var video = Write("fixture");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var starts = new List<int>();
+        var completed = 0;
+        var checks = 0;
+        var logins = 0;
+        var queue = new KuaishouQueueSessionManager(_ =>
+        {
+            checks++;
+            return Task.CompletedTask;
+        }, async ct =>
+        {
+            logins++;
+            var state = File.ReadAllText(storage).Replace("\"value\":\"s\"", "\"value\":\"new\"");
+            Assert.NotNull(await KuaishouApiSession.SaveBrowserStateAsync(storage, state, File.GetLastWriteTimeUtc(storage), ct));
+        }, timeout.Token);
+        var handler = new AsyncHandler(async (request, token) =>
+        {
+            switch (request.RequestUri!.Segments.Last())
+            {
+                case "detail":
+                    return JsonResponse(JsonSerializer.Serialize(new { result = 1, episodeList =
+                        Enumerable.Range(1, 2).Select(id => new { episodeId = id, orderNo = id.ToString(),
+                            videoUploadStatus = id <= completed ? "SUCCESS" : "" }) }));
+                case "start":
+                    using (var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(token)))
+                    {
+                        var id = body.RootElement.GetProperty("episodeId").GetInt32();
+                        starts.Add(id);
+                        if (id == 2 && logins == 0) return JsonResponse("""{"result":109}""");
+                        return JsonResponse(JsonSerializer.Serialize(new { endpoint = "upload.example.test", uploadTaskId = id, uploadToken = id }));
+                    }
+                case "resume": return JsonResponse("""{"fragment_index":"-1"}""");
+                case "fragment":
+                case "complete": break;
+                case "finish": completed++; break;
+                default: throw new InvalidOperationException(request.RequestUri.AbsolutePath);
+            }
+            return JsonResponse("""{"result":1}""");
+        });
+        try
+        {
+            await queue.WaitAsync(timeout.Token);
+            using var session = KuaishouApiSession.Open(storage, handler);
+            session.QueueSession = queue;
+            await new KuaishouApiVideoUploader().UploadAsync(session, "42", [video, video], null, timeout.Token);
+            Assert.Equal(1, checks);
+            Assert.Equal(1, logins);
+            Assert.Equal(new[] { 1, 2, 2 }, starts);
+            Assert.Equal(2, completed);
+            Assert.Contains("kuaishou.cebp.skit_st=new", session.GetOperatorCookieHeader(KuaishouOperatorPortal.Native));
+        }
+        finally { File.Delete(video); File.Delete(storage); }
+    }
+
+    [Fact]
     public async Task Each_episode_waits_for_platform_confirmation_before_the_next_upload_starts()
     {
         var storage = Storage();

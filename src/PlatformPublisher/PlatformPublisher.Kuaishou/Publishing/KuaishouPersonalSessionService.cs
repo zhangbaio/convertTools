@@ -13,7 +13,7 @@ public sealed class KuaishouPersonalSessionService
 
     public async Task<bool> OpenLoginAsync(PublishJob job, CancellationToken cancellationToken,
         KuaishouOperatorPortal? portal = null, IProgress<KuaishouOperatorLoginStatus>? progress = null,
-        string? nickname = null)
+        string? nickname = null, bool stopAfterSave = false)
     {
         var config = KuaishouPersonalConfig.Load(job);
         var timeout = Math.Clamp(config.LoginTimeoutSeconds, 30, 900) * 1000;
@@ -30,7 +30,7 @@ public sealed class KuaishouPersonalSessionService
                 async (state, token) =>
                 {
                     var profile = await KuaishouApiSession.ReadOperatorIdentityAsync(state, entryUrl, token,
-                        expected.UserId.Length == 0 ? job.Platform : null);
+                        stopAfterSave || expected.UserId.Length == 0 ? job.Platform : null);
                     if (profile is null || expected.UserId.Length == 0 && expected.Nickname.Length == 0)
                         return KuaishouOperatorLoginStatus.AccountUnverified;
                     if (!profile.Matches(expected))
@@ -40,7 +40,7 @@ public sealed class KuaishouPersonalSessionService
                     verified = profile;
                     return null;
                 }, progress, writeTime, token => KuaishouPersonalConfig.BindIdentityAsync(job, verified!, token,
-                    nickname is null ? null : config.KuaishouNickname, nickname));
+                    nickname is null ? null : config.KuaishouNickname, nickname), stopAfterSave);
         }, cancellationToken, allowInvalidStateFallback: true, saveStorageState: false);
         return saved;
     }
@@ -50,7 +50,7 @@ public sealed class KuaishouPersonalSessionService
         CancellationToken cancellationToken,
         Func<string, CancellationToken, Task<KuaishouOperatorLoginStatus?>>? verifySnapshot = null,
         IProgress<KuaishouOperatorLoginStatus>? progress = null, DateTime? initialWriteTime = null,
-        Func<CancellationToken, Task>? bindIdentity = null)
+        Func<CancellationToken, Task>? bindIdentity = null, bool stopAfterSave = false)
     {
         var expectedListPath = entryUrl == KuaishouNativeDraftClient.EntryUrl
             ? KuaishouNativeDraftClient.ListPath : new Uri(KuaishouShelfApi.ListUrl).AbsolutePath;
@@ -88,6 +88,8 @@ public sealed class KuaishouPersonalSessionService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var hasPages = context.Pages.Count > 0;
+                if (stopAfterSave && File.Exists(authStatePath) && File.GetLastWriteTimeUtc(authStatePath) != writeTime)
+                    return false; // The queue will verify a session saved by another login window.
                 var logoutVersion = confirmation.LogoutVersion;
                 if (logoutVersion != handledLogoutVersion)
                 {
@@ -167,6 +169,7 @@ public sealed class KuaishouPersonalSessionService
                                 Report(KuaishouOperatorLoginStatus.NewerStateKept);
                             }
                         }, () => context.Pages.Count == 0);
+                        if (stopAfterSave && saved) return true;
                     }
                 }
 
@@ -254,21 +257,50 @@ public sealed class KuaishouPersonalSessionService
     /// <summary>
     /// 每部剧上传各自打开一个浏览器。登录、统计、上架和补传也各自打开独立浏览器。
     /// </summary>
-    public async Task ExecuteUploadAsync(
+    public Task ExecuteUploadAsync(
         PublishJob job,
         Func<IPage, KuaishouPersonalConfig, CancellationToken, Task> action,
         CancellationToken cancellationToken,
-        IProgress<string>? progress = null)
+        IProgress<string>? progress = null) =>
+        ExecuteUploadAsync(job, action, cancellationToken, progress, null);
+
+    internal async Task ExecuteUploadAsync(PublishJob job,
+        Func<IPage, KuaishouPersonalConfig, CancellationToken, Task> action,
+        CancellationToken cancellationToken, IProgress<string>? progress, KuaishouPersonalConfig? verifiedConfig)
     {
-        var config = KuaishouPersonalConfig.Load(job);
+        var config = verifiedConfig ?? KuaishouPersonalConfig.Load(job);
         var label = job.Platform.DisplayName();
         var timeout = Math.Clamp(config.LoginTimeoutSeconds, 30, 900) * 1000;
         progress?.Report($"{label}：正在打开上传浏览器。");
-        await RunBrowserAsync(config, config.RevenueShareHeadless, async (page, _, _, ct) =>
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        try
         {
-            await RequireLoginAsync(page, config.EntryUrl, timeout, label, ct);
-            await action(page, config, ct);
-        }, cancellationToken);
+            await RunBrowserAsync(config, config.RevenueShareHeadless, async (page, _, _, ct) =>
+            {
+                if (verifiedConfig is null)
+                    await RequireLoginAsync(page, config.EntryUrl, timeout, label, ct);
+                else
+                {
+                    // Reuse the verified cookies. A redirect to passport interrupts any pending page waits.
+                    page.FrameNavigated += (_, frame) =>
+                    {
+                        if (frame.ParentFrame is null && IsLoginPage(frame.Url)) lifetime.Cancel();
+                    };
+                    page.Response += (_, response) =>
+                    {
+                        if (response.Status == 401 && response.Url.StartsWith(KuaishouApiSession.Origin + "/rest/", StringComparison.OrdinalIgnoreCase))
+                            lifetime.Cancel();
+                    };
+                    await OpenEntryAsync(page, config.EntryUrl, timeout);
+                    ct.ThrowIfCancellationRequested();
+                }
+                await action(page, config, ct);
+            }, lifetime.Token);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidOperationException($"{label}登录态无效，请先扫码登录。");
+        }
     }
 
     private async Task RunBrowserAsync(
@@ -317,7 +349,8 @@ public sealed class KuaishouPersonalSessionService
                     throw;
                 throw new OperationCanceledException(cancellationToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException && config.KeepBrowserOpenOnFailure && !headless)
+            catch (Exception ex) when (ex is not OperationCanceledException && config.KeepBrowserOpenOnFailure && !headless
+                && !KuaishouQueueSessionManager.IsExpired(ex))
             {
                 while (!cancellationToken.IsCancellationRequested && context.Pages.Count > 0)
                     await Task.Delay(500, cancellationToken);

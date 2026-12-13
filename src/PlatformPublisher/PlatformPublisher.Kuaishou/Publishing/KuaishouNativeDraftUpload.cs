@@ -69,11 +69,13 @@ internal sealed partial class KuaishouNativeDraftUpload(
             !state.EpisodeInfoCompleted && !state.VideosUploaded && !state.ReviewSubmitted &&
             !state.ReplaceExistingVideos && !state.IsReviewResultPending);
 
-    public async Task RunAsync(PublishJob job, KuaishouPersonalConfig config, IProgress<string>? progress, CancellationToken ct)
+    public async Task RunAsync(PublishJob job, KuaishouPersonalConfig config, IProgress<string>? progress, CancellationToken ct,
+        KuaishouQueueSessionManager? queue = null)
     {
         if (string.IsNullOrWhiteSpace(job.AccountId))
             throw new InvalidOperationException("请先选择快手分账账号。");
         using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
+        session.QueueSession = queue;
         var (data, lease) = await projectData.OpenForUploadAsync(job, config, ct, progress);
         await using var videoLease = lease;
         var state = stateStore.Load(data.WorkflowDirectory, job.Platform);
@@ -102,7 +104,9 @@ internal sealed partial class KuaishouNativeDraftUpload(
             native.Title != title || !native.Videos.SequenceEqual(videos)))
             throw new InvalidOperationException("当前账号、剧名或分集文件与新版草稿绑定不符。请恢复原账号和原视频后续传。");
 
-        await client.CheckAccountAsync(config, job.Platform, ct);
+        var queue = (gateway as KuaishouApiSession)?.QueueSession;
+        if (queue is null)
+            await client.CheckAccountAsync(config, job.Platform, ct);
         if (await ReconcileReviewAsync(client, stateStore, job, data.WorkflowDirectory, state, ct))
         {
             onlineQueue?.Register(job, data, state, config);
@@ -138,7 +142,7 @@ internal sealed partial class KuaishouNativeDraftUpload(
                 state.CurrentStage = "native_create_pending";
                 state.LastError = "";
                 await SaveAsync(ct);
-                var created = await client.CreateAsync(input.Fields, ct);
+                var created = await CreateDraftAsync(client, queue, native, input.Fields, ct);
                 state.MiniSeriesId = created.ToString(CultureInfo.InvariantCulture);
                 native.CreationPending = false;
                 state.FirstPageCompleted = true;
@@ -253,7 +257,7 @@ internal sealed partial class KuaishouNativeDraftUpload(
             progress?.Report($"正在通过新版接口创建售卖版本并提审。{sale.Describe()}");
             state.CurrentStage = SaleSubmissionPending;
             await SaveAsync(ct);
-            var rejected = await client.SubmitSaleAsync(id, sale, ct);
+            var rejected = await SubmitSaleAsync(client, queue, id, native, sale, ct);
             if (rejected is not null)
             {
                 state.CurrentStage = "native_sale_ready";
@@ -288,6 +292,44 @@ internal sealed partial class KuaishouNativeDraftUpload(
             }
             throw;
         }
+    }
+
+    internal static async Task<long> CreateDraftAsync(KuaishouNativeDraftClient client,
+        KuaishouQueueSessionManager? queue, KuaishouNativeDraftState draft, object fields, CancellationToken ct)
+    {
+        if (queue is null) return await client.CreateAsync(fields, ct);
+        return await queue.RunAsync(async retry =>
+        {
+            if (retry)
+            {
+                var matches = await client.FindByTitleAsync(draft.Title, ct);
+                if (matches.Count > 1)
+                    throw new InvalidOperationException("存在多部同名短剧，请核对上次创建的草稿。");
+                if (matches.Count == 1)
+                {
+                    await client.CheckDraftAsync(matches[0], draft, ct);
+                    return matches[0];
+                }
+                KuaishouDailyUploadLimit.ThrowIfNoted(KuaishouDailyUploadLimit.CurrentAccountId);
+            }
+            return await client.CreateAsync(fields, ct);
+        }, ct);
+    }
+
+    internal static async Task<string?> SubmitSaleAsync(KuaishouNativeDraftClient client,
+        KuaishouQueueSessionManager? queue, long id, KuaishouNativeDraftState draft,
+        KuaishouNativeSaleDraft sale, CancellationToken ct)
+    {
+        if (queue is null) return await client.SubmitSaleAsync(id, sale, ct);
+        return await queue.RunAsync(async retry =>
+        {
+            if (retry)
+            {
+                if (await client.IsReviewSubmittedAsync(id, draft, ct)) return null;
+                await client.CheckCanCreateSaleAsync(id, draft, ct);
+            }
+            return await client.SubmitSaleAsync(id, sale, ct);
+        }, ct);
     }
 
     internal static async Task<bool> ReconcileReviewAsync(KuaishouNativeDraftClient client,

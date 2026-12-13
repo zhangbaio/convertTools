@@ -10,6 +10,8 @@ public sealed class KuaishouLoginValidationException(string message) : InvalidOp
 
 public sealed class KuaishouVerificationRequiredException(string message) : InvalidOperationException(message);
 
+internal sealed class KuaishouPasswordRejectedException(string message) : InvalidOperationException(message);
+
 public sealed record KuaishouLoginResult(string Nickname, string Company, string StatePath, DateTime SavedAtUtc);
 
 public static class KuaishouPasswordLogin
@@ -243,7 +245,7 @@ public static class KuaishouPasswordLogin
         var message = ReadString(root, "error_msg");
         if (message.Length == 0)
             message = ReadString(root, "errorMsg");
-        throw new InvalidOperationException(message.Length == 0 ? "账号密码登录失败。" : $"账号密码登录失败：{message}");
+        throw new KuaishouPasswordRejectedException(message.Length == 0 ? "账号密码登录失败。" : $"账号密码登录失败：{message}");
     }
 
     private static bool HasOperatorCookies(CookieContainer cookies)

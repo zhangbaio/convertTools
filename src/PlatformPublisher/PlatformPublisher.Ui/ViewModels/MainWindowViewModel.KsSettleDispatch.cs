@@ -566,6 +566,7 @@ public sealed partial class MainWindowViewModel
     private sealed class KsSettleAccountLane
     {
         public CancellationTokenSource Cts { get; } = new();
+        public KuaishouQueueSessionManager? Session { get; set; }
         public KuaishouDispatchLane<KsSettleLaneWork> Scheduler { get; } = new();
         public HashSet<string> Directories { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int Parallelism { get; set; } = 1;
@@ -690,23 +691,26 @@ public sealed partial class MainWindowViewModel
         {
             var remaining = work.Directories.Count;
             AppendKuaishouLogProjects(work.Directories, work.Key);
+            if (work.Request.Upload)
+            {
+                lock (_ksSettleLaneGate)
+                    lane.Session ??= CreateQueueSession(work.Request, token);
+                work.Request = work.Request with { Session = lane.Session };
+                await lane.Session.WaitAsync(token).ConfigureAwait(false);
+            }
             foreach (var directory in work.Directories)
             {
                 token.ThrowIfCancellationRequested();
-                using var projectSlot = await KuaishouMachineGate.Shared.AcquireProjectAsync(
+                Task<IDisposable> AcquireProject(CancellationToken ct) => KuaishouMachineGate.Shared.AcquireProjectAsync(
                     work.Account.Id,
                     KuaishouAccountOrder(work.Account.Id),
-                    token,
+                    ct,
                     () => AppendActivityLog($"等待全局剧集名额：{work.Command.Title}"));
+                var lease = await AcquireProject(token);
+                using var projectSlot = work.Request.Session?.TrackSlot(lease, AcquireProject) ?? lease;
                 if (work.Request.Upload)
                     login = KsSettleLogins.Capture(work.Account.Id, KsSettleEdition(work.Request.Platform),
                         ReadKsSettleAuthPath(work.Account, work.Request.Platform));
-                if (login?.State == KuaishouDispatchLoginState.Expired)
-                {
-                    KsSettleMarker.WriteFinal(directory, work.Command.AssignmentId, "failed");
-                    await work.ReportAsync("failed", "", KsSettleLoginRequired, "account_login").ConfigureAwait(false);
-                    return;
-                }
                 await work.ReportAsync("running", "download", $"开始执行「{work.Command.Title}」", "").ConfigureAwait(false);
                 if (!ClientFeaturePermissions.Allows("kuaishou"))
                     throw new InvalidOperationException("当前用户无快手功能权限，暂停新项目。");

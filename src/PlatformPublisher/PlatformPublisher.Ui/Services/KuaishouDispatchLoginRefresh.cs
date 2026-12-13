@@ -5,7 +5,8 @@ namespace PlatformPublisher.Desktop.Services;
 internal sealed class KuaishouDispatchLoginRefresh(
     KuaishouDispatchLoginCache cache,
     Func<string?, CancellationToken, Task<KuaishouDispatchLoginState>> probe,
-    Action<Exception>? onFailure = null)
+    Action<Exception>? onFailure = null,
+    Func<string, string, bool>? queueRunning = null)
 {
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
     private readonly object _gate = new();
@@ -23,7 +24,8 @@ internal sealed class KuaishouDispatchLoginRefresh(
             if (!_refresh.IsCompleted || stop.IsCancellationRequested)
                 return null;
 
-            var due = accounts.Where(account => cache.NeedsProbe(account, now, Interval)).ToArray();
+            var due = accounts.Where(account => cache.NeedsProbe(account, now, Interval) &&
+                queueRunning?.Invoke(account.Key.Account, account.Key.Edition) != true).ToArray();
             if (due.Length == 0)
                 return null;
             _refresh = Task.Run(() => ProbeAsync(due, stop));

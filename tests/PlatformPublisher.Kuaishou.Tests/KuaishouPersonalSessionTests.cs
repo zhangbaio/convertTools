@@ -57,6 +57,18 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task QueueResumesAsSoonAsVerifiedScanIsSaved()
+    {
+        var browser = new LoginBrowser();
+        browser.OnOpen = () => browser.Reply(KuaishouShelfApi.ListUrl, 200, SuccessfulList);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.True(await KuaishouPersonalSessionService.OpenLoginInContextAsync(
+            browser.Page, browser.Context, EntryUrl, StatePath, 5000, timeout.Token,
+            (_, _) => Task.FromResult<KuaishouOperatorLoginStatus?>(null), stopAfterSave: true));
+        Assert.Equal(NewState, await File.ReadAllTextAsync(StatePath));
+    }
+
+    [Fact]
     public async Task ClosingDuringNavigationDoesNotCreateAStateFile()
     {
         var browser = new LoginBrowser();
