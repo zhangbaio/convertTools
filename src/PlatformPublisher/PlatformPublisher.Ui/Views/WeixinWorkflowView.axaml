@@ -323,6 +323,8 @@
                                     AutomationProperties.Name="快手旧经营者管理平台" ToolTip.Tip="使用当前快手账号打开旧经营者管理平台" />
                             <Button Content="新平台" Command="{Binding OpenKuaishouNativePlatformCommand}" Classes="browserAction compactAction" Margin="0,0,6,0"
                                     AutomationProperties.Name="快手新经营者管理平台" ToolTip.Tip="使用当前快手账号打开新经营者管理平台，扫码后自动保存登录态" />
+                            <Button Content="提取 Cookie" Click="OnKuaishouCookieExportClick" Classes="browserAction compactAction" Margin="0,0,6,0" />
+                            <Button Content="导入 Cookie" Click="OnKuaishouCookieImportClick" Classes="browserAction compactAction" Margin="0,0,6,0" />
                             <Button Content="更多操作 ▾" Classes="neutralAction compactAction" Margin="0,0,12,0">
                                 <Button.Flyout>
                                     <MenuFlyout>
@@ -334,8 +336,6 @@
                                         <MenuItem Header="新剧替换草稿" Click="OnReplaceKuaishouDraftClick"
                                                   ToolTip.Tip="用勾选的新剧替换指定草稿的标题、封面和视频。" />
                                         <Separator />
-                                        <MenuItem Header="提取 Cookie" Click="OnKuaishouCookieExportClick" />
-                                        <MenuItem Header="导入 Cookie" Click="OnKuaishouCookieImportClick" />
                                         <MenuItem Header="同步管理系统" Command="{Binding SyncCheckedManagementCommand}" />
                                         <MenuItem Header="查看日志" Click="OnViewKuaishouLogsClick" />
                                     </MenuFlyout>
