@@ -176,6 +176,25 @@ public sealed class KuaishouPasswordLoginTests : IDisposable
     }
 
     [Fact]
+    public async Task RejectedPasswordDoesNotReplaceExpiredSession()
+    {
+        var login = new RecordingHandler { Result = 2, ErrorMessage = "账号或密码错误" };
+        _disposables.Add(login);
+        KuaishouPasswordLogin.Transport = () => login;
+        KuaishouPasswordLogin.SessionTransport = _ => new SessionHandler(HttpStatusCode.Unauthorized, "");
+        var config = Config(TempFolder(), "13200000000", "test-only");
+        var expiredState = SampleState("userId", "1");
+        File.WriteAllText(config.SessionAuthStatePath, expiredState);
+
+        var error = await Assert.ThrowsAsync<KuaishouPasswordRejectedException>(() =>
+            KuaishouPasswordLogin.EnsureAsync(config, null, CancellationToken.None));
+
+        Assert.Contains("账号或密码错误", error.Message);
+        Assert.Single(login.Urls);
+        Assert.Equal(expiredState, File.ReadAllText(config.SessionAuthStatePath));
+    }
+
+    [Fact]
     public async Task Captcha_is_reported_without_writing_a_session()
     {
         var login = new RecordingHandler { Result = 100110013 };
@@ -326,6 +345,7 @@ public sealed class KuaishouPasswordLoginTests : IDisposable
         public List<string> Bodies { get; } = [];
         public List<Dictionary<string, string>> Headers { get; } = [];
         public int Result { get; init; } = 1;
+        public string ErrorMessage { get; init; } = "需要验证码";
 
         public string Header(int index, string name) => Headers[index][name];
 
@@ -338,7 +358,7 @@ public sealed class KuaishouPasswordLoginTests : IDisposable
             {
                 var body = Result == 1
                     ? """{"result":1,"sid":"kuaishou.cebp.skit","stsUrl":"https://kdj.kuaishou.com/rest/infra/sts","kuaishou.cebp.skit.at":"auth-token"}"""
-                    : $$"""{"result":{{Result}},"error_msg":"需要验证码"}""";
+                    : JsonSerializer.Serialize(new { result = Result, error_msg = ErrorMessage });
                 return Json(HttpStatusCode.OK, body, "passToken=saved-token; Domain=.kuaishou.com; Path=/; HttpOnly; Secure");
             }
 
