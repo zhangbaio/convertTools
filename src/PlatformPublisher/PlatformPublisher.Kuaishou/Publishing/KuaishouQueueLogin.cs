@@ -103,7 +103,11 @@ internal sealed class KuaishouQueueLogin(
             if (status == KuaishouOperatorLoginStatus.AccountUnverified)
                 report("未能核对账号和分账类型，请检查网络或刷新页面。");
         });
-        if (!await browser.OpenLoginAsync(account, ct, portal, progress, stopAfterSave: true).ConfigureAwait(false))
+        var saved = OperatingSystem.IsMacOS()
+            ? await WaitForScanAsync(token => browser.OpenLoginAsync(account, token, portal, progress, stopAfterSave: true),
+                TimeSpan.FromSeconds(config.LoginTimeoutSeconds), ct).ConfigureAwait(false)
+            : await browser.OpenLoginAsync(account, ct, portal, progress, stopAfterSave: true).ConfigureAwait(false);
+        if (!saved)
         {
             if (File.GetLastWriteTimeUtc(path) != stamp && File.Exists(path))
             {
@@ -114,5 +118,20 @@ internal sealed class KuaishouQueueLogin(
         }
         Confirm(new(config.KuaishouNickname, "", path, File.GetLastWriteTimeUtc(path)));
         report("快手已确认登录，继续执行队列。");
+    }
+
+    internal static async Task<bool> WaitForScanAsync(Func<CancellationToken, Task<bool>> scan,
+        TimeSpan timeout, CancellationToken stop)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            return await scan(deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!stop.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new KuaishouQueueLoginException("快手扫码登录超时，已暂停当前账号。请打开经营者管理平台登录后重新执行队列。", ex);
+        }
     }
 }

@@ -127,9 +127,10 @@ public static class PlatformAiDefaults
     private static readonly AsyncLocal<IPlatformAiDefaultsStore?> TestStore = new();
 
     public static IPlatformAiDefaultsStore? Store { get; set; }
+    internal static IPlatformAiDefaultsStore? Current => TestStore.Value ?? Store;
 
     public static PlatformAiKeyConfiguration? Load(PlatformAiTarget platform) =>
-        (TestStore.Value ?? Store)?.Load(platform);
+        Current?.Load(platform);
 
     internal static IDisposable UseStoreForTests(IPlatformAiDefaultsStore store)
     {

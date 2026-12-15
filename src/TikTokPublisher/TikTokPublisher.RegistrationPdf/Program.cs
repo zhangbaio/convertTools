@@ -13,6 +13,7 @@ internal static class Program
             RegistrationPdfPaths.DeviceName,
             RegistrationPdfPaths.AppVersion);
         LicenseStore.UseStateDirectory(RegistrationPdfPaths.DataRoot);
+        LicenseStore.MigrateMacStateOnStartup();
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 

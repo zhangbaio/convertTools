@@ -254,7 +254,7 @@ public static partial class TikTokApiUploadService
         var episodes = new List<LocalEpisode>();
         foreach (var path in paths)
         {
-            var title = System.IO.Path.GetFileNameWithoutExtension(path);
+            var title = System.IO.Path.GetFileNameWithoutExtension(ImportedPath.FileName(path));
             if (ParseEpisode(title) is not { } episode)
                 return null;
             episodes.Add(new LocalEpisode(episode, path, title));

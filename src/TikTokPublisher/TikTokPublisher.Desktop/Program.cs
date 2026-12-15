@@ -41,6 +41,7 @@ internal static class Program
             };
 
             LicenseStore.UseStateDirectory(AppPaths.DataRoot);
+            LicenseStore.MigrateMacStateOnStartup();
             if (OperatingSystem.IsWindows())
             {
                 if (!LedgerDesktopActivation.TryParse(args, out var ticket))

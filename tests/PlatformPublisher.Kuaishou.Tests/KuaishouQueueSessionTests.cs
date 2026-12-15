@@ -8,6 +8,22 @@ public sealed class KuaishouQueueSessionTests
     private static InvalidOperationException Expired() => new(KuaishouPassTokenLogin.Message);
 
     [Fact]
+    public async Task Scan_timeout_is_distinct_from_stopping_the_queue()
+    {
+        static async Task<bool> Scan(CancellationToken token)
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            return true;
+        }
+        var error = await Assert.ThrowsAsync<KuaishouQueueLoginException>(() =>
+            KuaishouQueueLogin.WaitForScanAsync(Scan, TimeSpan.FromMilliseconds(50), default).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Contains("扫码登录超时", error.Message);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            KuaishouQueueLogin.WaitForScanAsync(Scan, TimeSpan.FromSeconds(5), new CancellationToken(true)));
+        Assert.True(await KuaishouQueueLogin.WaitForScanAsync(_ => Task.FromResult(true), TimeSpan.FromSeconds(5), default));
+    }
+
+    [Fact]
     public async Task QueueVerifiesOnceIncludingAppendsAndSharesOneRecoveryAcrossConcurrentFailures()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));

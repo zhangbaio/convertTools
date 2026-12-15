@@ -55,6 +55,12 @@ public sealed partial class ClientUpdateViewModel(string serverUrl) : ViewModelB
         Notes = "";
         Stage = ClientUpdateStage.Checking;
 
+        if (!ClientUpdateRuntime.WindowsChannelAvailable)
+        {
+            SetInformation("当前自动更新渠道仅提供 Windows 版本。macOS 源码版请拉取最新代码，重新构建并启动助手。");
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(serverUrl))
         {
             SetInformation("请先填写授权服务器地址。");

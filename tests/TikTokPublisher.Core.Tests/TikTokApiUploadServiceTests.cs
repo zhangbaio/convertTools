@@ -13,6 +13,16 @@ namespace TikTokPublisher.Core.Tests;
 
 public sealed class TikTokApiUploadServiceTests
 {
+    [Theory]
+    [InlineData(@"\\server\share\剧-第1集.mp4", "剧-第1集.mp4")]
+    [InlineData(@"C:\work/season\剧-第1集.mp4", "剧-第1集.mp4")]
+    [InlineData("/Users/test/剧-第1集.mp4", "剧-第1集.mp4")]
+    public void Imported_episode_names_are_portable(string path, string expected)
+    {
+        Assert.Equal(expected, ImportedPath.FileName(path));
+        Assert.Equal(path, Assert.Single(TikTokApiUploadService.ResolveLocalEpisodes([path])!).Path);
+    }
+
     [Fact]
     public void Previous_upload_review_uses_the_known_id_and_rejects_uncertain_platform_states()
     {

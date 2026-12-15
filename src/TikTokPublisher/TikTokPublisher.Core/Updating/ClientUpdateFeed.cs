@@ -16,6 +16,8 @@ public sealed record ClientUpdatePlan(
 
 public static class ClientUpdateRuntime
 {
+    // The current management feed contains only Windows Velopack packages.
+    public static bool WindowsChannelAvailable { get; internal set; } = !OperatingSystem.IsMacOS();
     public static Func<string, CancellationToken, Task<ClientUpdateCheckResult>>? CheckAsync { get; set; }
     public static Func<string?>? ReadInstalledVersion { get; set; }
 
