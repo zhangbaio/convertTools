@@ -15,7 +15,7 @@ $window = Read-ToolWindow (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ti
 $ui = @{}
 foreach ($name in @(
     'ServerUrl', 'RefreshVersion', 'OnlineVersion', 'CopySetupUrl', 'ReleaseVersion', 'ReleaseNotes',
-    'FullRelease', 'FileDelta', 'QuickRelease', 'BuildRelease', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
+    'FullRelease', 'FileDelta', 'QuickRelease', 'BuildRelease', 'BuildAndPublish', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
     'OperationStatus', 'OperationProgress', 'OperationPercent', 'PackedVersions', 'NoPackedVersions'
 )) {
     $ui[$name] = $window.FindName($name)
@@ -95,6 +95,7 @@ function Update-Controls {
     $ui.BuildRelease.IsEnabled = -not $busy -and $canRelease -and -not $exists
     $ui.PublishRelease.IsEnabled = -not $busy -and $canRelease -and $ready
     $ui.DraftRelease.IsEnabled = $ui.PublishRelease.IsEnabled
+    $ui.BuildAndPublish.IsEnabled = $ui.BuildRelease.IsEnabled -or $ui.PublishRelease.IsEnabled
     $ui.OpenReleaseFolder.IsEnabled = $exists -or (Test-Path -LiteralPath $releaseRoot -PathType Container)
     $ui.CopySetupUrl.IsEnabled = [bool]$script:setupUrl
     $ui.PackedVersions.IsEnabled = -not $busy
@@ -127,7 +128,22 @@ function Set-OnlineRelease($Release, [bool]$SuggestVersion = $false) {
     Update-Controls
 }
 
-function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft) {
+function Initialize-ReleasePassword($account, $password, $rememberPassword, $passwordHint, $saved) {
+    $account.Text = $saved.UserName
+    $rememberPassword.IsChecked = $null -ne $saved.Password -or -not $saved.UserName
+    $updateSavedPassword = {
+        $canUseSavedPassword = $null -ne $saved.Password -and $account.Text.Trim() -ceq $saved.UserName
+        $password.Clear()
+        if ($canUseSavedPassword) {
+            $password.Password = [Net.NetworkCredential]::new('', $saved.Password).Password
+        }
+        $passwordHint.Visibility = if ($canUseSavedPassword) { 'Visible' } else { 'Collapsed' }
+    }.GetNewClosure()
+    & $updateSavedPassword
+    $account.Add_TextChanged($updateSavedPassword)
+}
+
+function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft, [string]$BuildMode = '') {
     $dialog = Read-ToolWindow @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="确认发布"
@@ -140,7 +156,7 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft
         <TextBox x:Name="Account" Height="32" Padding="6,4" Margin="0,0,0,10" />
         <Label Content="密码" Target="{Binding ElementName=Password}" Padding="0,0,0,4" />
         <PasswordBox x:Name="Password" Height="32" Padding="6,4" />
-        <TextBlock x:Name="PasswordHint" Text="此账号已有本机密码，留空可使用已保存的密码。"
+        <TextBlock x:Name="PasswordHint" Text="已自动填入本机加密保存的密码。取消勾选并确认后将移除本机密码。"
                    Foreground="#536579" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,5,0,0" />
         <CheckBox x:Name="RememberPassword" Content="在此电脑记住密码" Margin="0,8,0,0" />
         <TextBlock x:Name="InputError" Foreground="#9C2424" Margin="0,6,0,0" />
@@ -158,27 +174,25 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft
         $dialog.FindName('Confirm').Content = '确认登记'
     }
     $dialog.FindName('Destination').Text = if ($Draft) { "将 $Version 登记为待发布，需在后台确认后才推送。" } else { "将 $Version 发布到 $ServerUrl" }
+    if ($BuildMode) {
+        $dialog.Title = '确认打包并发布'
+        $dialog.FindName('PublishExplanation').Text = if ($BuildMode -eq '已有产物') {
+            '此版本已打包，将直接发布已有产物，不会重新构建。'
+        } else {
+            "使用「$BuildMode」打包。产物检查通过后自动发布到 XINGE，客户端即可获取此版本。"
+        }
+        $dialog.FindName('Confirm').Content = if ($BuildMode -eq '已有产物') { '确认发布' } else { '打包并发布' }
+    }
     $account = $dialog.FindName('Account')
     $password = $dialog.FindName('Password')
     $rememberPassword = $dialog.FindName('RememberPassword')
     $passwordHint = $dialog.FindName('PasswordHint')
     $accountPath = Get-TikTokReleaseAccountPath -ServerUrl $ServerUrl
     $saved = Read-TikTokReleaseAccount -Path $accountPath
-    $account.Text = $saved.UserName
-    $updateSavedPassword = {
-        $canUseSavedPassword = $null -ne $saved.Password -and $account.Text.Trim() -ceq $saved.UserName
-        $passwordHint.Visibility = if ($canUseSavedPassword) { 'Visible' } else { 'Collapsed' }
-        $rememberPassword.IsChecked = $canUseSavedPassword
-    }.GetNewClosure()
-    & $updateSavedPassword
-    $account.Add_TextChanged($updateSavedPassword)
+    Initialize-ReleasePassword $account $password $rememberPassword $passwordHint $saved
     $dialog.FindName('Confirm').Add_Click({
         $userName = $account.Text.Trim()
         $secure = $password.SecurePassword
-        if ($secure.Length -eq 0 -and $null -ne $saved.Password -and $userName -ceq $saved.UserName) {
-            $secure.Dispose()
-            $secure = $saved.Password.Copy()
-        }
         if (-not $userName -or $secure.Length -eq 0) {
             $secure.Dispose()
             $dialog.FindName('InputError').Text = '请输入管理员账号和密码。'
@@ -188,7 +202,7 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft
         $dialog.DialogResult = $true
     }.GetNewClosure())
     try {
-        if ($account.Text) { [void]$password.Focus() }
+        if ($account.Text) { [void]$password.Focus(); $password.SelectAll() }
         else { [void]$account.Focus() }
         if ($dialog.ShowDialog()) {
             $credential = $dialog.Tag
@@ -300,8 +314,22 @@ function Start-ReleaseOperation([string]$Action) {
     $notes = $ui.ReleaseNotes.Text.Trim()
     $folder = Get-ReleaseFolder
     $credential = $null
-    if ($Action -in @('Publish', 'Draft')) {
-        if (-not (Test-LocalPackage $folder $version)) {
+    $thenPublish = $false
+    $buildMode = ''
+    if ($Action -eq 'BuildAndPublish') {
+        if (-not $folder -or ($null -ne $script:onlineVersion -and [version]$version -le $script:onlineVersion)) {
+            Write-ReleaseLog '请输入高于线上版本的三段版本号。'
+            return
+        }
+        $thenPublish = -not (Test-Path -LiteralPath $folder)
+        $buildMode = if (-not $thenPublish) { '已有产物' }
+            elseif ($ui.FileDelta.IsChecked) { '文件差分' }
+            elseif ($ui.QuickRelease.IsChecked) { '快速发布' }
+            else { '全量基准' }
+        $Action = if ($thenPublish) { 'Build' } else { 'Publish' }
+    }
+    if ($thenPublish -or $Action -in @('Publish', 'Draft')) {
+        if (-not $thenPublish -and -not (Test-LocalPackage $folder $version)) {
             Write-ReleaseLog "版本 $version 的产物不完整，请先完成打包。"
             Update-Controls
             return
@@ -310,14 +338,19 @@ function Start-ReleaseOperation([string]$Action) {
             Write-ReleaseLog '更新说明超过 16,000 字节，请缩短后再发布。'
             return
         }
-        $credential = Read-AdminCredential $serverUrl $version ($Action -eq 'Draft')
+        $credential = Read-AdminCredential $serverUrl $version ($Action -eq 'Draft') $buildMode
         if ($null -eq $credential) { return }
     }
 
+    Start-ReleaseWorker $Action $serverUrl $version $folder $notes $credential $thenPublish
+}
+
+function Start-ReleaseWorker($Action, $serverUrl, $version, $folder, $notes, $credential, [bool]$thenPublish) {
     $messages = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
     $pipeline = [powershell]::Create()
+    $workerCredential = if ($Action -ne 'Build') { $credential }
     [void]$pipeline.AddScript($worker.ToString()).AddArgument($Action).AddArgument($PSScriptRoot).AddArgument($serverUrl).
-        AddArgument($version).AddArgument($folder).AddArgument($notes).AddArgument($credential).AddArgument($messages).AddArgument([bool]$ui.QuickRelease.IsChecked).AddArgument([bool]$ui.FileDelta.IsChecked)
+        AddArgument($version).AddArgument($folder).AddArgument($notes).AddArgument($workerCredential).AddArgument($messages).AddArgument([bool]$ui.QuickRelease.IsChecked).AddArgument([bool]$ui.FileDelta.IsChecked)
     try { $pending = $pipeline.BeginInvoke() }
     catch {
         $pipeline.Dispose()
@@ -327,6 +360,9 @@ function Start-ReleaseOperation([string]$Action) {
     }
     $script:operation = @{
         Action = $Action
+        ThenPublish = $thenPublish
+        ServerUrl = $serverUrl
+        Notes = $notes
         Version = $version
         Folder = $folder
         Pipeline = $pipeline
@@ -369,6 +405,7 @@ function Complete-ReleaseOperation {
     $completed = $task.Pending.IsCompleted
     Update-ReleaseMessages $task
     if (-not $completed) { return }
+    $continuePublish = $false
     try {
         $result = $task.Pipeline.EndInvoke($task.Pending)
         if ($task.Action -in @('Query', 'Publish', 'Draft') -and $result.Count -gt 0) {
@@ -391,6 +428,7 @@ function Complete-ReleaseOperation {
             $ui.OperationPercent.Text = '阶段进度 100%'
         }
         Write-ReleaseLog $ui.OperationStatus.Text
+        $continuePublish = $task.ThenPublish
     }
     catch {
         $registrationStarted = $task.Action -eq 'Publish' -and $ui.OperationProgress.Value -ge 96
@@ -411,8 +449,11 @@ function Complete-ReleaseOperation {
             $ui.OperationProgress.Visibility = 'Collapsed'
         }
         $task.Pipeline.Dispose()
-        if ($null -ne $task.Credential) { $task.Credential.Password.Dispose() }
         $script:operation = $null
+        if ($continuePublish) {
+            Start-ReleaseWorker Publish $task.ServerUrl $task.Version $task.Folder $task.Notes $task.Credential $false
+        }
+        elseif ($null -ne $task.Credential) { $task.Credential.Password.Dispose() }
         if ($task.Action -in @('Build', 'Query')) { Update-PackedVersions }
         Update-Controls
     }
@@ -428,6 +469,7 @@ $ui.PackedVersions.Add_SelectionChanged({
 })
 $ui.RefreshVersion.Add_Click({ Start-ReleaseOperation Query })
 $ui.BuildRelease.Add_Click({ Start-ReleaseOperation Build })
+$ui.BuildAndPublish.Add_Click({ Start-ReleaseOperation BuildAndPublish })
 $ui.PublishRelease.Add_Click({ Start-ReleaseOperation Publish })
 $ui.DraftRelease.Add_Click({ Start-ReleaseOperation Draft })
 $ui.CopySetupUrl.Add_Click({
