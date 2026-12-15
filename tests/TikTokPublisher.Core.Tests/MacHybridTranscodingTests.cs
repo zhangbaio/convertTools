@@ -21,6 +21,7 @@ public sealed class MacHybridTranscodingTests : IDisposable
     public void Dispose()
     {
         AppPaths.DataRootOverride = _previousRoot;
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         _temp.Delete(recursive: true);
     }
 

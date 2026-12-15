@@ -124,7 +124,7 @@ public sealed class NewTitleOccupancyServiceTests
             CancellationToken.None);
 
         result.Ok.Should().BeFalse();
-        result.Message.Should().Contain("TikTok 用户名");
+        result.Message.Should().Contain("缺少 TikTok 登录用户名").And.Contain("发布配置");
         result.Duplicates.Should().BeEmpty();
     }
 

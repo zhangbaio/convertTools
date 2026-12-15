@@ -54,14 +54,17 @@ public sealed class WorkspaceDatabaseMigrationTests : IDisposable
         Assert.Empty(TikTokArchivedProjectService.ListStored(b.Root));
         Assert.Single(TikTokArchivedProjectService.ListStored(a.Root));
 
+        // 归档会留下移除记录，恢复 B 后只应清除 B 自己的记录。
+        Assert.Equal(a.Project, Assert.Single(WorkspaceQueueDatabase.LoadDeletedProjectDirs(a.Root)));
+        Assert.Empty(WorkspaceQueueDatabase.LoadDeletedProjectDirs(b.Root));
         var export = Path.Combine(_temp, "second-export.db");
         WorkspaceDatabaseMigration.BackupWorkspace(b.Root, export);
         WorkspaceQueueDatabase.SaveDeletedProjectDirs(b.Root, [b.Project]);
         WorkspaceQueueDatabase.DeleteProjects(b.Root, [b.Project]);
         WorkspaceQueueDatabase.Save(b.Root, [], new() { ["project_concurrency"] = 9 });
         Assert.Empty(WorkspaceQueueDatabase.Load(b.Root).Items);
-        Assert.Contains(b.Project, WorkspaceQueueDatabase.LoadDeletedProjectDirs(b.Root));
-        Assert.Empty(WorkspaceQueueDatabase.LoadDeletedProjectDirs(a.Root));
+        Assert.Equal(b.Project, Assert.Single(WorkspaceQueueDatabase.LoadDeletedProjectDirs(b.Root)));
+        Assert.Equal(a.Project, Assert.Single(WorkspaceQueueDatabase.LoadDeletedProjectDirs(a.Root)));
         Assert.Empty(WorkspaceQueueDatabase.LoadDeletedProjectDirs(legacy.Root));
         Assert.Equal(2, WorkspaceQueueService.LoadRunOptions(a.Root).ProjectConcurrency);
         Assert.Single(TikTokArchivedProjectService.ListStored(a.Root));
@@ -75,6 +78,7 @@ public sealed class WorkspaceDatabaseMigrationTests : IDisposable
         Assert.Single(TikTokArchivedProjectService.ListStored(a.Root));
         Assert.Equal(5, WorkspaceQueueService.LoadRunOptions(legacy.Root).ProjectConcurrency);
         TikTokArchivedProjectService.Restore(a.Root, archiveA.MetadataPath);
+        Assert.Empty(WorkspaceQueueDatabase.LoadDeletedProjectDirs(a.Root));
         Assert.Equal(editUrl, TikTokUploadStateStore.LoadCachedEditDetailUrl(a.Workflow));
     }
 

@@ -18,12 +18,13 @@ public sealed class MacMetalTransitionTests : IDisposable
     public void Dispose()
     {
         AppPaths.DataRootOverride = previous;
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         temp.Delete(true);
     }
 
     private static readonly VideoDedupProbe Source = new(15, 1080, 1920, true, Format:
         new("hevc", "Main", "yuv420p", "1:1", "tv", "bt709", "bt709", "bt709", "progressive", "30/1", false, 1, 1));
-    private static VideoDedupPreset Preset() => new() { TransitionsEnabled = true, TransitionSlide = true };
+    private static VideoDedupPreset Preset() => new() { TransitionsEnabled = true, TransitionDissolve = true };
 
     [Fact]
     public void Every_actual_junction_must_be_supported_and_the_timeline_matches_stock()
@@ -31,21 +32,26 @@ public sealed class MacMetalTransitionTests : IDisposable
         VideoDedupClip[] clips = [new("a", Source), new("b", Source), new("c", Source)];
         VideoDedupSlice[] slices = [new(0, 0, 15), new(1, 0, 15), new(2, 0, 15)];
         var preset = Preset();
-        preset.TransitionDissolve = preset.TransitionZoom = true;
+        preset.TransitionPush = preset.TransitionSlide = preset.TransitionZoom = true;
+        var tested = new HashSet<string>();
         var accepted = 0;
         var refused = 0;
-        for (var seed = 0; seed < 64; seed++)
+        for (var seed = 0; seed < 128; seed++)
         {
             var stock = VideoDedupPlanner.BuildArguments(preset, clips, slices, "out", "h264_videotoolbox", seed);
             var graph = stock[stock.ToList().IndexOf("-filter_complex") + 1];
             var metal = VideoDedupPlanner.MetalArguments(preset, clips, slices, "out", seed, true);
-            if (graph.Contains("transition=zoomin"))
+            var transitions = System.Text.RegularExpressions.Regex.Matches(graph, @"xfade=transition=([a-z]+):")
+                .Select(m => m.Groups[1].Value).ToArray();
+            Assert.Equal(slices.Length - 1, transitions.Length);
+            if (transitions.Any(name => name is not ("fade" or "slideleft")))
             {
                 Assert.Null(metal);
                 refused++;
                 continue;
             }
             Assert.NotNull(metal);
+            tested.UnionWith(transitions);
             var gpu = metal[metal.ToList().IndexOf("-filter_complex") + 1];
             foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(graph,
                          @"xfade=transition=(fade|slideleft):duration=([\d.]+):offset=([\d.]+)"))
@@ -59,6 +65,10 @@ public sealed class MacMetalTransitionTests : IDisposable
             accepted++;
         }
         Assert.True(accepted > 0 && refused > 0);
+        Assert.Contains("slideleft", tested);
+        Assert.Contains("fade", tested);
+        preset = Preset();
+        Assert.NotNull(VideoDedupPlanner.MetalArguments(preset, clips, slices, "out", 0, false));
         preset.Effects.FrameMixEnabled = true;
         Assert.Null(VideoDedupPlanner.MetalArguments(preset, clips, slices, "out", 0, false));
     }
@@ -185,7 +195,6 @@ public sealed class MacMetalTransitionTests : IDisposable
                 "-preset","ultrafast","-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709","-color_range","tv","-c:a","aac",input], ct.Token);
             for (var i = 2; i <= 8; i++) File.Copy(input, Path.Combine(dir, $"{i:00}.mp4"));
             var preset = Preset();
-            preset.TransitionDissolve = true;
             preset.MinimumDurationSeconds = 7;
             preset.MaximumDurationSeconds = 9;
             var logs = new ConcurrentBag<string>();
