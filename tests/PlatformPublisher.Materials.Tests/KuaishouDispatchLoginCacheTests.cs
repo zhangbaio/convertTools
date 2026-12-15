@@ -68,6 +68,30 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task ForcedRefreshPublishesPendingAndIgnoresOlderProbeResults()
+    {
+        var path = SaveState("personal");
+        var first = _cache.Capture("account", "personal", path);
+        _cache.Observe(first, KuaishouDispatchLoginState.Verified);
+        var verified = _cache.Capture("account", "personal", path);
+        var pending = _cache.MarkPending("account", "personal", path);
+        Assert.Equal("pending", pending.ReportState);
+        Assert.True(pending.ReportRevision > verified.ReportRevision);
+        Assert.Equal(verified.CheckedAt, pending.CheckedAt);
+        var worker = new KuaishouDispatchLoginRefresh(_cache,
+            (_, _) => Task.FromResult(KuaishouDispatchLoginState.Verified));
+        var now = DateTimeOffset.UtcNow;
+        worker.UpdateAccounts([pending], now, force: true);
+        await worker.Tick(now, default)!;
+        var current = _cache.Capture("account", "personal", path);
+        Assert.Equal("verified", current.ReportState);
+        Assert.True(current.ReportRevision > pending.ReportRevision);
+        _cache.Observe(first, KuaishouDispatchLoginState.Expired);
+        _cache.Observe(pending, KuaishouDispatchLoginState.Expired);
+        Assert.Equal(current.ReportRevision, _cache.Capture("account", "personal", path).ReportRevision);
+    }
+
+    [Fact]
     public async Task RunningQueueSuppressesOnlyItsOwnBackgroundLoginProbe()
     {
         var personal = _cache.Capture("account", "personal", SaveState("personal"));

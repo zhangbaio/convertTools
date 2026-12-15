@@ -179,6 +179,8 @@ public sealed class YunfanXingeDispatchService
         var nextRegister = DateTimeOffset.MinValue;
         var registeredName = "";
         var registeredLoginRevision = -1;
+        var refreshLoginsOnConnect = true;
+        var registered = false;
         var registeredRosterRevision = -1;
         var lastSession = "";
         var nextUploadSync = DateTimeOffset.MinValue;
@@ -197,6 +199,8 @@ public sealed class YunfanXingeDispatchService
                 if (sessionKey != lastSession)
                 {
                     lastSession = sessionKey;
+                    refreshLoginsOnConnect = true;
+                    registered = false;
                     nextRegister = DateTimeOffset.MinValue;
                     nextUploadSync = DateTimeOffset.MinValue;
                     replay = null;
@@ -206,6 +210,8 @@ public sealed class YunfanXingeDispatchService
                 }
                 if ((!_followSoftwareLogin && !settings.XingeRemoteEnabled) || !config.IsReady)
                 {
+                    refreshLoginsOnConnect |= registered;
+                    registered = false;
                     delay = TimeSpan.FromSeconds(15);
                     if (_followSoftwareLogin)
                     {
@@ -247,13 +253,20 @@ public sealed class YunfanXingeDispatchService
                     if (deviceName.Length == 0) deviceName = $"云帆-{Environment.MachineName}";
                     var loginRevision = _viewModel.KsSettleLogins.Revision;
                     var rosterRevision = _viewModel.KsSettleRosterRevision;
-                    if (!handling && (deviceName != registeredName || loginRevision != registeredLoginRevision ||
+                    if (!handling && (refreshLoginsOnConnect || deviceName != registeredName || loginRevision != registeredLoginRevision ||
                         rosterRevision != registeredRosterRevision || DateTimeOffset.UtcNow >= nextRegister))
                     {
                         if (!_status.StartsWith("XINGE 已在线", StringComparison.Ordinal))
                             Notify("XINGE 正在连接...");
                         await _viewModel.Initialization.ConfigureAwait(false);
+                        if (refreshLoginsOnConnect)
+                        {
+                            await Dispatcher.UIThread.InvokeAsync(_viewModel.RefreshKuaishouDispatchLogins,
+                                DispatcherPriority.Default, ct);
+                            refreshLoginsOnConnect = false;
+                        }
                         await RegisterAsync(http, config, deviceName, ct).ConfigureAwait(false);
+                        registered = true;
                         registeredName = deviceName;
                         registeredLoginRevision = loginRevision;
                         registeredRosterRevision = rosterRevision;
@@ -350,6 +363,8 @@ public sealed class YunfanXingeDispatchService
                 if (ct.IsCancellationRequested || !config.IsCurrentLogin)
                     continue;
                 delay = TimeSpan.FromSeconds(10);
+                refreshLoginsOnConnect |= registered;
+                registered = false;
                 Notify($"XINGE 快手分账连接失败：{ex.Message}");
                 _viewModel.LogKsSettleDispatch($"XINGE 快手分账连接失败：{ex.Message}");
             }
@@ -545,20 +560,17 @@ public sealed class YunfanXingeDispatchService
             project_slot_capacity = QueueProjectSlotCoordinator.NormalizeCapacity(settings.KuaishouGlobalProjectConcurrency.GetValueOrDefault()),
             account_profiles = accounts.Select((account, index) =>
             {
-                var state = loginSnapshots[index].State;
-                var ready = state == KuaishouDispatchLoginState.Verified ||
-                    (state == KuaishouDispatchLoginState.Unknown && account.AuthReady);
+                var snapshot = loginSnapshots[index];
+                var state = snapshot.ReportState;
+                var ready = state == "verified";
                 var profile = new Dictionary<string, object?>
                 {
                     ["id"] = account.Id,
                     ["name"] = account.Name,
                     ["auth_ready"] = ready,
-                    ["kuaishou_login_state"] = state switch
-                    {
-                        KuaishouDispatchLoginState.Verified => "verified",
-                        KuaishouDispatchLoginState.Expired => "expired",
-                        _ => null,
-                    },
+                    ["kuaishou_login_state"] = state,
+                    ["kuaishou_login_revision"] = snapshot.ReportRevision,
+                    ["kuaishou_login_checked_at"] = snapshot.CheckedAt?.ToString("O"),
                     ["is_current"] = false,
                     ["queue_running"] = account.QueueRunning,
                     ["kuaishou_edition"] = account.Edition,

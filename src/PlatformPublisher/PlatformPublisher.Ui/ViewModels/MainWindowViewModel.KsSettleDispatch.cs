@@ -80,6 +80,15 @@ public sealed partial class MainWindowViewModel
             ? (BuildKsSettleRegistrationAccounts(_globalAccountStore.Accounts), true)
             : (KsSettleRegistrationAccounts(), false);
 
+    public void RefreshKuaishouDispatchLogins()
+    {
+        var roster = ReadKsSettleRegistrationRoster();
+        var snapshots = roster.Accounts.Select(account =>
+            KsSettleLogins.MarkPending(account.Id, account.Edition, account.AuthStatePath)).ToArray();
+        KsSettleLoginRefresh.UpdateAccounts(snapshots, DateTimeOffset.UtcNow, roster.Complete, force: true);
+        KsSettleLoginRefresh.Start(_managementBrowserLifetime.Token);
+    }
+
     public IReadOnlyList<KsSettleRegistrationAccount> KsSettleRegistrationAccounts() =>
         BuildKsSettleRegistrationAccounts(_globalAccounts);
 

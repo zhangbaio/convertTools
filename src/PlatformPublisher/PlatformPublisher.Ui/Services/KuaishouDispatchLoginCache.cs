@@ -7,6 +7,7 @@ internal sealed class KuaishouDispatchLoginCache
     private readonly object _gate = new();
     private readonly Dictionary<(string Account, string Edition), Entry> _entries = new();
     private long _generation;
+    private long _observationClock;
     private int _revision;
 
     public int Revision => Volatile.Read(ref _revision);
@@ -24,12 +25,12 @@ internal sealed class KuaishouDispatchLoginCache
             if (!_entries.TryGetValue(key, out var entry) || !entry.File.Equals(file))
             {
                 var state = file.Exists == false ? KuaishouDispatchLoginState.Expired : KuaishouDispatchLoginState.Unknown;
-                if (entry is not null && entry.State != state)
-                    NotifyChanged();
-                entry = new(file, ++_generation, state);
+                NotifyChanged();
+                entry = new(file, ++_generation, state, Revision: NextObservation());
                 _entries[key] = entry;
             }
-            return new(key, entry.File, entry.Generation, entry.State, entry.CheckedAt, entry.ConfirmedAt, entry.Failures);
+            return new(key, entry.File, entry.Generation, entry.State, entry.CheckedAt, entry.ConfirmedAt, entry.Failures,
+                NextObservation(), entry.Revision);
         }
     }
 
@@ -39,16 +40,17 @@ internal sealed class KuaishouDispatchLoginCache
             return;
         lock (_gate)
         {
-            if (!_entries.TryGetValue(snapshot.Key, out var entry) || entry.Generation != snapshot.Generation)
+            if (!_entries.TryGetValue(snapshot.Key, out var entry) || entry.Generation != snapshot.Generation ||
+                snapshot.Order < entry.LastOrder)
                 return;
 
             var now = DateTimeOffset.UtcNow;
             var uncertain = state == KuaishouDispatchLoginState.Unknown;
-            _entries[snapshot.Key] = uncertain
+            var observed = uncertain
                 ? entry with { CheckedAt = now, Failures = entry.Failures + 1 }
                 : entry with { State = state, CheckedAt = now, ConfirmedAt = now, Failures = 0 };
-            if (!uncertain && entry.State != state)
-                NotifyChanged();
+            _entries[snapshot.Key] = observed with { LastOrder = snapshot.Order, Revision = NextObservation() };
+            NotifyChanged();
         }
     }
 
@@ -65,7 +67,7 @@ internal sealed class KuaishouDispatchLoginCache
                     _entries[snapshot.Key] = entry with
                     {
                         Generation = ++_generation, State = KuaishouDispatchLoginState.Verified,
-                        CheckedAt = now, ConfirmedAt = now, Failures = 0,
+                        CheckedAt = now, ConfirmedAt = now, Failures = 0, Revision = NextObservation(),
                     };
                     NotifyChanged();
                 }
@@ -73,6 +75,27 @@ internal sealed class KuaishouDispatchLoginCache
         }
         Invalidated?.Invoke(account, edition);
     }
+
+    public Snapshot MarkPending(string account, string edition, string? path)
+    {
+        lock (_gate)
+        {
+            var snapshot = Capture(account, edition, path);
+            var entry = _entries[snapshot.Key];
+            _entries[snapshot.Key] = entry with
+            {
+                Generation = ++_generation,
+                State = KuaishouDispatchLoginState.Unknown,
+                Failures = 0,
+                Revision = NextObservation(),
+            };
+            NotifyChanged();
+            return Capture(account, edition, path);
+        }
+    }
+
+    private long NextObservation() =>
+        _observationClock = Math.Max(_observationClock + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
     public void Invalidate(string account, string edition)
     {
@@ -90,9 +113,16 @@ internal sealed class KuaishouDispatchLoginCache
         (account.Trim().ToUpperInvariant(), edition.Trim().ToUpperInvariant());
 
     internal readonly record struct Snapshot((string Account, string Edition) Key, FileStamp File,
-        long Generation, KuaishouDispatchLoginState State, DateTimeOffset? CheckedAt, DateTimeOffset? ConfirmedAt, int Failures)
+        long Generation, KuaishouDispatchLoginState State, DateTimeOffset? CheckedAt, DateTimeOffset? ConfirmedAt, int Failures,
+        long Order, long ReportRevision)
     {
         public bool Uncertain => Failures > 0;
+        public string ReportState => Uncertain ? "pending" : State switch
+        {
+            KuaishouDispatchLoginState.Verified => "verified",
+            KuaishouDispatchLoginState.Expired => "expired",
+            _ => "pending",
+        };
     }
 
     internal readonly record struct FileStamp(string? Path, DateTime LastWriteUtc, long Length, bool? Exists)
@@ -118,5 +148,5 @@ internal sealed class KuaishouDispatchLoginCache
     }
 
     private sealed record Entry(FileStamp File, long Generation, KuaishouDispatchLoginState State,
-        DateTimeOffset? CheckedAt = null, DateTimeOffset? ConfirmedAt = null, int Failures = 0);
+        DateTimeOffset? CheckedAt = null, DateTimeOffset? ConfirmedAt = null, int Failures = 0, long LastOrder = 0, long Revision = 0);
 }

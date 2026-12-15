@@ -51,7 +51,7 @@ internal sealed class KuaishouDispatchLoginRefresh(
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
 
-    public void UpdateAccounts(Snapshot[] accounts, DateTimeOffset now, bool fullRoster = true)
+    public void UpdateAccounts(Snapshot[] accounts, DateTimeOffset now, bool fullRoster = true, bool force = false)
     {
         lock (_gate)
         {
@@ -72,7 +72,7 @@ internal sealed class KuaishouDispatchLoginRefresh(
                     if (existing.Snapshot.Generation >= account.Generation) continue;
                     existing.Request?.Cancel();
                 }
-                var due = account.CheckedAt is { } last ? last + Interval : now;
+                var due = !force && existing is not null && account.CheckedAt is { } last ? last + Interval : now;
                 var target = new Target(account, due);
                 CheckQueue(target);
                 _targets[account.Key] = target;
@@ -152,7 +152,9 @@ internal sealed class KuaishouDispatchLoginRefresh(
                 token.ThrowIfCancellationRequested();
                 snapshot = cache.Capture(key.Account, key.Edition, target.Snapshot.File.Path);
             }
-            if (snapshot.File.Exists != false && queueRunning?.Invoke(key.Account, key.Edition) != true)
+            if (snapshot.File.Exists == false)
+                cache.Observe(snapshot, KuaishouDispatchLoginState.Expired);
+            else if (queueRunning?.Invoke(key.Account, key.Edition) != true)
             {
                 KuaishouDispatchLoginState state;
                 try { state = await probe(snapshot.File.Path, token).ConfigureAwait(false); }

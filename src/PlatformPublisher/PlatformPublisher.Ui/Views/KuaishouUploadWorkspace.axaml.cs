@@ -697,6 +697,19 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         return await _viewModel.ReadKuaishouManagementSeriesAsync(ct);
     }
 
+    public void RefreshCloudUploadLoginStates()
+    {
+        if (_viewModel is not { } viewModel) return;
+        try
+        {
+            viewModel.RefreshKuaishouDispatchLogins();
+        }
+        catch (Exception ex)
+        {
+            viewModel.LogKsSettleDispatch($"无法安排快手登录核验：{ex.Message}");
+        }
+    }
+
     public async Task<TikTokPublisher.Core.Services.IKuaishouCloudConfigSection> GetCloudConfigSectionAsync()
     {
         if (!await EnsureInitializedAsync() || _services is not { } services)
