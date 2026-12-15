@@ -58,7 +58,9 @@ public sealed partial class CloudConfigButtons
             var overwrite = new CheckBox { Content = "更新已勾选的已有账号配置，保留原工作目录", IsVisible = importing && choices.Any(x => x.Exists) };
             var include = new CheckBox
             {
-                Content = importing ? "同时恢复包中的登录凭据、登录状态及模型密钥" : "包含登录凭据、登录状态及模型密钥（加密导出）",
+                Content = _kuaishou != null
+                    ? importing ? "完整迁移（恢复登录信息、模型密钥及包内下载源配置）" : "完整迁移（加密包含登录信息、模型密钥及下载源配置）"
+                    : importing ? "同时恢复包中的登录凭据、登录状态及模型密钥" : "包含登录凭据、登录状态及模型密钥（加密导出）",
                 IsVisible = !importing || package?.ContainsSecrets == true
             };
             var options = new StackPanel { Spacing = 6, Children =
@@ -69,6 +71,12 @@ public sealed partial class CloudConfigButtons
             var title = importing ? "导入账号配置" : "导出账号配置";
             var note = importing ? "仅导入到当前工作区。已有账号默认跳过。下一步选择工作根目录。" :
                 "包含发布配置、提示词和证明材料。勾选登录信息后将自动加密，导入时需联网登录同一软件账号。";
+            if (_kuaishou != null)
+                note = importing
+                    ? package?.ContainsSecrets == true
+                        ? "换机请勾选完整迁移。包内下载源和下载账号将覆盖当前工作区对应设置，保留本机设备号。已有快手账号默认跳过。"
+                        : "普通包不含登录信息、模型密钥和下载源。换机请从原电脑勾选完整迁移后重新导出。"
+                    : "换机请勾选完整迁移，包含快手密码、登录态及下载账号。导入时需联网登录同一软件账号。视频需单独迁移。";
             if (!await ConfirmDialog.ShowAsync(owner, title, note, 560, 520, importing ? "下一步" : "导出", options: options,
                 validate: () => !rows.Any(x => x.IsChecked == true) ? "请选择账号。" : null)) return;
             var ids = rows.Where(x => x.IsChecked == true).Select(x => (string)x.Tag!).ToHashSet();
@@ -95,7 +103,7 @@ public sealed partial class CloudConfigButtons
                 message = await Task.Run(() => transfer.ImportAsync(package, ids, root, update, secrets, CancellationToken.None));
                 vm.NotifyPlatformCloudConfigImported(_kuaishou != null);
             }
-            await InfoDialog.ShowAsync(owner, message, title, 530, 210);
+            await InfoDialog.ShowAsync(owner, message, title, 530, importing && _kuaishou != null ? 380 : 210);
         }
         catch (Exception ex) { await InfoDialog.ShowAsync(owner, ex.Message, "账号配置操作失败", 530, 220); }
         finally { _busy = false; UpdateButtons(); }

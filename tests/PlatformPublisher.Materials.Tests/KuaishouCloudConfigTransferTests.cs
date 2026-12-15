@@ -48,9 +48,11 @@ public sealed class KuaishouCloudConfigTransferTests
     }
 
     [Theory]
-    [InlineData("enterprise", PublishPlatform.KuaishouEnterpriseRevenue)]
-    [InlineData("personal", PublishPlatform.KuaishouPersonalRevenue)]
-    public async Task NewComputerRestoresAccountProtectedPackageAndUsesNicknameWorkspace(string edition, PublishPlatform platform)
+    [InlineData("enterprise", PublishPlatform.KuaishouEnterpriseRevenue, false)]
+    [InlineData("personal", PublishPlatform.KuaishouPersonalRevenue, false)]
+    [InlineData("enterprise", PublishPlatform.KuaishouEnterpriseRevenue, true)]
+    [InlineData("personal", PublishPlatform.KuaishouPersonalRevenue, true)]
+    public async Task NewComputerRestoresAccountProtectedPackageAndUsesNicknameWorkspace(string edition, PublishPlatform platform, bool local)
     {
         var root = Directory.CreateTempSubdirectory("ks-switch-");
         try
@@ -81,24 +83,39 @@ public sealed class KuaishouCloudConfigTransferTests
             var preset = source.Templates.Load().DefaultFor(binding).Preset.Clone();
             preset.TrimStartSeconds += 1;
             source.Templates.SaveAccountConfiguration(binding, null, "换机模板", preset);
-            var export = source.Transfer.Export()!;
-            var key = RandomNumberGenerator.GetBytes(32);
-            var envelope = RandomNumberGenerator.GetBytes(60);
-            var bytes = export.ProtectForAccount!(key.ToArray(), envelope);
-            var wire = Encoding.UTF8.GetString(bytes);
-            foreach (var secret in new[] { "fixture-password", "fixture-ai-key", "fixture-image-key", "fixture-cookie", "13200000000", Convert.ToBase64String(key) })
-                Assert.DoesNotContain(secret, wire);
-            var plan = await target.Transfer.PrepareRestoreAsync(bytes, (_, ct) => File.ReadAllBytesAsync(pdf, ct), default);
-            Assert.Null(plan.UnlockLoginStates);
-            Assert.Equal(envelope, plan.WrappedKey);
-            Assert.Throws<InvalidDataException>(() => plan.UnlockForAccount!(new byte[32]));
-            Assert.Throws<InvalidOperationException>(() => plan.Apply());
-            Assert.Empty(target.ReadAccounts());
-            plan.UnlockForAccount!(key.ToArray());
             var workspace = root.CreateSubdirectory("workspace").FullName;
-            CloudDirectoryConflict.SelectKuaishouRoot(plan.Directories, workspace);
-            Assert.Empty(Directory.EnumerateFileSystemEntries(workspace));
-            plan.Apply();
+            var ids = new HashSet<string> { "acct" };
+            var key = RandomNumberGenerator.GetBytes(32);
+            byte[] bytes = [];
+            if (local)
+            {
+                var package = source.Transfer.ExportSelected(ids, true);
+                var path = Path.Combine(root.FullName, "transfer.yfconfig");
+                package.Save(path, "fixture-passphrase");
+                File.Delete(pdf);
+                File.Delete(state);
+                package = TikTokPublisher.Core.Services.WorkspacePackage.Load(path, "快手", "fixture-passphrase");
+                await target.Transfer.ImportAsync(package, ids, workspace, false, true, default);
+            }
+            else
+            {
+                var export = source.Transfer.Export()!;
+                var envelope = RandomNumberGenerator.GetBytes(60);
+                bytes = export.ProtectForAccount!(key.ToArray(), envelope);
+                var wire = Encoding.UTF8.GetString(bytes);
+                foreach (var secret in new[] { "fixture-password", "fixture-ai-key", "fixture-image-key", "fixture-cookie", "13200000000", Convert.ToBase64String(key) })
+                    Assert.DoesNotContain(secret, wire);
+                var plan = await target.Transfer.PrepareRestoreAsync(bytes, (_, ct) => File.ReadAllBytesAsync(pdf, ct), default);
+                Assert.Null(plan.UnlockLoginStates);
+                Assert.Equal(envelope, plan.WrappedKey);
+                Assert.Throws<InvalidDataException>(() => plan.UnlockForAccount!(new byte[32]));
+                Assert.Throws<InvalidOperationException>(() => plan.Apply());
+                Assert.Empty(target.ReadAccounts());
+                plan.UnlockForAccount!(key.ToArray());
+                CloudDirectoryConflict.SelectKuaishouRoot(plan.Directories, workspace);
+                Assert.Empty(Directory.EnumerateFileSystemEntries(workspace));
+                plan.Apply();
+            }
             var expected = Path.Combine(workspace, "幻影剧场");
             var item = Assert.Single(target.ReadAccounts());
             Assert.Equal(expected, KuaishouAccountDirectories.WorkRoot(item, platform));
@@ -116,6 +133,7 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Equal(preset.Fingerprint(), target.Templates.Load().DefaultFor(binding).Preset.Fingerprint());
             Assert.Equal("fixture-password", target.Credentials.Load(item.Id, platform).LoginPassword);
             Assert.Contains("fixture-cookie", await File.ReadAllTextAsync(KuaishouPersonalConfig.ReadAuthStatePath(job, target.Settings)));
+            if (local) return;
             var again = await target.Transfer.PrepareRestoreAsync(bytes, (_, _) => throw new Exception("重复下载 PDF"), default);
             again.UnlockForAccount!(key.ToArray());
             CloudDirectoryConflict.SelectKuaishouRoot(again.Directories, workspace);
@@ -125,8 +143,49 @@ public sealed class KuaishouCloudConfigTransferTests
         finally { root.Delete(true); }
     }
 
-    [Fact]
-    public void RestoresDownloadAndTemplateAssetsUsingNewMachinePaths()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LocalExpiredSessionDoesNotBlockImportOrOverrideOptOut(bool restoreSecrets)
+    {
+        var root = Directory.CreateTempSubdirectory("ks-expired-");
+        try
+        {
+            var from = new LocalSettings();
+            from.Settings.DramaSourceChain = "hghigh";
+            from.Settings.HghighAccount = "fixture-downloader";
+            var to = new LocalSettings();
+            to.Settings.HghighAccount = "local";
+            var source = new Fixture(root.CreateSubdirectory("source").FullName, from);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName, to);
+            var state = Path.Combine(root.FullName, "session.json");
+            await File.WriteAllTextAsync(state, FixtureState("expired"));
+            source.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "personal" },
+                new KuaishouPersonalConfig { AuthStatePath = state });
+            var platform = PublishPlatform.KuaishouPersonalRevenue;
+            source.Credentials.Save("acct", platform, new KuaishouCredentials("", "", "", "")
+                { LoginPhone = "13200000000", LoginPassword = "fixture-password" });
+            var ids = new HashSet<string> { "acct" };
+            var package = source.Transfer.ExportSelected(ids, true);
+            var entry = Assert.Single(package.Accounts);
+            var payload = System.Text.Json.Nodes.JsonNode.Parse(entry.Data)!;
+            payload["files"]!["assets"]!["state"] = Convert.ToBase64String(
+                Encoding.UTF8.GetBytes(FixtureState("expired").Replace("-1", "1")));
+            package.Accounts[0] = entry with { Data = Encoding.UTF8.GetBytes(payload.ToJsonString()) };
+            var result = await target.Transfer.ImportAsync(package, ids, root.FullName, false, restoreSecrets, default);
+            Assert.Single(target.ReadAccounts());
+            Assert.Contains("缺少承诺函", result);
+            if (restoreSecrets) Assert.Contains("已失效或无法读取 1 份", result);
+            Assert.Equal(restoreSecrets, target.Credentials.Load("acct", platform).LoginPassword == "fixture-password");
+            Assert.Equal(restoreSecrets ? "fixture-downloader" : "local", to.Settings.HghighAccount);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestoresDownloadAndTemplateAssetsUsingNewMachinePaths(bool local)
     {
         var root = Directory.CreateTempSubdirectory("ks-switch-assets-");
         try
@@ -152,12 +211,25 @@ public sealed class KuaishouCloudConfigTransferTests
             source.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "enterprise" },
                 new KuaishouPersonalConfig { CommitmentTemplateDocxPath = doc, CommitmentSealPath = seal,
                     RestoredProjectImageRoot = imageTemplate.FullName });
-            var key = RandomNumberGenerator.GetBytes(32);
-            var data = source.Transfer.Export()!.ProtectForAccount!(key.ToArray(), RandomNumberGenerator.GetBytes(60));
-            Assert.DoesNotContain("fixture-downloader-secret", Encoding.UTF8.GetString(data));
-            var plan = target.Transfer.PrepareRestore(data);
-            plan.UnlockForAccount!(key);
-            plan.Apply();
+            if (local)
+            {
+                source.Add(new PublishAccount { Id = "another", Name = "另外", KuaishouAccountEdition = "personal" }, new());
+                var ids = new HashSet<string> { "acct", "another" };
+                var plain = source.Transfer.ExportSelected(ids, false);
+                Assert.All(plain.Accounts, a => Assert.DoesNotContain("fixture-downloader-secret", Encoding.UTF8.GetString(a.Data)));
+                var package = source.Transfer.ExportSelected(ids, true);
+                await target.Transfer.ImportAsync(package, new HashSet<string> { "acct" }, root.FullName, false, true, default);
+                Assert.Single(target.ReadAccounts());
+            }
+            else
+            {
+                var key = RandomNumberGenerator.GetBytes(32);
+                var data = source.Transfer.Export()!.ProtectForAccount!(key.ToArray(), RandomNumberGenerator.GetBytes(60));
+                Assert.DoesNotContain("fixture-downloader-secret", Encoding.UTF8.GetString(data));
+                var plan = target.Transfer.PrepareRestore(data);
+                plan.UnlockForAccount!(key);
+                plan.Apply();
+            }
             var config = KuaishouPersonalConfig.ReadPortableConfigSource(new PublishJob
                 { AccountId = "acct", Platform = PublishPlatform.KuaishouEnterpriseRevenue }, target.Settings);
             Assert.Equal(File.ReadAllBytes(doc), File.ReadAllBytes(config.CommitmentTemplateDocxPath));

@@ -127,7 +127,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
             if (local != null)
                 local.Add(new LocalEntry(accountSecrets with
                 {
-                    Download = null, TextKeys = secrets ? ai.TextKeys : null, ImageKeys = secrets ? ai.ImageKeys : null
+                    // A local package can be imported one account at a time.
+                    Download = secrets ? download : null, TextKeys = secrets ? ai.TextKeys : null, ImageKeys = secrets ? ai.ImageKeys : null
                 }, commitment == null ? null : File.ReadAllBytes(config.CommitmentPdfPath)));
             var missing = new List<string>();
             if (state is null && !hasCredentials) missing.Add("登录信息");
@@ -204,7 +205,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
             Credentials = backup?.CredentialCount > 0,
         };
         Dictionary<string, KuaishouCloudLoginState.Snapshot>? unlocked = localAssets;
-        KuaishouDownloadBackup? download = null;
+        var download = localAssets?.Values.FirstOrDefault()?.Download;
+        options.HasDownload = options.RestoreDownload = download is not null && downloadSettings is not null;
         string? AcceptSnapshots(KuaishouCloudLoginState.Snapshot[] snapshots, bool replace)
         {
             var accounts = package.Accounts.ToDictionary(account => account.Id, StringComparer.OrdinalIgnoreCase);
@@ -370,7 +372,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
             WrappedKey = package.WrappedKey,
             UnlockForAccount = package.Version == 2 ? UnlockForAccount : null,
             UnlockLoginStates = backup is not null && package.Version == Version ? UnlockLoginStates : null,
-            CheckRestored = token => CheckRestoredAsync(eligible, options, unlocked, token),
+            CheckRestored = token => CheckRestoredAsync(eligible, options, unlocked, token, verifyOnline: localAssets is null),
             Directories = directories,
             Commitments = choices,
             PrepareSelectedPDFs = token => PreparePDFs(eligible.Where(item => choices.Any(choice => choice.UseCloud && choice.AccountId == item.Source.Id)), token)

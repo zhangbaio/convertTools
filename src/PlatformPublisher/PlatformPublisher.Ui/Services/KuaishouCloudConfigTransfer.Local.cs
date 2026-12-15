@@ -65,11 +65,11 @@ public sealed partial class KuaishouCloudConfigTransfer
             if (account.CommitmentPdf is { } pdf)
                 files[pdf.Sha256] = assets.Pdf ?? throw new InvalidDataException("缺少承诺函。");
             var saved = assets.Assets;
-            var state = secrets && saved.State.Length > 0
-                ? KuaishouCloudLoginState.Filter(saved.State) ?? throw new InvalidDataException("快手登录状态无效。") : [];
+            // Apply filters expired cookies before staging and reports them without dropping credentials.
             snapshots.Add(account.Id, saved with
             {
-                Download = null, State = state, Phone = secrets ? saved.Phone : null,
+                Download = secrets ? saved.Download : null, State = secrets ? saved.State : [],
+                Phone = secrets ? saved.Phone : null,
                 Password = secrets ? saved.Password : null, TextKeys = secrets ? saved.TextKeys : null,
                 ImageKeys = secrets ? saved.ImageKeys : null
             });
@@ -85,6 +85,15 @@ public sealed partial class KuaishouCloudConfigTransfer
         if (restore.PrepareSelectedPDFs != null) await restore.PrepareSelectedPDFs(ct);
         ct.ThrowIfCancellationRequested();
         ClientWorkspace.CheckCurrent();
-        return restore.Apply();
+        var result = restore.Apply();
+        if (restore.CheckRestored is null) return result;
+        try
+        {
+            return result + Environment.NewLine + await restore.CheckRestored(ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return result + " 导入后检查未完成，请核对发布配置和登录状态。";
+        }
     }
 }

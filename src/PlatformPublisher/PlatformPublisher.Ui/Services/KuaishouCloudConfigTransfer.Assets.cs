@@ -142,7 +142,7 @@ public sealed partial class KuaishouCloudConfigTransfer
     }
 
     private async Task<string> CheckRestoredAsync(ChangePlan[] accounts, KuaishouRestoreOptions options,
-        IReadOnlyDictionary<string, KuaishouCloudLoginState.Snapshot>? restored, CancellationToken ct)
+        IReadOnlyDictionary<string, KuaishouCloudLoginState.Snapshot>? restored, CancellationToken ct, bool verifyOnline)
     {
         var local = ReadAccounts().ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
         var lines = new List<string>();
@@ -185,34 +185,48 @@ public sealed partial class KuaishouCloudConfigTransfer
                     issues.Add("请检查 AI 模型和密钥");
             }
             catch (InvalidOperationException) { issues.Add("请重新选择 AI 预设"); }
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(12));
-            try
+            if (!verifyOnline)
             {
-                using var session = KuaishouApiSession.Open(AuthStatePath(account, edition));
-                await new KuaishouNativeDraftClient(session).CheckAccountAsync(config, platform, timeout.Token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (KuaishouQueueSessionManager.IsExpired(ex))
-            {
-                var saved = credentials.Load(account.Id, platform);
-                if (!options.Credentials || restored?.GetValueOrDefault(change.Source.Id)?.Phone is null ||
-                    string.IsNullOrWhiteSpace(saved.LoginPhone) || string.IsNullOrEmpty(saved.LoginPassword))
-                    issues.Add("请扫码登录");
-                else
+                if (KuaishouCloudLoginState.Read(AuthStatePath(account, edition)) is null)
                 {
-                    try
-                    {
-                        var job = new PublishJob { AccountId = account.Id, AccountName = account.Name, Platform = platform };
-                        await KuaishouPasswordLogin.SignInAsync(job, config.ResolveUploadPortal(), saved.LoginPhone,
-                            saved.LoginPassword, timeout.Token).ConfigureAwait(false);
-                    }
-                    catch (Exception) when (!ct.IsCancellationRequested) { issues.Add("请重新登录或完成安全验证"); }
+                    var saved = credentials.Load(account.Id, platform);
+                    issues.Add(string.IsNullOrWhiteSpace(saved.LoginPhone) || string.IsNullOrEmpty(saved.LoginPassword)
+                        ? "请登录快手" : "已保存账号密码，登录态待更新");
                 }
             }
-            catch (Exception) when (!ct.IsCancellationRequested) { issues.Add("登录状态待核实"); }
+            else
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(12));
+                try
+                {
+                    using var session = KuaishouApiSession.Open(AuthStatePath(account, edition));
+                    await new KuaishouNativeDraftClient(session).CheckAccountAsync(config, platform, timeout.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (KuaishouQueueSessionManager.IsExpired(ex))
+                {
+                    var saved = credentials.Load(account.Id, platform);
+                    if (!options.Credentials || restored?.GetValueOrDefault(change.Source.Id)?.Phone is null ||
+                        string.IsNullOrWhiteSpace(saved.LoginPhone) || string.IsNullOrEmpty(saved.LoginPassword))
+                        issues.Add("请扫码登录");
+                    else
+                    {
+                        try
+                        {
+                            var job = new PublishJob { AccountId = account.Id, AccountName = account.Name, Platform = platform };
+                            await KuaishouPasswordLogin.SignInAsync(job, config.ResolveUploadPortal(), saved.LoginPhone,
+                                saved.LoginPassword, timeout.Token).ConfigureAwait(false);
+                        }
+                        catch (Exception) when (!ct.IsCancellationRequested) { issues.Add("请重新登录或完成安全验证"); }
+                    }
+                }
+                catch (Exception) when (!ct.IsCancellationRequested) { issues.Add("登录状态待核实"); }
+            }
+            if (!verifyOnline && issues.Count == 0) continue;
             var label = string.IsNullOrWhiteSpace(config.KuaishouNickname) ? account.Name : config.KuaishouNickname;
             lines.Add($"{label} · " + (issues.Count == 0 ? "上传配置检查通过" : string.Join("，", issues)));
         }
+        if (!verifyOnline) lines.Insert(0, "本机配置检查（未联网验证快手登录态）" + (lines.Count == 0 ? "通过。" : ""));
         return string.Join(Environment.NewLine, lines);
     }
 }
