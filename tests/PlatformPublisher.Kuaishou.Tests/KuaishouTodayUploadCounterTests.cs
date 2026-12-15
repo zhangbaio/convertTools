@@ -9,6 +9,40 @@ namespace PlatformPublisher.Kuaishou.Tests;
 public sealed class KuaishouTodayUploadCounterTests
 {
     [Fact]
+    public void Export_returns_latest_workbook_and_skips_empty_editions()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = Path.Combine(root.FullName, "records");
+            const PublishPlatform personal = PublishPlatform.KuaishouPersonalRevenue;
+            const PublishPlatform enterprise = PublishPlatform.KuaishouEnterpriseRevenue;
+            var today = DateTimeOffset.Now;
+            KuaishouTodayUploadCounter.RecordSuccess(personal, "acct", Path.Combine(root.FullName, "首部"), today, store);
+            Assert.Null(KuaishouTodayUploadCounter.ExportExcel(enterprise, store));
+            var original = Assert.IsType<string>(KuaishouTodayUploadCounter.ExportExcel(personal, store));
+            using var locked = OperatingSystem.IsWindows() ? File.OpenRead(original) : null;
+            KuaishouTodayUploadCounter.RecordSuccess(personal, "acct", Path.Combine(root.FullName, "新增"), today.AddMinutes(1), store);
+            var latest = Assert.IsType<string>(KuaishouTodayUploadCounter.ExportExcel(personal, store));
+            Assert.Equal(OperatingSystem.IsWindows() ? Path.ChangeExtension(original, "pending.xlsx") : original, latest);
+            using var latestStream = File.OpenRead(latest);
+            using var workbook = SpreadsheetDocument.Open(latestStream, false);
+            var sheet = Assert.Single(workbook.WorkbookPart!.WorksheetParts).Worksheet;
+            Assert.Contains("新增", sheet.InnerText);
+            Assert.Contains("首部", sheet.InnerText);
+            if (OperatingSystem.IsWindows())
+            {
+                var copy = Assert.IsType<string>(KuaishouTodayUploadCounter.ExportExcel(personal, store));
+                Assert.NotEqual(latest, copy);
+                Assert.NotEqual(original, copy);
+                Assert.True(File.Exists(copy));
+            }
+            Assert.Empty(Directory.GetFiles(store, "*.tmp"));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public void Upload_sync_persists_source_and_only_acknowledges_the_current_destination()
     {
         var store = Directory.CreateTempSubdirectory().FullName;
@@ -530,6 +564,7 @@ public sealed class KuaishouTodayUploadCounterTests
 
         var path = KuaishouTodayUploadCounter.ExportExcel(PublishPlatform.KuaishouPersonalRevenue, store);
 
+        Assert.NotNull(path);
         using var workbook = SpreadsheetDocument.Open(path, false);
         var names = workbook.WorkbookPart!.Workbook.Sheets!.Elements<DocumentFormat.OpenXml.Spreadsheet.Sheet>()
             .Select(sheet => sheet.Name?.Value)

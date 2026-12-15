@@ -1,0 +1,105 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PlatformPublisher.Desktop.Views.KuaishouSeriesDetailWindow"
+        Title="快手线上剧集详情" Width="1120" Height="800" MinWidth="720" MinHeight="520"
+        WindowStartupLocation="CenterOwner" Background="White">
+    <Window.Styles>
+        <StyleInclude Source="avares://PlatformPublisher.Ui/Views/KuaishouActionStyles.axaml" />
+        <Style Selector="TextBlock.sectionTitle">
+            <Setter Property="FontSize" Value="16" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="TextBlock.note">
+            <Setter Property="Foreground" Value="#64748B" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </Window.Styles>
+    <Grid Margin="20,16" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+            <StackPanel Spacing="4">
+                <TextBlock x:Name="SeriesName" FontWeight="Bold" FontSize="22" TextTrimming="CharacterEllipsis" />
+                <StackPanel Orientation="Horizontal" Spacing="14">
+                    <SelectableTextBlock x:Name="SeriesId" VerticalAlignment="Center" />
+                    <TextBlock x:Name="Account" Classes="note" MaxWidth="180" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Content="上架" x:Name="Shelf" Classes="secondaryAction compactAction onlineAction" />
+                <Button Content="过审修复" x:Name="Repair" Classes="repairAction compactAction onlineAction" />
+                <StackPanel x:Name="Badges" Orientation="Horizontal" Spacing="8" />
+            </StackPanel>
+        </Grid>
+        <ScrollViewer Grid.Row="1" x:Name="InfoScroll" MaxHeight="330" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="10" Margin="0,0,10,0">
+                <Border x:Name="Problems" Background="#FFF1F0" BorderBrush="#D92D20" BorderThickness="3,0,0,0"
+                        CornerRadius="5" Padding="12,10" IsVisible="False">
+                    <StackPanel Spacing="6">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" x:Name="RetryAudit" Content="重试审核信息" IsVisible="False"
+                                    Classes="secondaryAction compactAction onlineAction" />
+                            <TextBlock Classes="sectionTitle" Text="整剧审核与平台问题" />
+                        </DockPanel>
+                        <Grid ColumnDefinitions="104,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+                            <TextBlock Classes="note" Text="审核原因" />
+                            <SelectableTextBlock x:Name="Review" Grid.Column="1" TextWrapping="Wrap" />
+                            <TextBlock Classes="note" Text="上传失败原因" Grid.Row="1" />
+                            <SelectableTextBlock x:Name="UploadError" Grid.Column="1" Grid.Row="1" TextWrapping="Wrap" />
+                            <TextBlock Classes="note" Text="平台处置原因" Grid.Row="2" />
+                            <SelectableTextBlock x:Name="Disposition" Grid.Column="1" Grid.Row="2" TextWrapping="Wrap" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" x:Name="ToggleInfo" Content="收起" Classes="neutralAction compactAction onlineAction" Margin="8,0,0,0" />
+                    <Button DockPanel.Dock="Right" x:Name="RetryInfo" Content="刷新详情" Classes="contentAction compactAction onlineAction" />
+                    <TextBlock Text="剧集信息" Classes="sectionTitle" DockPanel.Dock="Left" Margin="0,0,16,0" />
+                    <TextBlock x:Name="InfoHint" Classes="note" TextWrapping="Wrap" />
+                </DockPanel>
+                <StackPanel x:Name="InfoPanel" Spacing="10">
+                    <Grid ColumnDefinitions="190,*" ColumnSpacing="18">
+                        <Button x:Name="PosterButton" Width="190" Height="108" Padding="0" CornerRadius="7"
+                                ClipToBounds="True" VerticalAlignment="Top" ToolTip.Tip="点击查看大图"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
+                            <Image x:Name="Poster" Stretch="UniformToFill" />
+                        </Button>
+                        <UniformGrid Grid.Column="1" Columns="4" x:Name="Facts" />
+                    </Grid>
+                    <SelectableTextBlock x:Name="Description" TextWrapping="Wrap" LineHeight="21" Foreground="#475569" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+        <Grid Grid.Row="2" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="6">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="8">
+                    <CheckBox x:Name="OnlyErrors" Content="仅看异常分集" />
+                    <Button x:Name="Video" Content="补传所选集" Classes="contentAction compactAction onlineAction" />
+                    <Button x:Name="RetryEpisodes" Content="刷新分集" Classes="contentAction compactAction onlineAction" />
+                </StackPanel>
+                <TextBlock Classes="sectionTitle" Text="分集列表" />
+            </DockPanel>
+            <TextBlock Grid.Row="1" x:Name="EpisodeHint" Classes="note" TextWrapping="Wrap" MaxLines="2" />
+            <ScrollViewer Grid.Row="2" x:Name="Table" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                <Grid RowDefinitions="Auto,*" Width="{Binding #Table.Bounds.Width}" MinWidth="790">
+                    <Grid x:Name="Headings" Background="#F0F5FB" Height="44" />
+                    <ScrollViewer Grid.Row="1" x:Name="BodyScroll" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="Body" />
+                    </ScrollViewer>
+                    <TextBlock Grid.Row="1" x:Name="Empty" HorizontalAlignment="Center" Classes="note" />
+                </Grid>
+            </ScrollViewer>
+        </Grid>
+        <DockPanel Grid.Row="3">
+            <TextBlock x:Name="Total" Classes="note" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="7">
+                <ComboBox x:Name="SizeBox" MinWidth="75" />
+                <TextBlock Text="条/页" VerticalAlignment="Center" />
+                <Button x:Name="Prev" Content="上一页" Classes="contentAction compactAction onlineAction" />
+                <TextBlock x:Name="PageText" VerticalAlignment="Center" />
+                <Button x:Name="Next" Content="下一页" Classes="contentAction compactAction onlineAction" />
+                <NumericUpDown x:Name="PageNumber" Minimum="1" Width="136" FormatString="0" />
+                <Button x:Name="Jump" Content="跳转" Classes="primaryAction compactAction onlineAction" />
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

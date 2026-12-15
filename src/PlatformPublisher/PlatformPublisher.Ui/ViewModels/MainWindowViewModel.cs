@@ -2862,27 +2862,26 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
     }
 
-    public void ExportKuaishouUploadReport()
+    public async Task OpenKuaishouUploadReportAsync()
     {
-        if (!IsKuaishouPlatform)
-            return;
-        var path = KuaishouTodayUploadCounter.ExportExcel(SelectedPlatform.Value);
-        StatusMessage = $"上传记录 Excel 已保存：{path}";
-        AppendActivityLog(StatusMessage);
-    }
-
-    public void OpenKuaishouUploadReport()
-    {
-        if (!IsKuaishouPlatform)
-            return;
-        var path = KuaishouTodayUploadCounter.ExcelPath(SelectedPlatform.Value);
-        if (!File.Exists(path))
+        if (!IsKuaishouPlatform) return;
+        var platform = SelectedPlatform.Value;
+        var path = await Task.Run(() => KuaishouTodayUploadCounter.ExportExcel(platform));
+        if (path is null)
         {
-            StatusMessage = "还没有导出过上传记录，请先点「导出上传记录」。";
+            StatusMessage = $"{platform.DisplayName()}暂无上传记录。";
             return;
         }
-        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-        StatusMessage = $"已打开上传记录 Excel：{path}";
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+            StatusMessage = $"已打开最新上传记录：{path}";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"上传记录已导出到 {path}，打开失败：{ex.Message}";
+        }
         AppendActivityLog(StatusMessage);
     }
 

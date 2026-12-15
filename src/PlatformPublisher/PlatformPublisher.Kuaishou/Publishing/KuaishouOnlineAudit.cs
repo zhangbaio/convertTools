@@ -38,6 +38,11 @@ public sealed partial class KuaishouOnlineSeriesService
         if (!row.Rejected || row.Reason.Length != 0) return row;
         var data = await PostAsync(gateway, KuaishouNativeDraftClient.ApiRoot + "/content/manage/info/auditFailReason",
             JsonSerializer.Serialize(new { seriesId = long.Parse(row.Id) }), ct);
+        return ParseAudit(row, data);
+    }
+
+    internal static KuaishouOnlineSeries ParseAudit(KuaishouOnlineSeries row, JsonElement data)
+    {
         var series = Field(data, "seriesFailReason");
         if (Text(data, "seriesId") is { Length: > 0 } id && id != row.Id ||
             Text(series, "title") is { Length: > 0 } title && row.Title.Length > 0 && title != row.Title)

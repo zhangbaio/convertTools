@@ -234,7 +234,7 @@
                     </StackPanel>
                 </Grid>
                 <Grid Grid.Row="3" RowDefinitions="Auto,Auto,Auto" Margin="0,0,0,8">
-                    <WrapPanel Orientation="Horizontal">
+                    <WrapPanel x:Name="QueueFirstRow" Orientation="Horizontal" SizeChanged="QueueFirstRow_SizeChanged">
                         <Border Classes="kuaishouButtonGroup sourceGroup">
                             <WrapPanel Orientation="Horizontal">
                                 <Button Content="扫描目录" Command="{Binding ScanWorkspaceCommand}" Classes="neutralAction compactAction standaloneKuaishouAction" Margin="0,0,6,0"
@@ -260,40 +260,31 @@
                                         ToolTip.Tip="按快手分账规则归档勾选项目：移动 source/workflow，并删除原视频、转码视频和素材视频。" />
                             </WrapPanel>
                         </Border>
+                        <Button x:Name="QueueRecords" Content="上传记录" Click="OnOpenUploadReportClick" Classes="fileAction compactAction" Margin="0,0,6,8"
+                                ToolTip.Tip="导出并打开当前版本的最新上传记录 Excel，个人版和企业版分开保存。" />
+                        <Button x:Name="QueueLegacy" Content="旧平台" Command="{Binding OpenKuaishouLegacyPlatformCommand}" Classes="browserAction compactAction" Margin="0,0,6,8"
+                                AutomationProperties.Name="快手旧经营者管理平台" ToolTip.Tip="使用当前快手账号打开旧经营者管理平台" />
+                        <Button x:Name="QueueNative" Content="新平台" Command="{Binding OpenKuaishouNativePlatformCommand}" Classes="browserAction compactAction" Margin="0,0,6,8"
+                                AutomationProperties.Name="快手新经营者管理平台" ToolTip.Tip="使用当前快手账号打开新经营者管理平台，扫码后自动保存登录态" />
+                        <Button x:Name="QueueCookieExport" Content="提取 Cookie" Click="OnKuaishouCookieExportClick" Classes="browserAction compactAction" Margin="0,0,6,8" />
                     </WrapPanel>
                     <Border Grid.Row="1" Classes="kuaishouButtonGroup recordGroup">
-                        <WrapPanel Orientation="Horizontal" LineSpacing="4">
-                            <Button Content="导出上传记录" Click="OnExportUploadReportClick" Classes="fileAction compactAction" Margin="0,0,6,0"
-                                    ToolTip.Tip="把快手分账上传记录导出到本软件数据目录中的 Excel。个人版和企业版分开保存。" />
-                            <Button Content="查看上传记录" Click="OnOpenUploadReportClick" Classes="fileAction compactAction" Margin="0,0,6,0"
-                                    ToolTip.Tip="打开当前版本的上传记录 Excel。文件被占用时会另存为 pending 副本。" />
-                            <Button Content="旧平台" Command="{Binding OpenKuaishouLegacyPlatformCommand}" Classes="browserAction compactAction" Margin="0,0,6,0"
-                                    AutomationProperties.Name="快手旧经营者管理平台" ToolTip.Tip="使用当前快手账号打开旧经营者管理平台" />
-                            <Button Content="新平台" Command="{Binding OpenKuaishouNativePlatformCommand}" Classes="browserAction compactAction" Margin="0,0,6,0"
-                                    AutomationProperties.Name="快手新经营者管理平台" ToolTip.Tip="使用当前快手账号打开新经营者管理平台，扫码后自动保存登录态" />
-                            <Button Content="提取 Cookie" Click="OnKuaishouCookieExportClick" Classes="browserAction compactAction" Margin="0,0,6,0" />
+                        <WrapPanel x:Name="QueueSecondRow" Orientation="Horizontal" LineSpacing="8">
                             <Button Content="导入 Cookie" Click="OnKuaishouCookieImportClick" Classes="browserAction compactAction" Margin="0,0,6,0" />
-                            <Button Content="更多操作 ▾" Classes="neutralAction compactAction" Margin="0,0,12,0">
-                                <Button.Flyout>
-                                    <MenuFlyout>
-                                        <MenuItem Header="视频补传" Click="OnRepairKuaishouVideosClick"
-                                                  ToolTip.Tip="按新剧名补传无法播放的分集。已归档的项目会先回退并重新下载。" />
-                                        <MenuItem Header="重新提交" Click="OnResubmitKuaishouCommitmentClick"
-                                                  ToolTip.Tip="重新提交承诺函缺少机构主体公章的短剧。" />
-                                        <MenuItem Header="审核超时重提" Click="OnResubmitKuaishouAuditTimeoutClick" />
-                                        <MenuItem Header="新剧替换草稿" Click="OnReplaceKuaishouDraftClick"
-                                                  ToolTip.Tip="用勾选的新剧替换指定草稿的标题、封面和视频。" />
-                                        <Separator />
-                                        <MenuItem Header="同步管理系统" Command="{Binding SyncCheckedManagementCommand}" />
-                                        <MenuItem Header="查看日志" Click="OnViewKuaishouLogsClick" />
-                                    </MenuFlyout>
-                                </Button.Flyout>
-                            </Button>
-                            <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Button Content="视频补传" Click="OnRepairKuaishouVideosClick" Classes="repairAction compactAction" Margin="0,0,6,0"
+                                    ToolTip.Tip="按新剧名补传无法播放的分集。已归档的项目会先回退并重新下载。" />
+                            <Button Content="重新提交" Click="OnResubmitKuaishouCommitmentClick" Classes="repairAction compactAction" Margin="0,0,6,0"
+                                    ToolTip.Tip="重新提交承诺函缺少机构主体公章的短剧。" />
+                            <Button Content="新剧替换草稿" Click="OnReplaceKuaishouDraftClick" Classes="repairAction compactAction" Margin="0,0,6,0"
+                                    ToolTip.Tip="用勾选的新剧替换指定草稿的标题、封面和视频。" />
+                            <StackPanel Orientation="Horizontal" Spacing="6" Margin="0,0,6,0">
                                 <Button Content="执行勾选队列" Command="{Binding RunCheckedCommand}" Classes="primaryAction compactAction" />
                                 <Button Content="停止" Command="{Binding StopCommand}" Classes="stopAction compactAction" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
                                 <Button x:Name="KuaishouManualShelfButton" Content="上架剧集" Click="OnKuaishouManualShelfClick"
                                         Classes="repairAction compactAction" />
+                                <Button Content="查看日志" Click="OnViewKuaishouLogsClick" Classes="logAction compactAction" />
                             </StackPanel>
                         </WrapPanel>
                     </Border>

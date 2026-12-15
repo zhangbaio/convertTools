@@ -158,6 +158,32 @@ public partial class WeixinWorkflowView : UserControl
             vm.StatusMessage = "请先在队列中选中一个剧集项目。";
     }
 
+    private void QueueFirstRow_SizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (!_embeddedUploadLayout || e.NewSize.Width <= 0 || e.NewSize.Width == e.PreviousSize.Width)
+            return;
+
+        // 将第一行放不下的快捷按钮按原顺序移到第二行开头。
+        var available = e.NewSize.Width - QueueFirstRow.Children.OfType<Border>().Sum(group => group.DesiredSize.Width);
+        var next = 0;
+        foreach (var button in new[] { QueueRecords, QueueLegacy, QueueNative, QueueCookieExport })
+        {
+            available -= button.DesiredSize.Width;
+            button.Margin = new Thickness(0, 0, 6, available >= 0 ? 8 : 0);
+            if (available >= 0)
+            {
+                if (QueueSecondRow.Children.Remove(button))
+                    QueueFirstRow.Children.Add(button);
+            }
+            else
+            {
+                if (QueueFirstRow.Children.Remove(button))
+                    QueueSecondRow.Children.Insert(next, button);
+                next++;
+            }
+        }
+    }
+
     internal void UseEmbeddedUploadLayout()
     {
         _embeddedUploadLayout = true;
@@ -558,7 +584,7 @@ public partial class WeixinWorkflowView : UserControl
     private async void OnResubmitKuaishouCommitmentClick(object? sender, RoutedEventArgs e)
     {
         var owner = TopLevel.GetTopLevel(this) as Window;
-        if (owner is null || ViewModel is null || sender is not MenuItem item)
+        if (owner is null || ViewModel is null || sender is not Button item)
             return;
         item.IsEnabled = false;
         try
@@ -572,28 +598,10 @@ public partial class WeixinWorkflowView : UserControl
         }
     }
 
-    private async void OnResubmitKuaishouAuditTimeoutClick(object? sender, RoutedEventArgs e)
-    {
-        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel || sender is not MenuItem item)
-            return;
-
-        item.IsEnabled = false;
-        try
-        {
-            var message = await viewModel.ResubmitKuaishouAuditTimeoutAsync(owner);
-            if (message is not null)
-                await InfoDialog.ShowAsync(owner, message, "审核超时重提", 640, 340);
-        }
-        finally
-        {
-            item.IsEnabled = true;
-        }
-    }
-
     private async void OnReplaceKuaishouDraftClick(object? sender, RoutedEventArgs e)
     {
         var owner = TopLevel.GetTopLevel(this) as Window;
-        if (owner is null || ViewModel is null || sender is not MenuItem item)
+        if (owner is null || ViewModel is null || sender is not Button item)
             return;
         var seriesId = await KuaishouDraftReplaceDialog.ShowAsync(owner);
         if (string.IsNullOrWhiteSpace(seriesId))
@@ -612,7 +620,7 @@ public partial class WeixinWorkflowView : UserControl
 
     private async void OnRepairKuaishouVideosClick(object? sender, RoutedEventArgs e)
     {
-        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel || sender is not MenuItem item)
+        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel || sender is not Button item)
             return;
         var titles = await KuaishouVideoRepairDialog.ShowAsync(owner);
         if (string.IsNullOrWhiteSpace(titles)) return;
@@ -631,18 +639,18 @@ public partial class WeixinWorkflowView : UserControl
     private void OnArchiveCheckedClick(object? sender, RoutedEventArgs e) =>
         ArchiveRequested?.Invoke(this, EventArgs.Empty);
 
-    private void OnExportUploadReportClick(object? sender, RoutedEventArgs e)
+    private async void OnOpenUploadReportClick(object? sender, RoutedEventArgs e)
     {
-        if (ViewModel is null) return;
-        try { ViewModel.ExportKuaishouUploadReport(); }
-        catch (Exception ex) { ViewModel.StatusMessage = $"导出上传记录失败：{ex.Message}"; }
-    }
-
-    private void OnOpenUploadReportClick(object? sender, RoutedEventArgs e)
-    {
-        if (ViewModel is null) return;
-        try { ViewModel.OpenKuaishouUploadReport(); }
-        catch (Exception ex) { ViewModel.StatusMessage = $"查看上传记录失败：{ex.Message}"; }
+        if (ViewModel is not { } vm || !QueueRecords.IsEnabled) return;
+        QueueRecords.IsEnabled = false;
+        QueueRecords.Content = "导出中…";
+        try { await vm.OpenKuaishouUploadReportAsync(); }
+        catch (Exception ex) { vm.StatusMessage = $"导出上传记录失败：{ex.Message}"; }
+        finally
+        {
+            QueueRecords.Content = "上传记录";
+            QueueRecords.IsEnabled = true;
+        }
     }
 
     private void OnKuaishouAdxDownloadClick(object? sender, RoutedEventArgs e) =>

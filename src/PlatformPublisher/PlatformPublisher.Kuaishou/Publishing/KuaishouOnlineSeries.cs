@@ -7,6 +7,10 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 public sealed record KuaishouOnlineSeries(string Id, string Title, string Cover, string Sale, string Audit,
     string Reason, string Category, string Created, bool CanShelf, bool Editable)
 {
+    public string Author { get; init; } = "";
+    public string AuthorId { get; init; } = "";
+    public string UploadFailure { get; init; } = "";
+    public string Disposal { get; init; } = "";
     public string ReasonNotice { get; init; } = "正在读取拒审原因…";
     public string DisplayReason => Reason.Length > 0 ? Reason : Rejected ? ReasonNotice : "—";
     public bool Rejected => Audit == "审核未通过";
@@ -34,13 +38,6 @@ public sealed record KuaishouOnlineSeries(string Id, string Title, string Cover,
         }
     }
 }
-
-public sealed record KuaishouOnlineEpisode(string Id, string VideoId, string Label)
-{
-    public override string ToString() => Label;
-}
-
-public sealed record KuaishouOnlineDetails(string Description, IReadOnlyList<KuaishouOnlineEpisode> Episodes);
 
 public sealed partial class KuaishouOnlineSeriesService(KuaishouPersonalConfig config, PublishPlatform platform,
     Func<(KuaishouPublishInfoAiSettings Text, KuaishouPosterSettings Poster)> aiSettings)
@@ -130,24 +127,13 @@ public sealed partial class KuaishouOnlineSeriesService(KuaishouPersonalConfig c
         var canShelf = KuaishouNativeShelfApiClient.ParseRow(item).CanShelf;
         return new(id, Text(item, "seriesName", "courseName", "miniSeriesTitle"),
             Text(item, "coverImgUrl", "coverUrl", "seriesCoverUrl", "courseCoverUrl", "coverImg", "posterImgUrl"),
-            selling, status, string.Join("；", reasons.Where(x => x.Length > 0).Distinct()), category, created, canShelf, audit == 5 && Field(item, "canEdit").ValueKind == JsonValueKind.True);
-    }
-
-    public async Task<KuaishouOnlineDetails> DetailsAsync(string id, CancellationToken ct)
-    {
-        using var gateway = await Shelf.OpenAsync(ct);
-        var payload = JsonSerializer.Serialize(new { seriesId = long.Parse(id) });
-        var root = KuaishouNativeDraftClient.ApiRoot + "/content/manage/info/";
-        var info = await PostAsync(gateway, root + "baseInfo", payload, ct);
-        var data = await PostAsync(gateway, root + "episodeInfo", payload, ct);
-        foreach (var part in new[] { info, data })
-            if (Text(part, "seriesId") != id)
-                throw new InvalidOperationException("平台返回的剧集身份不匹配。");
-        var list = Field(data, "episodeInfoList");
-        if (list.ValueKind != JsonValueKind.Array) throw new InvalidOperationException("未返回分集列表。");
-        return new(Text(info, "description", "courseDescription", "seriesDescription"),
-            list.EnumerateArray().Select((ep, i) => new KuaishouOnlineEpisode(Text(ep, "episodeId"), Text(ep, "videoResourceId"),
-                $"第 {Text(ep, "episodeSeqNo") switch { "" => (i + 1).ToString(), var n => n }} 集  {Text(ep, "episodeTitle", "title")}   ID {Text(ep, "episodeId")}   视频 {Text(ep, "videoResourceId", "videoId")}   {Text(ep, "auditStatusDesc", "auditStatus")} {Text(ep, "rejectReason")}")).ToArray());
+            selling, status, string.Join("；", reasons.Where(x => x.Length > 0).Distinct()), category, created, canShelf, audit == 5 && Field(item, "canEdit").ValueKind == JsonValueKind.True)
+        {
+            Author = Text(item, "creatorName"),
+            AuthorId = Text(item, "creatorUid"),
+            UploadFailure = Text(Field(item, "failReasonSummary"), "uploadReason"),
+            Disposal = Text(item, "disposeReason", "punishReason")
+        };
     }
 
     private static async Task<JsonElement> PostAsync(IKuaishouKdjGateway gateway, string url, string payload, CancellationToken ct)

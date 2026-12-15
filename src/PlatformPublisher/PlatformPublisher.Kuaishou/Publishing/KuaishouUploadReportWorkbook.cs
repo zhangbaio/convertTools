@@ -12,12 +12,38 @@ internal static class KuaishouUploadReportWorkbook
         "集数", "上传状态", "失败原因", "项目路径",
     ];
 
-    public static void Write(IReadOnlyList<Dictionary<string, string>> records, string path, bool enterprise)
+    public static string Write(IReadOnlyList<Dictionary<string, string>> records, string path, bool enterprise)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporary = path + ".tmp";
-        if (File.Exists(temporary))
-            File.Delete(temporary);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            WriteWorkbook(records, temporary, enterprise);
+            if (TryReplace(temporary, path)) return path;
+            var copy = Path.ChangeExtension(path, "pending.xlsx");
+            if (TryReplace(temporary, copy)) return copy;
+            var unique = Path.ChangeExtension(path, $"pending-{Guid.NewGuid():N}.xlsx");
+            File.Move(temporary, unique);
+            return unique;
+        }
+        finally { File.Delete(temporary); }
+    }
+
+    private static bool TryReplace(string source, string destination)
+    {
+        try
+        {
+            File.Move(source, destination, overwrite: true);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && File.Exists(destination))
+        {
+            return false;
+        }
+    }
+
+    private static void WriteWorkbook(IReadOnlyList<Dictionary<string, string>> records, string temporary, bool enterprise)
+    {
         using (var document = SpreadsheetDocument.Create(temporary, SpreadsheetDocumentType.Workbook))
         {
             var workbookPart = document.AddWorkbookPart();
@@ -31,7 +57,6 @@ internal static class KuaishouUploadReportWorkbook
             AddSheet(workbookPart, sheets, sheetName, Headers, rows, 1u);
             workbookPart.Workbook.Save();
         }
-        File.Move(temporary, path, overwrite: true);
     }
 
     private static void AddSheet(

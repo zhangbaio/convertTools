@@ -200,7 +200,7 @@ public partial class KuaishouOnlineSeriesView
             ct.ThrowIfCancellationRequested();
             state.Snapshot = new(DateTimeOffset.UtcNow, records.ToArray());
             state.Partial.Clear();
-            Show($"新平台已同步 {records.Count} 部剧集 · {DateTime.Now:HH:mm:ss}", true);
+            Show("", true);
             Persist(state);
         }
         catch (Exception ex)

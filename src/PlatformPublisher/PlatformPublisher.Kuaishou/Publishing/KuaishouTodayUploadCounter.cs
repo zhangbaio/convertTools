@@ -97,27 +97,15 @@ public static class KuaishouTodayUploadCounter
             succeeded ? "" : error?.Trim() ?? ""), storeRoot, sourceSeriesId);
     }
 
-    public static string ExportExcel(PublishPlatform platform, string? storeRoot = null)
+    public static string? ExportExcel(PublishPlatform platform, string? storeRoot = null)
     {
         var edition = Edition(platform) ?? throw new InvalidOperationException("只有快手分账可以导出上传记录。");
         EnsureMigrated(storeRoot);
         var records = KuaishouUploadRecordStore.List(edition, storeRoot)
             .Select(ToRow)
             .ToList();
-        var xlsxPath = ExcelPath(edition, storeRoot);
-        try
-        {
-            KuaishouUploadReportWorkbook.Write(records, xlsxPath, edition == "enterprise");
-            return xlsxPath;
-        }
-        catch (IOException)
-        {
-            var pending = Path.Combine(
-                Path.GetDirectoryName(xlsxPath)!,
-                Path.GetFileNameWithoutExtension(xlsxPath) + ".pending.xlsx");
-            KuaishouUploadReportWorkbook.Write(records, pending, edition == "enterprise");
-            return pending;
-        }
+        if (records.Count == 0) return null;
+        return KuaishouUploadReportWorkbook.Write(records, ExcelPath(edition, storeRoot), edition == "enterprise");
     }
 
     public static string ExcelPath(PublishPlatform platform, string? storeRoot = null)

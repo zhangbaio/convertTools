@@ -27,11 +27,11 @@ public partial class KuaishouOnlineSeriesView
         FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis
     };
 
-    private static Border Badge(string text)
+    internal static Border Badge(string text)
     {
         var (ink, fill) = text switch
         {
-            "已上架" or "审核通过" => ("#087652", "#E5F8F0"),
+            "已上架" or "审核通过" or "发布成功" => ("#087652", "#E5F8F0"),
             "审核未通过" => ("#C92C34", "#FFF0EF"),
             "审核中" or "待上架" => ("#A4570A", "#FFF5DE"),
             _ => ("#4B5E77", "#EDF2F8")
@@ -94,12 +94,8 @@ public partial class KuaishouOnlineSeriesView
             });
             Cell(2, Badge(row.Sale));
             Cell(3, Badge(row.Audit));
-            var reason = Label(row.DisplayReason, "#61728B");
-            reason.TextWrapping = TextWrapping.Wrap;
-            reason.MaxLines = 2;
-            ToolTip.SetTip(reason, new TextBlock { Text = row.DisplayReason, MaxWidth = 460, TextWrapping = TextWrapping.Wrap });
-            Cell(4, new Border { Child = reason, BorderThickness = new(row.Reason.Length > 0 ? 2 : 0,0,0,0),
-                BorderBrush = Brush.Parse("#E25152"), Margin = new(8,16), Padding = new(8,0,0,0) });
+            Cell(4, ReasonCell(row.DisplayReason, row.Reason));
+
             var category = Label(row.Category);
             category.HorizontalAlignment = HorizontalAlignment.Center;
             Cell(5, category);
@@ -111,6 +107,35 @@ public partial class KuaishouOnlineSeriesView
             Cell(7, details);
             Rows.Children.Add(new Border { Child = grid, BorderBrush = Brush.Parse("#DFE7F2"), BorderThickness = new(0,0,0,1) });
         }
+    }
+
+    internal static Border ReasonCell(string display, string fullText)
+    {
+        var reason = Label(display, "#526581");
+        reason.TextWrapping = TextWrapping.Wrap;
+        reason.MaxLines = 2;
+        reason.LineHeight = 19;
+        var reasonCell = new Border
+        {
+            Child = reason, Margin = new(8, 0), Padding = new(8, 0, 0, 0),
+            Height = 40, VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true,
+            BorderThickness = new(2, 0, 0, 0), Background = Brushes.Transparent,
+            BorderBrush = fullText.Length > 0 ? Brush.Parse("#E25152") : Brushes.Transparent
+        };
+        if (fullText.Length > 0)
+        {
+            ToolTip.SetTip(reasonCell, new ToolTip
+            {
+                Background = Brushes.Black, BorderThickness = new(0), Padding = new(12, 8),
+                Content = new TextBlock
+                {
+                    Text = fullText, MaxWidth = 420, TextWrapping = TextWrapping.Wrap,
+                    LineHeight = 21, FontSize = 14, Foreground = Brushes.White
+                }
+            });
+            ToolTip.SetShowDelay(reasonCell, 250);
+        }
+        return reasonCell;
     }
 
     private async Task<Bitmap> ReadThumbnailAsync(Uri uri, CancellationToken ct)
@@ -175,62 +200,40 @@ public partial class KuaishouOnlineSeriesView
         }
     }
 
+    private async Task<Bitmap> LoadDetailImageAsync(Uri uri, bool fullSize, CancellationToken ct)
+    {
+        await Slots.WaitAsync(ct);
+        try
+        {
+            if (!fullSize) return await ReadThumbnailAsync(uri, ct);
+            var bytes = await Covers.GetByteArrayAsync(uri, ct);
+            return await Task.Run(() => new Bitmap(new MemoryStream(bytes)), ct);
+        }
+        finally { Slots.Release(); }
+    }
+
     private async Task DetailsAsync(Row row, CancellationToken ct)
     {
         if (TopLevel.GetTopLevel(this) is not Window owner) return;
         var service = _service!;
-        var dialog = new Window { Title = "快手线上剧集详情", Width = 730, Height = 540, MinWidth = 480,
-            MinHeight = 320, WindowStartupLocation = WindowStartupLocation.CenterOwner };
-        ApplyDialogStyles(dialog);
-        var basic = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap, Margin = new(12) };
-        var episodes = new ListBox { Margin = new(8) };
-        var audit = new SelectableTextBlock { TextWrapping = TextWrapping.Wrap, Margin = new(12),
-            Text = $"{row.Audit}\n\n{row.DisplayReason}\n\n{(row.Rejected ? row.Plan : "")}" };
-        var tabs = new TabControl();
-        foreach (var (title, text) in new (string, Control)[] { ("基本信息", basic), ("分集信息", episodes), ("审核信息", audit) })
-            tabs.Items.Add(new TabItem { Header = title, Content = text == episodes ? episodes : new ScrollViewer { Content = text } });
-        var refresh = new Button { Classes = { "contentAction", "compactAction", "onlineAction" }, Content = "刷新详情" };
-        var shelf = new Button { Classes = { "repairAction", "compactAction", "onlineAction" }, Content = "上架", IsEnabled = row.CanShelf && CanWrite };
-        var fix = new Button { Classes = { "repairAction", "compactAction", "onlineAction" }, Content = "过审修复", IsEnabled = row.Rejected && CanWrite };
-        var video = new Button { Classes = { "contentAction", "compactAction", "onlineAction" }, Content = "补传所选集", IsVisible = CanWrite && row.Rejected && row.Editable, IsEnabled = false };
-        episodes.SelectionChanged += (_, _) => video.IsEnabled = episodes.SelectedItem is KuaishouOnlineEpisode;
-        video.Click += (_, _) => dialog.Close("video");
-        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Right, Children = { refresh, video, shelf, fix } };
-        DockPanel.SetDock(footer, Dock.Bottom);
-        dialog.Content = new DockPanel { Margin = new(18), Children = { footer, tabs } };
-        using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        async Task ReadAsync()
+        var dialog = new KuaishouSeriesDetailWindow(service, row, CanWrite, LoadDetailImageAsync, ct);
+        if (owner.Screens.ScreenFromWindow(owner) is { } screen)
         {
-            refresh.IsEnabled = false;
-            var header = $"{row.Title}  ·  ID {row.Id}\n{service.Account}  ·  {row.Category}  ·  {row.Sale}  ·  {row.Created}\n\n";
-            basic.Text = header + "正在读取资料…";
-            episodes.ItemsSource = new[] { "正在获取分集…" };
-            try
-            {
-                if (row.Rejected)
-                {
-                    var fresh = await service.WithReasonsAsync([row with { Reason = "" }], life.Token);
-                    life.Token.ThrowIfCancellationRequested();
-                    row = fresh[0];
-                    audit.Text = $"{row.Audit}\n\n{row.DisplayReason}\n\n{row.Plan}";
-                    ApplyReasons(fresh);
-                }
-                var data = await service.DetailsAsync(row.Id, life.Token);
-                basic.Text = header + $"共 {data.Episodes.Count} 集\n\n{data.Description}";
-                episodes.ItemsSource = data.Episodes;
-            }
-            catch (Exception ex) { if (row.Rejected && row.Reason.Length == 0) audit.Text = ex.Message; basic.Text = header + ex.Message; episodes.ItemsSource = new[] { ex.Message }; }
-            finally { refresh.IsEnabled = true; }
+            dialog.Width = Math.Min(dialog.Width, screen.WorkingArea.Width / screen.Scaling * 0.94);
+            dialog.Height = Math.Min(dialog.Height, screen.WorkingArea.Height / screen.Scaling * 0.94);
         }
-        refresh.Click += async (_, _) => await ReadAsync();
-        shelf.Click += (_, _) => dialog.Close("shelf");
-        fix.Click += (_, _) => dialog.Close("repair");
-        dialog.Opened += async (_, _) => await ReadAsync();
+
         var action = await dialog.ShowDialog<string?>(owner);
-        life.Cancel();
         ct.ThrowIfCancellationRequested();
-        if (action == "video" && episodes.SelectedItem is KuaishouOnlineEpisode episode)
+        if (dialog.Series != row)
+        {
+            row = dialog.Series;
+            var offset = Scroller.Offset;
+            _all = _all.Select(item => item.Id == row.Id ? row : item).ToArray();
+            PersistReasons();
+            RenderAt(offset);
+        }
+        if (action == "video" && dialog.Selection is KuaishouOnlineEpisode episode)
         {
             var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
