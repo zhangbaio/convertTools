@@ -71,13 +71,26 @@ public sealed partial class MainWindowViewModel
         return !stored.Any(job => job.Id == entry.LocalKey);
     }
 
-    public IReadOnlyList<KsSettleRegistrationAccount> KsSettleRegistrationAccounts()
+    private bool _ksSettleRosterLoaded;
+    private int _ksSettleRosterRevision;
+    internal int KsSettleRosterRevision => Volatile.Read(ref _ksSettleRosterRevision);
+
+    internal (IReadOnlyList<KsSettleRegistrationAccount> Accounts, bool Complete) ReadKsSettleRegistrationRoster() =>
+        _ksSettleRosterLoaded
+            ? (BuildKsSettleRegistrationAccounts(_globalAccountStore.Accounts), true)
+            : (KsSettleRegistrationAccounts(), false);
+
+    public IReadOnlyList<KsSettleRegistrationAccount> KsSettleRegistrationAccounts() =>
+        BuildKsSettleRegistrationAccounts(_globalAccounts);
+
+    private IReadOnlyList<KsSettleRegistrationAccount> BuildKsSettleRegistrationAccounts(IEnumerable<GlobalAccount> source)
     {
         var accounts = new List<KsSettleRegistrationAccount>();
         var configStore = new AccountJsonSettingStore(new PlatformDatabase(PlatformPublisherPaths.MainDatabasePath));
-        foreach (var account in _globalAccounts)
+        foreach (var account in source)
         {
-            if (!KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
+            if (account.KuaishouRemovedFromWorkspace ||
+                !KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
                 continue;
             var edition = KsSettleEdition(platform);
             var workspace = ResolveKuaishouWorkRoot(account, platform);

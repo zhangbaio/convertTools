@@ -538,6 +538,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         _globalAccounts.Clear();
         _globalAccounts.AddRange(accounts);
+        if (_jobScope == PublishJobScope.Kuaishou)
+            Interlocked.Increment(ref _ksSettleRosterRevision);
         UseGlobalAccount(selectedAccount);
     }
 
@@ -1068,7 +1070,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         try
         {
             if (_jobScope != PublishJobScope.Weixin)
+            {
                 _globalAccountStore.Load();
+                _ksSettleRosterLoaded = true;
+            }
             _globalAccounts.Clear();
             _globalAccounts.AddRange(_globalAccountStore.Accounts);
             var loadJobs = _store.LoadAsync(_persistJobScope);

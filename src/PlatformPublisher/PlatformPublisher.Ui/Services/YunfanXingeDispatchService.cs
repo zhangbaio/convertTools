@@ -1,3 +1,4 @@
+using Avalonia.Threading;
 using PublisherShared.Scheduling;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -168,6 +169,7 @@ public sealed class YunfanXingeDispatchService
         var nextRegister = DateTimeOffset.MinValue;
         var registeredName = "";
         var registeredLoginRevision = -1;
+        var registeredRosterRevision = -1;
         var lastSession = "";
         var nextUploadSync = DateTimeOffset.MinValue;
         RemoteMessage? replay = null;
@@ -234,7 +236,9 @@ public sealed class YunfanXingeDispatchService
                     var deviceName = XingeRuntimeConnection.ReadComputerAlias();
                     if (deviceName.Length == 0) deviceName = $"云帆-{Environment.MachineName}";
                     var loginRevision = _viewModel.KsSettleLogins.Revision;
-                    if (!handling && (deviceName != registeredName || loginRevision != registeredLoginRevision || DateTimeOffset.UtcNow >= nextRegister))
+                    var rosterRevision = _viewModel.KsSettleRosterRevision;
+                    if (!handling && (deviceName != registeredName || loginRevision != registeredLoginRevision ||
+                        rosterRevision != registeredRosterRevision || DateTimeOffset.UtcNow >= nextRegister))
                     {
                         if (!_status.StartsWith("XINGE 已在线", StringComparison.Ordinal))
                             Notify("XINGE 正在连接...");
@@ -242,6 +246,7 @@ public sealed class YunfanXingeDispatchService
                         await RegisterAsync(http, config, deviceName, ct).ConfigureAwait(false);
                         registeredName = deviceName;
                         registeredLoginRevision = loginRevision;
+                        registeredRosterRevision = rosterRevision;
                         await FlushCompletedAssignmentsAsync(http, config, ct).ConfigureAwait(false);
                         await RecoverAsync(http, config, ct).ConfigureAwait(false);
                         Notify($"XINGE 已在线：{_viewModel.KsSettleRegistrationAccounts().Count} 个账号");
@@ -508,7 +513,9 @@ public sealed class YunfanXingeDispatchService
         var machineId = XingeRuntimeConnection.ResolveMachineId(config.SoftwareSession);
         var settings = YunfanClientSettingsRepository.Shared.Load();
         var dramaSource = _dramaSettings?.LoadClientSettings().DramaSourceChain ?? settings.DramaSourceChain ?? "";
-        var accounts = _viewModel.KsSettleRegistrationAccounts();
+        var roster = await Dispatcher.UIThread.InvokeAsync(_viewModel.ReadKsSettleRegistrationRoster,
+            DispatcherPriority.Default, ct);
+        var accounts = roster.Accounts;
         var loginSnapshots = accounts.Select(account =>
             _viewModel.KsSettleLogins.Capture(account.Id, account.Edition, account.AuthStatePath)).ToArray();
         _ = _viewModel.KsSettleLoginRefresh.Schedule(loginSnapshots, DateTimeOffset.UtcNow, _cts.Token);
@@ -521,6 +528,7 @@ public sealed class YunfanXingeDispatchService
             app_version = $"Yunfan/{version}",
             xinge_managed_dispatch = true,
             ks_settle_video_dedup = true,
+            ks_settle_account_roster_complete = roster.Complete,
             workspace_path = accounts.FirstOrDefault()?.Workspace ?? "",
             active_account_profile_id = accounts.FirstOrDefault()?.Id ?? "",
             drama_source = dramaSource,
