@@ -581,14 +581,14 @@ public partial class MainWindow : Window
                     login.Account,
                     login.Password,
                     message,
-                    showServerSettings: false)
+                    showServerSettings: true)
                 : await LicenseLoginDialog.ShowAsync(
                     this,
                     login.ServerUrl,
                     login.Account,
                     login.Password,
                     message,
-                    showServerSettings: false);
+                    showServerSettings: true);
             if (result is null)
                 return false;
 

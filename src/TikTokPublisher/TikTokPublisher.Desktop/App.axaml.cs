@@ -112,7 +112,7 @@ public partial class App : Application
             login.Account,
             login.Password,
             message,
-            showServerSettings: false);
+            showServerSettings: true);
         if (result is null)
             return false;
 

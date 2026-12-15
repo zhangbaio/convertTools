@@ -25,7 +25,6 @@ public sealed class LicenseLoginDialog : Window
     private readonly TextBlock _statusText;
     private readonly Button _loginButton;
     private readonly Button _cancelButton;
-    private readonly Expander? _serverSettings;
     private readonly Button _revealPasswordButton;
     private readonly Dictionary<TextBox, TextBlock> _fieldErrors = new();
     private bool _busy;
@@ -94,15 +93,17 @@ public sealed class LicenseLoginDialog : Window
         }
         if (showServerSettings)
         {
-            _serverUrlBox = new TextBox { Text = serverUrl, Watermark = "https://服务器地址" };
-            _serverSettings = new Expander
+            var initialAddress = string.IsNullOrWhiteSpace(serverUrl) ? LicenseServerTrust.ProductionOrigin : serverUrl;
+            _serverUrlBox = new TextBox { Text = initialAddress, Watermark = "https://服务器地址" };
+            if (!LicenseServerTrust.IsTrustedOrigin(initialAddress))
+                _passwordBox.Clear();
+            _serverUrlBox.PropertyChanged += (_, args) =>
             {
-                Header = "服务器设置",
-                Content = BuildField("服务器地址", _serverUrlBox),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                if (args.Property != TextBox.TextProperty) return;
+                _passwordBox.Clear();
+                _licenseCodeBox?.Clear();
             };
-            card.Children.Add(_serverSettings);
+            card.Children.Add(BuildField("服务器地址", _serverUrlBox));
         }
 
         _statusText = new TextBlock { TextWrapping = TextWrapping.Wrap, IsVisible = false };
@@ -203,16 +204,18 @@ public sealed class LicenseLoginDialog : Window
         foreach (var error in _fieldErrors.Values)
             error.IsVisible = false;
         _statusText.IsVisible = false;
-        var configuredServer = _serverUrlBox?.Text?.Trim();
-        var serverUrl = string.IsNullOrWhiteSpace(configuredServer)
-            ? LicenseServerTrust.ProductionOrigin : configuredServer.TrimEnd('/');
+        var serverUrl = LicenseServerTrust.ProductionOrigin;
         var account = (_accountBox.Text ?? "").Trim();
         var password = _passwordBox.Text ?? "";
         var licenseCode = (_licenseCodeBox?.Text ?? "").Trim();
 
-        if (_serverUrlBox is not null && _serverSettings is not null && !LicenseServerTrust.IsTrustedOrigin(serverUrl))
+        if (_serverUrlBox is not null && !LicenseServerTrust.TryNormalizeServer(_serverUrlBox.Text, out serverUrl))
         {
-            _serverSettings.IsExpanded = true;
+            ShowFieldError(_serverUrlBox, "请填写 HTTPS 地址，可带端口，例如 https://example.com:8443");
+            return;
+        }
+        if (_licenseCodeBox is not null && _serverUrlBox is not null && !LicenseServerTrust.IsTrustedOrigin(serverUrl))
+        {
             ShowFieldError(_serverUrlBox, LicenseServerTrust.InvalidServerMessage);
             return;
         }
@@ -231,7 +234,7 @@ public sealed class LicenseLoginDialog : Window
         try
         {
             var state = _licenseCodeBox is null
-                ? await LicenseAuthService.LoginAsync(serverUrl, account, password)
+                ? await LicenseAuthService.LoginAtSelectedServerAsync(serverUrl, account, password)
                 : await LicenseAuthService.LoginWithLicenseCodeAsync(serverUrl, account, password, licenseCode);
             _result = new LicenseLoginDialogResult(serverUrl, account, password, state, licenseCode);
             Close(_result);

@@ -84,7 +84,7 @@ public partial class SystemServicesView : UserControl
             vm.LoginAccount,
             vm.LoginPassword,
             "登录后将在本机保存授权状态。",
-            showServerSettings: false);
+            showServerSettings: true);
         if (result is null)
             return;
 

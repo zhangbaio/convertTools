@@ -51,11 +51,13 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
     public void NotifyConfigImported() => ConfigImported?.Invoke();
     public void NotifyPlatformCloudConfigImported(bool kuaishou) => PlatformCloudConfigImported?.Invoke(kuaishou);
 
+    partial void OnAuthServerUrlChanged(string value) => LoginPassword = "";
+
     public void Load()
     {
         var settings = ClientSettingsStore.Load();
         var state = LicenseStore.Load();
-        AuthServerUrl = LicenseServerTrust.ProductionOrigin;
+        AuthServerUrl = LicenseServerTrust.LoginAddress(settings.AuthServerUrl, state);
         ComputerAlias = XingeRuntimeConnection.ReadComputerAlias();
         LoginAccount = settings.AuthAccount ?? "";
         LoginPassword = LicenseSettingsBridge.ResolveSavedPassword(settings);
@@ -82,10 +84,8 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
         LoginStatus = "登录中...";
         try
         {
-            if (!LicenseServerTrust.IsTrustedOrigin(AuthServerUrl))
-                throw new LicenseServiceException(LicenseServerTrust.InvalidServerMessage);
-
-            var state = await LicenseAuthService.LoginAsync(LicenseServerTrust.ProductionOrigin, LoginAccount, LoginPassword);
+            var state = await LicenseAuthService.LoginAtSelectedServerAsync(AuthServerUrl, LoginAccount, LoginPassword);
+            AuthServerUrl = state.ServerUrl;
             if (!string.IsNullOrWhiteSpace(state.RefreshToken))
                 LoginPassword = "";
             var settings = ClientSettingsStore.Load();
@@ -125,7 +125,7 @@ public sealed partial class SystemServicesViewModel : ViewModelBase
 
     private void ApplyAuthorizationSettings(ClientSettings settings)
     {
-        settings.AuthServerUrl = LicenseServerTrust.ProductionOrigin;
+        settings.AuthServerUrl = AuthServerUrl;
         settings.AuthAccount = LoginAccount.Trim();
         settings.AuthPassword = LoginPassword;
     }

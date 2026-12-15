@@ -42,11 +42,12 @@ public partial class YunfanLicenseSettingsView : UserControl
     {
         var owner = TopLevel.GetTopLevel(this) as Window;
         var defaults = YunfanLicenseGate.GetLoginDefaults();
+        var server = ServerUrlBox.Text?.Trim() ?? "";
         var result = await LicenseLoginDialog.ShowAsync(
             owner,
-            string.IsNullOrWhiteSpace(ServerUrlBox.Text) ? defaults.ServerUrl : ServerUrlBox.Text.Trim(),
+            server,
             defaults.Account,
-            defaults.Password,
+            string.Equals(server, defaults.ServerUrl, StringComparison.OrdinalIgnoreCase) ? defaults.Password : "",
             "请输入云帆授权账号。登录成功后保存在本机，并用于启动和定时联网校验。");
         if (result is null)
             return;
@@ -80,15 +81,17 @@ public partial class YunfanLicenseSettingsView : UserControl
 
     private void OnSaveServerClick(object? sender, RoutedEventArgs e)
     {
-        if (!LicenseServerTrust.IsTrustedOrigin(ServerUrlBox.Text))
+        if (!LicenseServerTrust.TryNormalizeServer(ServerUrlBox.Text, out var server))
         {
-            LicenseStatusText.Text = LicenseServerTrust.InvalidServerMessage;
+            LicenseStatusText.Text = "请输入有效的 HTTPS 服务器地址，可带端口。";
             return;
         }
         var settings = YunfanClientSettingsRepository.Shared.Load();
-        settings.AuthServerUrl = LicenseServerTrust.ProductionOrigin;
+        if (!string.Equals(settings.AuthServerUrl, server, StringComparison.OrdinalIgnoreCase))
+            settings.AuthPassword = "";
+        settings.AuthServerUrl = server;
         YunfanClientSettingsRepository.Shared.Save(settings);
-        LicenseStatusText.Text = "服务器地址已保存";
+        LicenseStatusText.Text = "服务器地址已保存，切换服务器后请重新登录。";
         Refresh();
     }
 }

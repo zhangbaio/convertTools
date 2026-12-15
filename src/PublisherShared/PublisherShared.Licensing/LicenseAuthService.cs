@@ -80,8 +80,7 @@ public static class LicenseAuthService
     {
         var state = LicenseStore.Load();
         if (!state.IsActivated() || !IsAllowedOnThisMachine(state) || state.IsExpired() ||
-            !LicenseServerTrust.IsTrustedOrigin(FirstNonEmpty(serverUrl, state.ServerUrl)) ||
-            !LicenseServerTrust.IsTrustedOrigin(state.ServerUrl))
+            !LicenseServerTrust.MatchesSession(FirstNonEmpty(serverUrl, state.ServerUrl), state))
             return null;
 
         if (!forceVerify && (!verifyIfDue || !ShouldVerify(state)))
@@ -102,6 +101,10 @@ public static class LicenseAuthService
     }
 
     public static Task<LicenseState> LoginAsync(
+        string serverUrl, string account, string password, CancellationToken ct = default) =>
+        LoginAtSelectedServerAsync(LicenseServerTrust.RequireOrigin(serverUrl), account, password, ct);
+
+    public static Task<LicenseState> LoginAtSelectedServerAsync(
         string serverUrl,
         string account,
         string password,
@@ -109,9 +112,12 @@ public static class LicenseAuthService
         RunSessionOperationAsync(async () =>
     {
         var previousState = LicenseStore.Load();
-        var baseUrl = LicenseServerTrust.RequireOrigin(serverUrl);
+        if (!LicenseServerTrust.TryNormalizeServer(serverUrl, out var baseUrl))
+            throw new LicenseServiceException("请填写有效的 HTTPS 服务器地址。");
         var machineId = MachineFingerprintHelper.GetMachineFingerprint();
-        var state = await LoginCoreAsync(baseUrl, account, password, machineId, ct);
+        using var client = LicenseServerTrust.CreateLoginClient(baseUrl);
+        var state = await LoginCoreAsync(baseUrl, account, password, machineId, ct, client);
+        state.CustomServerConfirmed = !LicenseServerTrust.IsTrustedOrigin(baseUrl);
         if (previousState.IsActivated() && !IsSameLoginScope(previousState, state))
             await LogoutStateAsync(previousState, ct);
         LicenseStore.Save(state);
@@ -167,9 +173,9 @@ public static class LicenseAuthService
         var state = LicenseStore.Load();
         if (!state.IsActivated() || !IsSameLoginScope(expected, state))
             throw new LicenseServiceException("软件登录已变化，请重新校验");
-        var baseUrl = LicenseServerTrust.RequireOrigin(FirstNonEmpty(serverUrl, state.ServerUrl));
-        if (!LicenseServerTrust.IsTrustedOrigin(state.ServerUrl))
-            throw new LicenseServiceException("本地授权来源不受信任，请重新登录。");
+        if (!LicenseServerTrust.MatchesSession(FirstNonEmpty(serverUrl, state.ServerUrl), state))
+            throw new LicenseServiceException("授权服务器已变更，请重新登录。");
+        var baseUrl = CleanBaseUrl(state.ServerUrl);
         if (!state.IsActivated())
             throw new LicenseServiceException("当前没有可校验的登录信息");
 
@@ -226,9 +232,9 @@ public static class LicenseAuthService
 
     private static async Task LogoutStateAsync(LicenseState state, CancellationToken ct)
     {
-        if (!LicenseServerTrust.IsTrustedOrigin(state.ServerUrl))
+        if (!LicenseServerTrust.MatchesSession(state.ServerUrl, state))
             return;
-        var baseUrl = LicenseServerTrust.ProductionOrigin;
+        var baseUrl = CleanBaseUrl(state.ServerUrl);
 
         try
         {
@@ -269,7 +275,7 @@ public static class LicenseAuthService
         string account,
         string password,
         string machineId,
-        CancellationToken ct)
+        CancellationToken ct, HttpClient? loginClient = null)
     {
         if (baseUrl.Length == 0)
             throw new LicenseServiceException("请先填写授权服务地址");
@@ -290,7 +296,7 @@ public static class LicenseAuthService
                 ["app_version"] = AppVersion,
                 ["session_protocol"] = 2,
             },
-            ct);
+            ct, loginClient);
 
         var result = EnsureSuccess(payload);
         return BuildState(result, machineId, baseUrl);
@@ -431,6 +437,7 @@ public static class LicenseAuthService
             Edition = claims.Edition,
             Licensee = claims.Licensee,
             ServerUrl = serverUrl,
+            CustomServerConfirmed = baseState.CustomServerConfirmed,
             ServerKind = ReadString(payload, "server_kind") ?? "",
             XingeRemoteDispatch = payload.TryGetValue("xinge_remote_dispatch", out var dispatch) && dispatch.ValueKind == JsonValueKind.True,
             BoundLicenseKey = baseState.BoundLicenseKey,
@@ -442,13 +449,13 @@ public static class LicenseAuthService
     private static async Task<Dictionary<string, JsonElement>> PostJsonAsync(
         string url,
         Dictionary<string, object?> body,
-        CancellationToken ct)
+        CancellationToken ct, HttpClient? loginClient = null)
     {
         for (var attempt = 1; attempt <= NetworkRetryAttempts; attempt++)
         {
             try
             {
-                using var response = await Http.PostAsJsonAsync(url, body, ct);
+                using var response = await (loginClient ?? Http).PostAsJsonAsync(url, body, ct);
                 if ((int)response.StatusCode is >= 300 and < 400)
                     throw new LicenseServiceException("授权服务器返回跳转，已停止发送授权请求。");
                 var raw = await response.Content.ReadAsStringAsync(ct);
