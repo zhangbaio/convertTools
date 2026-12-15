@@ -17,8 +17,9 @@ public sealed class KuaishouScheduledShelfService
         CancellationToken cancellationToken)
     {
         var config = KuaishouPersonalConfig.Load(job);
-        if (KuaishouUploadTransport.IsApi(config.UploadTransport))
-            return await RunApiAsync(config, progress, cancellationToken);
+        var native = config.ResolveUploadPortal() == KuaishouOperatorPortal.Native;
+        if (native || KuaishouUploadTransport.IsApi(config.UploadTransport))
+            return await RunApiAsync(job.Platform, config, native, progress, cancellationToken);
 
         var max = Math.Clamp(config.ScheduledShelfMaxItemsPerRound, 1, 200);
         var shelved = 0;
@@ -109,29 +110,42 @@ public sealed class KuaishouScheduledShelfService
     }
 
     private static async Task<KuaishouScheduledShelfResult> RunApiAsync(
+        PublishPlatform platform,
         KuaishouPersonalConfig config,
+        bool native,
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(config.SessionAuthStatePath) || !File.Exists(config.SessionAuthStatePath))
             throw new InvalidOperationException("请先打开经营者管理平台登录。");
 
-        var max = Math.Clamp(config.ScheduledShelfMaxItemsPerRound, 1, 200);
+        using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, native ? KuaishouNativeDraftClient.EntryUrl : null);
+        if (native)
+            await new KuaishouNativeDraftClient(session).CheckAccountAsync(config, platform, cancellationToken);
+        progress?.Report(native ? "使用快手新版经营者平台接口上架。" : "使用接口上架，不打开浏览器。");
+        return await RunApiRoundAsync(session, native, config.ScheduledShelfMaxItemsPerRound, progress, cancellationToken);
+    }
+
+    internal static async Task<KuaishouScheduledShelfResult> RunApiRoundAsync(
+        IKuaishouKdjGateway gateway, bool native, int maxItems, IProgress<string>? progress, CancellationToken cancellationToken)
+    {
+        var max = Math.Clamp(maxItems, 1, 200);
         var shelved = 0;
         var failed = 0;
         var skipped = 0;
         var scanned = 0;
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        progress?.Report("使用接口上架，不打开浏览器。");
-        using var session = KuaishouApiSession.Open(config.SessionAuthStatePath);
         var client = new KuaishouShelfApiClient();
+        var nativeClient = native ? new KuaishouNativeShelfApiClient(gateway) : null;
         var page = 1;
         var passes = 0;
         while (shelved < max && page <= 30 && passes < 40)
         {
             passes++;
             cancellationToken.ThrowIfCancellationRequested();
-            var (rows, raw) = await client.ListOfflinePageAsync(session, page, KuaishouShelfApi.PageSize, cancellationToken);
+            var (rows, raw) = nativeClient is null
+                ? await client.ListOfflinePageAsync(gateway, page, KuaishouShelfApi.PageSize, cancellationToken)
+                : await ListNativeCandidatesAsync(nativeClient, page, cancellationToken);
             if (raw == 0)
                 break;
 
@@ -151,7 +165,8 @@ public sealed class KuaishouScheduledShelfService
                     else
                     {
                         skipped++;
-                        progress?.Report($"没有上架按钮，跳过：{row.Title}");
+                        var reason = string.IsNullOrEmpty(row.SkipReason) ? "没有上架按钮" : row.SkipReason;
+                        progress?.Report($"{reason}，跳过：{row.Title}");
                     }
 
                     continue;
@@ -161,7 +176,14 @@ public sealed class KuaishouScheduledShelfService
                 try
                 {
                     progress?.Report($"正在上架：{row.Title}");
-                    await client.SetOnlineAsync(session, row.SeriesId, cancellationToken);
+                    if (nativeClient is null)
+                        await client.SetOnlineAsync(gateway, row.SeriesId, cancellationToken);
+                    else if (!await nativeClient.SetOnlineAsync(KuaishouNativeDraftUpload.ParseId(row.SeriesId), cancellationToken, onlyOffline: true))
+                    {
+                        skipped++;
+                        progress?.Report($"短剧已上架，跳过：{row.Title}");
+                        continue;
+                    }
                     shelved++;
                     progress?.Report($"已上架：{row.Title}");
                 }
@@ -187,6 +209,16 @@ public sealed class KuaishouScheduledShelfService
 
         progress?.Report($"定时上架完成：上架 {shelved}，失败 {failed}，跳过 {skipped}，扫描 {scanned}。");
         return new KuaishouScheduledShelfResult(shelved, failed, skipped, scanned);
+    }
+
+    private static async Task<(IReadOnlyList<KuaishouShelfApi.Candidate> Rows, int Raw)> ListNativeCandidatesAsync(
+        KuaishouNativeShelfApiClient client, int page, CancellationToken ct)
+    {
+        var (rows, raw) = await client.ListOfflinePageAsync(page, KuaishouShelfApi.PageSize, ct);
+        return (rows.Select(row => new KuaishouShelfApi.Candidate(
+            row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), row.Title, row.AuditStatus, row.ShelfStatus,
+            row.CanShelf && row.ShelfStatus == KuaishouNativeShelfApiClient.Offline,
+            row.Scheduled ? "已预约上架" : "")).ToArray(), raw);
     }
 
     private static string ListUrl(int pageNum) =>

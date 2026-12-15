@@ -8,7 +8,13 @@ using Avalonia.Media;
 using Avalonia.Layout;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using PlatformPublisher.Common.Services;
 using PlatformPublisher.Desktop.Services;
+using PlatformPublisher.Desktop.ViewModels;
+using PlatformPublisher.Iqiyi.Publishing;
+using PlatformPublisher.Persistence;
+using ShortDrama.Infrastructure.Parsing;
+using ShortDrama.Infrastructure.Process;
 using TikTokPublisher.Core.Models;
 using TikTokPublisher.Core.Publishing;
 using PublisherShared.Licensing;
@@ -27,11 +33,13 @@ public partial class MainWindow : Window
     private readonly AccountStore _accountStore = new();
     private readonly BrowserSessionHost _browserHost = new();
     private readonly MainViewModel _viewModel;
+    private readonly IqiyiWorkspaceViewModel _iqiyiWorkspace;
     private readonly TikTokAccountInventorySyncCoordinator _accountInventorySync;
     private readonly Dictionary<string, CancellationTokenSource> _accountLoginAttempts = new(StringComparer.Ordinal);
     private string _activeNavTag = "queue";
     private string _tikTokSubPage = "queue";
     private bool _navigationPending;
+    private bool _startupNavigationPending;
     private bool _exitPending;
     private bool _exitReady;
     private bool _licenseRequiresClose;
@@ -52,7 +60,8 @@ public partial class MainWindow : Window
     private IBrush? _resourceHotBrush;
 
     public Task CheckClientUpdateOnStartupAsync() =>
-        _viewModel.SystemServices.CheckClientUpdateOnStartupAsync();
+        _viewModel.SystemServices.CheckClientUpdateOnStartupAsync(model =>
+            _exitPending || _exitReady ? Task.CompletedTask : ClientUpdateDialog.ShowAsync(this, model));
 
     public MainWindow()
     {
@@ -61,6 +70,12 @@ public partial class MainWindow : Window
         _accountInventorySync = new TikTokAccountInventorySyncCoordinator(_accountStore);
         InitializeComponent();
         DataContext = _viewModel;
+        var iqiyiStore = new IqiyiWorkspaceStore(new PlatformDatabase(PlatformPublisherPaths.MainDatabasePath));
+        var iqiyiQueue = new IqiyiQueue(
+            new IqiyiProjectImporter(new TxtProjectInfoParser(), new ExternalProcessRunner()),
+            new IqiyiPackageExporter(), iqiyiStore, new IqiyiAiService(new IqiyiSharedAiCatalog()));
+        _iqiyiWorkspace = new IqiyiWorkspaceViewModel(iqiyiQueue, iqiyiStore);
+        IqiyiWorkspace.DataContext = _iqiyiWorkspace;
 
         _browserHost.Attach(BrowserHostMount);
         _browserHost.PresentationLayoutChanged += () =>
@@ -115,14 +130,31 @@ public partial class MainWindow : Window
                 ApplyHistoryPage(_activeNavTag);
         };
         LogView.Bind(_viewModel, _viewModel.Logs);
+        _viewModel.SystemSettings.ShowStartupPageSetting = true;
         SettingsView.Bind(_viewModel.SystemSettings);
-        SettingsView.BindServices(_viewModel.SystemServices);
-        AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices);
-        KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync);
+        _viewModel.SystemServices.VerifyAuthorizationAsync = VerifyLicenseOnlineAsync;
         ClientUpdateCoordinator.Bind(
             () => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
-                  WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning || _viewModel.DramaDownload.IsDownloading,
+                  WeixinWorkspace.HasActiveUploads || _iqiyiWorkspace.IsBusy || MaterialClipPage.IsRunning ||
+                  _viewModel.DramaDownload.IsDownloading,
             _viewModel.FlushActiveAccountSelection);
+        SettingsView.BindServices(_viewModel.SystemServices);
+        _viewModel.SystemServices.BindManagementSeriesSync(async ct =>
+        {
+            var accounts = _viewModel.Accounts.Select(account => account.Model).ToArray();
+            var tiktok = await Task.Run(() => ManagementSeriesSync.ReadTikTok(accounts, ct), ct);
+            try
+            {
+                var kuaishou = await KuaishouWorkspace.ReadManagementSeriesAsync(ct);
+                return new(tiktok.Records.Concat(kuaishou.Records).ToArray(), tiktok.Issues.Concat(kuaishou.Issues).ToArray());
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return new(tiktok.Records, tiktok.Issues.Append($"快手：读取记录失败，{ex.Message}").ToArray());
+            }
+        });
+        AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices);
+        KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync);
         _viewModel.SystemServices.ConfigImported += () =>
         {
             _viewModel.ReloadAccountsFromDisk();
@@ -134,6 +166,7 @@ public partial class MainWindow : Window
         {
             if (kuaishou)
             {
+                _viewModel.SystemSettings.Load();
                 KuaishouWorkspace.RefreshCloudConfig();
             }
             else
@@ -147,6 +180,7 @@ public partial class MainWindow : Window
         _viewModel.BindKuaishouDownloadQueue(() => KuaishouWorkspace.SelectedDownloadTarget,
             KuaishouWorkspace.GetDownloadTargets, KuaishouWorkspace.ImportDownloadedProjectsAsync);
         DownloadView.Bind(_viewModel.DramaDownload, _viewModel.AppendLog);
+        DownloadView.BindKuaishouReleaseDispatch(KuaishouWorkspace.ShowKuaishouReleaseDispatchAsync);
         AnalyticsView.Bind(_viewModel.Accounts, _viewModel.AppendLog);
 
         QueueView.OpenBrowserRequested += (_, _) => NavigateTo("browser");
@@ -175,23 +209,29 @@ public partial class MainWindow : Window
         _accountInventorySync.Start();
         _viewModel.AccountProfileNetworkChanged += profile => _browserHost.InvalidateHostIfNetworkChanged(profile);
         _viewModel.AccountSwitchRequested += OnAccountSwitchRequested;
-        _viewModel.DailyLimitReached += message =>
-            _ = ConfirmDialog.ShowAsync(
-                this,
-                "单日创建剧集已达上限",
-                $"{message}\n\n任务队列已自动停止，请明天再继续上传。");
 
         ApplyAccountPanelLayout();
         NavigateTo("queue");
+        _startupNavigationPending = true;
         Closed += OnWindowClosed;
         Opened += async (_, _) =>
         {
             _featurePermissionTimer.Tick += async (_, _) => await RefreshModulePermissionsAsync();
+            LicenseStore.StateChanged += OnFeaturePermissionSessionChanged;
             _featurePermissionTimer.Start();
             await RefreshModulePermissionsAsync();
+            if (_startupNavigationPending && _featurePermissionTimer.IsEnabled && !_exitPending)
+            {
+                var savedPage = _viewModel.SystemSettings.ReadSavedStartupPage();
+                var startupPage = ClientStartupPage.Resolve(savedPage, IsModuleAllowed);
+                if (startupPage != _activeNavTag)
+                    await NavigateAsync(startupPage);
+            }
+            _startupNavigationPending = false;
         };
         Closed += (_, _) =>
         {
+            LicenseStore.StateChanged -= OnFeaturePermissionSessionChanged;
             _featurePermissionTimer.Stop();
             AnalyticsView.SetEnabled(false);
         };
@@ -369,6 +409,7 @@ public partial class MainWindow : Window
                 _viewModel.StopQueuesForExitAsync(),
                 _viewModel.DramaDownload.StopForExitAsync(),
                 KuaishouWorkspace.StopForExitAsync(),
+                _iqiyiWorkspace.StopAsync(),
                 WaitForOtherWorkToStopAsync(),
                 MediaProcessGroup.Shared.StopAsync());
 
@@ -419,6 +460,7 @@ public partial class MainWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        _viewModel.SystemServices.CancelClientUpdateChecks();
         foreach (var check in _accountLoginAttempts.Values.ToArray())
             check.Cancel();
         _accountLoginAttempts.Clear();
@@ -446,10 +488,13 @@ public partial class MainWindow : Window
         _licenseVerifyTimer.Start();
     }
 
-    private async void OnLicenseVerifyTimerTick(object? sender, EventArgs e)
+    private async void OnLicenseVerifyTimerTick(object? sender, EventArgs e) =>
+        await VerifyLicenseOnlineAsync();
+
+    private async Task<string> VerifyLicenseOnlineAsync()
     {
         if (_licenseVerifyRunning)
-            return;
+            return "授权正在校验，请稍后刷新。";
 
         _licenseVerifyRunning = true;
         try
@@ -467,7 +512,7 @@ public partial class MainWindow : Window
                 if (_licenseVerifyTimer is { } recoveryTimer)
                     recoveryTimer.Interval = LicenseQueueAccess.RecoveryInterval;
                 _viewModel.StatusMessage = "授权服务暂时无法连接，等待联网复验后继续上传。";
-                return;
+                return "无法联网，已保留上次成功校验记录。";
             }
             catch (LicenseServiceException)
             {
@@ -477,20 +522,21 @@ public partial class MainWindow : Window
             if (state is not null)
             {
                 if (current.Token != state.Token)
-                    return;
+                    return "授权账号已变更，请重新刷新。";
                 SaveVerifiedLicenseState(state);
                 _viewModel.StatusMessage = "软件授权联网校验通过";
-                return;
+                return "授权状态已刷新。";
             }
 
             if (current.IsActivated() && current.Token != previousToken)
-                return;
+                return "授权账号已变更，请重新刷新。";
             _licenseVerifyTimer?.Stop();
             _viewModel.StopXingeRemoteCommandService();
             _viewModel.StatusMessage = "软件授权联网校验失败，软件即将退出。";
             _viewModel.RequestStopQueue();
             _licenseRequiresClose = true;
             Close();
+            return "软件授权已失效，请重新登录。";
         }
         finally
         {
@@ -505,6 +551,7 @@ public partial class MainWindow : Window
         _viewModel.StatusMessage = message;
         _viewModel.RequestStopQueue();
         WeixinWorkspace.StopUploads();
+        _iqiyiWorkspace.Cancel();
         HideForLicenseGate();
 
         var loggedIn = await ShowLicenseLoginDialogAsync(message, standalone: true);
@@ -534,13 +581,15 @@ public partial class MainWindow : Window
                     login.ServerUrl,
                     login.Account,
                     login.Password,
-                    message)
+                    message,
+                    showServerSettings: true)
                 : await LicenseLoginDialog.ShowAsync(
                     this,
                     login.ServerUrl,
                     login.Account,
                     login.Password,
-                    message);
+                    message,
+                    showServerSettings: true);
             if (result is null)
                 return false;
 
@@ -566,7 +615,6 @@ public partial class MainWindow : Window
     {
         LicenseGate.SaveVerifiedState(state);
         _ = RefreshModulePermissionsAsync();
-        _viewModel.SystemServices.Load();
         _viewModel.SystemServices.RefreshLicenseSummaryDisplay();
         _viewModel.StartXingeRemoteCommandService();
     }
@@ -887,10 +935,14 @@ public partial class MainWindow : Window
         "material-clip" => ClientFeaturePermissions.Allows("edit"),
         "queue" => ClientFeaturePermissions.Allows("tiktok"),
         "kuaishou" => ClientFeaturePermissions.Allows("kuaishou"),
+        "iqiyi" => ClientFeaturePermissions.Allows("iqiyi"),
         "weixin" => ClientFeaturePermissions.Allows("weixin"),
         "analytics" => ClientFeaturePermissions.AllowsFromManagement("analytics"),
         _ => true,
     };
+
+    private void OnFeaturePermissionSessionChanged() =>
+        Dispatcher.UIThread.Post(async () => await RefreshModulePermissionsAsync());
 
     private async Task RefreshModulePermissionsAsync()
     {
@@ -936,6 +988,7 @@ public partial class MainWindow : Window
 
     private async Task NavigateAsync(string tag, string? tikTokSubPage = null, Action? beforeShow = null)
     {
+        _startupNavigationPending = false;
         if (_navigationPending)
             return;
         if (tikTokSubPage == "upload-settings")
@@ -1008,6 +1061,9 @@ public partial class MainWindow : Window
                 DedupAccountView.RefreshSelectedAccount();
         }
         SetUploadWorkspacePresentation(KuaishouWorkspace, showUploadWorkspaces, kuaishouActive);
+        IqiyiWorkspace.IsVisible = tag == "iqiyi";
+        if (IqiyiWorkspace.IsVisible)
+            IqiyiWorkspace.Activate();
         WeixinWorkspace.IsVisible = tag == "weixin";
         if (WeixinWorkspace.IsVisible)
             _ = WeixinWorkspace.ActivateAsync();

@@ -1,3 +1,4 @@
+using Avalonia.Threading;
 using PublisherShared.Scheduling;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -167,6 +168,8 @@ public sealed class YunfanXingeDispatchService
         var handling = false;
         var nextRegister = DateTimeOffset.MinValue;
         var registeredName = "";
+        var registeredLoginRevision = -1;
+        var registeredRosterRevision = -1;
         var lastSession = "";
         var nextUploadSync = DateTimeOffset.MinValue;
         RemoteMessage? replay = null;
@@ -232,13 +235,18 @@ public sealed class YunfanXingeDispatchService
                     }
                     var deviceName = XingeRuntimeConnection.ReadComputerAlias();
                     if (deviceName.Length == 0) deviceName = $"云帆-{Environment.MachineName}";
-                    if (!handling && (deviceName != registeredName || DateTimeOffset.UtcNow >= nextRegister))
+                    var loginRevision = _viewModel.KsSettleLogins.Revision;
+                    var rosterRevision = _viewModel.KsSettleRosterRevision;
+                    if (!handling && (deviceName != registeredName || loginRevision != registeredLoginRevision ||
+                        rosterRevision != registeredRosterRevision || DateTimeOffset.UtcNow >= nextRegister))
                     {
                         if (!_status.StartsWith("XINGE 已在线", StringComparison.Ordinal))
                             Notify("XINGE 正在连接...");
                         await _viewModel.Initialization.ConfigureAwait(false);
                         await RegisterAsync(http, config, deviceName, ct).ConfigureAwait(false);
                         registeredName = deviceName;
+                        registeredLoginRevision = loginRevision;
+                        registeredRosterRevision = rosterRevision;
                         await FlushCompletedAssignmentsAsync(http, config, ct).ConfigureAwait(false);
                         await RecoverAsync(http, config, ct).ConfigureAwait(false);
                         Notify($"XINGE 已在线：{_viewModel.KsSettleRegistrationAccounts().Count} 个账号");
@@ -257,6 +265,7 @@ public sealed class YunfanXingeDispatchService
                             if (TryReadConfirmItem(message, out var item))
                             {
                                 _viewModel.NoteKsSettleAssignmentReceived(item.AssignmentId);
+                                RememberDispatchBusinessDay(message.Payload);
                                 if (_viewModel.IsKuaishouDailyUploadLimited(ReadString(message.Payload, "account_profile_id")))
                             {
                                 await CompleteAsync(http, config, message.Id, "failed", KuaishouDailyUploadLimit.Detail, KuaishouDailyUploadLimit.FailureKind, ct).ConfigureAwait(false);
@@ -276,6 +285,14 @@ public sealed class YunfanXingeDispatchService
                                 }
                                 else
                                 {
+                                    var receipt = await SendAsync<Envelope<JsonElement>>(http, config, HttpMethod.Post,
+                                        $"/client-api/kuaishou/settlement/auto-publish/assignments/{item.AssignmentId}/progress",
+                                        new { status = "awaiting_confirmation" }, ct).ConfigureAwait(false);
+                                    if (!receipt.Ok || !receipt.CanStart)
+                                    {
+                                        _viewModel.LogKsSettleDispatch($"快手派单 {item.AssignmentId} 的确认已失效。");
+                                        continue;
+                                    }
                                     _heldConfirmMessages[message.Id] = message;
                                     _confirm.ExpireIfDue(DateTimeOffset.Now);
                                     var offer = _confirm.Offer(item, DateTimeOffset.Now, out var session);
@@ -354,6 +371,7 @@ public sealed class YunfanXingeDispatchService
             : default;
         var commandName = ReadString(payload, "command");
         RememberDispatchMode(ReadString(payload, "dispatch_mode"));
+        RememberDispatchBusinessDay(payload);
         if (commandName is not ("ks_settlement_upload_series" or "ks_personal_upload_series"))
         {
             await CompleteAsync(http, config, message.Id, "failed", "云帆只执行快手分账命令", "", ct).ConfigureAwait(false);
@@ -379,8 +397,21 @@ public sealed class YunfanXingeDispatchService
             await CompleteAsync(http, config, message.Id, "success", "账号今日上传已达上限，已跳过", "", ct).ConfigureAwait(false);
             return;
         }
+        var steps = ReadSteps(payload);
         if (assignmentId > 0)
         {
+            if (steps.Count == 0 || steps.Contains("upload_series", StringComparer.OrdinalIgnoreCase))
+            {
+                var profile = _viewModel.KsSettleRegistrationAccounts().FirstOrDefault(account =>
+                    string.Equals(account.Id, accountId, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(account.Edition, edition, StringComparison.OrdinalIgnoreCase));
+                if (profile is not null && _viewModel.KsSettleLogins.Read(profile.Id, profile.Edition, profile.AuthStatePath) ==
+                    KuaishouDispatchLoginState.Expired)
+                {
+                    await CompleteAsync(http, config, message.Id, "failed", MainWindowViewModel.KsSettleLoginRequired, "account_login", ct).ConfigureAwait(false);
+                    return;
+                }
+            }
             var start = await SendAsync<Envelope<JsonElement>>(http, config, HttpMethod.Post,
                 $"/client-api/kuaishou/settlement/auto-publish/assignments/{assignmentId}/start",
                 new { }, ct).ConfigureAwait(false);
@@ -398,7 +429,7 @@ public sealed class YunfanXingeDispatchService
             accountId,
             edition,
             assignedTitle,
-            ReadSteps(payload),
+            steps,
             ReadQueueBool(payload, "force_rerun_completed_steps"),
             episodes, config.ConnectionScope, ReadString(payload, "series_id"));
         var result = await _viewModel.ExecuteKsSettlementCommandAsync(
@@ -482,7 +513,12 @@ public sealed class YunfanXingeDispatchService
         var machineId = XingeRuntimeConnection.ResolveMachineId(config.SoftwareSession);
         var settings = YunfanClientSettingsRepository.Shared.Load();
         var dramaSource = _dramaSettings?.LoadClientSettings().DramaSourceChain ?? settings.DramaSourceChain ?? "";
-        var accounts = _viewModel.KsSettleRegistrationAccounts();
+        var roster = await Dispatcher.UIThread.InvokeAsync(_viewModel.ReadKsSettleRegistrationRoster,
+            DispatcherPriority.Default, ct);
+        var accounts = roster.Accounts;
+        var loginSnapshots = accounts.Select(account =>
+            _viewModel.KsSettleLogins.Capture(account.Id, account.Edition, account.AuthStatePath)).ToArray();
+        _viewModel.TrackKuaishouLogins(loginSnapshots, roster.Complete);
         var body = new
         {
             client_id = config.ClientId,
@@ -492,23 +528,33 @@ public sealed class YunfanXingeDispatchService
             app_version = $"Yunfan/{version}",
             xinge_managed_dispatch = true,
             ks_settle_video_dedup = true,
+            ks_settle_account_roster_complete = roster.Complete,
             workspace_path = accounts.FirstOrDefault()?.Workspace ?? "",
             active_account_profile_id = accounts.FirstOrDefault()?.Id ?? "",
             drama_source = dramaSource,
             project_slot_capacity = QueueProjectSlotCoordinator.NormalizeCapacity(settings.KuaishouGlobalProjectConcurrency.GetValueOrDefault()),
-            account_profiles = accounts.Select(account =>
+            account_profiles = accounts.Select((account, index) =>
             {
+                var state = loginSnapshots[index].State;
+                var ready = state == KuaishouDispatchLoginState.Verified ||
+                    (state == KuaishouDispatchLoginState.Unknown && account.AuthReady);
                 var profile = new Dictionary<string, object?>
                 {
                     ["id"] = account.Id,
                     ["name"] = account.Name,
-                    ["auth_ready"] = account.AuthReady,
+                    ["auth_ready"] = ready,
+                    ["kuaishou_login_state"] = state switch
+                    {
+                        KuaishouDispatchLoginState.Verified => "verified",
+                        KuaishouDispatchLoginState.Expired => "expired",
+                        _ => null,
+                    },
                     ["is_current"] = false,
                     ["queue_running"] = account.QueueRunning,
                     ["kuaishou_edition"] = account.Edition,
                     ["kuaishou_workspace"] = account.Workspace,
                     ["kuaishou_personal_ready"] = account.Edition == "personal",
-                    ["kuaishou_personal_auth_ready"] = account.Edition == "personal" && account.AuthReady,
+                    ["kuaishou_personal_auth_ready"] = account.Edition == "personal" && ready,
                     ["kuaishou_personal_workspace"] = account.Edition == "personal" ? account.Workspace : "",
                 };
                 if (TryListTodayUploads(account, out var uploads))
@@ -660,10 +706,13 @@ public sealed class YunfanXingeDispatchService
             var response = await SendAsync<Envelope<JsonElement>>(http, config, HttpMethod.Post, path, body, ct).ConfigureAwait(false);
             if (!response.Ok)
                 throw new InvalidOperationException(response.Message);
+            if (status == "running" && step == "upload_series" && response.PlatformQuotaReached)
+                throw new KuaishouDailyUploadLimitException();
             if (receiptPath is not null)
                 File.Delete(receiptPath);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested || status == "success")
+        catch (Exception ex) when (ex is not KuaishouDailyUploadLimitException &&
+            (ex is not OperationCanceledException || !ct.IsCancellationRequested || status == "success"))
         {
             _viewModel.LogKsSettleDispatch($"XINGE 快手派单 {assignmentId} 进度上报失败：{ex.Message}");
         }
@@ -706,6 +755,14 @@ public sealed class YunfanXingeDispatchService
             return;
         var date = string.IsNullOrWhiteSpace(envelope.BusinessDate) ? envelope.DispatchPauseDate : envelope.BusinessDate;
         _dispatchPauseDate = envelope.DispatchPaused ? date : "";
+        if (DateOnly.TryParseExact(date, "yyyy-MM-dd", null, System.Globalization.DateTimeStyles.None, out var day))
+            KuaishouDailyUploadLimit.UpdateDispatchBusinessDay(day);
+    }
+
+    private static void RememberDispatchBusinessDay(JsonElement payload)
+    {
+        if (DateOnly.TryParseExact(ReadString(payload, "business_date"), "yyyy-MM-dd", null, System.Globalization.DateTimeStyles.None, out var day))
+            KuaishouDailyUploadLimit.UpdateDispatchBusinessDay(day, onlyAdvance: true);
     }
 
     private bool TryReadConfirmItem(RemoteMessage message, out DispatchConfirmItem item)
@@ -1008,6 +1065,8 @@ public sealed class YunfanXingeDispatchService
 
         [JsonPropertyName("can_start")]
         public bool CanStart { get; set; }
+        [JsonPropertyName("platform_quota_reached")]
+        public bool PlatformQuotaReached { get; set; }
 
         [JsonPropertyName("dispatch_paused")]
         public bool DispatchPaused { get; set; }

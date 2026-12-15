@@ -7,7 +7,8 @@ namespace TikTokPublisher.Core.Services;
 public static class TikTokAccountAnalyticsLogic
 {
     public static readonly DateOnly EarliestDate = new(2026, 3, 1);
-    public const int MaxWindowDays = 180;
+    // The v2 daily endpoint returns only the last 60 days of a longer requested window.
+    public const int MaxWindowDays = 60;
 
     public static DateOnly NextDailyStart(DateOnly? latestStored, DateOnly today)
     {
@@ -72,8 +73,10 @@ public static class TikTokAccountAnalyticsLogic
             if (date < requestedStart || date > requestedEnd) continue;
             var metrics = row.TryGetProperty("metrics", out var node) ? node : row;
             var reported = TryReadLong(metrics, "innerfeedVv", out var validViews) && validViews >= 0;
-            parsed[date] = new TikTokAccountDailyStat(date, ReadLong(metrics, "vv"), reported ? validViews : 0)
+            var totalReported = TryReadLong(metrics, "vv", out var totalViews) && totalViews >= 0;
+            parsed[date] = new TikTokAccountDailyStat(date, totalReported ? totalViews : 0, reported ? validViews : 0)
             {
+                TotalViewsReported = totalReported,
                 ValidViewsReported = reported,
             };
         }
@@ -88,6 +91,7 @@ public static class TikTokAccountAnalyticsLogic
         for (var date = requestedStart; date <= last; date = date.AddDays(1))
             result.Add(parsed.GetValueOrDefault(date) ?? new TikTokAccountDailyStat(date, 0, 0)
             {
+                TotalViewsReported = false,
                 ValidViewsReported = false,
             });
         return result;

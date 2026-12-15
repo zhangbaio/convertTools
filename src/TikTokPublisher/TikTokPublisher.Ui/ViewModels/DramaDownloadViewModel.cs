@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Channels;
-using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -60,6 +59,7 @@ public sealed record TikTokQueueImportRequest(
     IReadOnlyList<string> ProjectDirs)
 {
     internal bool IsBatch { get; init; }
+    public Action<int, string>? ReportOutcome { get; init; }
 }
 
 internal sealed class QueueImportPartialException(IEnumerable<string> importedPaths)
@@ -77,6 +77,11 @@ public sealed partial class DramaSearchRowViewModel : ViewModelBase
     public event Action? SelectionChanged;
 
     [ObservableProperty] private int _rowIndex;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsTopRank))]
+    private int _rankPosition;
+
+    public bool IsTopRank => RankPosition is > 0 and <= 3;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasPosterImage))]
@@ -84,20 +89,6 @@ public sealed partial class DramaSearchRowViewModel : ViewModelBase
     private Bitmap? _posterImage;
 
     [ObservableProperty] private string _posterStatus = "封面加载中";
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(ExistenceBrush))]
-    private string _existenceText = "核对中";
-
-    private static readonly IBrush ExistencePresentBrush = new SolidColorBrush(Color.Parse("#DC2626"));
-    private static readonly IBrush ExistenceAbsentBrush = new SolidColorBrush(Color.Parse("#15803D"));
-    private static readonly IBrush ExistenceUnknownBrush = new SolidColorBrush(Color.Parse("#6B7280"));
-
-    public IBrush ExistenceBrush => DramaDownloadExistenceResult.ToneFor(ExistenceText) switch
-    {
-        DramaExistenceTone.Present => ExistencePresentBrush,
-        DramaExistenceTone.Absent => ExistenceAbsentBrush,
-        _ => ExistenceUnknownBrush,
-    };
 
     public bool HasPosterImage => PosterImage is not null;
     public bool ShowPosterPlaceholder => PosterImage is null;
@@ -152,7 +143,7 @@ public sealed partial class DramaSearchRowViewModel : ViewModelBase
         OnPropertyChanged(nameof(IntroText));
         OnPropertyChanged(nameof(PosterUrl));
         if (titleChanged)
-            ExistenceText = "核对中";
+            ResetExistence();
 
         if (!string.Equals(oldPosterUrl, newPosterUrl, StringComparison.Ordinal))
             ResetPosterState();
@@ -336,12 +327,6 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     private long _searchGeneration;
     private bool _isLoadingState;
     private bool _hasLoadedState;
-    private CancellationTokenSource? _existenceCancellation;
-    private string _existenceSignature = "";
-    private bool _rankReloadPending;
-    private bool _rankHasMore = true;
-    private int _rankNextOffset;
-    private int _rankGeneration;
     private bool _newReleaseActive;
     private bool _dramaBoxNewActive;
     private bool _dramaBoxNewHasMore;
@@ -364,14 +349,18 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         _suppressChainSave = true;
         SelectedChain = ChainOptions.First(item => item.Id == VisibleDramaSource.DefaultChain);
         _suppressChainSave = false;
+        RankCategoryTabs = new[] { "全部", "漫剧", "真人剧", "AI剧" }
+            .Select(label => new DramaRankTabViewModel(label, SelectRankCategoryCommand)
+            {
+                IsSelected = label == RankCategory,
+            }).ToArray();
+        UpdateRankBoardTabs();
     }
 
     public ObservableCollection<DramaSearchRowViewModel> SearchResults { get; } = new();
     public ObservableCollection<DramaQueueRowViewModel> QueueRows { get; } = new();
 
     public IReadOnlyList<string> SearchCategoryOptions { get; } = ["漫剧", "短剧", "合集", "默认", "短剧ID"];
-    public IReadOnlyList<string> RankCategoryOptions { get; } = ["全部", "真人剧", "漫剧", "AI剧"];
-    public IReadOnlyList<string> RankBoardOptions => ShortDramaDramaServices.RankBoardsFor(RankCategory);
     public IReadOnlyList<string> SearchViewModeOptions { get; } = ["列表视图", "封面视图"];
     public IReadOnlyList<string> EpisodeRangeOptions { get; } = ["全部", "前1集", "前3集", "前5集", "自定义"];
 
@@ -410,11 +399,10 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     [ObservableProperty] private bool _isQueueBatchActive;
     [ObservableProperty] private string _queueBatchStatus = "";
     [ObservableProperty] private string _selectedCountText = "已选 0 项";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasRankSelection))]
+    private bool _hasSelectedResults;
     [ObservableProperty] private string _searchPageText = "第 1 页";
-    [ObservableProperty] private string _rankCategory = "漫剧";
-    [ObservableProperty] private string _rankBoard = "热播榜";
-    [ObservableProperty] private int _rankPage = 1;
-    [ObservableProperty] private string _rankPageText = "第 1 页";
     [ObservableProperty] private string _queueStatsText = "待下载：0 | 下载中：0 | 完成：0 | 失败：0";
     private string _singleQueueTargetText = "目标账号：未选择";
     [ObservableProperty]
@@ -513,6 +501,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
     public void ApplyClientSettings(ClientSettings settings, bool preferSavedWorkspace = false)
     {
+        ApplyExistenceSettings(settings);
         DefaultQuality = ClientSettingsPolicy.NormalizeDramaDownloadQuality(
             string.IsNullOrWhiteSpace(settings.DramaDownloadDefaultQuality)
                 ? DefaultQuality
@@ -568,6 +557,12 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             _localPageChain = chain;
         SaveState();
         RefreshActiveChain();
+        if (IsRankResultSet || _rankRequest is not null)
+        {
+            IsRankResultSet = false;
+            _rankRequest?.Cancel();
+            RankPageText = "下载链路已切换，请刷新榜单";
+        }
         LogRequested?.Invoke($"短剧下载页链路已保存：{ActiveMarketText} · {VisibleDramaSource.Label(chain)}");
     }
 
@@ -706,23 +701,6 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             sourceMode: "aiju_today");
     }
 
-    partial void OnRankCategoryChanged(string value)
-    {
-        OnPropertyChanged(nameof(RankBoardOptions));
-        if (RankBoardOptions.Contains(RankBoard, StringComparer.Ordinal))
-            return;
-        var first = RankBoardOptions.FirstOrDefault();
-        if (!string.IsNullOrEmpty(first))
-            RankBoard = first;
-    }
-
-    [RelayCommand]
-    private Task RefreshRankAsync() => LoadRankCoreAsync(append: false);
-
-    public void NotifyRankScroll(double offsetY, double viewportY, double extentY)
-    {
-    }
-
     public void NotifyHongguoNewReleaseScroll(double offsetY, double viewportY, double extentY)
     {
         if (_dramaBoxNewActive && _dramaBoxNewHasMore && !IsSearching && extentY > viewportY + 4 && offsetY + viewportY >= extentY - 80)
@@ -769,6 +747,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             _newReleaseHasMore = true;
             _newReleaseOffset = 0;
             _newReleaseSession = "";
+            IsRankResultSet = false;
             _allSearchResults.Clear();
             ApplyFilteredSearchResults(label, updateSearchPageText: false);
         }
@@ -844,6 +823,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             _newReleaseActive = false;
             _dramaBoxNewHasMore = true;
             _dramaBoxNewPage = 1;
+            IsRankResultSet = false;
             _allSearchResults.Clear();
             ApplyFilteredSearchResults(label, updateSearchPageText: false);
         }
@@ -891,102 +871,6 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         }
     }
 
-    private async Task LoadRankCoreAsync(bool append)
-    {
-        using var chainHold = HoldActiveChain();
-        if (IsSearching)
-        {
-            if (!append)
-                _rankReloadPending = true;
-            return;
-        }
-
-        if (append && !_rankHasMore)
-            return;
-
-        var generation = append ? _rankGeneration : ++_rankGeneration;
-        if (!append)
-        {
-            _newReleaseActive = false;
-            _rankReloadPending = false;
-            _rankHasMore = true;
-            _rankNextOffset = 0;
-            RankPage = 1;
-        }
-
-        var category = RankCategory;
-        var board = RankBoard;
-        var block = ShortDramaDramaServices.RankBlockReason(category, board);
-        if (block is not null)
-        {
-            _rankHasMore = false;
-            _allSearchResults.Clear();
-            ApplyFilteredSearchResults(block, updateSearchPageText: false);
-            RankPageText = block;
-            LogRequested?.Invoke(block);
-            return;
-        }
-
-        var offset = append ? _rankNextOffset : 0;
-        var label = $"榜单 · {category} · {board}";
-        IsSearching = true;
-        RankPageText = append ? $"{label} · 正在加载下一页" : $"{label} · 加载中...";
-        var continueDrain = false;
-        try
-        {
-            var page = await ShortDramaDramaServices.GetRankPageAsync(category, board, offset, CancellationToken.None);
-            if (generation != _rankGeneration)
-                return;
-
-            if (!append)
-                _allSearchResults.Clear();
-            var added = 0;
-            foreach (var item in page.Items)
-            {
-                if (_allSearchResults.Any(existing =>
-                        string.Equals(existing.BookId, item.BookId, StringComparison.OrdinalIgnoreCase)))
-                    continue;
-                item.Selected = false;
-                _allSearchResults.Add(item);
-                added++;
-            }
-
-            var nextOffset = page.NextOffset > offset ? page.NextOffset : offset + Math.Max(page.Items.Count, 1);
-            _rankHasMore = page.HasMore && added > 0 && nextOffset > offset;
-            _rankNextOffset = nextOffset;
-            ApplyFilteredSearchResults(label, updateSearchPageText: false);
-            RankPageText = _rankHasMore
-                ? $"{label} · 已加载 {SearchResults.Count} 条"
-                : $"{label} · 已到最后 · {SearchResults.Count} 条";
-            LogRequested?.Invoke($"{label}：本页 {page.Items.Count} 条，累计 {SearchResults.Count} 条");
-            continueDrain = _rankHasMore;
-        }
-        catch (Exception ex)
-        {
-            if (generation != _rankGeneration)
-                return;
-            RankPageText = append ? $"{label} · 下一页加载失败" : $"{label} · 加载失败";
-            LogRequested?.Invoke($"{label}失败：{ex.Message}");
-        }
-        finally
-        {
-            if (generation == _rankGeneration)
-                IsSearching = false;
-        }
-
-        if (generation != _rankGeneration)
-            return;
-        if (_rankReloadPending)
-        {
-            _rankReloadPending = false;
-            await LoadRankCoreAsync(append: false);
-            return;
-        }
-
-        if (continueDrain)
-            await LoadRankCoreAsync(append: true);
-    }
-
     public void ApplyEpisodeFilter()
     {
         var minEpisodes = Math.Max(0, MinEpisodeFilter);
@@ -1000,7 +884,8 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         SaveState();
         var rangeText = DescribeEpisodeFilter(minEpisodes, maxEpisodes);
         ApplyFilteredSearchResults($"已筛选 · {rangeText}");
-        RankPageText = $"已筛选 · {rangeText} · {SearchResults.Count} 条";
+        if (IsRankResultSet)
+            RankPageText = $"已筛选 · {rangeText} · {SearchResults.Count} 条";
         LogRequested?.Invoke($"集数筛选已应用：{rangeText}，剩余 {SearchResults.Count} 条");
     }
 
@@ -1202,8 +1087,9 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             var plannedCount = picked.Count * (long)selected.Count;
             var unavailableCount = workspaceIssues.Length * (long)selected.Count;
             var readyCount = plannedCount - unavailableCount - duplicateCount;
-            var preview = $"{selected.Count} 部剧 × {picked.Count} 个账号，共 {plannedCount} 条待入队任务。\n"
-                + $"可直接入队 {readyCount} 条 · 已存在 {duplicateCount} 条 · 账号目录异常 {unavailableCount} 条";
+            var preview = $"将 {selected.Count} 部剧加入 {picked.Count} 个账号的队列，共 {plannedCount} 条任务。";
+            if (duplicateCount > 0 || unavailableCount > 0)
+                preview += $"\n可直接入队 {readyCount} 条 · 已存在 {duplicateCount} 条 · 账号目录异常 {unavailableCount} 条";
             if (conflicts.Lines.Count > 0)
                 preview += "\n\n" + string.Join("\n", conflicts.Lines);
             if (workspaceIssues.Length > 0)
@@ -1226,6 +1112,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                 LogRequested?.Invoke($"入队跳过 · {issue.Target.Label} · {issue.Issue}");
             var options = new QueueImportOptions(episodes, DefaultQuality, DownloadConcurrent, EpisodeNumberMode);
             var addedCount = 0L;
+            var outcomes = new List<string>();
 
             while (true)
             {
@@ -1238,7 +1125,14 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                     if (cancellationToken.IsCancellationRequested) break;
                     QueueBatchStatus = $"正在入队 {processed + 1} / {pending.Length} 个账号 · {account.Target.Label}";
 
-                    var failedItems = await ImportQueueAccountAsync(account, options, import, errors);
+                    var failedItems = await ImportQueueAccountAsync(account, options, import, errors,
+                        (skipped, message) =>
+                        {
+                            // The default count below assumes every successfully prepared project was a new row.
+                            skippedCount += skipped;
+                            addedCount -= skipped;
+                            outcomes.Add(message);
+                        });
                     addedCount += account.Items.Count - failedItems.Count;
                     if (failedItems.Count > 0)
                         failures.Add(new QueueImportAccount(account.Target, failedItems));
@@ -1270,7 +1164,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
 
                 var allowRetry = !cancellationToken.IsCancellationRequested;
                 if (ShowQueueBatchFailureAsync is not { } showFailure ||
-                    !await showFailure(summary, errors, allowRetry) ||
+                    !await showFailure(summary, errors.Concat(outcomes).ToArray(), allowRetry) ||
                     !allowRetry || cancellationToken.IsCancellationRequested)
                     return;
 
@@ -1302,7 +1196,8 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         QueueImportAccount account,
         QueueImportOptions options,
         Func<TikTokQueueImportRequest, Task> import,
-        List<string> errors)
+        List<string> errors,
+        Action<int, string> reportOutcome)
     {
         if ((account.Target.PlatformKey is "" or DramaQueuePlatforms.TikTok) && AccountProfileRequested is { } findAccount)
         {
@@ -1364,7 +1259,11 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         try
         {
             await import(new TikTokQueueImportRequest(account.Target, prepared.Select(item => item.ProjectDirectory!)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray()) { IsBatch = true });
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray())
+            {
+                IsBatch = true,
+                ReportOutcome = (added, message) => reportOutcome(prepared.Count - added, message),
+            });
         }
         catch (QueueImportPartialException ex)
         {
@@ -1676,6 +1575,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     {
         var n = SearchResults.Count(r => r.Selected);
         SelectedCountText = $"已选 {n} 项";
+        HasSelectedResults = n > 0;
     }
 
     private async Task LoadSearchResultsAsync(
@@ -1695,6 +1595,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         {
             var items = await loader(CancellationToken.None);
             _existenceSignature = "";
+            IsRankResultSet = false;
             _allSearchResults.Clear();
             foreach (var item in items)
             {
@@ -1746,6 +1647,10 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             .GroupBy(item => item.BookId, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
             .ToList();
+        var rankPositions = IsRankResultSet
+            ? _allSearchResults.Select((item, index) => (item.BookId, Position: index + 1))
+                .ToDictionary(item => item.BookId, item => item.Position, StringComparer.OrdinalIgnoreCase)
+            : null;
         var reusable = SearchResults
             .Where(row => !string.IsNullOrWhiteSpace(row.Item.BookId))
             .GroupBy(row => row.Item.BookId, StringComparer.OrdinalIgnoreCase)
@@ -1760,10 +1665,11 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             }
             else
             {
-                row = new DramaSearchRowViewModel(item);
+                row = new DramaSearchRowViewModel(item) { RetryExistenceRequested = RetryRowExistenceAsync };
                 row.SelectionChanged += UpdateSelectedCount;
             }
             row.RowIndex = index + 1;
+            row.RankPosition = rankPositions?[item.BookId] ?? 0;
             desiredRows.Add(row);
         }
 
@@ -1775,6 +1681,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
                 continue;
             row.SelectionChanged -= UpdateSelectedCount;
             row.DisposePoster();
+            row.RetryExistenceCommand.Cancel();
             SearchResults.RemoveAt(index);
         }
 
@@ -1796,83 +1703,6 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
             RequestPosterLoads();
         }
         ScheduleExistenceCheck();
-    }
-
-    private void ScheduleExistenceCheck()
-    {
-        var titles = SearchResults.Select(row => row.Item.Title).ToArray();
-        if (titles.Length == 0)
-        {
-            _existenceCancellation?.Cancel();
-            _existenceCancellation = null;
-            _existenceSignature = "";
-            return;
-        }
-
-        var accounts = (ExistenceAccountsRequested?.Invoke() ?? []).Select(account => new TikTokAccountProfile
-        {
-            Id = account.Id,
-            Name = account.Name,
-            TiktokAccountNickname = account.TiktokAccountNickname,
-            TiktokLoginEmail = account.TiktokLoginEmail,
-            TiktokLastLoginEmail = account.TiktokLastLoginEmail,
-            TiktokUploadProfilePath = account.TiktokUploadProfilePath,
-            LastWorkspace = account.LastWorkspace,
-            TiktokArchiveRootDir = account.TiktokArchiveRootDir,
-        }).ToArray();
-        var accountSignature = string.Join('\n', accounts.Select(account =>
-            string.Join('\u001f', account.Id, account.DisplayName, account.ResolveTikTokAccountName(),
-                account.TiktokUploadProfilePath, account.LastWorkspace, account.TiktokArchiveRootDir)));
-        var signature = string.Join('\n', titles) + "\u001e" + accountSignature;
-        if (string.Equals(signature, _existenceSignature, StringComparison.Ordinal) &&
-            (_existenceCancellation is not null || SearchResults.All(row => row.ExistenceText != "核对中")))
-            return;
-
-        _existenceSignature = signature;
-        _existenceCancellation?.Cancel();
-        var cancellation = new CancellationTokenSource();
-        _existenceCancellation = cancellation;
-        foreach (var row in SearchResults)
-            row.ExistenceText = "核对中";
-        _ = ApplyExistenceAsync(titles, accounts, cancellation);
-    }
-
-    private async Task ApplyExistenceAsync(
-        IReadOnlyList<string> titles, IReadOnlyList<TikTokAccountProfile> accounts, CancellationTokenSource cancellation)
-    {
-        try
-        {
-            var result = await DramaDownloadExistenceService.CheckAllAsync(titles, accounts, cancellation.Token)
-                .ConfigureAwait(true);
-            if (!ReferenceEquals(_existenceCancellation, cancellation))
-                return;
-            foreach (var row in SearchResults)
-                row.ExistenceText = result.LabelFor(row.Item.Title);
-            foreach (var (name, check) in result.Accounts)
-            {
-                if (!check.ArchiveChecked && check.ArchiveMessage.Length > 0)
-                    LogRequested?.Invoke($"「{name}」归档未核对 · {check.ArchiveMessage}");
-                if (!check.ManagementChecked && check.ManagementMessage.Length > 0)
-                    LogRequested?.Invoke($"「{name}」管理系统未核对 · {check.ManagementMessage}");
-            }
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            if (!ReferenceEquals(_existenceCancellation, cancellation))
-                return;
-            foreach (var row in SearchResults)
-                row.ExistenceText = "未核对完整";
-            LogRequested?.Invoke($"是否已存在未核对：{ex.Message}");
-        }
-        finally
-        {
-            if (ReferenceEquals(_existenceCancellation, cancellation))
-                _existenceCancellation = null;
-            cancellation.Dispose();
-        }
     }
 
     private void RequestPosterLoads()
@@ -1918,13 +1748,13 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
     {
         if (string.IsNullOrWhiteSpace(DownloadWorkspace))
         {
-            LogRequested?.Invoke("请先选择下载目录");
+            LogRequested?.Invoke("请在下载页的「设置」中选择下载目录");
             return 0;
         }
 
         if (!Directory.Exists(DownloadWorkspace))
         {
-            LogRequested?.Invoke($"下载目录不存在：{DownloadWorkspace}");
+            LogRequested?.Invoke($"下载目录不存在（{DownloadWorkspace}），请在下载页的「设置」中重新选择");
             return 0;
         }
 
@@ -2240,6 +2070,7 @@ public sealed partial class DramaDownloadViewModel : ViewModelBase
         var selected = preserveSelection
             ? SearchResults.Where(row => row.Selected).Select(row => row.Item.BookId).ToHashSet(StringComparer.OrdinalIgnoreCase)
             : [];
+        IsRankResultSet = false;
         _allSearchResults.Clear();
         foreach (var item in items)
         {

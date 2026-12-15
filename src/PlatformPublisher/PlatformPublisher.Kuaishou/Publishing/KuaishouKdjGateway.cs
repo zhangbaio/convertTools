@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Playwright;
+using PlatformPublisher.Common.Models;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
@@ -12,9 +13,15 @@ public interface IKuaishouKdjGateway
 {
     Task<string> PostJsonAsync(string url, string body, CancellationToken cancellationToken);
 
+    Task<string> PostJsonResponseAsync(string url, string body, CancellationToken cancellationToken) =>
+        PostJsonAsync(url, body, cancellationToken);
+
     Task<string> UploadFileAsync(string url, string path, string label, int byteLimit, CancellationToken cancellationToken);
 
     Task<string> GetAsync(string url, CancellationToken cancellationToken) =>
+        throw new NotSupportedException();
+
+    Task<string> PostBytesAsync(string url, byte[] body, CancellationToken cancellationToken, string? contentRange = null) =>
         throw new NotSupportedException();
 }
 
@@ -48,6 +55,25 @@ public static class KuaishouAuthCookies
         if (string.IsNullOrWhiteSpace(authStatePath) || !File.Exists(authStatePath))
             return;
         AddFromFile(container, authStatePath);
+    }
+
+    internal static void ReplaceFromFile(CookieContainer container, string authStatePath)
+    {
+        var replacement = Load(authStatePath);
+        foreach (System.Net.Cookie cookie in container.GetAllCookies())
+            cookie.Expired = true;
+        container.Add(replacement.GetAllCookies());
+    }
+
+    public static void Store(string authStatePath, CookieContainer container)
+    {
+        if (string.IsNullOrWhiteSpace(authStatePath))
+            throw new InvalidOperationException("快手登录态路径无效。");
+        var fullPath = Path.GetFullPath(authStatePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        if (!File.Exists(fullPath))
+            File.WriteAllText(fullPath, """{"cookies":[],"origins":[]}""");
+        Save(fullPath, container);
     }
 
     public static void Save(string authStatePath, CookieContainer container)
@@ -90,7 +116,12 @@ public static class KuaishouAuthCookies
     {
         using var stream = new FileStream(authStatePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         using var reader = new StreamReader(stream);
-        using var document = JsonDocument.Parse(reader.ReadToEnd());
+        return AddFromState(container, reader.ReadToEnd());
+    }
+
+    internal static int AddFromState(CookieContainer container, string state)
+    {
+        using var document = JsonDocument.Parse(state);
         var count = 0;
         if (!document.RootElement.TryGetProperty("cookies", out var cookies) || cookies.ValueKind != JsonValueKind.Array)
             return 0;
@@ -145,7 +176,7 @@ public static class KuaishouAuthCookies
         return null;
     }
 
-    private static JsonObject ToNode(System.Net.Cookie cookie)
+    internal static JsonObject ToNode(System.Net.Cookie cookie)
     {
         var expires = cookie.Expires == DateTime.MinValue
             ? -1
@@ -209,6 +240,12 @@ public static class KuaishouPassTokenLogin
             && uri.Host.Equals("id.kuaishou.com", StringComparison.OrdinalIgnoreCase)
             && path.Equals(PassTokenPath, StringComparison.OrdinalIgnoreCase);
     }
+
+    internal static bool IsPassportLogin(Uri? uri) =>
+        uri is { IsAbsoluteUri: true } &&
+        uri.Scheme == Uri.UriSchemeHttps &&
+        uri.Host.Equals("passport.kuaishou.com", StringComparison.OrdinalIgnoreCase) &&
+        uri.AbsolutePath.TrimEnd('/').Equals("/pc/account/login", StringComparison.Ordinal);
 
     private static bool TryRead(string text, out string loginUrl, out bool passToken)
     {
@@ -311,6 +348,8 @@ public sealed class KuaishouPageGateway : IKuaishouKdjGateway
     };
 }
 
+public enum KuaishouDispatchLoginState { Unknown, Verified, Expired }
+
 public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
 {
     public const string Origin = "https://kdj.kuaishou.com";
@@ -318,16 +357,23 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
     private readonly HttpClient _http;
     private readonly CookieContainer _cookies;
     private readonly string _authStatePath;
+    private readonly RefreshGate _refreshGate;
+    private int _loadedGeneration;
+    internal KuaishouQueueSessionManager? QueueSession { get; set; }
 
-    private KuaishouApiSession(HttpClient http, CookieContainer cookies, string authStatePath)
+    private KuaishouApiSession(HttpClient http, CookieContainer cookies, string authStatePath, RefreshGate refreshGate, int generation)
     {
         _http = http;
         _cookies = cookies;
         _authStatePath = authStatePath;
+        _refreshGate = refreshGate;
+        _loadedGeneration = generation;
     }
 
-    public static KuaishouApiSession Open(string authStatePath)
+    public static KuaishouApiSession Open(string authStatePath, string? entryUrl = null)
     {
+        var gate = GetRefreshGate(authStatePath);
+        var generation = Volatile.Read(ref gate.Generation);
         var cookies = KuaishouAuthCookies.Load(authStatePath);
         var handler = new HttpClientHandler
         {
@@ -335,17 +381,157 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             UseCookies = true,
             AllowAutoRedirect = true,
         };
-        return new KuaishouApiSession(CreateClient(handler), cookies, authStatePath);
+        return new KuaishouApiSession(CreateClient(handler, entryUrl), cookies, authStatePath, gate, generation);
     }
 
-    public static KuaishouApiSession Open(string authStatePath, HttpMessageHandler handler) =>
-        new(CreateClient(handler), KuaishouAuthCookies.Load(authStatePath), authStatePath);
+    public static KuaishouApiSession Open(string authStatePath, HttpMessageHandler handler)
+    {
+        var gate = GetRefreshGate(authStatePath);
+        var generation = Volatile.Read(ref gate.Generation);
+        return new(CreateClient(handler), KuaishouAuthCookies.Load(authStatePath), authStatePath, gate, generation);
+    }
 
-    private static HttpClient CreateClient(HttpMessageHandler handler)
+    // Keep any ticket refresh in memory until the candidate session has been verified.
+    internal static KuaishouApiSession OpenPending(CookieContainer cookies, HttpMessageHandler? handler)
+    {
+        handler ??= new HttpClientHandler { CookieContainer = cookies };
+        return new(CreateClient(handler), cookies, "", new RefreshGate(), 0);
+    }
+
+    private static RefreshGate GetRefreshGate(string path) =>
+        RefreshGates.GetOrAdd(Path.GetFullPath(path), _ => new RefreshGate());
+
+    internal static async Task<DateTime?> SaveBrowserStateAsync(
+        string path, string state, DateTime expectedWriteTime, CancellationToken cancellationToken,
+        Func<CancellationToken, Task>? bindIdentity = null)
+    {
+        var gate = GetRefreshGate(path);
+        await gate.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var pending = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            if (File.GetLastWriteTimeUtc(path) != expectedWriteTime)
+                return null;
+            await File.WriteAllTextAsync(pending, state, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (bindIdentity is not null)
+                await bindIdentity(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(pending, path, overwrite: true);
+            Interlocked.Increment(ref gate.Generation);
+            return File.GetLastWriteTimeUtc(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException("已确认快手登录，但登录态写入失败。", ex);
+        }
+        finally
+        {
+            gate.Semaphore.Release();
+            if (File.Exists(pending))
+                File.Delete(pending);
+        }
+    }
+
+    internal static async Task<DateTime?> ClearBrowserStateAsync(
+        string path, DateTime expectedWriteTime, CancellationToken cancellationToken)
+    {
+        var gate = GetRefreshGate(path);
+        await gate.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (File.GetLastWriteTimeUtc(path) != expectedWriteTime)
+                return null;
+
+            File.Delete(path);
+            Interlocked.Increment(ref gate.Generation);
+            return File.GetLastWriteTimeUtc(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new IOException("快手网页已退出，但本机登录态清除失败。", ex);
+        }
+        finally
+        {
+            gate.Semaphore.Release();
+        }
+    }
+
+    internal static async Task<KuaishouOperatorIdentity?> ReadOperatorIdentityAsync(
+        string state, string entryUrl, CancellationToken cancellationToken, PublishPlatform? requiredEdition = null)
+    {
+        var cookies = new CookieContainer();
+        if (KuaishouAuthCookies.AddFromState(cookies, state) == 0)
+            return null;
+
+        using var http = CreateClient(new HttpClientHandler
+        {
+            CookieContainer = cookies,
+            AllowAutoRedirect = false,
+        }, entryUrl);
+        http.Timeout = TimeSpan.FromSeconds(15);
+        using var response = await http.GetAsync(OperatorIdentityUrl, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+            return null;
+        var profile = KuaishouOperatorIdentity.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+        if (profile is null || requiredEdition is null)
+            return profile;
+        var edition = await KuaishouCookieImport.ReadEditionAsync(http, cancellationToken).ConfigureAwait(false);
+        return edition == requiredEdition ? profile : null;
+    }
+
+    public static async Task<KuaishouDispatchLoginState> ProbeDispatchLoginAsync(string? path, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return KuaishouDispatchLoginState.Expired;
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            var state = await File.ReadAllTextAsync(path, timeout.Token).ConfigureAwait(false);
+            var cookies = new CookieContainer();
+            if (KuaishouAuthCookies.AddFromState(cookies, state) == 0)
+                return KuaishouDispatchLoginState.Expired;
+            using var http = CreateClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false });
+            using var response = await http.GetAsync(OperatorIdentityUrl, timeout.Token).ConfigureAwait(false);
+            var text = response.IsSuccessStatusCode
+                ? await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false)
+                : "";
+            return AssessDispatchLoginResponse(response.StatusCode, response.Headers.Location, text);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return KuaishouDispatchLoginState.Expired;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+            ex is HttpRequestException or OperationCanceledException or IOException or UnauthorizedAccessException or JsonException)
+        {
+            return KuaishouDispatchLoginState.Unknown;
+        }
+    }
+
+    internal static KuaishouDispatchLoginState AssessDispatchLoginResponse(HttpStatusCode status, Uri? redirect, string body)
+    {
+        if (status == HttpStatusCode.Unauthorized ||
+            ((int)status is >= 300 and < 400 && KuaishouPassTokenLogin.IsPassportLogin(redirect)))
+            return KuaishouDispatchLoginState.Expired;
+        if ((int)status is < 200 or >= 300)
+            return KuaishouDispatchLoginState.Unknown;
+        if (KuaishouOperatorIdentity.Parse(body) is not null)
+            return KuaishouDispatchLoginState.Verified;
+        if (KuaishouPassTokenLogin.IsRejected(body) && !KuaishouPassTokenLogin.TryGetPassTokenUrl(body, out _))
+            return KuaishouDispatchLoginState.Expired;
+        return KuaishouDispatchLoginState.Unknown;
+    }
+
+    internal const string OperatorIdentityUrl = Origin + "/rest/ad/miniSeries/pc/teacher/info?withToken=false";
+
+    private static HttpClient CreateClient(HttpMessageHandler handler, string? entryUrl = null)
     {
         var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
         http.DefaultRequestHeaders.TryAddWithoutValidation("Origin", Origin);
-        http.DefaultRequestHeaders.TryAddWithoutValidation("Referer", Origin + "/home/content/content-management");
+        http.DefaultRequestHeaders.TryAddWithoutValidation("Referer", entryUrl ?? Origin + "/home/content/content-management");
         http.DefaultRequestHeaders.TryAddWithoutValidation(
             "User-Agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
@@ -354,6 +540,10 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
 
     public Task<string> PostJsonAsync(string url, string body, CancellationToken cancellationToken) =>
         SendAsync(HttpMethod.Post, url, new StringContent(body, Encoding.UTF8, "application/json"), cancellationToken);
+
+    public Task<string> PostJsonResponseAsync(string url, string body, CancellationToken cancellationToken) =>
+        SendAsync(HttpMethod.Post, url, new StringContent(body, Encoding.UTF8, "application/json"),
+            cancellationToken, validateBusinessResult: false);
 
     public async Task<string> UploadFileAsync(string url, string path, string label, int byteLimit, CancellationToken cancellationToken)
     {
@@ -381,15 +571,48 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
     public Task<string> GetAsync(string url, CancellationToken cancellationToken) =>
         SendAsync(HttpMethod.Get, url, null, cancellationToken);
 
+    internal string GetOperatorCookieHeader(KuaishouOperatorPortal portal) =>
+        KuaishouCookieExport.GetHeader(_cookies, portal);
+
     public void Dispose() => _http.Dispose();
 
-    private async Task<string> SendAsync(HttpMethod method, string url, HttpContent? content, CancellationToken cancellationToken)
+    private async Task<string> SendAsync(HttpMethod method, string url, HttpContent? content, CancellationToken cancellationToken,
+        bool validateBusinessResult = true)
     {
         var request = await BufferAsync(method, url, content, cancellationToken).ConfigureAwait(false);
+        if (QueueSession is { } queue)
+        {
+            // Creation and submission need draft reconciliation. Let their caller resume from its checkpoint.
+            if (url == KuaishouApiVideoUploader.SubmitUrl || url == KuaishouSeriesDraftClient.CreateUrl ||
+                url == KuaishouNativeDraftClient.ApiRoot + "/content/manage/create/baseInfo" ||
+                url == KuaishouNativeDraftClient.ApiRoot + "/content/asset/manage/create")
+                await queue.WaitAsync(cancellationToken).ConfigureAwait(false);
+            else
+                return await queue.RunAsync(() => SendBufferedAsync(request, validateBusinessResult, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+        }
+        return await SendBufferedAsync(request, validateBusinessResult, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> SendBufferedAsync(BufferedRequest request, bool validateBusinessResult, CancellationToken cancellationToken)
+    {
+        if (Volatile.Read(ref _loadedGeneration) != Volatile.Read(ref _refreshGate.Generation))
+        {
+            await _refreshGate.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                ReloadCookiesIfReplaced();
+            }
+            finally
+            {
+                _refreshGate.Semaphore.Release();
+            }
+        }
         var text = await DispatchAsync(request, cancellationToken).ConfigureAwait(false);
         if (!KuaishouPassTokenLogin.IsRejected(text))
         {
-            EnsureBusinessSuccess(text);
+            if (validateBusinessResult)
+                EnsureBusinessSuccess(text);
             return text;
         }
 
@@ -399,32 +622,36 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         text = await DispatchAsync(request, cancellationToken).ConfigureAwait(false);
         if (KuaishouPassTokenLogin.IsRejected(text))
             throw new InvalidOperationException(KuaishouPassTokenLogin.Message);
-        EnsureBusinessSuccess(text);
+        if (validateBusinessResult)
+            EnsureBusinessSuccess(text);
         return text;
     }
 
     private async Task RefreshAsync(string loginUrl, CancellationToken cancellationToken)
     {
-        var gate = RefreshGates.GetOrAdd(Path.GetFullPath(_authStatePath), _ => new RefreshGate());
-        var seen = Volatile.Read(ref gate.Generation);
+        var gate = _refreshGate;
+        var seen = Volatile.Read(ref _loadedGeneration);
         await gate.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             if (Volatile.Read(ref gate.Generation) != seen)
             {
-                KuaishouAuthCookies.MergeInto(_cookies, _authStatePath);
+                ReloadCookiesIfReplaced();
                 return;
             }
 
             using var request = new HttpRequestMessage(HttpMethod.Get, loginUrl);
             using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
             await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            if ((int)response.StatusCode is >= 500 or 408 or 429)
+                throw new HttpRequestException($"快手会话刷新返回 HTTP {(int)response.StatusCode}。", null, response.StatusCode);
             if ((int)response.StatusCode >= 400)
                 throw new InvalidOperationException(KuaishouPassTokenLogin.Message);
             try
             {
-                KuaishouAuthCookies.Save(_authStatePath, _cookies);
-                Interlocked.Increment(ref gate.Generation);
+                if (_authStatePath.Length > 0)
+                    KuaishouAuthCookies.Save(_authStatePath, _cookies);
+                Volatile.Write(ref _loadedGeneration, Interlocked.Increment(ref gate.Generation));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
@@ -434,6 +661,15 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         {
             gate.Semaphore.Release();
         }
+    }
+
+    private void ReloadCookiesIfReplaced()
+    {
+        var generation = Volatile.Read(ref _refreshGate.Generation);
+        if (Volatile.Read(ref _loadedGeneration) == generation)
+            return;
+        KuaishouAuthCookies.ReplaceFromFile(_cookies, _authStatePath);
+        Volatile.Write(ref _loadedGeneration, generation);
     }
 
     private async Task<string> DispatchAsync(BufferedRequest request, CancellationToken cancellationToken)
@@ -452,10 +688,14 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         using var response = await _http.SendAsync(message, cancellationToken).ConfigureAwait(false);
         var text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         var status = (int)response.StatusCode;
-        if (status is 401 or 403)
+        if (status is 401 or 403 && KuaishouPassTokenLogin.IsRejected(text)) return text;
+        if (KuaishouPassTokenLogin.IsPassportLogin(response.RequestMessage?.RequestUri) ||
+            status == 401 && request.Url.StartsWith(Origin + "/", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("快手登录态无效，请先扫码登录。");
-        if (status >= 500)
-            throw new HttpRequestException($"快手接口返回 HTTP {status}。");
+        if (status == 403)
+            throw new InvalidOperationException("快手接口拒绝访问，请核对当前账号权限。");
+        if (status >= 500 || status is 408 or 429)
+            throw new HttpRequestException($"快手接口返回 HTTP {status}。", null, response.StatusCode);
         if (status is < 200 or >= 300)
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(text) ? $"快手接口返回 HTTP {status}。" : $"快手接口返回 HTTP {status}。{Trim(text)}");
         return text;

@@ -111,7 +111,8 @@ public partial class App : Application
             login.ServerUrl,
             login.Account,
             login.Password,
-            message);
+            message,
+            showServerSettings: true);
         if (result is null)
             return false;
 

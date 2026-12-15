@@ -72,6 +72,11 @@
                                     <TextBlock Text="{Binding QueueActivityText}" Foreground="{Binding QueueActivityBrush}"
                                                FontSize="10" LineHeight="14" />
                                 </StackPanel>
+                                <TextBlock Text="{Binding XingeQuotaReachedText}"
+                                           IsVisible="{Binding HasXingeQuotaReached}"
+                                           FontSize="10" LineHeight="14" Foreground="#536579"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip.Tip="{Binding XingeQuotaReachedText}" />
                             </StackPanel>
                             <TextBlock Grid.Column="1" Text="{Binding TodayUploadCount, StringFormat='{}{0} 部'}"
                                        FontSize="12" Classes="pageSummary" VerticalAlignment="Center" />

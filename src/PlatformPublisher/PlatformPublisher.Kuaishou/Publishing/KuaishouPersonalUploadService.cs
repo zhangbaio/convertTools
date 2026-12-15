@@ -107,6 +107,8 @@ public sealed class KuaishouPersonalUploadService
     private KuaishouPersonalUploadState ReadBoundDraft(PublishJob job, string workflow)
     {
         var state = _stateStore.Load(workflow, job.Platform);
+        if (state.NativeDraft is not null)
+            throw new InvalidOperationException("新版漫剧草稿停在提审前，请继续执行队列上传，或在快手新平台核对售卖信息。");
         if (!state.HasBoundDedupBatch() || state.VideoBatchEpisodeCount <= 0 ||
             !state.FirstPageCompleted || !state.EpisodeInfoCompleted || state.ReplaceExistingVideos)
             throw new InvalidOperationException("当前项目没有可核对的原草稿与去重批次，请先检查项目的草稿绑定。");
@@ -118,8 +120,42 @@ public sealed class KuaishouPersonalUploadService
         IProgress<string>? progress,
         CancellationToken cancellationToken)
     {
+        await RunUploadAsync(job, progress, cancellationToken, null, false);
+    }
+
+    internal Task RunQueuedAsync(PublishJob job, KuaishouQueueSessionManager queue,
+        IProgress<string>? progress, CancellationToken ct) =>
+        queue.RunAsync(resuming =>
+        {
+            if (resuming) progress?.Report("登录已恢复，正在核对草稿并从上传断点继续。");
+            return RunUploadAsync(job, progress, ct, queue, resuming);
+        }, ct);
+
+    private async Task RunUploadAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken,
+        KuaishouQueueSessionManager? queue, bool resuming)
+    {
         using var account = KuaishouDailyUploadLimit.UseAccount(job.AccountId);
         var config = KuaishouPersonalConfig.Load(job);
+        if (queue is null)
+        {
+            await KuaishouPasswordLogin.EnsureAsync(config, progress, cancellationToken);
+            await config.CompleteIdentityAsync(cancellationToken);
+        }
+        else
+            queue.CheckScope(job, config);
+        if (resuming)
+        {
+            config.ForceRerun = false;
+            config.RunMode = "auto";
+        }
+        if (UsesNativeDraft(job.Platform, job.ProjectDirectory, config))
+        {
+            progress?.Report($"{job.Platform.DisplayName()}：使用新版经营者平台接口上传。");
+            await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings, onlineQueue: _onlineQueueStore)
+                .RunAsync(job, config, progress, cancellationToken, queue);
+            return;
+        }
+        progress?.Report($"{job.Platform.DisplayName()}：使用旧平台上传。");
         var apiTransport = KuaishouUploadTransport.IsApi(config.UploadTransport);
         var boundId = "";
         var continueReplace = !apiTransport && TryBoundReplaceSeries(job, out boundId);
@@ -127,7 +163,7 @@ public sealed class KuaishouPersonalUploadService
         {
             if (continueReplace)
                 progress?.Report($"{job.Platform.DisplayName()}：这部已绑定短剧 {boundId}，继续用接口替换，不打开浏览器。");
-            await ApiUpload().RunAsync(job, progress, cancellationToken);
+            await ApiUpload().RunAsync(job, progress, cancellationToken, config, queue);
             return;
         }
 
@@ -181,7 +217,7 @@ public sealed class KuaishouPersonalUploadService
         {
             await _sessionService.ExecuteUploadAsync(job, async (page, effectiveConfig, ct) =>
             {
-                var resume = ShouldResume(effectiveConfig, state) &&
+                var resume = ShouldResume(config, state) &&
                     (string.IsNullOrEmpty(data.VideoBatchIdentity) || !string.IsNullOrWhiteSpace(state.MiniSeriesId));
                 if (resume)
                 {
@@ -239,7 +275,7 @@ public sealed class KuaishouPersonalUploadService
                     else if (effectiveConfig.AutoOnlineEnabled || effectiveConfig.StepOnlineSeries)
                         progress?.Report($"{label}：未取得短剧 ID，无法加入自动上架队列，请在视频管理中补录。 ");
                 }
-            }, cancellationToken, progress);
+            }, cancellationToken, progress, queue is null ? null : config);
         }
         catch (KuaishouExistingSeriesNotEditableException ex)
         {
@@ -268,6 +304,62 @@ public sealed class KuaishouPersonalUploadService
         }
     }
 
+    public async Task<bool> ConfirmNativeReviewAsync(PublishJob job, CancellationToken cancellationToken)
+    {
+        var workflow = BoundDraftWorkflow(job);
+        var state = _stateStore.Load(workflow, job.Platform);
+        if (state.NativeDraft is not { } draft || (draft.Sale is null && draft.Replacement is null) ||
+            !string.Equals(draft.AccountId, job.AccountId, StringComparison.OrdinalIgnoreCase))
+            return false;
+        var config = KuaishouPersonalConfig.Load(job);
+        if (!state.ReviewSubmitted)
+        {
+            using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
+            var client = new KuaishouNativeDraftClient(session);
+            await client.CheckAccountAsync(config, job.Platform, cancellationToken);
+            if (!await KuaishouNativeDraftUpload.ReconcileReviewAsync(client, _stateStore, job, workflow, state, cancellationToken))
+                return false;
+        }
+        var (source, _) = KuaishouArtifactColumnStatusReader.ResolveDirectories(job.ProjectDirectory);
+        _onlineQueueStore.Register(job, draft.Title, source, workflow, state, config);
+        return true;
+    }
+
+    public async Task<string> OpenNativeSalePreviewAsync(PublishJob job, CancellationToken cancellationToken)
+    {
+        var state = _stateStore.Load(BoundDraftWorkflow(job), job.Platform);
+        if (state.NativeDraft is not { } native || !state.HasNativeDraftReadyForReview() ||
+            !string.Equals(job.AccountId, native.AccountId, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("请用绑定账号先执行新版漫剧上传，待分集保存后再检查售卖配置。");
+        var id = KuaishouNativeDraftUpload.ParseId(state.MiniSeriesId);
+        var config = KuaishouPersonalConfig.Load(job);
+        var sale = native.Sale ?? KuaishouNativeSaleDraft.FromConfig(config, native.Videos.Count);
+        using var session = KuaishouApiSession.Open(config.SessionAuthStatePath, KuaishouNativeDraftClient.EntryUrl);
+        var client = new KuaishouNativeDraftClient(session);
+        await client.CheckAccountAsync(config, job.Platform, cancellationToken);
+        await client.CheckDraftAsync(id, native, cancellationToken);
+        var episodes = await client.ReadEpisodesAsync(id, cancellationToken);
+        KuaishouNativeDraftUpload.CheckLayout(episodes, native.Videos.Count);
+        if (episodes.Any(row => !row.HasPreview || native.FinishedResources.GetValueOrDefault(row.Number) != row.ResourceId))
+            throw new InvalidOperationException("平台上的草稿分集已变化，请重新执行新版漫剧上传以核对。");
+
+        await _sessionService.ExecuteAuthenticatedAsync(job,
+            (page, _, ct) => KuaishouNativeSalePreview.FillAsync(page, id, sale, ct),
+            cancellationToken, holdUntilClosed: true, headless: false, entryUrl: KuaishouNativeDraftClient.EntryUrl);
+        return $"新版漫剧草稿 {id} 已打开并核对售卖表单。{sale.Describe()}";
+    }
+
+    public bool UsesNativeDraft(PublishPlatform platform, string projectDirectory, KuaishouPersonalConfig config)
+    {
+        var state = new KuaishouPersonalUploadState();
+        if (Directory.Exists(projectDirectory))
+        {
+            var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(projectDirectory).WorkflowDirectory;
+            state = _stateStore.Load(workflow, platform);
+        }
+        return KuaishouNativeDraftUpload.ShouldUse(platform, config, state);
+    }
+
     public async Task<KuaishouDraftReplacePreview> PreviewReplaceAsync(
         PublishJob job,
         string seriesId,
@@ -285,6 +377,8 @@ public sealed class KuaishouPersonalUploadService
         var binding = KuaishouDraftReplace.BindingMessage(state.MiniSeriesId, id);
         if (binding.Length > 0)
             throw new InvalidOperationException(binding);
+        if (KuaishouNativeDraftUpload.ShouldUse(job.Platform, config, state))
+            return await KuaishouNativeDraftUpload.PreviewReplacementAsync(job, config, data, state, id, cancellationToken);
         using var session = KuaishouApiSession.Open(config.SessionAuthStatePath);
         var listed = await session.PostJsonAsync(KuaishouShelfApi.ListUrl, KuaishouShelfApi.StatusBody(id), cancellationToken);
         using var document = JsonDocument.Parse(listed);
@@ -297,13 +391,28 @@ public sealed class KuaishouPersonalUploadService
         return new KuaishouDraftReplacePreview(id, target.Title, data.Title, data.VideoPaths.Count);
     }
 
-    public Task ReplaceDraftAsync(
+    public async Task ReplaceDraftAsync(
         PublishJob job,
         string seriesId,
         string platformTitle,
         IProgress<string>? progress,
-        CancellationToken cancellationToken) =>
-        ApiUpload().ReplaceDraftAsync(job, seriesId, platformTitle, progress, cancellationToken);
+        CancellationToken cancellationToken,
+        KuaishouOperatorPortal? verifiedPortal = null,
+        int? verifiedEpisodeCount = null)
+    {
+        var config = KuaishouPersonalConfig.Load(job);
+        await KuaishouPasswordLogin.EnsureAsync(config, progress, cancellationToken);
+        await config.CompleteIdentityAsync(cancellationToken);
+        var native = UsesNativeDraft(job.Platform, job.ProjectDirectory, config);
+        var portal = native ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy;
+        if (verifiedPortal is not null && verifiedPortal != portal)
+            throw new InvalidOperationException("上传平台已变更，请重新预览草稿并确认。");
+        if (native)
+            await new KuaishouNativeDraftUpload(_projectDataService, _stateStore, _commitmentService, _readAiSettings, onlineQueue: _onlineQueueStore)
+                .ReplaceAsync(job, config, seriesId, platformTitle, verifiedEpisodeCount, progress, cancellationToken);
+        else
+            await ApiUpload().ReplaceDraftAsync(job, seriesId, platformTitle, progress, cancellationToken);
+    }
 
     private KuaishouApiUploadService ApiUpload() =>
         new(_projectDataService, _stateStore, _commitmentService, _onlineQueueStore, _readAiSettings);

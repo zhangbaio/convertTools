@@ -25,10 +25,13 @@ public sealed class KuaishouApiUploadService
         _drafts = new KuaishouSeriesDraftClient(readAiSettings);
     }
 
-    public async Task RunAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken)
+    public Task RunAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken) =>
+        RunAsync(job, progress, cancellationToken, KuaishouPersonalConfig.Load(job), null);
+
+    internal async Task RunAsync(PublishJob job, IProgress<string>? progress, CancellationToken cancellationToken,
+        KuaishouPersonalConfig config, KuaishouQueueSessionManager? queue)
     {
         using var account = KuaishouDailyUploadLimit.UseAccount(job.AccountId);
-        var config = KuaishouPersonalConfig.Load(job);
         var configurationIssues = KuaishouConfigurationValidator.Validate(config);
         if (configurationIssues.Count > 0)
             throw new InvalidOperationException("快手配置校验失败：" + string.Join("；", configurationIssues));
@@ -84,6 +87,7 @@ public sealed class KuaishouApiUploadService
         try
         {
             using var session = KuaishouApiSession.Open(config.SessionAuthStatePath);
+            session.QueueSession = queue;
             var size = await KuaishouPersonalFirstPageService.ProbeVideoSizeAsync(data.VideoPaths.FirstOrDefault(), cancellationToken);
             var resolved = KuaishouPersonalFormResolver.Resolve(config, size.Width, size.Height);
             var form = KuaishouPersonalFormResolver.ClampToEpisodeCount(resolved, data.VideoPaths.Count);
@@ -94,15 +98,15 @@ public sealed class KuaishouApiUploadService
             {
                 if (string.IsNullOrWhiteSpace(config.KuaishouNickname) ||
                     string.IsNullOrWhiteSpace(First(config.AdvertiserId, config.KuaishouId)))
-                    throw new InvalidOperationException("请先在快手分账配置的“登录授权”中填写快手昵称和用户快手号 ID。");
+                    throw new InvalidOperationException("请核对发布配置中的快手昵称，再登录或导入 Cookie 以绑定账号。");
             }
             else if (string.IsNullOrWhiteSpace(form.CreditName))
             {
-                throw new InvalidOperationException("请先在快手分账配置的“分账配置”中填写用户名。");
+                throw new InvalidOperationException("请先在快手「发布配置 → 播出与人员」中填写制片人姓名。");
             }
             else if (string.IsNullOrWhiteSpace(config.KuaishouNickname) || !form.ProductionOrg.Contains('+'))
             {
-                throw new InvalidOperationException("请先在快手分账配置的“登录授权”中填写快手昵称和用户快手号 ID。");
+                throw new InvalidOperationException("请核对发布配置中的快手昵称，再登录或导入 Cookie 以绑定账号。");
             }
 
             var seriesId = state.MiniSeriesId?.Trim() ?? string.Empty;
@@ -163,7 +167,18 @@ public sealed class KuaishouApiUploadService
             state.CurrentStage = "submission_pending";
             await _stateStore.SaveAsync(data.WorkflowDirectory, state, cancellationToken, job.Platform);
             progress?.Report($"{label}：正在提交快手审核。");
-            await SubmitDespiteDailyCapAsync(session, seriesId, label, progress, cancellationToken);
+            async Task SubmitAsync(bool retry)
+            {
+                if (retry)
+                {
+                    var check = await KuaishouDraftSubmission.InspectAsync(session, seriesId, data.VideoPaths.Count, cancellationToken);
+                    if (check.AlreadySubmitted) return;
+                    if (!check.CanSubmit) throw new InvalidOperationException(check.Describe());
+                }
+                await SubmitDespiteDailyCapAsync(session, seriesId, label, progress, cancellationToken);
+            }
+            if (queue is null) await SubmitAsync(false);
+            else await queue.RunAsync(SubmitAsync, cancellationToken);
             state.ReviewSubmitted = true;
             state.CurrentStage = "review_submitted";
             progress?.Report($"{label}：已提交审核。 ");
@@ -217,10 +232,12 @@ public sealed class KuaishouApiUploadService
             throw new InvalidOperationException("短剧 ID 只能是数字。");
         var config = KuaishouPersonalConfig.Load(job);
         var label = job.Platform.DisplayName();
-        var data = await _projectDataService.ResolveForUploadAsync(job, config, cancellationToken);
+        var data = await _projectDataService.PrepareFormVideosAsync(job, config, cancellationToken, progress);
         if (data.VideoPaths.Count == 0)
             throw new InvalidOperationException("这部本地剧没有可上传的视频。");
         var state = _stateStore.Load(data.WorkflowDirectory, job.Platform);
+        if (state.NativeDraft is not null)
+            throw new InvalidOperationException("新版草稿已绑定当前项目，请在任务队列继续上传。");
         var binding = KuaishouDraftReplace.BindingMessage(state.MiniSeriesId, id);
         if (binding.Length > 0)
             throw new InvalidOperationException(binding);

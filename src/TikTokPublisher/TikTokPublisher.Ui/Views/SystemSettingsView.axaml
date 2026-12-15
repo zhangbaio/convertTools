@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:TikTokPublisher.Ui.ViewModels"
+             xmlns:services="using:TikTokPublisher.Core.Services"
              xmlns:views="using:TikTokPublisher.Ui.Views"
              x:Class="TikTokPublisher.Ui.Views.SystemSettingsView"
              x:DataType="vm:SystemSettingsViewModel"
@@ -365,6 +366,20 @@
             <TabItem x:Name="PlatformSettingsTab" Header="平台配置">
                 <ScrollViewer HorizontalScrollBarVisibility="Disabled">
                     <StackPanel Spacing="24" Margin="4">
+                        <StackPanel Spacing="6" IsVisible="{Binding ShowStartupPageSetting}">
+                            <TextBlock Text="启动默认页面" FontWeight="Bold" />
+                            <ComboBox Classes="configurationInput" MinWidth="160" HorizontalAlignment="Left"
+                                      ItemsSource="{Binding StartupPageOptions}"
+                                      SelectedItem="{Binding SelectedStartupPage, Mode=TwoWay}"
+                                      AutomationProperties.Name="启动默认页面">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="services:ClientStartupPage">
+                                        <TextBlock Text="{Binding Label}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <TextBlock Text="保存后，下次启动时生效。" Classes="pageSummary" />
+                        </StackPanel>
                         <views:PlatformAiDefaultKeyEditor x:Name="PlatformAiKeys" />
                         <Grid x:Name="PlatformSettingsColumns" ColumnDefinitions="*,0" RowDefinitions="Auto,Auto"
                               RowSpacing="20" SizeChanged="OnPlatformSettingsWidthChanged">
@@ -387,6 +402,14 @@
                                                            HorizontalAlignment="Left" AutomationProperties.Name="剧集最大集数" />
                                         </StackPanel>
                                     </WrapPanel>
+                                </StackPanel>
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="下载页自动查重" FontWeight="Bold" />
+                                    <WrapPanel Orientation="Horizontal" ItemSpacing="24" LineSpacing="6">
+                                        <CheckBox Content="快手" IsChecked="{Binding DramaDownloadCheckKuaishou, Mode=TwoWay}" />
+                                        <CheckBox Content="TikTok" IsChecked="{Binding DramaDownloadCheckTikTok, Mode=TwoWay}" />
+                                    </WrapPanel>
+                                    <TextBlock Text="适用于下载页的搜索和榜单。" Classes="pageSummary" TextWrapping="Wrap" />
                                 </StackPanel>
                                 <StackPanel Spacing="14">
                                     <TextBlock Text="并发管理" FontWeight="Bold" />

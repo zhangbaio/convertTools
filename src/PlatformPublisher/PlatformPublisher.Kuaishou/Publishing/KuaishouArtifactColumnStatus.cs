@@ -279,7 +279,7 @@ public static class KuaishouArtifactColumnStatusReader
         if (upload.Bool("ReviewSubmitted") || upload.Bool("review_submitted"))
             return KuaishouUploadDeletionState.Submitted;
         if (status is "running" or "uploading" or "publishing" ||
-            stage is "submission_pending" or "final_action" or "review_submitted" or "submit_review" ||
+            stage is KuaishouNativeDraftUpload.SaleSubmissionPending or "submission_pending" or "final_action" or "review_submitted" or "submit_review" ||
             (stage == "videos_uploaded" && status is "failed" or "error" or "stopped"))
             return KuaishouUploadDeletionState.Unconfirmed;
         if (status is "success" or "completed" && stage is not ("videos_uploaded" or "final_hold" or "not_submitted"))
@@ -295,7 +295,9 @@ public static class KuaishouArtifactColumnStatusReader
         if (status is "success" or "completed") return "已完成";
         if (status is "failed" or "error") return HasUploadEvidence(upload) ? "失败" : "未执行";
         if (status == "stopped") return "已停止";
-        if (status == "draft_saved") return "已保存草稿";
+        if (status == "draft_saved")
+            return FirstText(upload.Str("CurrentStage"), upload.Str("current_stage")) == "native_sale_ready"
+                ? "待提审" : "已保存草稿";
         if (status is "manual_hold" or "final_hold") return "已保持";
         if (status is "running" or "uploading" or "publishing")
             return total > 0 ? $"进行中 {uploaded}/{total}" : "进行中";
@@ -324,7 +326,7 @@ public static class KuaishouArtifactColumnStatusReader
         if (status is "failed" or "error") return "失败";
         if (status is "running" or "uploading" or "publishing" or "preparing") return "进行中";
         if (status == "stopped") return "已停止";
-        if (status == "draft_saved") return "已保存草稿";
+        if (status == "draft_saved") return uploadStatus == "待提审" ? uploadStatus : "已保存草稿";
         if (status is "manual_hold" or "final_hold") return "已保持";
         if (uploadStatus == "已完成") return "已完成";
         return "待执行";

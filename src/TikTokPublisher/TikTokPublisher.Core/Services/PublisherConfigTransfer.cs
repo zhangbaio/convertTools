@@ -43,20 +43,18 @@ public static class PublisherConfigTransfer
             {
                 var destination = Path.Combine(tempRoot, "accounts.json");
                 manifest.DedupTemplateSelections = dedupCatalog.CaptureAccountSelections(accounts, dedup);
-                if (accounts.Any(account => !string.IsNullOrWhiteSpace(account.VideoDedupTemplateId) || account.VideoDedupPreset is not null))
+                var accountJson = JsonNode.Parse(File.ReadAllText(AppPaths.AccountsFile))!.AsArray();
+                var dedupSelectionsBackedUp = accounts.Any(account =>
+                    !string.IsNullOrWhiteSpace(account.VideoDedupTemplateId) || account.VideoDedupPreset is not null);
+                foreach (var account in accountJson.OfType<JsonObject>())
                 {
-                    var accountJson = JsonNode.Parse(File.ReadAllText(AppPaths.AccountsFile))!.AsArray();
-                    foreach (var account in accountJson.OfType<JsonObject>())
-                    {
-                        var legacyKeys = account.Select(property => property.Key).Where(IsLegacyDedupSetting).ToArray();
-                        foreach (var key in legacyKeys) account.Remove(key);
-                    }
-                    File.WriteAllText(destination, accountJson.ToJsonString(JsonOptions));
+                    var retiredKeys = account.Select(property => property.Key).Where(key =>
+                        string.Equals(key, "tiktokProjectConcurrency", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(key, "tiktok_project_concurrency", StringComparison.OrdinalIgnoreCase) ||
+                        (dedupSelectionsBackedUp && IsLegacyDedupSetting(key))).ToArray();
+                    foreach (var key in retiredKeys) account.Remove(key);
                 }
-                else
-                {
-                    File.Copy(AppPaths.AccountsFile, destination, overwrite: true);
-                }
+                File.WriteAllText(destination, accountJson.ToJsonString(JsonOptions));
             }
             if (File.Exists(AppPaths.ActiveAccountFile))
                 File.Copy(AppPaths.ActiveAccountFile, Path.Combine(tempRoot, "active-account.json"), overwrite: true);
@@ -621,7 +619,7 @@ public static class PublisherConfigTransfer
         while (reader.Read())
         {
             var key = reader.GetString(0);
-            if (key.StartsWith(WorkspaceDatabaseLocation.SettingsPrefix, StringComparison.Ordinal))
+            if (IsLocalOnlySetting(key))
                 continue;
             rows.Add(new AppSettingRow
             {
@@ -650,7 +648,7 @@ public static class PublisherConfigTransfer
         using var tx = connection.BeginTransaction();
         foreach (var row in rows)
         {
-            if (row.Key.StartsWith(WorkspaceDatabaseLocation.SettingsPrefix, StringComparison.Ordinal) ||
+            if (IsLocalOnlySetting(row.Key) ||
                 (preserveKuaishou && KuaishouField(row.Key)))
                 continue;
             var json = SanitizeSettingsRow(row.Key, row.ValueJson);
@@ -913,6 +911,10 @@ public static class PublisherConfigTransfer
     {
         public string ActiveAccountId { get; set; } = "";
     }
+
+    private static bool IsLocalOnlySetting(string key) =>
+        key.StartsWith(WorkspaceDatabaseLocation.SettingsPrefix, StringComparison.Ordinal) ||
+        string.Equals(key, AppSettingStore.TikTokPlatformDailyLimitsKey, StringComparison.Ordinal);
 
     private sealed class AppSettingRow
     {

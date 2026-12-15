@@ -35,9 +35,9 @@ internal static class LicenseGate
     {
         var settings = ClientSettingsStore.Load();
         var state = LicenseStore.Load();
-        var serverUrl = FirstNonEmpty(settings.AuthServerUrl, state.ServerUrl);
+        var serverUrl = LicenseServerTrust.LoginAddress(settings.AuthServerUrl, state);
         var account = FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKey, settings.AuthAccount);
-        return new LicenseLoginDefaults(serverUrl, account, settings.AuthPassword);
+        return new LicenseLoginDefaults(serverUrl, account, LicenseSettingsBridge.ResolveSavedPassword(settings));
     }
 
     public static void SaveLoginResult(LicenseLoginDialogResult result)

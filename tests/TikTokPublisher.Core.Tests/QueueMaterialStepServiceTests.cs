@@ -745,11 +745,13 @@ public sealed class QueueMaterialStepServiceTests
         {
             Id = "account-a",
             TiktokAiRewriteSynopsis = false,
+            TiktokLocalDramaEnglishPublishText = false,
         };
         var enabled = new TikTokAccountProfile
         {
             Id = "account-a",
             TiktokAiRewriteSynopsis = true,
+            TiktokLocalDramaEnglishPublishText = false,
         };
 
         try
@@ -769,6 +771,7 @@ public sealed class QueueMaterialStepServiceTests
             {
                 Id = "account-after-data-reset",
                 TiktokAiRewriteSynopsis = true,
+                TiktokLocalDramaEnglishPublishText = false,
             };
             QueueMaterialStepService.NeedsAiRewrite(item, recreatedAccount).Should().BeFalse(
                 "重置数据后重建账号不应让工作目录中已完成的改写失效");
@@ -795,7 +798,12 @@ public sealed class QueueMaterialStepServiceTests
             var context = ProjectWorkspaceService.LoadContext(source);
             var info = Path.Combine(workflow, "短剧信息.txt");
             var item = new QueueProjectItem { ProjectDir = source, OriginalTitle = "旧梦归途" };
-            var account = new TikTokAccountProfile { Id = "account-a", TiktokAiRewriteSynopsis = false };
+            var account = new TikTokAccountProfile
+            {
+                Id = "account-a",
+                TiktokAiRewriteSynopsis = false,
+                TiktokLocalDramaEnglishPublishText = false,
+            };
 
             File.WriteAllText(info, "原剧名: 旧梦归途\n新剧名: 归途有光\n简介: 兄妹寻找失落的账簿。\n");
             QueueMaterialStepService.PersistRewriteCompletionState(context, account, info, rewriteSynopsis: false);

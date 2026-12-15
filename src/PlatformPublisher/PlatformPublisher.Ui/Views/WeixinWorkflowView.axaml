@@ -28,10 +28,6 @@
             <Setter Property="Background" Value="#F8FBFF" />
             <Setter Property="BorderBrush" Value="#D6E8FA" />
         </Style>
-        <Style Selector="Border.executionGroup">
-            <Setter Property="Background" Value="#F3F8FF" />
-            <Setter Property="BorderBrush" Value="#B9D7F5" />
-        </Style>
         <Style Selector="Border.selectionGroup">
             <Setter Property="Background" Value="#F7F8FF" />
             <Setter Property="BorderBrush" Value="#D9DEF8" />
@@ -289,8 +285,8 @@
                         <Button x:Name="KuaishouResetJobButton" Content="重置" Command="{Binding ResetSelectedJobCommand}" Classes="secondaryAction compactAction" />
                     </StackPanel>
                 </Grid>
-                <Grid Grid.Row="3" RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
-                    <WrapPanel Grid.ColumnSpan="2" Orientation="Horizontal">
+                <Grid Grid.Row="3" RowDefinitions="Auto,Auto,Auto" Margin="0,0,0,8">
+                    <WrapPanel Orientation="Horizontal">
                         <Border Classes="kuaishouButtonGroup sourceGroup">
                             <WrapPanel Orientation="Horizontal">
                                 <Button Content="扫描目录" Command="{Binding ScanWorkspaceCommand}" Classes="neutralAction compactAction standaloneKuaishouAction" Margin="0,0,6,0"
@@ -316,44 +312,44 @@
                                         ToolTip.Tip="按快手分账规则归档勾选项目：移动 source/workflow，并删除原视频、转码视频和素材视频。" />
                             </WrapPanel>
                         </Border>
-                        <Border Classes="kuaishouButtonGroup">
-                            <WrapPanel Orientation="Horizontal" ItemSpacing="6" LineSpacing="4">
-                                <Button x:Name="KuaishouResubmitButton" Content="重新提交" Click="OnResubmitKuaishouCommitmentClick" Classes="repairAction compactAction"
-                                        ToolTip.Tip="筛选当前账号已上架、发布成功，且承诺函提示未加盖机构主体公章的短剧，按原内容重新提交审核。" />
-                                <Button x:Name="KuaishouAuditTimeoutButton" Content="审核超时重提" Click="OnResubmitKuaishouAuditTimeoutClick"
-                                        Classes="repairAction compactAction"
-                                        ToolTip.Tip="查询当前账号的审核超时剧集，勾选后按原资料重新提审。" />
-                                <Button x:Name="KuaishouReplaceDraftButton" Content="新剧替换草稿" Click="OnReplaceKuaishouDraftClick" Classes="repairAction compactAction"
-                                        ToolTip.Tip="勾选一部本地新剧，填入已有短剧 ID。用这部新剧的标题、封面和视频替换该草稿，不新建，不占用今日 10 部。" />
-                            </WrapPanel>
-                        </Border>
                     </WrapPanel>
                     <Border Grid.Row="1" Classes="kuaishouButtonGroup recordGroup">
-                        <WrapPanel Orientation="Horizontal">
+                        <WrapPanel Orientation="Horizontal" LineSpacing="4">
                             <Button Content="导出上传记录" Click="OnExportUploadReportClick" Classes="fileAction compactAction" Margin="0,0,6,0"
                                     ToolTip.Tip="把快手分账上传记录导出到本软件数据目录中的 Excel。个人版和企业版分开保存。" />
                             <Button Content="查看上传记录" Click="OnOpenUploadReportClick" Classes="fileAction compactAction" Margin="0,0,6,0"
                                     ToolTip.Tip="打开当前版本的上传记录 Excel。文件被占用时会另存为 pending 副本。" />
-                            <Button Content="经营者管理平台" Command="{Binding OpenLoginCommand}" Classes="browserAction compactAction" Margin="0,0,6,0" />
-                            <Button Content="同步管理系统" Command="{Binding SyncCheckedManagementCommand}" Classes="repairAction compactAction" Margin="0,0,6,0" />
-                            <Button Content="查看日志" Click="OnViewKuaishouLogsClick" Classes="logAction compactAction" Margin="0,0,6,0" />
-                            <Button x:Name="KuaishouRepairVideosButton" Content="视频补传" Click="OnRepairKuaishouVideosClick" Classes="repairAction compactAction"
-                                    ToolTip.Tip="按新剧名补传无法播放的集。列表里还有视频就直接补传；已归档的先回退并重新下载。" />
-                            <Button x:Name="KuaishouCheckDraftButton" Content="检查草稿" Click="OnKuaishouDraftActionClick"
-                                    Classes="repairAction compactAction" Margin="6,0,0,0"
-                                    ToolTip.Tip="查询所选项目的原草稿及线上分集状态。" />
-                            <Button x:Name="KuaishouSubmitDraftButton" Content="仅提交审核" Tag="submit" Click="OnKuaishouDraftActionClick"
-                                    Classes="repairAction compactAction" Margin="6,0,0,0"
-                                    ToolTip.Tip="线上分集全部处理完成时，可直接提审原草稿。" />
+                            <Button Content="旧平台" Command="{Binding OpenKuaishouLegacyPlatformCommand}" Classes="browserAction compactAction" Margin="0,0,6,0"
+                                    AutomationProperties.Name="快手旧经营者管理平台" ToolTip.Tip="使用当前快手账号打开旧经营者管理平台" />
+                            <Button Content="新平台" Command="{Binding OpenKuaishouNativePlatformCommand}" Classes="browserAction compactAction" Margin="0,0,6,0"
+                                    AutomationProperties.Name="快手新经营者管理平台" ToolTip.Tip="使用当前快手账号打开新经营者管理平台，扫码后自动保存登录态" />
+                            <Button Content="提取 Cookie" Click="OnKuaishouCookieExportClick" Classes="browserAction compactAction" Margin="0,0,6,0" />
+                            <Button Content="导入 Cookie" Click="OnKuaishouCookieImportClick" Classes="browserAction compactAction" Margin="0,0,6,0" />
+                            <Button Content="更多操作 ▾" Classes="neutralAction compactAction" Margin="0,0,12,0">
+                                <Button.Flyout>
+                                    <MenuFlyout>
+                                        <MenuItem Header="视频补传" Click="OnRepairKuaishouVideosClick"
+                                                  ToolTip.Tip="按新剧名补传无法播放的分集。已归档的项目会先回退并重新下载。" />
+                                        <MenuItem Header="重新提交" Click="OnResubmitKuaishouCommitmentClick"
+                                                  ToolTip.Tip="重新提交承诺函缺少机构主体公章的短剧。" />
+                                        <MenuItem Header="审核超时重提" Click="OnResubmitKuaishouAuditTimeoutClick" />
+                                        <MenuItem Header="新剧替换草稿" Click="OnReplaceKuaishouDraftClick"
+                                                  ToolTip.Tip="用勾选的新剧替换指定草稿的标题、封面和视频。" />
+                                        <Separator />
+                                        <MenuItem Header="同步管理系统" Command="{Binding SyncCheckedManagementCommand}" />
+                                        <MenuItem Header="查看日志" Click="OnViewKuaishouLogsClick" />
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Button Content="执行勾选队列" Command="{Binding RunCheckedCommand}" Classes="primaryAction compactAction" />
+                                <Button Content="停止" Command="{Binding StopCommand}" Classes="stopAction compactAction" />
+                                <Button x:Name="KuaishouManualShelfButton" Content="上架剧集" Click="OnKuaishouManualShelfClick"
+                                        Classes="repairAction compactAction" />
+                            </StackPanel>
                         </WrapPanel>
                     </Border>
-                    <Border Grid.Row="1" Grid.Column="1" VerticalAlignment="Top" Classes="kuaishouButtonGroup executionGroup">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <Button Content="执行勾选队列" Command="{Binding RunCheckedCommand}" Classes="primaryAction compactAction" />
-                            <Button Content="停止" Command="{Binding StopCommand}" Classes="stopAction compactAction" />
-                        </StackPanel>
-                    </Border>
-                    <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" IsVisible="False">
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" IsVisible="False">
                         <NumericUpDown x:Name="KuaishouAdxCount" Width="58" Minimum="1" Maximum="20" Value="8" />
                         <Button Content="下载ADX素材" Click="OnKuaishouAdxDownloadClick" />
                         <Button Content="发布ADX素材" Click="OnKuaishouAdxPublishClick" />
@@ -498,10 +494,11 @@
                     </Grid>
                 </Border>
                 <ScrollViewer x:Name="WorkflowQueueScroll" Grid.Row="1" HorizontalScrollBarVisibility="Auto"
-                              VerticalScrollBarVisibility="Disabled" SizeChanged="OnWorkflowQueueViewportSizeChanged" IsVisible="False">
-                    <Grid x:Name="KuaishouTableRoot" RowDefinitions="Auto,*" HorizontalAlignment="Left">
+                              VerticalScrollBarVisibility="Disabled" ScrollChanged="OnKuaishouQueueScrollChanged" IsVisible="False">
+                    <Grid x:Name="KuaishouTableRoot" RowDefinitions="Auto,*" HorizontalAlignment="Left" UseLayoutRounding="True">
                         <Border x:Name="KuaishouQueueHeader" Background="#EDF3F9" BorderBrush="#DCE7F3" BorderThickness="0,0,0,1" Padding="0" IsVisible="False">
-                            <views:QueueTableGrid x:Name="KuaishouQueueHeaderGrid" ColumnDefinitions="44,48,168,168,56,100,72,84,84,84,92,76,84">
+                            <views:QueueTableGrid x:Name="KuaishouQueueHeaderGrid" HorizontalAlignment="Left"
+                                                  ColumnDefinitions="44,48,168,168,56,100,72,84,84,84,92,76,84">
                                 <TextBlock Text="序号" Classes="kuaishouTableHeader" />
                                 <TextBlock Grid.Column="1" Text="执行" Classes="kuaishouTableHeader" />
                                 <TextBlock Grid.Column="2" Text="原剧名" Classes="kuaishouTableHeader" />
@@ -532,7 +529,8 @@
                         </Border>
                         <ListBox x:Name="KuaishouQueueList" Grid.Row="1" ItemsSource="{Binding VisibleJobs}" SelectedItem="{Binding SelectedJob}"
                                  AutoScrollToSelectedItem="True" Background="#FFFFFF" BorderThickness="0" IsVisible="False"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                 ScrollViewer.AllowAutoHide="False">
                             <ListBox.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <VirtualizingStackPanel />
@@ -541,7 +539,8 @@
                             <ListBox.ItemTemplate>
                                 <DataTemplate x:DataType="vm:PublishJobRowViewModel">
                                     <Border Classes="queueTableRow">
-                                        <views:QueueTableGrid ColumnDefinitions="44,48,168,168,56,100,72,84,84,84,92,76,84">
+                                        <views:QueueTableGrid HorizontalAlignment="Left" AttachedToVisualTree="OnKuaishouQueueRowAttached"
+                                                              ColumnDefinitions="44,48,168,168,56,100,72,84,84,84,92,76,84">
                                             <TextBlock Text="{Binding QueueIndex}" VerticalAlignment="Center" HorizontalAlignment="Center" TextAlignment="Center" />
                                             <CheckBox Grid.Column="1" IsChecked="{Binding IsChecked, Mode=TwoWay}" Click="OnQueueCheckClick" />
                                             <Button Grid.Column="2" Classes="queueLink" Click="OnOpenSourceDirectoryClick" ToolTip.Tip="{Binding SourceDirectory}">

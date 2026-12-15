@@ -41,6 +41,11 @@ public sealed class DramaDownloadAllAccountsExistenceTests
             result.LabelFor("另一部剧").Should().Be("不存在");
             result.LabelFor("旧归档").Should().Be("已存在 · 归属未标记的归档");
             result.LabelFor("快手剧").Should().Be("不存在");
+            result.DetailsFor("《同一部剧》").Matches.Should().Equal(
+                new DramaDownloadExistenceMatch("账号一", true, true),
+                new DramaDownloadExistenceMatch("账号二", true, false));
+            result.DetailsFor("旧归档").Matches.Should().ContainSingle()
+                .Which.Should().Be(new DramaDownloadExistenceMatch(null, true, false));
         }
         finally
         {
@@ -103,6 +108,10 @@ public sealed class DramaDownloadAllAccountsExistenceTests
         result.LabelFor("命中剧").Should().Be("已存在 · 账号二（管理系统） · 部分来源未核对");
         result.LabelFor("未命中剧").Should().Be("未核对完整");
         DramaDownloadExistenceResult.ToneFor(result.LabelFor("未命中剧")).Should().Be(DramaExistenceTone.Unknown);
+        var details = result.DetailsFor("命中剧");
+        details.Matches.Should().ContainSingle().Which.Should().Be(new DramaDownloadExistenceMatch("账号二", false, true));
+        details.Failures.Should().ContainSingle().Which.Should()
+            .Be(new DramaDownloadExistenceFailure("账号一", "TikTok 管理系统", "连接管理系统超时"));
     }
 
     [Fact]

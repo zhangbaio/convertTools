@@ -38,7 +38,6 @@ public static class KuaishouLegacyConfigImporter
         [nameof(KuaishouPersonalConfig.CategoryLevel1)] = "kuaishou_category_level1",
         [nameof(KuaishouPersonalConfig.CategoryLevel2)] = "kuaishou_category_level2",
         [nameof(KuaishouPersonalConfig.CategoryLevel3)] = "kuaishou_category_level3",
-        [nameof(KuaishouPersonalConfig.ProductionYear)] = "kuaishou_production_year",
         [nameof(KuaishouPersonalConfig.ProductionCost)] = "kuaishou_production_cost",
         [nameof(KuaishouPersonalConfig.AverageEpisodeMinutes)] = "kuaishou_episode_average_duration_minutes",
         [nameof(KuaishouPersonalConfig.DirectorInfoJson)] = "kuaishou_director_info_json",
@@ -55,7 +54,6 @@ public static class KuaishouLegacyConfigImporter
         [nameof(KuaishouPersonalConfig.EpisodePrice)] = "kuaishou_episode_price_yuan",
         [nameof(KuaishouPersonalConfig.FreeEpisodeCount)] = "kuaishou_free_episode_count",
         [nameof(KuaishouPersonalConfig.UnlockEpisodeCount)] = "kuaishou_unlock_count",
-        [nameof(KuaishouPersonalConfig.QueueMaxParallelProjects)] = "kuaishou_queue_max_parallel_projects",
         [nameof(KuaishouPersonalConfig.SubmitPreCheckWaitSeconds)] = "kuaishou_submit_pre_check_wait_seconds",
         [nameof(KuaishouPersonalConfig.SubmitReadyCheckIntervalSeconds)] = "kuaishou_submit_ready_check_interval_seconds",
         [nameof(KuaishouPersonalConfig.SubmitReadyCheckMax)] = "kuaishou_submit_ready_check_max",
@@ -71,6 +69,7 @@ public static class KuaishouLegacyConfigImporter
         [nameof(KuaishouPersonalConfig.PrepareGenerateGuaranteeLetter)] = "kuaishou_prepare_generate_guarantee_letter",
         [nameof(KuaishouPersonalConfig.PrepareGenerateProjectImages)] = "kuaishou_prepare_generate_project_images",
         [nameof(KuaishouPersonalConfig.PrepareAutoFillInfo)] = "kuaishou_prepare_auto_fill_info",
+        [nameof(KuaishouPersonalConfig.VideoMetadataEnabled)] = "kuaishou_video_metadata_enabled",
         [nameof(KuaishouPersonalConfig.PrepareForceRerunCompletedSteps)] = "kuaishou_prepare_force_rerun_completed_steps",
         [nameof(KuaishouPersonalConfig.SeriesCreatePath)] = "kuaishou_series_create_path",
         [nameof(KuaishouPersonalConfig.SeriesBaseInfoPath)] = "kuaishou_series_base_info_path",
@@ -120,10 +119,6 @@ public static class KuaishouLegacyConfigImporter
         [nameof(KuaishouPersonalConfig.OssCleanupIntervalMinutes)] = "kuaishou_oss_cleanup_interval_minutes",
         [nameof(KuaishouPersonalConfig.OssCleanupMaxAttempts)] = "kuaishou_oss_cleanup_max_attempts",
         [nameof(KuaishouPersonalConfig.OssCleanupRetentionHours)] = "kuaishou_oss_cleanup_retention_hours",
-        [nameof(KuaishouPersonalConfig.AiComplianceReviewEnabled)] = "kuaishou_ai_compliance_review_enabled",
-        [nameof(KuaishouPersonalConfig.SynopsisAiRewriteEnabled)] = "kuaishou_synopsis_ai_rewrite_enabled",
-        [nameof(KuaishouPersonalConfig.DramaTitlePolicyJson)] = "drama_title_policy_json",
-        [nameof(KuaishouPersonalConfig.SynopsisPolicyJson)] = "kuaishou_synopsis_policy_json",
     };
 
     private static readonly HashSet<string> SensitiveProperties =

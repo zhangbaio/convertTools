@@ -11,6 +11,7 @@ public sealed class KuaishouPersonalUploadState
     public string CurrentStage { get; set; } = "pending";
     public string LastError { get; set; } = string.Empty;
     public string MiniSeriesId { get; set; } = string.Empty;
+    public KuaishouNativeDraftState? NativeDraft { get; set; }
     public bool FirstPageCompleted { get; set; }
     public bool EpisodeInfoCompleted { get; set; }
     public bool VideosUploaded { get; set; }
@@ -21,6 +22,9 @@ public sealed class KuaishouPersonalUploadState
     public bool WasStoppedBeforeReview() => !ReviewSubmitted &&
         (Status is "draft_saved" or "manual_hold" or "final_hold" ||
          Status is "completed" or "success" && CurrentStage is "videos_uploaded" or "final_hold");
+
+    public bool HasNativeDraftReadyForReview() => NativeDraft is not null && VideosUploaded && !ReviewSubmitted &&
+        (NativeDraft.Sale is not null || CurrentStage == KuaishouNativeDraftUpload.ReplacementDraftReady);
     public string VideoBatchIdentity { get; set; } = string.Empty;
     public int VideoBatchEpisodeCount { get; set; }
 
@@ -79,6 +83,24 @@ public sealed class KuaishouPersonalUploadStateStore
     public KuaishouPersonalUploadStateStore() { }
     public KuaishouPersonalUploadStateStore(ProjectStateDocumentStore databaseStore) => _databaseStore = databaseStore;
 
+    private static IDataProtector VideoTicketProtector() => OperatingSystem.IsMacOS()
+        ? new MacKeychainDataProtector()
+        : new WindowsDataProtector();
+
+    internal KuaishouNativeUploadCheckpoint ProtectVideoCheckpoint(KuaishouNativeVideoUpload checkpoint) =>
+        new(checkpoint.ResourceId, VideoTicketProtector().Protect(JsonSerializer.SerializeToUtf8Bytes(checkpoint.Ticket)),
+            checkpoint.TransferCompleted);
+
+    internal KuaishouNativeVideoUpload OpenVideoCheckpoint(KuaishouNativeUploadCheckpoint checkpoint)
+    {
+        var ticket = JsonSerializer.Deserialize<KuaishouApiVideoUploader.UploadTicket>(
+            VideoTicketProtector().Unprotect(checkpoint.ProtectedTicket));
+        if (string.IsNullOrWhiteSpace(ticket.Endpoint) || string.IsNullOrWhiteSpace(ticket.UploadToken) ||
+            ticket.UploadTaskId != checkpoint.ResourceId.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            throw new InvalidOperationException("快手视频上传断点的凭据与原视频资源不符。");
+        return new(checkpoint.ResourceId, ticket, checkpoint.TransferCompleted);
+    }
+
     public KuaishouPersonalUploadState Load(
         string workflowDirectory,
         PublishPlatform platform = PublishPlatform.KuaishouPersonalRevenue)
@@ -94,7 +116,8 @@ public sealed class KuaishouPersonalUploadStateStore
             var state = JsonSerializer.Deserialize<KuaishouPersonalUploadState>(json, JsonOptions)
                         ?? new KuaishouPersonalUploadState();
             using var document = JsonDocument.Parse(json);
-            ApplyLegacyState(document.RootElement, state);
+            if (state.NativeDraft is null)
+                ApplyLegacyState(document.RootElement, state);
             _databaseStore?.Save(workflowDirectory, documentType, state);
             return state;
         }

@@ -122,7 +122,7 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
         var imports = new List<TikTokQueueImportRequest>();
         batch.Page.ConfirmQueueBatchAsync = (preview, hasDuplicates) =>
         {
-            Assert.Contains("5 部剧 × 100 个账号，共 500 条", preview);
+            Assert.Equal("将 5 部剧加入 100 个账号的队列，共 500 条任务。", preview.Split("\n\n", 2)[0]);
             Assert.False(hasDuplicates);
             Assert.All(batch.Targets, target => Assert.Empty(Directory.EnumerateFileSystemEntries(target.WorkspaceRoot)));
             return Task.FromResult<bool?>(true);
@@ -146,6 +146,31 @@ public sealed class DramaDownloadQueueTargetTests : IDisposable
             Assert.Equal(5, request.ProjectDirs.Count);
             Assert.All(request.ProjectDirs, path => Assert.Equal(request.Target.WorkspaceRoot, Directory.GetParent(path)?.FullName));
         });
+        Assert.All(batch.Page.SearchResults, row => Assert.False(row.Selected));
+    }
+
+    [Fact]
+    public async Task SuccessfulBatchWithAccountOutcomeReportsOnlyTheInlineSummary()
+    {
+        using var batch = new BatchFixture(_databasePath, accountCount: 1, dramaCount: 3);
+        var summaries = new List<string>();
+        var failurePrompts = 0;
+        batch.Page.QueueBatchStatusRequested += summaries.Add;
+        batch.Page.ImportToQueueRequested += request =>
+        {
+            request.ReportOutcome!(request.ProjectDirs.Count, "账号已加入任务列表，等待下次执行。");
+            return Task.CompletedTask;
+        };
+        batch.Page.ShowQueueBatchFailureAsync = (_, _, _) =>
+        {
+            failurePrompts++;
+            return Task.FromResult(false);
+        };
+
+        await batch.RunAsync();
+
+        Assert.Equal(0, failurePrompts);
+        Assert.Equal("已入队 3 条", Assert.Single(summaries));
         Assert.All(batch.Page.SearchResults, row => Assert.False(row.Selected));
     }
 

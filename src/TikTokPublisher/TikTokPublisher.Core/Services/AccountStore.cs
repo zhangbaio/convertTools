@@ -419,7 +419,6 @@ public sealed class AccountStore
                 account.TiktokMinimumEpisodeCount, account.TiktokMaximumEpisodeCount);
         if (account.TiktokProfilePreviewEpisodes <= 0) account.TiktokProfilePreviewEpisodes = 3;
         if (account.TiktokFreePreviewEpisodes <= 0) account.TiktokFreePreviewEpisodes = 3;
-        if (account.TiktokProjectConcurrency <= 0) account.TiktokProjectConcurrency = 4;
         account.TiktokProofCopyrightCompanyName = (account.TiktokProofCopyrightCompanyName ?? "").Trim();
         account.TiktokProofDeclarantCompanyName = (account.TiktokProofDeclarantCompanyName ?? "").Trim();
         account.TiktokTimestampApplicantName = (account.TiktokTimestampApplicantName ?? "").Trim();

@@ -88,6 +88,10 @@ public sealed class SystemSettingsViewModelIsolationTests
             var viewModel = new SystemSettingsViewModel(databasePath);
             viewModel.Load();
             viewModel.TiktokProofKeepDocx = true;
+            Assert.True(viewModel.DramaDownloadCheckKuaishou);
+            Assert.False(viewModel.DramaDownloadCheckTikTok);
+            viewModel.DramaDownloadCheckKuaishou = false;
+            viewModel.DramaDownloadCheckTikTok = true;
             viewModel.ProjectConcurrencySettings.TikTokProjectConcurrency = 2.5m;
             ClientSettings? applied = null;
             viewModel.ProjectConcurrencySettings.TikTokLimitSaved += settings => applied = settings;
@@ -100,6 +104,8 @@ public sealed class SystemSettingsViewModelIsolationTests
             var saved = ClientSettingsStore.Load(databasePath);
             Assert.Equal(3, saved.TiktokGlobalProjectConcurrency);
             Assert.False(saved.TiktokProofKeepDocx);
+            Assert.True(saved.DramaDownloadCheckKuaishou);
+            Assert.False(saved.DramaDownloadCheckTikTok);
 
             viewModel.ProjectConcurrencySettings.TikTokProjectConcurrency = 4;
             await viewModel.SaveSettingsCommand.ExecuteAsync(true);
@@ -108,6 +114,8 @@ public sealed class SystemSettingsViewModelIsolationTests
             saved = ClientSettingsStore.Load(databasePath);
             Assert.Equal(4, saved.TiktokGlobalProjectConcurrency);
             Assert.True(saved.TiktokProofKeepDocx);
+            Assert.False(saved.DramaDownloadCheckKuaishou);
+            Assert.True(saved.DramaDownloadCheckTikTok);
             Assert.NotNull(applied);
             Assert.Equal(4, applied.TiktokGlobalProjectConcurrency);
             Assert.True(applied.TiktokProofKeepDocx);

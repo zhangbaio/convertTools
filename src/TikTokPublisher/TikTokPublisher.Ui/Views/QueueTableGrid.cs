@@ -18,6 +18,13 @@ public class QueueTableGrid : Grid
     public static void SetColumnWidths(Control control, double[]? value) =>
         control.SetValue(ColumnWidthsProperty, value);
 
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == ColumnWidthsProperty)
+            ApplySharedColumnWidths();
+    }
+
     protected override Size MeasureOverride(Size availableSize)
     {
         ApplySharedColumnWidths();
@@ -36,11 +43,11 @@ public class QueueTableGrid : Grid
             var width = widths[i];
             total += width;
             var definition = ColumnDefinitions[i];
-            if (!definition.Width.IsAbsolute || Math.Abs(definition.Width.Value - width) > 0.5)
+            if (!definition.Width.IsAbsolute || definition.Width.Value != width)
                 definition.Width = new GridLength(width);
         }
 
-        if (double.IsNaN(Width) || Math.Abs(Width - total) > 0.5)
+        if (Width != total)
             Width = total;
     }
 }

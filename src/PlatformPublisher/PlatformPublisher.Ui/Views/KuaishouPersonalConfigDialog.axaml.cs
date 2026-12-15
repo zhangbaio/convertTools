@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Input.Platform;
 using Avalonia.LogicalTree;
 using Avalonia.Platform.Storage;
+using WorkspaceViewModel = PlatformPublisher.Desktop.ViewModels.MainWindowViewModel;
 using ChannelsAccount = ChannelsPublisher.Core.Models.PublishAccount;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Desktop.Services;
@@ -29,6 +30,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     private bool _usesWorkspaceNavigation;
     private bool _saving;
     private bool _importing;
+    private CancellationTokenSource? _login;
+    internal WorkspaceViewModel? LoginHost { get; set; }
     public event Func<string, PublishPlatform, string, Task>? ConfigSaved;
     public event Func<ChannelsAccount, string, Task<bool>>? ConfirmAccountEdition;
     public event Func<ChannelsAccount, string, Task>? AccountEditionApplied;
@@ -39,6 +42,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     {
         DataContext = this;
         InitializeComponent();
+        DetachedFromVisualTree += (_, _) => CancelLogin();
+        LoginPhoneBox.TextChanged += (_, _) => UpdatePasswordHint();
         _editableFields = ConfigurationTabs.Items.OfType<TabItem>()
             .SelectMany(tab => tab.GetLogicalDescendants())
             .OfType<Control>()
@@ -98,6 +103,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     public async Task<bool> TryLeaveAsync(Window owner)
     {
         if (_saving || _importing) return false;
+        CancelLogin();
         if (StandaloneDedupHost.Content is KuaishouVideoDedupView dedup && !await dedup.TryLeaveAsync(owner))
             return false;
         if (!HasUnsavedChanges()) return true;
@@ -114,6 +120,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
     public void LoadAccount(ChannelsAccount? account, PublishPlatform platform)
     {
+        CancelLogin();
         _account = account;
         _platform = platform is PublishPlatform.KuaishouEnterpriseRevenue
             ? PublishPlatform.KuaishouEnterpriseRevenue
@@ -141,16 +148,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         EditionEnterpriseBox.IsChecked = string.Equals(edition, "enterprise", StringComparison.OrdinalIgnoreCase);
         LoadDirectoryValues(SelectedDirectoryPlatform());
         ApiBaseUrlBox.Text = _config.ApiBaseUrl;
-        AdvertiserIdBox.Text = FirstNonEmpty(_config.AdvertiserId, _config.KuaishouId);
         NicknameBox.Text = _config.KuaishouNickname;
         AccessTokenBox.Text = _config.AccessToken;
         TokenHeaderBox.Text = _config.TokenHeader;
 
         CommitmentRecipientBox.Text = _config.CommitmentRecipientCompanyName;
 
-        ProductionYearBox.Text = _config.ProductionYear;
         AverageDurationBox.Text = _config.AverageEpisodeMinutes;
-        ProductionCostBox.Text = _config.ProductionCost;
+        ProductionCostBox.Text = FirstNonEmpty(_config.ProductionCost, KuaishouPersonalConfig.DefaultProductionCost.ToString());
+        RevenueShareFullSceneBox.SelectedIndex = _config.RevenueShareFullSceneDisplay ? 1 : 0;
         FillChoice(SaleTypeBox, KuaishouFormChoices.SaleTypes, NormalizeSaleType(_config.SaleType), "3");
         FreeEpisodeCountBox.Text = _config.FreeEpisodeCount.ToString();
         UnlockEpisodeCountBox.Text = _config.UnlockEpisodeCount.ToString();
@@ -164,15 +170,14 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         BroadcastDateBox.Text = fixedDate ? broadcastMode : _config.BroadcastDate;
         BroadcastDateField.IsVisible = fixedDate;
 
-        QueueParallelBox.Text = _config.QueueMaxParallelProjects.ToString();
         SeriesBaseInfoPathBox.Text = _config.SeriesBaseInfoPath;
         OnlineOfflinePathBox.Text = _config.OnlineOfflinePath;
         FillChoice(SubmitPreCheckBox, KuaishouFormChoices.SubmitPreWaits, _config.SubmitPreCheckWaitSeconds.ToString(), "0");
 
         FillTemplate(PersonalTemplateBox, FirstNonEmpty(
-            _config.PersonalProjectImageTemplateId,
-            _config.EnterpriseProjectImageTemplateId,
-            _config.ProjectImageTemplateId));
+            _platform == PublishPlatform.KuaishouEnterpriseRevenue
+                ? _config.EnterpriseProjectImageTemplateId : _config.PersonalProjectImageTemplateId,
+            _config.ProjectImageTemplateId), _config.RestoredProjectImageRoot);
 
         ScheduledShelfBox.IsChecked = _config.ScheduledShelfEnabled;
         FillChoice(ScheduledShelfModeBox, KuaishouFormChoices.ScheduledShelfModes, _config.ScheduledShelfMode, "interval");
@@ -186,9 +191,28 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         AutoOnlineIntervalBox.Text = _config.AutoOnlineIntervalMinutes.ToString();
         AutoOnlineMaxItemsBox.Text = _config.AutoOnlineMaxItemsPerRound.ToString();
 
-        UsernameBox.Text = FirstNonEmpty(_config.Username, _config.RealName);
-        FillChoice(GenderBox, KuaishouFormChoices.Genders, _config.Gender, "");
+        var enterprise = _platform == PublishPlatform.KuaishouEnterpriseRevenue;
+        RandomizeCrewButton.IsEnabled = _account is not null;
+        var (creditName, creditGender) = enterprise
+            ? _config.NativeProducerCredit : (FirstNonEmpty(_config.Username, _config.RealName), _config.Gender);
+        UsernameBox.Watermark = enterprise ? "用于新版企业漫剧的制片人署名" : "用于人员署名和承诺函";
+        UsernameBox.Text = creditName;
+        var producerGender = creditGender?.Trim().ToLowerInvariant() is "女" or "female" ? "女" : "男";
+        FillChoice(GenderBox, KuaishouFormChoices.Genders, producerGender, "男");
+        DirectorNameBox.Watermark = enterprise ? "请输入导演姓名" : "留空时沿用制片人";
+        ScreenwriterNameBox.Watermark = enterprise ? "请输入编剧姓名" : "留空时沿用制片人";
+        var director = KuaishouPersonalFormResolver.ReadConfiguredCrewMember(_config.DirectorInfoJson, "男");
+        var screenwriter = KuaishouPersonalFormResolver.ReadConfiguredCrewMember(_config.ScreenwriterInfoJson, "女");
+        DirectorNameBox.Text = director.Name;
+        ScreenwriterNameBox.Text = screenwriter.Name;
+        FillChoice(DirectorGenderBox, KuaishouFormChoices.Genders, director.Gender, "男");
+        FillChoice(ScreenwriterGenderBox, KuaishouFormChoices.Genders, screenwriter.Gender, "女");
         CommitmentPdfBox.Text = _config.CommitmentPdfPath;
+        UploadPortalBox.SelectedIndex = _config.ResolveUploadPortal() == KuaishouOperatorPortal.Native ? 1 : 0;
+        VideoMetadataBox.IsChecked = _config.VideoMetadataEnabled;
+        LoginPhoneBox.Text = _config.LoginPhone;
+        LoginPasswordBox.Text = "";
+        UpdatePasswordHint();
         var uploadTransports = KuaishouFormChoices.UploadTransports;
         var transport = KuaishouFormChoices.CanonicalValue(uploadTransports, _config.UploadTransport, KuaishouUploadTransport.Api);
         FillChoice(UploadTransportBox, uploadTransports,
@@ -198,32 +222,23 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         KeepBrowserBox.IsChecked = _config.KeepBrowserOpenOnFailure;
         UpdateSubmissionOptions();
 
-        LoadContentPolicy();
     }
 
-    private void LoadContentPolicy()
+    private void RandomizeCrew_Click(object? sender, RoutedEventArgs e)
     {
-        TitlePolicySummary.Text = KuaishouContentPolicyText.BaselineSummary(
-            KuaishouContentPolicyDefaults.TitlePolicyJson, "categories");
-        SynopsisTermsSummary.Text = KuaishouContentPolicyText.BaselineSummary(
-            KuaishouContentPolicyDefaults.SynopsisPolicyJson, "categories");
-        ConceptGroupsSummary.Text = KuaishouContentPolicyText.BaselineSummary(
-            KuaishouContentPolicyDefaults.SynopsisPolicyJson, "concept_groups");
-        TitlePolicyBox.Text = KuaishouContentPolicyText.FormatCategories(
-            _config.DramaTitlePolicyJson, KuaishouContentPolicyDefaults.TitlePolicyJson, "categories", "disabled");
-        SynopsisTermsBox.Text = KuaishouContentPolicyText.FormatCategories(
-            _config.SynopsisPolicyJson, KuaishouContentPolicyDefaults.SynopsisPolicyJson, "categories", "disabled");
-        ConceptGroupsBox.Text = KuaishouContentPolicyText.FormatCategories(
-            _config.SynopsisPolicyJson, KuaishouContentPolicyDefaults.SynopsisPolicyJson, "concept_groups", "disabled_concepts");
-        CombinationRulesBox.Text = KuaishouContentPolicyText.FormatRules(
-            _config.SynopsisPolicyJson, KuaishouContentPolicyDefaults.SynopsisPolicyJson);
-    }
+        if (_account is null || _saving || _importing) return;
 
-    private void RestoreContentPolicy_Click(object? sender, RoutedEventArgs e)
-    {
-        _config.DramaTitlePolicyJson = KuaishouContentPolicyDefaults.TitlePolicyJson;
-        _config.SynopsisPolicyJson = KuaishouContentPolicyDefaults.SynopsisPolicyJson;
-        LoadContentPolicy();
+        var (director, screenwriter, producer) = KuaishouCrewSuggestions.Draw(
+            DirectorNameBox.Text, ScreenwriterNameBox.Text, UsernameBox.Text);
+        DirectorNameBox.Text = director.Name;
+        ScreenwriterNameBox.Text = screenwriter.Name;
+        UsernameBox.Text = producer.Name;
+        var genders = KuaishouFormChoices.Genders;
+        FillChoice(DirectorGenderBox, genders, director.Gender, "男");
+        FillChoice(ScreenwriterGenderBox, genders, screenwriter.Gender, "女");
+        FillChoice(GenderBox, genders, producer.Gender, "男");
+        FixedCommitmentCrewNotice.IsVisible = _platform == PublishPlatform.KuaishouPersonalRevenue &&
+            !string.IsNullOrWhiteSpace(CommitmentPdfBox.Text);
     }
 
     private async void PickCommitmentPdf_Click(object? sender, RoutedEventArgs e)
@@ -353,7 +368,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     private void UpdateImportControls()
     {
         ConfigurationTabs.IsEnabled = ImportConfigButton.IsEnabled =
-            DiscardConfigButton.IsEnabled = SaveConfigButton.IsEnabled = !_importing;
+            SaveConfigButton.IsEnabled = !_importing && _login is null;
     }
 
     private PublishPlatform SelectedDirectoryPlatform() =>
@@ -438,9 +453,9 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     private bool ApplyToConfig()
     {
         if (!int.TryParse(FreeEpisodeCountBox.Text, out var free) || free < 0 ||
-            !int.TryParse(UnlockEpisodeCountBox.Text, out var unlock) || unlock < 0)
+            !int.TryParse(UnlockEpisodeCountBox.Text, out var unlock) || unlock < 1)
         {
-            ValidationText.Text = "免费集数和解锁集数必须为非负整数。";
+            ValidationText.Text = "前 N 集免费需为非负整数，观看一次广告解锁集数需为正整数。";
             return false;
         }
         if (!string.IsNullOrWhiteSpace(CommitmentPdfBox.Text) &&
@@ -451,17 +466,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         }
 
         _config.ApiBaseUrl = ApiBaseUrlBox.Text?.Trim() ?? string.Empty;
-        _config.AdvertiserId = AdvertiserIdBox.Text?.Trim() ?? string.Empty;
-        _config.KuaishouId = _config.AdvertiserId;
         _config.KuaishouNickname = NicknameBox.Text?.Trim() ?? string.Empty;
         _config.AccessToken = AccessTokenBox.Text ?? string.Empty;
         _config.TokenHeader = TokenHeaderBox.Text?.Trim() ?? "Access-Token";
 
         _config.CommitmentRecipientCompanyName = CommitmentRecipientBox.Text?.Trim() ?? string.Empty;
 
-        _config.ProductionYear = ProductionYearBox.Text?.Trim() ?? string.Empty;
         _config.AverageEpisodeMinutes = AverageDurationBox.Text?.Trim() ?? string.Empty;
-        _config.ProductionCost = ProductionCostBox.Text?.Trim() ?? string.Empty;
+        _config.ProductionCost = FirstNonEmpty(ProductionCostBox.Text, KuaishouPersonalConfig.DefaultProductionCost.ToString());
+        _config.RevenueShareFullSceneDisplay = RevenueShareFullSceneBox.SelectedIndex == 1;
         _config.SaleType = ChoiceValue(SaleTypeBox, "3");
         _config.FreeEpisodeCount = free;
         _config.UnlockEpisodeCount = unlock;
@@ -475,7 +488,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         if (timeMode == "fixed" && !string.IsNullOrWhiteSpace(BroadcastDateBox.Text))
             _config.BroadcastDate = BroadcastDateBox.Text.Trim();
 
-        _config.QueueMaxParallelProjects = Math.Clamp(Positive(QueueParallelBox.Text, 1), 1, 5);
         _config.SeriesBaseInfoPath = SeriesBaseInfoPathBox.Text?.Trim() ?? string.Empty;
         _config.OnlineOfflinePath = OnlineOfflinePathBox.Text?.Trim() ?? string.Empty;
         _config.SubmitPreCheckWaitSeconds = int.TryParse(ChoiceValue(SubmitPreCheckBox, "0"), out var preWait) ? preWait : 0;
@@ -495,21 +507,29 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _config.AutoOnlineIntervalMinutes = Positive(AutoOnlineIntervalBox.Text, 30);
         _config.AutoOnlineMaxItemsPerRound = Positive(AutoOnlineMaxItemsBox.Text, 30);
 
-        _config.Username = UsernameBox.Text?.Trim() ?? string.Empty;
-        _config.RealName = _config.Username;
-        _config.Gender = ChoiceValue(GenderBox, "");
+        var creditName = UsernameBox.Text?.Trim() ?? string.Empty;
+        var creditGender = ChoiceValue(GenderBox, "男");
+        if (_platform == PublishPlatform.KuaishouEnterpriseRevenue)
+        {
+            _config.NativeProducerName = creditName;
+            _config.NativeProducerGender = creditGender;
+        }
+        else
+        {
+            _config.Username = creditName;
+            _config.RealName = creditName;
+            _config.Gender = creditGender;
+        }
+        _config.DirectorInfoJson = SaveCrewMember(_config.DirectorInfoJson, DirectorNameBox, DirectorGenderBox, "男");
+        _config.ScreenwriterInfoJson = SaveCrewMember(_config.ScreenwriterInfoJson, ScreenwriterNameBox, ScreenwriterGenderBox, "女");
         _config.CommitmentPdfPath = CommitmentPdfBox.Text?.Trim() ?? string.Empty;
+        _config.UploadPortal = UploadPortalBox.SelectedIndex == 1 ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy;
+        _config.VideoMetadataEnabled = VideoMetadataBox.IsChecked == true;
         _config.UploadTransport = ChoiceValue(UploadTransportBox, KuaishouUploadTransport.Api);
         _config.RevenueShareHeadless = ChoiceValue(RevenueShareBrowserModeBox, "false") == "true";
         _config.Headless = _config.RevenueShareHeadless;
         _config.KeepBrowserOpenOnFailure = KeepBrowserBox.IsChecked == true;
 
-        _config.DramaTitlePolicyJson = KuaishouContentPolicyText.BuildTitlePolicy(
-            TitlePolicyBox.Text ?? string.Empty, KuaishouContentPolicyDefaults.TitlePolicyJson);
-        _config.SynopsisPolicyJson = KuaishouContentPolicyText.BuildSynopsisPolicy(
-            SynopsisTermsBox.Text ?? string.Empty, ConceptGroupsBox.Text ?? string.Empty,
-            CombinationRulesBox.Text ?? string.Empty, KuaishouContentPolicyDefaults.SynopsisPolicyJson);
-        _config.ContentPolicyMigrated = true;
         return true;
     }
 
@@ -553,8 +573,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             return;
 
         var code = KuaishouFormChoices.SaleTypeCode(ChoiceValue(SaleTypeBox, "3"));
-        var adUnlock = code == 3;
-        UnlockCountField.IsVisible = adUnlock;
         EpisodePriceField.IsVisible = code == 2;
         SeriesPriceField.IsVisible = code is 0 or 2;
     }
@@ -578,6 +596,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         ScheduledShelfDailyBox.IsVisible = daily;
     }
 
+    private static string SaveCrewMember(string existingJson, TextBox nameBox, ComboBox genderBox, string defaultGender)
+    {
+        var name = nameBox.Text?.Trim() ?? "";
+        var gender = ChoiceValue(genderBox, defaultGender);
+        if ((name, gender) == KuaishouPersonalFormResolver.ReadConfiguredCrewMember(existingJson, defaultGender))
+            return existingJson;
+        return name.Length == 0 ? "[]" : JsonSerializer.Serialize(new[] { new { name, gender } });
+    }
+
     private static void FillChoice(ComboBox box, IReadOnlyList<KuaishouFormChoice> choices, string? raw, string fallback)
     {
         var value = KuaishouFormChoices.CanonicalValue(choices, raw, fallback);
@@ -593,12 +620,13 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             ? choice.Value
             : fallback;
 
-    private static void FillTemplate(ComboBox box, string? templateId)
+    private static void FillTemplate(ComboBox box, string? templateId, string? restoredRoot)
     {
-        var options = TikTokProjectImageTemplateCatalog.BuiltInOptions
+        var options = TikTokProjectImageTemplateCatalog.ListOptions(restoredRoot)
             .Select(option => new KuaishouFormChoice(option.SelectionLabel, option.Id))
             .ToList();
-        var value = TikTokProjectImageTemplateCatalog.NormalizeId(templateId);
+        var value = options.Any(option => option.Value == templateId)
+            ? templateId : TikTokProjectImageTemplateCatalog.NormalizeId(templateId);
         box.ItemsSource = options;
         box.SelectedItem = options.First(option => string.Equals(option.Value, value, StringComparison.OrdinalIgnoreCase));
     }
@@ -620,8 +648,6 @@ public partial class KuaishouPersonalConfigDialog : UserControl
 
     private static int Positive(string? value, int fallback) =>
         int.TryParse(value, out var parsed) && parsed > 0 ? parsed : fallback;
-
-    private void Cancel_Click(object? sender, RoutedEventArgs e) => LoadAccount(_account, _platform);
 
     private async Task<bool> SaveCurrentAsync()
     {
@@ -687,7 +713,10 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             return false;
         }
         var path = ResolveConfigPath(createDefault: true);
+        _config.SetLoginCredentials(LoginPhoneBox.Text, LoginPasswordBox.Text);
         await _config.SaveAsync(path);
+        LoginPasswordBox.Text = "";
+        UpdatePasswordHint();
         if (aiOptions is not null)
         {
             try { AiEditor.Save(accountId, aiOptions); }
@@ -757,6 +786,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _cleanValues = CaptureFormValues().ToArray();
         AiEditor.CaptureClean();
         _legacyImportPending = false;
+        FixedCommitmentCrewNotice.IsVisible = false;
     }
 
     private IEnumerable<string> CaptureFormValues() => _editableFields.Select(control => control switch
@@ -767,8 +797,95 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _ => "",
     });
 
+    private void UpdatePasswordHint()
+    {
+        var samePhone = KuaishouPasswordLogin.NormalizePhone(LoginPhoneBox.Text) ==
+            KuaishouPasswordLogin.NormalizePhone(_config.LoginPhone);
+        LoginPasswordBox.Watermark = samePhone && !string.IsNullOrEmpty(_config.LoginPassword)
+            ? "已保存，留空则不修改" : "登录密码";
+    }
+
+    private void CancelLogin()
+    {
+        if (_login is not { } login) return;
+        _login = null;
+        login.Cancel();
+        UpdateImportControls();
+        UpdateLoginStatus();
+    }
+
+    private async void LoginKuaishou_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_saving || _importing || _login is not null || _account is not { } account || LoginHost is not { } host)
+            return;
+        if (!KuaishouAccountEdition.TryGetPlatform(SelectedEdition(), out var platform) ||
+            platform != _platform || !string.Equals(SelectedEdition(), account.KuaishouAccountEdition, StringComparison.OrdinalIgnoreCase))
+        {
+            LoginStatusText.Text = "请先选择并保存账号类型。";
+            return;
+        }
+        if (host.IsKuaishouPublishRunning(account.Id, platform))
+        {
+            LoginStatusText.Text = "当前账号正在上传，请在上传结束后登录。";
+            return;
+        }
+        var phone = LoginPhoneBox.Text?.Trim() ?? "";
+        var password = LoginPasswordBox.Text ?? "";
+        var nickname = NicknameBox.Text?.Trim();
+        var portal = UploadPortalBox.SelectedIndex == 1 ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy;
+        var job = new PublishJob
+        {
+            AccountId = account.Id, AccountName = account.Name, Platform = platform,
+            ConfigPath = ResolveConfigPath(createDefault: false),
+        };
+        using var login = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        _login = login;
+        UpdateImportControls();
+        LoginKuaishouButton.Content = "登录中…";
+        LoginStatusText.Text = "正在登录并核对快手账号…";
+        try
+        {
+            var result = await Task.Run(() => KuaishouPasswordLogin.SignInAsync(job, portal, phone, password, login.Token, nickname),
+                login.Token);
+            host.KsSettleLogins.ConfirmLogin(job.AccountId, WorkspaceViewModel.KsSettleEdition(platform), result);
+            if (_login != login) return;
+            var company = result.Company.Length == 0 ? "" : $" · {result.Company}";
+            LoginStatusText.Text = $"登录成功，已保存登录态。{result.Nickname} · {KuaishouAccountEdition.Label(SelectedEdition())}{company}";
+            LoginKuaishouButton.Content = "重新登录";
+        }
+        catch (KuaishouVerificationRequiredException)
+        {
+            if (_login != login) return;
+            LoginStatusText.Text = "请在快手窗口中完成安全验证。";
+            await host.OpenKuaishouManagementPlatformAsync(job, portal, nickname);
+        }
+        catch (Exception ex)
+        {
+            if (_login != login) return;
+            LoginStatusText.Text = ex switch
+            {
+                OperationCanceledException => "登录超时或已取消，请重试。",
+                HttpRequestException => "连接快手失败，请检查网络后重试。",
+                KuaishouLoginValidationException => ex.Message,
+                _ => "登录失败，请核对账号、密码和分账类型，或在快手平台扫码登录。",
+            };
+        }
+        finally
+        {
+            if (_login == login)
+            {
+                _login = null;
+                UpdateImportControls();
+                if (Equals(LoginKuaishouButton.Content, "登录中…"))
+                    LoginKuaishouButton.Content = "登录快手";
+            }
+        }
+    }
+
     private void UpdateLoginStatus()
     {
+        LoginKuaishouButton.Content = "登录快手";
+        LoginKuaishouButton.IsEnabled = _account is not null;
         LoginStatusText.Text = _account is null ? "请选择发布账号" : File.Exists(_config.SessionAuthStatePath)
             ? "检测到本地快手登录态文件（有效性待验证）"
             : "没有本地快手登录态文件";

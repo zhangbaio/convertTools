@@ -70,12 +70,13 @@ public sealed class ClientFeaturePermissionsTests
             handler.Response = "";
             handler.StatusCode = HttpStatusCode.Forbidden;
             await RefreshAsync(() => session);
-            Assert.False(Allows(session));
+            Assert.True(Allows(session));
 
             await RefreshAsync(() => null);
+            Assert.False(Allows(null));
             handler.Response = null;
             await RefreshAsync(() => session);
-            Assert.False(Allows(session));
+            Assert.True(Allows(session));
         }
         finally
         {
@@ -87,17 +88,55 @@ public sealed class ClientFeaturePermissionsTests
             ClientFeaturePermissions.RefreshAsync(readSession, http, root.FullName, CancellationToken.None);
     }
 
+    [Fact]
+    public async Task Unauthorized_refresh_keeps_the_grant_and_retries_with_the_verified_token()
+    {
+        var root = Directory.CreateTempSubdirectory("managed-analytics-refresh-");
+        XingeSoftwareSession? session = new("https://management.example", "operator", "machine", "old");
+        var handler = new FeatureHandler { Response = """{"disabled_modules":[]}""" };
+        using var http = new HttpClient(handler);
+        var verifications = 0;
+        try
+        {
+            await RefreshAsync();
+            handler.StatusCode = HttpStatusCode.Unauthorized;
+            await RefreshAsync(_ =>
+            {
+                Assert.True(Allows(session));
+                verifications++;
+                session = new("https://management.example", "operator", "machine", "new");
+                handler.StatusCode = HttpStatusCode.OK;
+                handler.Response = """{"disabled_modules":["analytics"]}""";
+                return Task.CompletedTask;
+            });
+            Assert.Equal(1, verifications);
+            Assert.Equal("new", handler.LastToken);
+            Assert.False(Allows(session));
+        }
+        finally
+        {
+            session = null;
+            await RefreshAsync();
+            root.Delete(recursive: true);
+        }
+
+        Task RefreshAsync(Func<CancellationToken, Task>? verify = null) =>
+            ClientFeaturePermissions.RefreshAsync(() => session, http, root.FullName, CancellationToken.None, verify);
+    }
+
     private static bool Allows(XingeSoftwareSession? session) =>
         ClientFeaturePermissions.AllowsFromManagement("analytics", () => session);
 
     private sealed class FeatureHandler : HttpMessageHandler
     {
         public string? Response { get; set; }
+        public string? LastToken { get; private set; }
         public HttpStatusCode StatusCode { get; set; } = HttpStatusCode.OK;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Assert.Equal("/client-api/account/features", request.RequestUri!.AbsolutePath);
+            LastToken = request.Headers.Authorization?.Parameter;
             if (Response is null)
                 throw new HttpRequestException("模拟管理系统暂时不可用");
 

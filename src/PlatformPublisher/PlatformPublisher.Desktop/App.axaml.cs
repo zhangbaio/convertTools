@@ -99,6 +99,7 @@ public partial class App : Application
             var mainWindow = new MainWindow { DataContext = viewModel };
             mainWindow.BindDatabaseMaintenance(_services.GetRequiredService<PlatformDatabase>(),_services.GetRequiredService<DatabaseBackupService>());
             mainWindow.BindWindowPlacement(_services.GetRequiredService<IJsonSettingStore>());
+            mainWindow.BindIqiyi(_services.GetRequiredService<IqiyiWorkspaceViewModel>());
             mainWindow.BindAccountDatabase(_services.GetRequiredService<ChannelsPublisher.Core.Services.AccountStore>());
             mainWindow.BindLegacySessionImport(_services.GetRequiredService<LegacyAccountSessionImportService>());
             mainWindow.BindSettings(settingsViewModel);

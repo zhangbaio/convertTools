@@ -37,6 +37,18 @@ public sealed class KuaishouShelfApiClient
             : null;
     }
 
+    internal async Task<KuaishouShelfApi.Candidate?> ReadCandidateAsync(
+        IKuaishouKdjGateway gateway, string seriesId, CancellationToken ct)
+    {
+        var text = await gateway.PostJsonAsync(KuaishouShelfApi.ListUrl, KuaishouShelfApi.StatusBody(seriesId), ct);
+        using var body = JsonDocument.Parse(text);
+        KuaishouSeriesDraft.EnsureSuccess(body.RootElement);
+        var rows = new List<KuaishouShelfApi.Candidate>();
+        KuaishouShelfApi.ReadOfflinePage(body.RootElement, rows, out _);
+        var row = rows.SingleOrDefault(row => row.SeriesId == seriesId);
+        return row.SeriesId is not null ? row : null;
+    }
+
     public async Task SetOnlineAsync(
         IKuaishouKdjGateway gateway,
         string seriesId,

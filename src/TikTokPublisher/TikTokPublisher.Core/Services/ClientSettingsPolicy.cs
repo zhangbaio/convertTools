@@ -282,6 +282,7 @@ public static class ClientSettingsPolicy
 
     private static ClientSettings Normalize(ClientSettings settings)
     {
+        settings.StartupPage = ClientStartupPage.FromTag(settings.StartupPage).Tag;
         settings.DramaSourceChain = VisibleDramaSource.Normalize(settings.DramaSourceChain);
         settings.OverseasDramaSourceChain = VisibleDramaSource.NormalizeOverseas(settings.OverseasDramaSourceChain);
 

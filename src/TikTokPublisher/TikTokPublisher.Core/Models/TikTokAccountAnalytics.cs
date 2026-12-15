@@ -3,6 +3,7 @@ namespace TikTokPublisher.Core.Models;
 public sealed record TikTokAccountDailyStat(DateOnly Date, long TotalViews, long ValidViews)
 {
     public DateTimeOffset? FetchedAt { get; init; }
+    public bool TotalViewsReported { get; init; } = true;
     public bool? ValidViewsReported { get; init; } = true;
 
     // Older cache entries do not distinguish reported zeroes from generated placeholders.

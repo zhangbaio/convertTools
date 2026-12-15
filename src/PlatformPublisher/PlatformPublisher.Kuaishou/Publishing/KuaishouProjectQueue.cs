@@ -1,16 +1,15 @@
+using PublisherShared.Scheduling;
+
 namespace PlatformPublisher.Kuaishou.Publishing;
 
 /// <summary>
-/// 快手分账勾选队列：按剧集列表从上往下领取下一部，同时执行的数量不超过配置。
+/// 快手分账勾选队列：按剧集列表从上往下领取下一部，工作线程按全局项目并发配置分配。
 /// 上传名额由本机闸门按账号分配，同一个账号的剧可以同时上传。
 /// </summary>
 public static class KuaishouProjectQueue
 {
-    public const int DefaultParallelism = 4;
-    public const int MaxParallelism = 5;
-
     public static int NormalizeParallelism(int configured) =>
-        Math.Clamp(configured <= 0 ? DefaultParallelism : configured, 1, MaxParallelism);
+        QueueProjectSlotCoordinator.NormalizeCapacity(configured);
 
     public static async Task RunAsync(
         int projectCount,

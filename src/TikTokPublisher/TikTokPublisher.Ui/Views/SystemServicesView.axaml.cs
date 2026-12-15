@@ -16,6 +16,22 @@ public partial class SystemServicesView : UserControl
 
     public SystemServicesView() => InitializeComponent();
 
+    private void OnAuthorizationLayoutSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        const double minimumTwoColumnWidth = 740;
+        var useTwoColumns = e.NewSize.Width >= minimumTwoColumnWidth;
+        if (useTwoColumns == (Grid.GetColumn(AuthorizationDeviceCard) == 1))
+            return;
+
+        AuthorizationLayout.ColumnDefinitions = new ColumnDefinitions(useTwoColumns ? "*,*" : "*");
+        AuthorizationLayout.RowDefinitions = new RowDefinitions(useTwoColumns ? "Auto,Auto" : "Auto,Auto,Auto,Auto");
+        Grid.SetColumn(AuthorizationDeviceCard, useTwoColumns ? 1 : 0);
+        Grid.SetRow(AuthorizationDeviceCard, useTwoColumns ? 0 : 1);
+        Grid.SetRow(ClientVersionCard, useTwoColumns ? 1 : 2);
+        Grid.SetColumn(AuthorizationSettings, useTwoColumns ? 1 : 0);
+        Grid.SetRow(AuthorizationSettings, useTwoColumns ? 1 : 3);
+    }
+
     public void Bind(SystemServicesViewModel vm)
     {
         if (_vm is not null)
@@ -29,20 +45,31 @@ public partial class SystemServicesView : UserControl
 
     private async void OnStatusRequested(string message)
     {
-        if (!message.Contains("授权配置已保存", StringComparison.Ordinal))
+        if (!message.Contains("本机名称已保存", StringComparison.Ordinal))
             return;
 
         var owner = TopLevel.GetTopLevel(this) as Window;
-        await InfoDialog.ShowSaveSuccessAsync(owner, "授权配置已保存成功。");
+        await InfoDialog.ShowSaveSuccessAsync(owner, "本机名称已保存。");
     }
 
     private async void OnCheckClientUpdateClick(object? sender, RoutedEventArgs e)
     {
-        if (DataContext is not SystemServicesViewModel model || TopLevel.GetTopLevel(this) is not Window owner)
+        if (sender is not Button button || DataContext is not SystemServicesViewModel model ||
+            TopLevel.GetTopLevel(this) is not Window owner)
             return;
 
-        var dialog = new ClientUpdateDialog { DataContext = new ClientUpdateViewModel(model.AuthServerUrl) };
-        await dialog.ShowDialog(owner);
+        var label = button.Content;
+        button.IsEnabled = false;
+        button.Content = "正在检查…";
+        try
+        {
+            await model.CheckClientUpdateManuallyAsync(update => ClientUpdateDialog.ShowAsync(owner, update));
+        }
+        finally
+        {
+            button.Content = label;
+            button.IsEnabled = true;
+        }
     }
 
     private async void OnLicenseLoginClick(object? sender, RoutedEventArgs e)
@@ -56,7 +83,8 @@ public partial class SystemServicesView : UserControl
             vm.AuthServerUrl,
             vm.LoginAccount,
             vm.LoginPassword,
-            "登录后将在本机保存授权状态。");
+            "登录后将在本机保存授权状态。",
+            showServerSettings: true);
         if (result is null)
             return;
 
@@ -69,7 +97,7 @@ public partial class SystemServicesView : UserControl
             return;
 
         var owner = TopLevel.GetTopLevel(this) as Window;
-        var confirmed = await ConfirmDialog.ShowAsync(owner, "确认清除", "确认清除本机软件授权登录？");
+        var confirmed = await ConfirmDialog.ShowAsync(owner, "退出登录", "确认退出软件授权账号？");
         if (!confirmed)
             return;
 
@@ -193,14 +221,6 @@ public partial class SystemServicesView : UserControl
             if (!confirmed)
                 return;
 
-            if (package.NeedsKuaishouBackupPassphrase &&
-                !await CloudLoginPassphraseDialog.ShowAsync(owner, uploading: true, (passphrase, _) =>
-                {
-                    package.SetKuaishouBackupPassphrase(passphrase);
-                    return null;
-                }))
-                return;
-
             var result = await service.UploadAsync(package);
             await InfoDialog.ShowAsync(
                 owner,
@@ -218,6 +238,90 @@ public partial class SystemServicesView : UserControl
             package?.Dispose();
             vm.IsBusy = false;
         }
+    }
+
+    private static Control? RestoreOptions(KuaishouRestoreOptions? options, CloudDirectoryConflict[] directories,
+        bool legacy, out Action refresh)
+    {
+        refresh = () => { };
+        if (options is null) return null;
+        var panel = new StackPanel { Spacing = 6 };
+        var ks = directories.Where(d => d.IsKuaishou).ToArray();
+        if (ks.Length > 0)
+        {
+            var browse = new Button { Content = "选择工作根目录…" };
+            var preview = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            var missingOnly = new CheckBox { Content = "保留本机已有工作目录", IsChecked = true,
+                IsVisible = ks.Any(d => !d.IsArchive && Directory.Exists(d.Local)) };
+            void RefreshPreview()
+            {
+                preview.Text = string.Join(Environment.NewLine, ks.Where(d => !d.IsArchive)
+                    .Select(d => $"{d.Nickname}  →  {(d.Selected.Length == 0 ? "请选择根目录" : d.Selected)}"));
+            }
+            string? selectedRoot = null;
+            refresh = () =>
+            {
+                selectedRoot = null;
+                RefreshPreview();
+            };
+            RefreshPreview();
+            async Task SelectRootAsync(bool pick)
+            {
+                if (TopLevel.GetTopLevel(panel) is not Window window) return;
+                try
+                {
+                    var path = selectedRoot;
+                    if (pick)
+                    {
+                        var folders = await window.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+                            { Title = "选择快手工作根目录", AllowMultiple = false });
+                        path = folders.FirstOrDefault()?.TryGetLocalPath();
+                    }
+                    if (path is null) return;
+                    var edited = ks.Select(d => d.CopyForEditing()).ToArray();
+                    foreach (var d in edited) d.RetainLocal();
+                    CloudDirectoryConflict.SelectKuaishouRoot(edited, path, missingOnly.IsChecked == true);
+                    for (var i = 0; i < edited.Length; i++) ks[i].ApplySelection(edited[i]);
+                    selectedRoot = path;
+                    RefreshPreview();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+                {
+                    await InfoDialog.ShowAsync(window, ex.Message, "无法选择根目录", 480, 200);
+                }
+            }
+            browse.Click += async (_, _) => await SelectRootAsync(true);
+            missingOnly.IsCheckedChanged += async (_, _) => await SelectRootAsync(false);
+            panel.Children.Add(new WrapPanel { ItemSpacing = 12, Children = { browse, missingOnly } });
+            panel.Children.Add(new TextBlock { Text = "确认恢复时，按快手昵称创建工作目录，并在其中创建 archive 归档目录。", TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(preview);
+        }
+        void AddOption(string label, Action<bool> select, bool selected = true)
+        {
+            var check = new CheckBox { Content = label, IsChecked = selected };
+            check.IsCheckedChanged += (_, _) => select(check.IsChecked == true);
+            panel.Children.Add(check);
+        }
+        AddOption("恢复快手发布配置、AI 预设和视频去重设置", value => options.PublishSettings = value);
+        if (options.HasAiKeys)
+            AddOption("随发布配置恢复 AI 密钥", value => options.RestoreAiKeys = value);
+        if (options.HasDownload)
+            AddOption("恢复本土剧下载链路及参数", value => options.RestoreDownload = value);
+        if (options.DownloadDeviceLabel is { } label)
+        {
+            var device = new TextBox { Watermark = $"本机{label}，可稍后在下载设置中填写" };
+            device.TextChanged += (_, _) => options.DownloadDeviceId = device.Text ?? "";
+            panel.Children.Add(device);
+        }
+        if (options.Credentials)
+            AddOption("恢复快手登录手机号和密码（替换对应账号的本机账密）", value => options.Credentials = value);
+        if (options.Sessions)
+        {
+            AddOption("恢复快手登录状态", value => options.Sessions = value);
+            if (!legacy)
+                AddOption("替换本机已有登录状态", value => options.ReplaceLocalSessions = value, false);
+        }
+        return panel;
     }
 
     internal static async Task DownloadCloudConfigAsync(Window? owner, SystemServicesViewModel vm, TikTokManagementConfigSyncService service, bool kuaishou)
@@ -240,28 +344,36 @@ public partial class SystemServicesView : UserControl
                 return;
             }
 
-            var directories = preparation.Directories.Where(d => !CloudDirectoryConflict.PathsMatch(d.Local, d.Cloud) ||
+            var directories = preparation.Directories.Where(d => d.IsKuaishou || !CloudDirectoryConflict.PathsMatch(d.Local, d.Cloud) ||
                 !Directory.Exists(d.Local)).ToArray();
             string Summary()
             {
                 var replace = preparation.Commitments.Count(item => item.UseCloud);
                 var summary = preparation.Summary + (replace > 0 ? $"\n另有 {replace} 个账号已选用云端承诺函。" : "");
-                if (directories.Length == 0) return summary;
+                if (directories.Length == 0 || kuaishou) return summary;
                 var kept = directories.Count(d => d.KeepLocal);
                 var needsFolder = directories.Count(d => d.KeepLocal && !Directory.Exists(d.Local));
-                return summary + $"\n\n上传工作目录将保留本机 {kept} 项，更新 {directories.Length - kept} 项。" +
+                return summary + $"\n\n目录将保留本机 {kept} 项，更新 {directories.Length - kept} 项。" +
                     (needsFolder > 0 ? $"\n其中 {needsFolder} 项本机目录为空或不可用，可在「目录差异」中选择。" : "");
             }
 
+            var controls = RestoreOptions(preparation.KuaishouOptions, directories,
+                preparation.UnlockKuaishouLoginStates is not null, out var refresh);
             var confirmed = await ConfirmDialog.ShowAsync(
                 owner,
                 kuaishou ? "从云端下载快手配置" : "从云端下载 TikTok 配置",
                 Summary(),
                 640,
-                460,
+                preparation.KuaishouOptions is null ? 460 : 660,
+                confirmText: kuaishou ? "确认恢复" : "确定",
+                options: controls,
+                validate: () => kuaishou && preparation.KuaishouOptions?.PublishSettings == true &&
+                    directories.Any(d => !d.IsArchive && !d.UsesSharedRoot && !Directory.Exists(d.Selected))
+                    ? "请先选择工作根目录，为缺少目录的快手账号创建工作区。" : null,
                 editDetails: directories.Length == 0 ? null : async dialog =>
                 {
                     await ConfirmCloudDirectoriesAsync(dialog, directories);
+                    refresh();
                     return Summary();
                 },
                 editCommitments: preparation.Commitments.Count == 0 ? null : async dialog =>
@@ -272,8 +384,16 @@ public partial class SystemServicesView : UserControl
             if (!confirmed)
                 return;
 
-            if (preparation.UnlockKuaishouLoginStates is { } unlock &&
-                !await CloudLoginPassphraseDialog.ShowAsync(owner, uploading: false, unlock))
+            if (kuaishou && preparation.KuaishouOptions is { PublishSettings: false, HasLoginSelection: false, RestoreDownload: false }
+                && directories.All(item => item.KeepLocal))
+            {
+                await InfoDialog.ShowAsync(owner, "请选择至少一项恢复内容或目录。", "未选择恢复内容", 420, 160);
+                return;
+            }
+            if (preparation.KuaishouOptions?.HasLoginSelection == true &&
+                preparation.UnlockKuaishouLoginStates is { } unlock &&
+                !await CloudLoginPassphraseDialog.ShowAsync(owner, unlock,
+                    preparation.KuaishouOptions.Sessions))
                 return;
 
             var result = await apply();
@@ -329,7 +449,7 @@ public partial class SystemServicesView : UserControl
         Action? refreshRows = null;
         var dialog = new Window
         {
-            Title = "上传工作目录差异",
+            Title = "工作目录与归档目录差异",
             Width = 760,
             Height = 480,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
@@ -337,7 +457,7 @@ public partial class SystemServicesView : UserControl
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(new TextBlock
         {
-            Text = "以下选择应用到本次导入的所有相关账号。默认保留各账号本机设置，不移动已有剧集。选择统一根目录后，系统会按平台和账号建立独立子目录。",
+            Text = "默认保留本机目录。选择统一根目录后，快手按昵称创建工作目录及 archive 归档目录，TikTok 按账号创建独立子目录。",
             TextWrapping = TextWrapping.Wrap
         });
         var available = items.Count(item => item.CanUseCloud);
@@ -367,9 +487,10 @@ public partial class SystemServicesView : UserControl
         {
             try
             {
-                var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "选择上传工作目录的统一根目录", AllowMultiple = false });
+                var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "选择统一根目录", AllowMultiple = false });
                 if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
-                foreach (var item in items) item.SelectSharedRoot(path);
+                CloudDirectoryConflict.SelectKuaishouRoot(items, path);
+                foreach (var item in items.Where(item => !item.IsKuaishou)) item.SelectSharedRoot(path);
                 selection.Text = $"统一根目录：{path}\n示例：{items[0].Account} → {items[0].Selected}";
                 refreshRows?.Invoke();
             }
@@ -386,7 +507,7 @@ public partial class SystemServicesView : UserControl
         }
         var detail = new StackPanel { Spacing = 6, Children =
         {
-            new TextBlock { Text = $"上传工作目录 · {items.Count} 个账号", FontWeight = FontWeight.SemiBold },
+            new TextBlock { Text = $"目录差异 · {items.Count} 项", FontWeight = FontWeight.SemiBold },
             actions, selection
         } };
         body.Children.Add(new Border { Padding = new Thickness(10), BorderThickness = new Thickness(1),
@@ -415,7 +536,7 @@ public partial class SystemServicesView : UserControl
             {
                 try
                 {
-                    var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "选择上传工作目录", AllowMultiple = false });
+                    var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = item.IsArchive ? "选择归档目录" : "选择上传工作目录", AllowMultiple = false });
                     if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
                     item.Select(path);
                     RefreshIndividualChoice();

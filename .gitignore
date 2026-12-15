@@ -25,5 +25,6 @@ models/
 
 # Packaging outputs and local redistributables
 artifacts/
+/tools/ImageUploadProbe/publish/
 packaging/dependencies/*
 !packaging/dependencies/.gitkeep

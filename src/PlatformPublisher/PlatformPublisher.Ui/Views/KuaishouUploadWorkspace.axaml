@@ -37,25 +37,18 @@
                     <ListBox.Styles>
                         <Style Selector="ListBoxItem">
                             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                            <Setter Property="Classes.quotaReached" Value="{Binding IsQuotaReached}" />
-                        </Style>
-                        <Style Selector="ListBoxItem.quotaReached /template/ ContentPresenter">
-                            <Setter Property="Background" Value="#E8F5EC" />
-                        </Style>
-                        <Style Selector="ListBoxItem.quotaReached:pointerover:not(:selected) /template/ ContentPresenter">
-                            <Setter Property="Background" Value="#DDF0E4" />
-                        </Style>
-                        <Style Selector="ListBoxItem.quotaReached:selected /template/ ContentPresenter">
-                            <Setter Property="Background" Value="#D0EBDA" />
-                            <Setter Property="BorderBrush" Value="#218653" />
-                            <Setter Property="BorderThickness" Value="1" />
                         </Style>
                     </ListBox.Styles>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                                 <StackPanel Spacing="2">
-                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="5" ToolTip.Tip="{Binding LoginStatusText}">
+                                        <Ellipse Width="7" Height="7" Fill="{Binding LoginStatusBrush}" VerticalAlignment="Center"
+                                                 AutomationProperties.Name="{Binding LoginStatusText}" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </Grid>
                                     <TextBlock Text="{Binding Summary}" FontSize="12" Classes="pageSummary" TextTrimming="CharacterEllipsis" />
                                     <StackPanel Spacing="3" Orientation="Horizontal" IsVisible="{Binding HasQueueStatus}">
                                         <Ellipse Width="6" Height="6" Fill="#117046" VerticalAlignment="Center" />

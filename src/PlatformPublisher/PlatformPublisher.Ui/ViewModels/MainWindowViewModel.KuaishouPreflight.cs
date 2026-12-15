@@ -31,6 +31,7 @@ public sealed partial class MainWindowViewModel
         KuaishouPersonalConfig config, IReadOnlyList<string> targets, PublishJob[] jobs, CancellationToken ct)
     {
         bool download = false, text = false, poster = false, upload = false, form = false, missingCommitment = false;
+        var nativeUpload = false;
         var enterprise = request.Platform == PublishPlatform.KuaishouEnterpriseRevenue;
         var jobsByDir = jobs.ToLookup(j => Path.GetFullPath(j.ProjectDirectory), StringComparer.OrdinalIgnoreCase);
         foreach (var directory in targets)
@@ -51,6 +52,7 @@ public sealed partial class MainWindowViewModel
                         artifacts?.UploadStatus);
                 if (!request.Force && completed && !WasKuaishouUploadStoppedBeforeReview(directory, request.Platform)) continue;
                 upload = true;
+                nativeUpload |= _kuaishouUploadService.UsesNativeDraft(request.Platform, directory, config);
                 var workflow = KuaishouArtifactColumnStatusReader.ResolveDirectories(directory).WorkflowDirectory;
                 var saved = new KuaishouPersonalUploadStateStore().Load(workflow, request.Platform);
                 if (request.Force || !saved.FirstPageCompleted || string.IsNullOrWhiteSpace(saved.MiniSeriesId))
@@ -70,34 +72,45 @@ public sealed partial class MainWindowViewModel
         }
         if (download)
         {
-            var source = DramaSourceConfigurationValidator.Check(_dramaSettings.LoadClientSettings());
+            var settings = _dramaSettings.LoadClientSettings().Clone();
+            if (request.DramaSourceChain is { } chain)
+                settings.DramaSourceChain = chain;
+            var source = DramaSourceConfigurationValidator.Check(settings);
             if (!source.IsConfigured) issues.Add(source.Message);
         }
         if (upload)
         {
             issues.AddRange(KuaishouConfigurationValidator.Validate(config).Select(issue => "快手 → 发布配置：" + issue));
-            var needsIdentity = form || KuaishouUploadTransport.IsApi(config.UploadTransport);
+            var needsApiSession = nativeUpload || KuaishouUploadTransport.IsApi(config.UploadTransport);
+            var needsIdentity = form || needsApiSession;
             if (missingCommitment)
                 issues.Add("上传资料：项目缺少承诺函，请在快手 → 发布配置选择有效的承诺函 PDF 或 Word 模板。");
             if (needsIdentity && string.IsNullOrWhiteSpace(config.KuaishouNickname))
-                issues.Add("快手 → 发布配置 → 登录授权：缺少快手昵称。");
-            if (needsIdentity && string.IsNullOrWhiteSpace(config.AdvertiserId) && string.IsNullOrWhiteSpace(config.KuaishouId))
-                issues.Add("快手 → 发布配置 → 登录授权：缺少用户快手号 ID。");
+                issues.Add("快手 → 发布配置 → 账号与上传：缺少快手昵称。");
             if (needsIdentity && !enterprise && string.IsNullOrWhiteSpace(config.Username) && string.IsNullOrWhiteSpace(config.RealName))
-                issues.Add("快手 → 发布配置 → 分账配置：缺少个人版用户名。");
-            try
-            {
-                if (KuaishouUploadTransport.IsApi(config.UploadTransport))
-                    _ = KuaishouAuthCookies.Load(config.SessionAuthStatePath);
-                else if (!File.Exists(config.SessionAuthStatePath))
-                    throw new FileNotFoundException();
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-            {
-                issues.Add("快手登录态缺失或无法读取，请在当前账号打开经营者管理平台并扫码登录。");
-            }
+                issues.Add("快手 → 发布配置 → 播出与人员：缺少制片人姓名。");
         }
         return issues;
+    }
+
+    private KuaishouQueueSessionManager CreateQueueSession(KuaishouPipelineRequest request, CancellationToken stop)
+    {
+        var account = new PublishJob
+        {
+            Platform = request.Platform, AccountId = request.AccountId, AccountName = request.AccountName,
+            ConfigPath = request.ConfigPath,
+        };
+        var edition = KsSettleEdition(request.Platform);
+        void Report(string message)
+        {
+            var line = $"「{request.AccountName}」{message}";
+            AppendActivityLog(line);
+            if (IsViewingKuaishouRun(request)) SetStatusMessage(line);
+        }
+
+        var login = new KuaishouQueueLogin(account, _kuaishouSessionService, Report,
+            result => KsSettleLogins.ConfirmLogin(account.AccountId, edition, result));
+        return new(login, stop);
     }
 
     internal static IReadOnlyList<string> CheckKuaishouAiConfiguration(ClientSettings settings, bool text, bool poster)

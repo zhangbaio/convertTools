@@ -50,7 +50,7 @@ public static class TikTokDailyAnalyticsExcelService
             row.Append(
                 TextCell(item.Date.ToString("M.d", CultureInfo.InvariantCulture), 0U),
                 NumberCell(item.ValidViews / 10000d, 3U),
-                NumberCell(item.TotalViews / 10000d, 3U));
+                item.TotalViews is { } totalViews ? NumberCell(totalViews / 10000d, 3U) : new Cell());
             sheetData.Append(row);
         }
 

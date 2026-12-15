@@ -1,7 +1,7 @@
 namespace PlatformPublisher.Kuaishou.Publishing;
 
 /// <summary>
-/// 同一个快手分账账号上，信鸽派来的剧按任务队列并发数同时开工。上传槽位仍由调用方共用。
+/// 为同一个快手分账账号排队，调用方按快手全局并发配置安排执行，并在开工前申请共享项目名额。
 /// </summary>
 public sealed class KuaishouDispatchLane<T>
 {

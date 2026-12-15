@@ -91,6 +91,7 @@ public sealed class CloudConfigButtons : UserControl
             if (upload) await SystemServicesView.UploadCloudConfigAsync(owner, vm, service, ks);
             else await SystemServicesView.DownloadCloudConfigAsync(owner, vm, service, ks);
         }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             await InfoDialog.ShowAsync(owner, ex.Message, "同步配置失败", 520, 180);

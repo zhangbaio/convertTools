@@ -1,0 +1,25 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PlatformPublisher.Desktop.Views.IqiyiAccountEditorWindow"
+        Title="爱奇艺账号" Width="570" SizeToContent="Height" CanResize="False" WindowStartupLocation="CenterOwner">
+    <StackPanel Margin="16,12" Spacing="10">
+        <Grid ColumnDefinitions="120,*,Auto" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="8">
+            <TextBlock Text="账号名称" VerticalAlignment="Center" />
+            <TextBox Grid.Column="1" Grid.ColumnSpan="2" x:Name="AccountNameInput" AutomationProperties.Name="账号名称" />
+            <TextBlock Grid.Row="1" Text="平台 ID（可选）" VerticalAlignment="Center" />
+            <TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" x:Name="PlatformIdInput" AutomationProperties.Name="平台 ID" />
+            <TextBlock Grid.Row="2" Text="项目根目录" VerticalAlignment="Center" />
+            <TextBox Grid.Row="2" Grid.Column="1" x:Name="ProjectRootInput" AutomationProperties.Name="项目根目录" />
+            <Button Grid.Row="2" Grid.Column="2" Content="选择目录" Tag="project" Click="OnFolderClick" />
+            <TextBlock Grid.Row="3" Text="资料包输出目录" VerticalAlignment="Center" />
+            <TextBox Grid.Row="3" Grid.Column="1" x:Name="OutputRootInput" AutomationProperties.Name="资料包输出目录" />
+            <Button Grid.Row="3" Grid.Column="2" Content="选择目录" Tag="output" Click="OnFolderClick" />
+        </Grid>
+        <TextBlock Text="目录留空时使用发布方案中的目录。账号输出目录下会按账号分别存放资料包。" TextWrapping="Wrap" />
+        <TextBlock x:Name="ErrorText" TextWrapping="Wrap" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button Content="取消" Click="OnCancelClick" />
+            <Button Content="保存账号" Classes="accent" Click="OnSaveClick" />
+        </StackPanel>
+    </StackPanel>
+</Window>

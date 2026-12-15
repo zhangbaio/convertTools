@@ -58,8 +58,8 @@ internal sealed class XingeRemoteQuotaCache
         if (!TryGet(accountId, identity, now, out var quota))
             return "";
         return quota.Uploaded is { } uploaded && quota.Limit is > 0
-            ? $"已达上限 {uploaded}/{quota.Limit}"
-            : "已达上限";
+            ? $"XINGE 派单额度已满 {uploaded}/{quota.Limit}"
+            : "XINGE 派单额度已满";
     }
 
     public HashSet<string> GetFullAccountIds(string? identity, DateTimeOffset now)

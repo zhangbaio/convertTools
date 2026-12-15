@@ -29,18 +29,105 @@ public sealed class KuaishouPublishInfoServiceTests
             {
                 Assert.False(body.TryGetProperty("response_format", out _));
                 Assert.False(body.TryGetProperty("max_completion_tokens", out _));
-                Assert.Equal("只生成合法 JSON。", body.GetProperty("messages")[0].GetProperty("content").GetString());
+                var prompt = body.GetProperty("messages")[0].GetProperty("content").GetString();
+                Assert.StartsWith("只生成合法 JSON。", prompt);
+                Assert.Contains("rewrite_description", prompt);
             });
             Assert.Contains("被截断", UserPrompt(handler.Bodies[1]));
             Assert.Contains("有效的 JSON 对象", UserPrompt(handler.Bodies[2]));
             Assert.Contains(progress.Messages, message => message.Contains("finish_reason=length") && message.Contains("HTTP 200"));
             Assert.Contains(progress.Messages, message => message.Contains("第 3/3 次请求") && message.Contains("已通过校验"));
             Assert.Contains("新剧名：归途灯火", File.ReadAllText(path));
+            Assert.Contains("原简介：原来的简介。", File.ReadAllText(path));
+            Assert.Contains($"简介：{Synopsis()}", File.ReadAllText(path));
+            using var input = JsonDocument.Parse(UserPrompt(handler.Bodies[0]));
+            Assert.Equal("原来的简介。", input.RootElement.GetProperty("synopsis").GetString());
+            Assert.True(input.RootElement.GetProperty("rewrite_description").GetBoolean());
+            Assert.Equal(200, input.RootElement.GetProperty("description_max_length").GetInt32());
+            Assert.Equal(2, KuaishouSeriesDraftClient.ReadAudienceGender(Path.GetDirectoryName(path)!, enterprise: true));
         }
         finally
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task RepairsOnlyFailedFieldsAndResolvesCandidateNumbersBeforeWriting()
+    {
+        var first = PublishPayload();
+        first["short_title"] = "太短";
+        first["tags"] = JsonSerializer.SerializeToNode(new[] { "家庭", "乡村", "目录之外" });
+        first["categories"] = JsonSerializer.SerializeToNode(new[] { 42 });
+        first["plots"] = JsonSerializer.SerializeToNode(new[] { 1 });
+        using var handler = new Replies(
+            Completion(first.ToJsonString()),
+            Completion("""{"title":"不应覆盖","short_title":"灯火再亮起来","tags":[1,2,42],"categories":[2]}"""),
+            Completion("""{"short_title":"太短","categories":[42],"tags":[1,"2",3]}"""));
+        using var http = new HttpClient(handler);
+        var catalog = KuaishouSeriesCatalog.Parse("""
+            {"miniSeriesTagIdList":[{"tagId":17,"tagName":"家庭"},{"tagId":23,"tagName":"乡村"},{"tagId":31,"tagName":"年代"}],
+             "plotList":[{"plotId":41,"plotDesc":"守护家人"}]}
+            """);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
+        try
+        {
+            var path = CreateInfo(directory.FullName);
+            await new KuaishouPublishInfoService(http, (_, _) => Task.FromResult(catalog)).PrepareAsync(
+                directory.FullName, new(), new("https://example.test/v1", "test-key", "test-model", 10, "只生成合法 JSON。"),
+                rewrite: true, autoFill: true, enterprise: false, progress: null, CancellationToken.None,
+                preparedVideoPath: Path.Combine(directory.FullName, "no-video-needed.mp4"));
+
+            using var firstInput = JsonDocument.Parse(UserPrompt(handler.Bodies[0]));
+            var categories = firstInput.RootElement.GetProperty("category_option_ids");
+            Assert.Equal(2, categories[1].GetProperty("id").GetInt32());
+            Assert.Equal("乡村", categories[1].GetProperty("label").GetString());
+
+            using var secondInput = JsonDocument.Parse(UserPrompt(handler.Bodies[1]));
+            var secondRetry = secondInput.RootElement.GetProperty("retry");
+            Assert.Equal(new[] { "short_title", "tags", "categories" },
+                secondRetry.GetProperty("fields").EnumerateArray().Select(field => field.GetString()));
+            Assert.Equal("归途灯火", secondRetry.GetProperty("keep_fields").GetProperty("title").GetString());
+
+            using var thirdInput = JsonDocument.Parse(UserPrompt(handler.Bodies[2]));
+            var thirdRetry = thirdInput.RootElement.GetProperty("retry");
+            Assert.Equal("tags", Assert.Single(thirdRetry.GetProperty("fields").EnumerateArray()).GetString());
+            Assert.Equal("灯火再亮起来", thirdRetry.GetProperty("keep_fields").GetProperty("short_title").GetString());
+
+            var info = await File.ReadAllTextAsync(path);
+            Assert.Contains("新剧名：归途灯火", info);
+            Assert.Contains("短标题：灯火再亮起来", info);
+            Assert.Contains("标签：家庭 乡村 年代", info);
+            using var written = JsonDocument.Parse(await File.ReadAllTextAsync(
+                Path.Combine(Path.GetDirectoryName(path)!, "kuaishou-auto-fill.json")));
+            Assert.Equal(23, written.RootElement.GetProperty("tag_list")[0].GetInt32());
+            Assert.Equal(41, written.RootElement.GetProperty("plot_list")[0].GetInt32());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task PreservedShortTitleRemainsValidWhenRepairingTheMainTitle()
+    {
+        var first = PublishPayload();
+        first["title"] = "无";
+        using var handler = new Replies(
+            Completion(first.ToJsonString()),
+            Completion("""{"title":"灯火再亮起来"}"""),
+            Completion("""{"title":"归途灯火"}"""));
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
+        try
+        {
+            var path = CreateInfo(directory.FullName);
+            await PrepareAsync(directory.FullName, http);
+            using var thirdInput = JsonDocument.Parse(UserPrompt(handler.Bodies[2]));
+            var retry = thirdInput.RootElement.GetProperty("retry");
+            Assert.Equal("title", Assert.Single(retry.GetProperty("fields").EnumerateArray()).GetString());
+            Assert.Equal("灯火再亮起来", retry.GetProperty("keep_fields").GetProperty("short_title").GetString());
+            Assert.Contains("短标题：灯火再亮起来", await File.ReadAllTextAsync(path));
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]
@@ -60,7 +147,7 @@ public sealed class KuaishouPublishInfoServiceTests
             Assert.Equal("disabled", body.GetProperty("thinking").GetProperty("type").GetString());
             Assert.False(body.TryGetProperty("response_format", out _));
             Assert.False(body.TryGetProperty("max_completion_tokens", out _));
-            Assert.Equal("只生成合法 JSON。", body.GetProperty("messages")[0].GetProperty("content").GetString());
+            Assert.StartsWith("只生成合法 JSON。", body.GetProperty("messages")[0].GetProperty("content").GetString());
         }
         finally
         {
@@ -151,11 +238,77 @@ public sealed class KuaishouPublishInfoServiceTests
 
     private static string ValidCompletion() => JsonSerializer.Serialize(new
     {
-        title = "归途灯火", short_title = "灯火再亮起来", description = Synopsis(), tags = new[] { "家庭", "误会", "团圆" },
+        title = "归途灯火", short_title = "灯火再亮起来", description = Synopsis(), tags = new[] { "家庭", "乡村", "年代" },
+        audience = "女频",
     });
+
+    [Theory]
+    [InlineData("不限", 3)]
+    [InlineData("无效受众", 1)]
+    public async Task Rewrite_updates_valid_audience_or_preserves_existing_fields(string answer, int expected)
+    {
+        var response = PublishPayload();
+        response["audience"] = answer;
+        using var handler = new Replies(Completion(response.ToJsonString()));
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-audience-");
+        try
+        {
+            var workflow = Path.GetDirectoryName(CreateInfo(directory.FullName))!;
+            var enterprise = Path.Combine(workflow, "kuaishou-enterprise-auto-fill.json");
+            var personal = Path.Combine(workflow, "kuaishou-auto-fill.json");
+            await File.WriteAllTextAsync(enterprise, """{"audience_gender":1,"audience_gender_label":"男频","plot_list":[17]}""");
+            await File.WriteAllTextAsync(personal, """{"audience_gender":2}""");
+
+            await PrepareAsync(directory.FullName, http);
+
+            Assert.Equal(expected, KuaishouSeriesDraftClient.ReadAudienceGender(workflow, enterprise: true));
+            Assert.Equal(2, KuaishouSeriesDraftClient.ReadAudienceGender(workflow, enterprise: false));
+            using var result = JsonDocument.Parse(await File.ReadAllTextAsync(enterprise));
+            Assert.Equal(17, result.RootElement.GetProperty("plot_list")[0].GetInt32());
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Missing_audience_retries_and_stops_if_the_project_has_no_valid_value()
+    {
+        var response = PublishPayload();
+        response.Remove("audience");
+        var reply = Completion(response.ToJsonString());
+        using var handler = new Replies(reply, reply, reply);
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-audience-");
+        try
+        {
+            var path = CreateInfo(directory.FullName);
+            var workflow = Path.GetDirectoryName(path)!;
+            await File.WriteAllTextAsync(Path.Combine(workflow, "kuaishou-enterprise-auto-fill.json"),
+                """{"audience_gender":"无效","audience_gender_label":"未知"}""");
+
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => PrepareAsync(directory.FullName, http));
+
+            Assert.Contains("剧集受众", failure.Message);
+            Assert.Equal(KuaishouPublishInfoService.MaxAttempts, handler.Bodies.Count);
+            Assert.Equal(SyntheticInfo, await File.ReadAllTextAsync(path));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
 
     private static string UserPrompt(JsonElement body) =>
         body.GetProperty("messages")[1].GetProperty("content").GetString()!;
+
+    [Fact]
+    public void Model_actors_preserve_verified_credit_and_only_fill_missing_name()
+    {
+        var actors = KuaishouPublishInfoService.ReadActors(Json("""
+            {"actors":[{"roleName":"归村医生","actorName":"项目演员","gender":"男"},
+                       {"roleName":"合作伙伴","actorName":"未经证实的署名","gender":"女"}]}
+            """), "项目演员饰演归村医生，和合作伙伴共同经营诊所。");
+        var complete = KuaishouPersonalFormResolver.CompleteActors(new(), actors);
+        Assert.Equal(new KuaishouPersonalActor("项目演员", "男", "归村医生"), complete[0]);
+        Assert.Equal(new KuaishouPersonalActor("苏晚晴", "女", "合作伙伴"), complete[1]);
+    }
 
     private static (HttpStatusCode, string) Completion(string text, string finish = "stop") =>
         (HttpStatusCode.OK, JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = finish, message = new { content = text } } } }));
@@ -213,16 +366,16 @@ public sealed class KuaishouPublishInfoServiceTests
     {
         var config = new KuaishouPersonalConfig();
         var valid = Json("""
-            {"title":"归途灯火","short_title":"灯火再亮起来","description":"DESCRIPTION","tags":["家庭","误会","团圆"],"audience":"女频","categories":["家庭"],"plots":["守护家人"]}
+            {"title":"归途灯火","short_title":"灯火再亮起来","description":"DESCRIPTION","tags":["家庭","乡村","年代"],"audience":"女频","categories":["家庭"],"plots":["守护家人"]}
             """.Replace("DESCRIPTION", Synopsis()));
 
         Assert.Empty(KuaishouPublishInfoService.Validate(valid, config, "原来的剧名", "原来的简介。", true, true, ""));
 
         var shortSynopsis = Json("""
-            {"title":"归途灯火","short_title":"灯火再亮起来","description":"太短了。","tags":["家庭","误会","团圆"],"audience":"女","categories":["不存在"],"plots":["守护家人"]}
+            {"title":"归途灯火","short_title":"灯火再亮起来","description":"太短了。","tags":["家庭","乡村","年代"],"audience":"女","categories":["不存在"],"plots":["守护家人"]}
             """);
         var issues = KuaishouPublishInfoService.Validate(shortSynopsis, config, "原来的剧名", "原来的简介。", true, true, "");
-        Assert.Contains(issues, issue => issue.Contains("简介", StringComparison.Ordinal));
+        Assert.Contains(issues, issue => issue.Contains("100–200", StringComparison.Ordinal));
         Assert.Contains(issues, issue => issue.Contains("短剧分类", StringComparison.Ordinal));
     }
 
@@ -241,6 +394,7 @@ public sealed class KuaishouPublishInfoServiceTests
             ("tags", "[\"家庭 团圆\",\"误会\",\"成长\"]", "分隔符"),
             ("tags", "[\"家庭\",\"误会\",42]", "非空字符串"),
             ("tags", "\"家庭 误会 团圆\"", "数组"),
+            ("tags", "[\"家庭\",\"乡村\",\"目录外标签\"]", "tag_options"),
             ("audience", "\"女\"", "目标观众"),
             ("categories", "[\"家庭\",\"家庭\"]", "短剧分类不能重复"),
             ("plots", "[\"守护家人\",\"守护家人\"]", "情节不能重复"),
@@ -256,7 +410,7 @@ public sealed class KuaishouPublishInfoServiceTests
     }
 
     [Fact]
-    public void Only_filling_fields_preserves_existing_title_and_requires_a_final_period()
+    public void Only_filling_fields_preserves_existing_title_and_ignores_model_description()
     {
         const string existingTitle = "旧剧名·续";
         var payload = PublishPayload();
@@ -271,82 +425,86 @@ public sealed class KuaishouPublishInfoServiceTests
         var issues = KuaishouPublishInfoService.Validate(Json(payload.ToJsonString()),
             config, "原来的剧名", "原来的简介。", false, true, existingTitle);
         Assert.Contains(issues, issue => issue.Contains("新剧名必须保持"));
-        Assert.Contains(issues, issue => issue.Contains("句号"));
+        Assert.DoesNotContain(issues, issue => issue.Contains("句号"));
     }
 
     private static System.Text.Json.Nodes.JsonObject PublishPayload() =>
         System.Text.Json.Nodes.JsonNode.Parse("""
-            {"title":"归途灯火","short_title":"灯火再亮起来","description":"DESCRIPTION","tags":["家庭","误会","团圆"],
+            {"title":"归途灯火","short_title":"灯火再亮起来","description":"DESCRIPTION","tags":["家庭","乡村","年代"],
              "audience":"女频","categories":["家庭"],"plots":["守护家人"]}
             """.Replace("DESCRIPTION", Synopsis()))!.AsObject();
 
-    [Fact]
-    public void Compliance_prompt_keeps_a_short_rule_and_omits_the_lexicon()
+    [Theory]
+    [InlineData(99, false)]
+    [InlineData(100, true)]
+    [InlineData(200, true)]
+    [InlineData(201, false)]
+    public void Rewrite_validates_length_including_final_punctuation(int length, bool valid)
     {
-        var json = KuaishouPublishInfoService.BuildCompliance().ToJsonString(
-            new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-
-        Assert.Contains("改成中性说法", json);
-        Assert.DoesNotContain("title_forbidden", json);
-        Assert.DoesNotContain("synopsis_forbidden", json);
+        var payload = PublishPayload();
+        payload["description"] = new string('文', length - 1) + "。";
+        var issues = KuaishouPublishInfoService.Validate(Json(payload.ToJsonString()), new(),
+            "原剧名", "原简介。", true, true, "");
+        Assert.Equal(valid, issues.Count == 0);
     }
 
     [Fact]
-    public async Task Policy_hit_retry_does_not_send_the_matched_term_back_to_the_model()
+    public async Task Invalid_synopsis_retries_from_original_and_preserves_previous_version()
     {
-        const string forbidden = "锆石禁词";
-        var config = new KuaishouPersonalConfig
-        {
-            DramaTitlePolicyJson = "{\"categories\":{\"自定义\":[\"" + forbidden + "\"]}}",
-        };
-        var hit = JsonSerializer.Serialize(new
-        {
-            title = forbidden,
-            short_title = "灯火再亮起来",
-            description = Synopsis(),
-            tags = new[] { "家庭", "误会", "团圆" },
-        });
-        using var handler = new Replies(Completion(hit), Completion(ValidCompletion()));
+        var response = PublishPayload();
+        response["description"] = "字数不合格。";
+        var reply = Completion(response.ToJsonString());
+        using var handler = new Replies(reply, reply, reply);
         using var http = new HttpClient(handler);
         var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
         try
         {
-            CreateInfo(directory.FullName);
+            var path = CreateInfo(directory.FullName);
+            const string existing = "原剧名：原来的剧名\n原简介：真实原简介。\n简介：以前已确认的发布简介。\n";
+            await File.WriteAllTextAsync(path, existing);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => PrepareAsync(directory.FullName, http));
+            Assert.Equal(existing, await File.ReadAllTextAsync(path));
+            Assert.Equal(3, handler.Bodies.Count);
+            Assert.All(handler.Bodies, body =>
+            {
+                using var input = JsonDocument.Parse(UserPrompt(body));
+                Assert.Equal("真实原简介。", input.RootElement.GetProperty("synopsis").GetString());
+            });
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Legacy_word_lists_are_ignored_without_retrying_a_valid_form()
+    {
+        const string title = "锆石旧词";
+        var config = JsonSerializer.Deserialize<KuaishouPersonalConfig>("""
+            {"Username":"保留原配置","DramaTitlePolicyJson":{"categories":{"自定义":["锆石旧词"]}},
+             "SynopsisPolicyJson":"旧词库格式不再校验","ContentPolicyMigrated":true}
+            """)!;
+        Assert.Equal("保留原配置", config.Username);
+        Assert.Empty(KuaishouConfigurationValidator.Validate(config));
+        var saved = JsonSerializer.Serialize(config);
+        Assert.DoesNotContain("DramaTitlePolicyJson", saved);
+        Assert.DoesNotContain("SynopsisPolicyJson", saved);
+
+        var payload = PublishPayload();
+        payload["title"] = title;
+        using var handler = new Replies(Completion(payload.ToJsonString()));
+        using var http = new HttpClient(handler);
+        var directory = Directory.CreateTempSubdirectory("kuaishou-legacy-lexicon-");
+        try
+        {
+            var path = CreateInfo(directory.FullName);
             await new KuaishouPublishInfoService(http).PrepareAsync(directory.FullName, config,
                 new("https://ark.cn-beijing.volces.com/api/v3", "test-key", "doubao-seed-2-1-lite-260915", 10, "只生成合法 JSON。"),
                 rewrite: true, autoFill: false, enterprise: true, progress: null, CancellationToken.None);
 
-            Assert.Equal(2, handler.Bodies.Count);
-            Assert.DoesNotContain(forbidden, UserPrompt(handler.Bodies[0]));
-            Assert.DoesNotContain("title_forbidden", UserPrompt(handler.Bodies[0]));
-            Assert.Contains("中性说法", UserPrompt(handler.Bodies[1]));
-            Assert.DoesNotContain(forbidden, UserPrompt(handler.Bodies[1]));
+            using var prompt = JsonDocument.Parse(UserPrompt(Assert.Single(handler.Bodies)));
+            Assert.False(prompt.RootElement.TryGetProperty("compliance", out _));
+            Assert.Contains($"新剧名：{title}", await File.ReadAllTextAsync(path));
         }
-        finally
-        {
-            directory.Delete(recursive: true);
-        }
-    }
-
-    [Fact]
-    public void Policy_hits_are_scoped_and_detect_combinations()
-    {
-        var config = new KuaishouPersonalConfig
-        {
-            DramaTitlePolicyJson = """{"categories":{"自定义":["剧名禁词"]}}""",
-            SynopsisPolicyJson = """
-                {"categories":{"自定义":["简介禁词"]},"concept_groups":{"甲":["阿一"],"乙":["阿二"]},
-                 "combination_rules":[{"category":"甲乙组合","required_groups":["甲","乙"]}]}
-                """,
-        };
-        var payload = Json("""{"title":"剧名禁词","short_title":"","description":"阿一遇见了阿二。","tags":[]}""");
-
-        var hits = KuaishouPublishInfoService.PolicyHits(payload, config, rewrite: true);
-        Assert.Contains(hits, hit => hit.Contains("剧名禁词", StringComparison.Ordinal));
-        Assert.Contains(hits, hit => hit.Contains("甲乙组合", StringComparison.Ordinal));
-
-        var keepTitle = KuaishouPublishInfoService.PolicyHits(payload, config, rewrite: false);
-        Assert.DoesNotContain(keepTitle, hit => hit.Contains("剧名禁词", StringComparison.Ordinal));
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]

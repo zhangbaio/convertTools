@@ -11,11 +11,13 @@ public partial class ClientUpdateDialog : Window
 
     public ClientUpdateDialog() => InitializeComponent();
 
-    protected override void OnOpened(EventArgs e)
+    public static Task ShowAsync(Window owner, ClientUpdateViewModel model)
     {
-        base.OnOpened(e);
-        if (DataContext is ClientUpdateViewModel model)
-            _operation = model.CheckAsync(_lifetime.Token);
+        if (!owner.IsVisible)
+            return Task.CompletedTask;
+
+        var dialog = new ClientUpdateDialog { DataContext = model };
+        return dialog.ShowDialog(owner);
     }
 
     private void OnPrimaryActionClick(object? sender, RoutedEventArgs e)

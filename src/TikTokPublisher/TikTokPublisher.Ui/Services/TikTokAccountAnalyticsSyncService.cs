@@ -40,7 +40,6 @@ public static class TikTokAccountAnalyticsSyncService
         var name = string.IsNullOrWhiteSpace(account.DisplayName) ? account.Id : account.DisplayName;
         var mode = TikTokUploadChannels.IsApi(account.TiktokUploadStrategy) ? " 接口统计 ·" : "";
         var prefix = $"[{name}]{mode}";
-        var client = new TikTokAccountAnalyticsClient();
         var failures = new List<string>();
         log?.Invoke($"{prefix} 正在拉取原剧管理上架数据");
         try
@@ -51,14 +50,34 @@ public static class TikTokAccountAnalyticsSyncService
         }
         catch (Exception ex) when (IsRequestFailure(ex, ct) || ex is SqliteException or IOException or UnauthorizedAccessException)
         {
-            failures.Add($"上架数据更新失败，已保留原缓存：{DescribeFailure(ex)}");
+            failures.Add($"[{name}] 上架数据更新失败，已保留原缓存：{DescribeFailure(ex)}");
         }
 
+        try
+        {
+            await SyncPlaybackAsync(account, store, log, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsRequestFailure(ex, ct) || ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            failures.Add(DescribeFailure(ex));
+        }
+
+        if (failures.Count > 0)
+            throw new InvalidOperationException(string.Join("；", failures));
+    }
+
+    public static async Task SyncPlaybackAsync(
+        TikTokAccountProfile account, TikTokAccountAnalyticsStore store, Action<string>? log, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var name = string.IsNullOrWhiteSpace(account.DisplayName) ? account.Id : account.DisplayName;
+        var prefix = $"[{name}] 接口统计 ·";
+        var client = new TikTokAccountAnalyticsClient();
+        var failures = new List<string>();
         var (cookie, proxy) = ReadConnection(account, name);
-        var today = DateOnly.FromDateTime(DateTime.Now);
-        var dailyThrough = TikTokSeriesCatalogSyncService.BeijingDate(DateTimeOffset.UtcNow);
+        var today = TikTokSeriesCatalogSyncService.BeijingDate(DateTimeOffset.UtcNow);
         foreach (var (windowStart, windowEnd) in
-                 TikTokAccountAnalyticsLogic.DailySyncWindows(store.ListDaily(account.Id), dailyThrough))
+                 TikTokAccountAnalyticsLogic.DailySyncWindows(store.ListDaily(account.Id), today))
         {
             ct.ThrowIfCancellationRequested();
             log?.Invoke($"{prefix} 正在拉取 {windowStart:yyyy-MM-dd} 至 {windowEnd:yyyy-MM-dd} 的每日播放");
@@ -120,12 +139,11 @@ public static class TikTokAccountAnalyticsSyncService
     internal static (string Cookie, TikTokProxyHelper.ProxyConfig? Proxy) ReadConnection(
         TikTokAccountProfile account, string name, string? host = null)
     {
-        var authPath = host is null
-            ? Environment.ExpandEnvironmentVariables((account.TiktokStorageStatePath ?? "").Trim())
-            : EmbeddedBrowserLoginHelper.ResolveAuthPath(account);
+        var authPath = EmbeddedBrowserLoginHelper.ResolveAuthPath(account);
         if (string.IsNullOrWhiteSpace(authPath) || !File.Exists(authPath))
             throw new InvalidOperationException($"[{name}] 还没有登录态，请先在浏览器页登录这个账号。");
 
+        host ??= new Uri(TikTokApiSites.Origin(account.TiktokApiSite)).Host;
         var cookie = TikTokAccountAnalyticsClient.ReadCookieHeader(authPath, host);
         if (string.IsNullOrWhiteSpace(cookie))
             throw new InvalidOperationException($"[{name}] 登录态里没有可用的 Cookie，请重新登录。");

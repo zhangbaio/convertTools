@@ -394,7 +394,7 @@ public partial class TikTokAccountAnalyticsView : UserControl
         var loaded = LoadPlaybackRows(_store);
         var lastFetched = loaded.SelectMany(item => item.rows).Select(row => row.FetchedAt).Max();
         LastFetchedText.Text = lastFetched is { } time ? $"播放数据最近拉取 · {time.ToLocalTime():yyyy-MM-dd HH:mm}" : "播放数据最近拉取 · 暂无记录";
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var today = TikTokSeriesCatalogSyncService.BeijingDate(DateTimeOffset.UtcNow);
         var start = _dailyRangeDays <= 0 ? DateOnly.MinValue : today.AddDays(-(_dailyRangeDays - 1));
         var dates = loaded.SelectMany(item => item.rows.Select(row => row.Date))
             .Where(date => date >= start)
@@ -412,7 +412,7 @@ public partial class TikTokAccountAnalyticsView : UserControl
                 color,
                 dates.Select(date => AnalyticsChartPoint.ForPlayback(
                     date.ToString("MM-dd"),
-                    byDate.TryGetValue(date, out var row) ? row.ValidViews : double.NaN,
+                    byDate.TryGetValue(date, out var row) && row.HasValidViews ? row.ValidViews : double.NaN,
                     date.ToString("yyyy-MM-dd"))).ToList()));
         }
 

@@ -24,18 +24,36 @@ public sealed class KuaishouPlayStatisticsTests : IDisposable
         Assert.Equal(new DateOnly(2026, 10, 31), visible[^1]);
     }
 
-    [Fact]
-    public void RefreshKeepsSavedDaysExceptTheLatest()
+    [Theory]
+    [InlineData(2027, 1, 1, 2026, 12, 31)]
+    [InlineData(2024, 3, 1, 2024, 2, 29)]
+    [InlineData(2026, 3, 1, 2026, 2, 28)]
+    [InlineData(2026, 12, 11, 2026, 11, 30)]
+    public void PreviousMonthUsesCalendarBoundaries(int year, int month, int day, int previousYear, int previousMonth, int days)
     {
-        var window = KuaishouPlayWindow.Dates(Today);
-        var refresh = KuaishouPlayWindow.DatesToRefresh(window, [window[0], window[^1]]);
-        Assert.Contains(window[^1], refresh);
-        Assert.DoesNotContain(window[0], refresh);
-        Assert.Contains(window[1], refresh);
+        var today = new DateOnly(year, month, day);
+        Assert.Equal((new DateOnly(previousYear, previousMonth, 1), new DateOnly(previousYear, previousMonth, days)),
+            KuaishouPlayWindow.PreviousMonth(today));
     }
 
     [Fact]
-    public void StoreKeepsEditionsSeparateAndDropsDaysOutsideTheWindow()
+    public void CollectionBackfillsMissingMonthDaysAndRequestsAtMostThirtyDaysAtOnce()
+    {
+        var today = new DateOnly(2026, 12, 11);
+        var saved = KuaishouPlayWindow.Dates(today);
+        var missing = KuaishouPlayWindow.CollectionRanges(today, saved, 10, refreshRollingWindow: false);
+        Assert.Equal((new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 10)), Assert.Single(missing));
+
+        var ranges = KuaishouPlayWindow.CollectionRanges(new DateOnly(2027, 1, 31), [], 10, refreshRollingWindow: true);
+        Assert.Equal(3, ranges.Count);
+        Assert.Equal((new DateOnly(2027, 1, 1), new DateOnly(2027, 1, 30)), ranges[0]);
+        Assert.Equal(new DateOnly(2026, 12, 1), ranges[^1].Start);
+        Assert.All(ranges, range => Assert.InRange(range.End.DayNumber - range.Start.DayNumber + 1, 1, 30));
+        Assert.Equal(61, ranges.Sum(range => range.End.DayNumber - range.Start.DayNumber + 1));
+    }
+
+    [Fact]
+    public void StoreRefreshesReturnedDaysAndKeepsMissingDaysAndEditionsSeparate()
     {
         var repository = Repository();
         var personal = Account(PublishPlatform.KuaishouPersonalRevenue);
@@ -43,20 +61,24 @@ public sealed class KuaishouPlayStatisticsTests : IDisposable
         repository.UpsertDaily(Record(personal, new DateOnly(2026, 9, 1), 9));
         repository.UpsertDaily(Record(enterprise, new DateOnly(2026, 9, 1), 8));
         repository.UpsertDaily(Record(personal, new DateOnly(2026, 10, 2), 5));
+        repository.UpsertDaily(Record(personal, new DateOnly(2026, 10, 3), 6));
         repository.UpsertDaily(Record(personal, new DateOnly(2026, 10, 31), 1));
 
         var written = KuaishouPlayStore.Save(repository, personal, new Dictionary<DateOnly, long>
         {
+            [new DateOnly(2026, 9, 30)] = 99,
             [new DateOnly(2026, 10, 1)] = 4,
             [new DateOnly(2026, 10, 2)] = 9,
             [new DateOnly(2026, 10, 31)] = 12,
             [new DateOnly(2026, 10, 30)] = 0,
         }, Today);
 
-        Assert.Equal(2, written);
+        Assert.Equal(4, written);
         var personalRows = repository.ListDaily(new DateOnly(2026, 9, 1), Today).Where(row => row.Platform == personal.Platform).ToArray();
-        Assert.DoesNotContain(personalRows, row => row.MetricDate == new DateOnly(2026, 9, 1));
-        Assert.Equal(5, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 2)).SeriesViewsTotal);
+        Assert.All(personalRows, row => Assert.True(row.MetricDate >= new DateOnly(2026, 10, 1)));
+        Assert.Equal(4, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 1)).SeriesViewsTotal);
+        Assert.Equal(9, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 2)).SeriesViewsTotal);
+        Assert.Equal(6, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 3)).SeriesViewsTotal);
         Assert.Equal(12, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 31)).SeriesViewsTotal);
         Assert.Equal(0, personalRows.Single(row => row.MetricDate == new DateOnly(2026, 10, 30)).SeriesViewsTotal);
         Assert.Equal(8, repository.ListDaily(new DateOnly(2026, 9, 1), Today).Single(row => row.Platform == enterprise.Platform).SeriesViewsTotal);
@@ -76,8 +98,10 @@ public sealed class KuaishouPlayStatisticsTests : IDisposable
         var personalCard = Assert.Single(board.Cards, card => card.Edition == "个人");
         var enterpriseCard = Assert.Single(board.Cards, card => card.Edition == "企业");
         Assert.Equal("15", personalCard.TotalText);
+        Assert.Equal("已出 2/31 天", personalCard.CoverageText);
         Assert.Equal("10", personalCard.LatestText);
         Assert.Equal("暂无数据", enterpriseCard.TotalText);
+        Assert.Empty(enterpriseCard.CoverageText);
         Assert.Equal("未出数", enterpriseCard.LatestText);
         Assert.Equal(2, board.Series.Count);
         Assert.Equal(7, board.Series[0].Points.Count);
@@ -88,6 +112,60 @@ public sealed class KuaishouPlayStatisticsTests : IDisposable
         var selected = KuaishouPlayBoard.Build([personal, enterprise], records, Today, 30, KuaishouPlayBoard.Key(enterprise));
         Assert.Equal(2, selected.Cards.Count);
         Assert.Equal(KuaishouPlayBoard.Key(enterprise), Assert.Single(selected.Series).Key);
+    }
+
+    [Fact]
+    public void MonthTotalsIncludeZeroDaysAndKeepLatestDayAndChartOnTheirOwnRange()
+    {
+        var today = new DateOnly(2026, 12, 11);
+        var account = Account(PublishPlatform.KuaishouPersonalRevenue);
+        var nov1 = new DateOnly(2026, 11, 1);
+        var nov30 = new DateOnly(2026, 11, 30);
+        var dec10 = new DateOnly(2026, 12, 10);
+        var records = Enumerable.Range(0, 30).Select(offset =>
+            Record(account, nov1.AddDays(offset), offset == 0 ? 10 : 0))
+            .Append(Record(account, dec10, 50))
+            .Append(Record(account, nov1.AddDays(-1), 99))
+            .ToArray();
+
+        var board = KuaishouPlayBoard.Build([account], records, today, 30, null);
+        var card = Assert.Single(board.Cards);
+        Assert.Equal("10", card.TotalText);
+        Assert.Equal(10, card.MonthViews);
+        Assert.True(card.HasCompleteMonth);
+        Assert.Empty(card.CoverageText);
+        Assert.Equal("50", card.LatestText);
+        var points = Assert.Single(board.Series).Points;
+        Assert.Equal(new DateOnly(2026, 11, 11), points[0].Date);
+        Assert.Equal(0, points.Single(point => point.Date == nov30).Views);
+        Assert.Equal(50, points[^1].Views);
+
+        var partial = KuaishouPlayBoard.Build([account], [Record(account, nov30, 0)], today, 7, null);
+        Assert.Equal("0", Assert.Single(partial.Cards).TotalText);
+        Assert.Equal("已出 1/30 天", Assert.Single(partial.Cards).CoverageText);
+        Assert.False(Assert.Single(partial.Cards).HasCompleteMonth);
+    }
+
+    [Fact]
+    public void MonthlyPriceUsesRawViewsAndKeepsARealZeroBill()
+    {
+        var card = new KuaishouPlayCard("a", "测试账号", "个人", "68.31万", "0", true, "", 683_147, true);
+
+        Assert.Equal((24.44m, null), card.PricePerTenThousand(1669.84m, sharedSupplier: false));
+        Assert.Equal((0m, null), card.PricePerTenThousand(0, sharedSupplier: false));
+    }
+
+    [Theory]
+    [InlineData(683147, false, false, true, "上个月播放数据未齐全。")]
+    [InlineData(0, true, false, true, "上个月播放次数为 0。")]
+    [InlineData(683147, true, false, false, "暂无可计算的上个月账单金额。")]
+    [InlineData(683147, true, true, true, "共用结算主体，账单金额无法归属到单个账号。")]
+    public void MonthlyPriceIsUnavailableWhenTheBillAndViewsCannotBeCompared(
+        long views, bool complete, bool shared, bool hasBill, string reason)
+    {
+        var card = new KuaishouPlayCard("a", "测试账号", "个人", "", "", true, "", views, complete);
+
+        Assert.Equal((null, reason), card.PricePerTenThousand(hasBill ? 1669.84m : null, shared));
     }
 
     [Theory]

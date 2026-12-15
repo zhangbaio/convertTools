@@ -162,6 +162,15 @@
                         <TextBlock Text="快手" Classes="moduleRailLabel" VerticalAlignment="Center" />
                     </StackPanel>
                 </Button>
+                <Button x:Name="IqiyiNavButton" Tag="iqiyi" Classes="moduleNavItem"
+                        AutomationProperties.Name="爱奇艺" ToolTip.Tip="爱奇艺" Click="OnNavItemClick">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <PathIcon Data="F0 M5,3 H19 Q22,3 22,6 V18 Q22,21 19,21 H5 Q2,21 2,18 V6 Q2,3 5,3 Z
+                                        M5,5 Q4,5 4,6 V18 Q4,19 5,19 H19 Q20,19 20,18 V6 Q20,5 19,5 Z
+                                        M9,8 L16,12 L9,16 Z" />
+                        <TextBlock Text="爱奇艺" Classes="moduleRailLabel" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
                 <Button Tag="weixin" Classes="moduleNavItem" AutomationProperties.Name="微信视频号"
                         ToolTip.Tip="微信视频号" Click="OnNavItemClick">
                     <StackPanel Orientation="Horizontal" Spacing="8">
@@ -266,6 +275,7 @@
                         </Grid>
                     </Grid>
                     <kuaishou:KuaishouUploadWorkspace x:Name="KuaishouWorkspace" IsVisible="False" />
+                    <kuaishou:IqiyiWorkspaceView x:Name="IqiyiWorkspace" IsVisible="False" />
                     <kuaishou:WeixinUploadWorkspace x:Name="WeixinWorkspace" IsVisible="False" />
                     <views:SystemSettingsView x:Name="SettingsView" IsVisible="False" />
                     <Grid x:Name="HistoryWorkspace" RowDefinitions="Auto,*" IsVisible="False">

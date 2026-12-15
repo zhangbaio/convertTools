@@ -21,6 +21,7 @@ public sealed class QueueWorkerProgress
     public QueueProjectItem? Item { get; init; }
     public string Message { get; init; } = "";
     public string? StepKey { get; init; }
+    public string? PlatformDailyLimitAccountId { get; init; }
 }
 
 public sealed class QueueWorkerSummary
@@ -740,7 +741,8 @@ public sealed class QueueWorkerRunner
             _runPersist = onPersist;
         }
         var filterOrder = BuildProjectDirOrder(projectDirFilter);
-        var projectConcurrency = Math.Clamp(options.ProjectConcurrency, 1, ProjectConcurrencyHardMax);
+        var standaloneConcurrency = Math.Clamp(options.ProjectConcurrency, 1, ProjectConcurrencyHardMax);
+        int ProjectConcurrency() => _projectSlots?.Capacity ?? standaloneConcurrency;
         var orderedSteps = options.OrderedEnabledSteps();
         var preUploadSteps = orderedSteps.Where(s => s != QueueStepRegistry.UploadSeries).ToList();
         options = options.Clone();
@@ -756,6 +758,9 @@ public sealed class QueueWorkerRunner
         var success = 0;
         var failed = 0;
         var stopped = false;
+        var platformLimitedAccounts = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        bool HasPlatformDailyLimit() => !platformLimitedAccounts.IsEmpty &&
+            candidates.All(item => platformLimitedAccounts.ContainsKey(SlotAccountOf(item).Key));
         var stateLock = new object();
 
         var pendingPreUpload = new Queue<(int Index, QueueProjectItem Item)>(
@@ -775,7 +780,7 @@ public sealed class QueueWorkerRunner
         var enabledStepLabels = FormatEnabledStepLabels(orderedSteps, options);
         Report(onProgress, workspace, null,
             $"开始执行{runActionLabel}，共 {candidates.Count} 个项目（启用步骤：{enabledStepLabels}，" +
-            $"强制重跑：{(options.ForceRerunCompletedSteps ? "开" : "关")}，项目并发 {projectConcurrency}）");
+            $"强制重跑：{(options.ForceRerunCompletedSteps ? "开" : "关")}，项目并发 {ProjectConcurrency()}）");
 
         void Mutate(Action action)
         {
@@ -830,8 +835,8 @@ public sealed class QueueWorkerRunner
             downloadRetries.TryGetValue(item, out var retry) && retry.RetryAt > DateTimeOffset.UtcNow;
 
         bool IsBlockedByUploadQuota(string accountId) =>
-            !options.IsCopyrightProofOnlyRun() && !IsEditUploadRun(options) && !IsReplaceDraftRun(options) &&
-            IsUploadQuotaFull?.Invoke(accountId) == true;
+            !options.ReviewPlatformBeforeUpload && !options.IsCopyrightProofOnlyRun() && !IsEditUploadRun(options) && !IsReplaceDraftRun(options) &&
+            (platformLimitedAccounts.ContainsKey(accountId) || IsUploadQuotaFull?.Invoke(accountId) == true);
 
         // 只登记本队列此刻能马上开始的剧，避免本队列自己的项目并发已满时还挡住其他账号。
         void PublishProjectSlotDemand()
@@ -842,7 +847,7 @@ public sealed class QueueWorkerRunner
 
             if (!stopped && !ct.IsCancellationRequested)
             {
-                var free = Math.Max(0, projectConcurrency - preUploadTasks.Count);
+                var free = Math.Max(0, ProjectConcurrency() - preUploadTasks.Count);
                 foreach (var (_, item) in pendingPreUpload)
                 {
                     if (free <= 0)
@@ -950,7 +955,7 @@ public sealed class QueueWorkerRunner
                 var waiting = new List<(int Index, QueueProjectItem Item)>();
                 foreach (var entry in entries)
                 {
-                    if (stopped || ct.IsCancellationRequested || preUploadTasks.Count >= projectConcurrency)
+                    if (stopped || HasPlatformDailyLimit() || ct.IsCancellationRequested || preUploadTasks.Count >= ProjectConcurrency())
                     {
                         waiting.Add(entry);
                         continue;
@@ -1104,7 +1109,7 @@ public sealed class QueueWorkerRunner
 
                 var started = 0;
                 var rotations = readyForUpload.Count;
-                while (readyForUpload.Count > 0 && rotations > 0)
+                while (readyForUpload.Count > 0 && rotations > 0 && !HasPlatformDailyLimit())
                 {
                     var item = readyForUpload.Dequeue();
                     if (!ClientFeaturePermissions.Allows("tiktok") && (_projectSlots is null || !HoldsProjectSlot(item)))
@@ -1196,13 +1201,19 @@ public sealed class QueueWorkerRunner
 
                     var capturedAccount = account;
                     var capturedItem = item;
+                    var uploadOptions = options.Clone();
+                    if (!options.IsCopyrightProofOnlyRun())
+                        uploadOptions.NotifyPlatformDailyLimit = () => platformLimitedAccounts.TryAdd(accountKey, 0);
+                    if (options.ReviewPlatformBeforeUpload)
+                        uploadOptions.IsSeriesCreationQuotaFull = () =>
+                            platformLimitedAccounts.ContainsKey(accountKey) || IsUploadQuotaFull?.Invoke(accountKey) == true;
                     var task = MakeUniqueTask(RunUploadPipelineAsync(
                         workspace,
                         capturedItem,
                         capturedAccount,
                         host,
                         finalAction,
-                        options,
+                        uploadOptions,
                         onProgress,
                         ct,
                         Mutate,
@@ -1337,7 +1348,7 @@ public sealed class QueueWorkerRunner
         while (true)
         {
             RefreshSharedLimits();
-            if (stopped || ct.IsCancellationRequested)
+            if (stopped || ct.IsCancellationRequested || HasPlatformDailyLimit())
             {
                 StopAcceptingItems();
                 // AddItems may have succeeded immediately before cancellation. Merge those accepted
@@ -1346,14 +1357,14 @@ public sealed class QueueWorkerRunner
                 DrainIncoming();
             }
 
-            if (TryStopAcceptingWhenIdle())
-                break;
-
-            if (ct.IsCancellationRequested && !stopped)
+            if (!stopped && (ct.IsCancellationRequested || HasPlatformDailyLimit()))
             {
                 stopped = true;
                 DrainPendingAsStopped();
             }
+
+            if (TryStopAcceptingWhenIdle())
+                break;
 
             if (!stopped)
             {
@@ -1710,9 +1721,7 @@ public sealed class QueueWorkerRunner
         var parallelGroupStarted = false;
         var clientSettings = ClientSettingsStore.Load();
         QueueWorkloadResourceScheduler.Configure(clientSettings);
-        var projectAccount = QueueAccountBindingResolver.Resolve(accountStore, item);
-        var accountLimit = projectAccount?.TiktokProjectConcurrency ?? options.ProjectConcurrency;
-        var projectGenerationSlots = QueueWorkloadResourceScheduler.CreateProjectGate(accountLimit);
+        var projectGenerationSlots = QueueWorkloadResourceScheduler.CreateProjectGate();
         var checkExistingDedup = !item.IsUploadCompleted && !options.IsCopyrightProofWorkflowRun() &&
             !(options.ForceRerunCompletedSteps && preUploadSteps.Contains(QueueStepRegistry.VideoDedup));
 
@@ -1873,7 +1882,7 @@ public sealed class QueueWorkerRunner
         }
     }
 
-    private static async Task<bool> RunUploadPipelineAsync(
+    private async Task<bool> RunUploadPipelineAsync(
         string workspace,
         QueueProjectItem item,
         TikTokAccountProfile account,
@@ -2128,6 +2137,10 @@ public sealed class QueueWorkerRunner
         var failureMessage = "";
         var stopQueue = false;
         var skipManualIntervention = false;
+        var dailyLimitDraftPreserved = false;
+        var platformDailyLimit = false;
+        var reviewBeforeUpload = options.ReviewPlatformBeforeUpload && !copyrightProofOnly &&
+                                 !IsEditUploadRun(options) && !IsReplaceDraftRun(options);
         var verifyPreviousUpload = item.UploadConfirmationPending && !copyrightProofOnly && !IsEditUploadRun(options);
         try
         {
@@ -2152,11 +2165,13 @@ public sealed class QueueWorkerRunner
                         : IsReplaceDraftRun(options) ? "开始新剧替换草稿…" : "开始上传发布…",
                     QueueStepRegistry.UploadSeries);
                 var attemptOptions = options;
-                if (verifyPreviousUpload)
+                if (verifyPreviousUpload || reviewBeforeUpload)
                 {
                     attemptOptions = options.Clone();
-                    attemptOptions.VerifyPreviousUpload = true;
-                    Report(onProgress, workspace, item, "上次上传结果待核对，先查询平台状态。", QueueStepRegistry.UploadSeries);
+                    attemptOptions.VerifyPreviousUpload = verifyPreviousUpload;
+                    if (reviewBeforeUpload)
+                        attemptOptions.IsSeriesCreationQuotaFull ??= () => IsUploadQuotaFull?.Invoke(account.Id) == true;
+                    Report(onProgress, workspace, item, "上传前核对平台上的剧集状态。", QueueStepRegistry.UploadSeries);
                 }
                 if (!copyrightProofOnly && !IsEditUploadRun(options))
                     mutate(() => item.UploadConfirmationPending = true);
@@ -2168,10 +2183,21 @@ public sealed class QueueWorkerRunner
                     uploadLog,
                     ct).ConfigureAwait(false);
 
-                if (!result.Ok && !result.UploadConfirmationPending && !verifyPreviousUpload)
-                    mutate(() => item.UploadConfirmationPending = false);
                 if (!result.Ok)
                     ct.ThrowIfCancellationRequested();
+                if (result.CreationQuotaBlocked)
+                {
+                    mutate(() =>
+                    {
+                        item.UploadConfirmationPending = false;
+                        MarkPendingUpload(item, QueueStepStatus.UploadDailyLimit);
+                    });
+                    Report(onProgress, workspace, item,
+                        $"账号「{account.DisplayName}」{result.Message}", QueueStepRegistry.UploadSeries);
+                    return false;
+                }
+                if (!result.Ok && !result.UploadConfirmationPending && !verifyPreviousUpload)
+                    mutate(() => item.UploadConfirmationPending = false);
 
                 if (result.Ok)
                 {
@@ -2181,7 +2207,7 @@ public sealed class QueueWorkerRunner
                         item.UploadConfirmationPending = false;
                         // Copyright-proof completion edits an existing TikTok series. It is not a
                         // new upload and must not move the historical upload time into today's count.
-                        if (!copyrightProofOnly)
+                        if (!copyrightProofOnly && !result.AlreadySubmitted)
                             item.UploadCompletedAt = DateTimeOffset.Now.ToString("o");
                         item.AccountProfileId = account.Id;
                         item.AccountProfileName = account.DisplayName;
@@ -2211,6 +2237,8 @@ public sealed class QueueWorkerRunner
                 }
                 failureMessage = result.Message;
                 stopQueue = result.StopQueue && !copyrightProofOnly;
+                platformDailyLimit = result.PlatformDailyLimitReached && !copyrightProofOnly;
+                dailyLimitDraftPreserved = result.UploadConfirmationPending;
                 if (copyrightProofOnly && result.StopQueue)
                 {
                     Report(
@@ -2250,20 +2278,22 @@ public sealed class QueueWorkerRunner
         if (stopQueue)
         {
             // 单日创建剧集上限：对齐 Python，项目标记为「已停止」而非失败（明天重跑即可），并输出专用提示。
-            var isDailyLimit = failureMessage.Contains("单日创建剧集上限", StringComparison.Ordinal);
-            if (isDailyLimit)
+            if (platformDailyLimit)
             {
+                options.NotifyPlatformDailyLimit?.Invoke();
                 mutate(() =>
                 {
-                    item.UploadConfirmationPending = false;
+                    item.UploadConfirmationPending = dailyLimitDraftPreserved;
                     MarkStopped(item, QueueStepRegistry.UploadSeries);
                     item.StatusText = QueueStepStatus.UploadDailyLimit;
                     item.StepStates[QueueStepRegistry.UploadSeries] = QueueStepStatus.UploadDailyLimit;
                 });
                 var accountLabel = DescribeDailyLimitAccount(account);
-                Report(onProgress, workspace, item,
-                    $"账号「{accountLabel}」已达单日创建剧集上限，任务队列已停止，请明天再继续上传。",
-                    QueueStepRegistry.UploadSeries);
+                var message = dailyLimitDraftPreserved
+                    ? $"账号「{accountLabel}」已达单日创建剧集上限，已暂停该账号新建剧集。当前剧集保留草稿续传状态，额度恢复后将先核对平台并按原草稿续传。"
+                    : $"账号「{accountLabel}」已达单日创建剧集上限，已暂停该账号新建剧集。正在上传的剧集会继续执行。";
+                Report(onProgress, workspace, item, message, QueueStepRegistry.UploadSeries, platformDailyLimitAccountId: account.Id);
+                return false;
             }
             else
             {
@@ -3072,7 +3102,8 @@ public sealed class QueueWorkerRunner
         string workspace,
         QueueProjectItem? item,
         string message,
-        string? stepKey = null)
+        string? stepKey = null,
+        string? platformDailyLimitAccountId = null)
     {
         onProgress?.Invoke(new QueueWorkerProgress
         {
@@ -3080,6 +3111,7 @@ public sealed class QueueWorkerRunner
             Item = item,
             Message = message,
             StepKey = stepKey,
+            PlatformDailyLimitAccountId = platformDailyLimitAccountId,
         });
     }
 

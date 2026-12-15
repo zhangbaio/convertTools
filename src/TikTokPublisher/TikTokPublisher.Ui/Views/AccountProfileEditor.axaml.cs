@@ -36,8 +36,7 @@ public partial class AccountProfileEditor : UserControl
     public AccountProfileEditor()
     {
         InitializeComponent();
-        PublishForm.Children.Remove(OriginalRightsHolderBox);
-        PublishAccounts.UseInlineLayout(OriginalRightsHolderBox);
+        PublishAccounts.UseInlineLayout(PublishSwitches, row: 1, column: 1);
         PublishAccounts.FetchRequested += (_, _) => _ = FetchPublishAccountsAsync();
         CopyrightMaterials.MinimumStatusChanged += (status, foreground) =>
         {
@@ -303,7 +302,6 @@ public partial class AccountProfileEditor : UserControl
         PublishAccounts.Load(profile);
         ProfilePreviewBox.Value = profile.TiktokProfilePreviewEpisodes > 0 ? profile.TiktokProfilePreviewEpisodes : 3;
         FreePreviewBox.Value = profile.TiktokFreePreviewEpisodes > 0 ? profile.TiktokFreePreviewEpisodes : 3;
-        ProjectConcurrencyBox.Value = profile.TiktokProjectConcurrency;
         UploadBatchSizeBox.Value = profile.TiktokUploadBatchSize;
         UploadBatchStallBox.Value = profile.TiktokUploadBatchStallSeconds;
         UploadBatchRetriesBox.Value = profile.TiktokUploadBatchMaxRetries;
@@ -423,7 +421,6 @@ public partial class AccountProfileEditor : UserControl
             PublishAccounts.WriteTo(profile);
             profile.TiktokProfilePreviewEpisodes = (int)(ProfilePreviewBox.Value ?? 3);
             profile.TiktokFreePreviewEpisodes = (int)(FreePreviewBox.Value ?? 3);
-            profile.TiktokProjectConcurrency = (int)(ProjectConcurrencyBox.Value ?? 4);
             profile.TiktokUploadBatchSize = (int)(UploadBatchSizeBox.Value ?? 3);
             profile.TiktokUploadBatchStallSeconds = (int)(UploadBatchStallBox.Value ?? 75);
             profile.TiktokUploadBatchMaxRetries = (int)(UploadBatchRetriesBox.Value ?? 3);
@@ -1084,7 +1081,7 @@ public partial class AccountProfileEditor : UserControl
         CopyrightMaterials.RoleVectorMinimumCharacterCountBox.Value = TikTokAccountProfile.DefaultRoleVectorMinimumCharacterCount;
         CopyrightMaterials.Clear();
         SelectByTag(DramaMarketCombo, TikTokAccountProfile.DramaMarketLocal, TikTokAccountProfile.DramaMarketLocal);
-        LocalDramaEnglishPublishTextBox.IsChecked = false;
+        LocalDramaEnglishPublishTextBox.IsChecked = TikTokAccountProfile.DefaultLocalDramaEnglishPublishText;
         UpdateLocalDramaEnglishPublishTextVisibility();
         ZeroCostAdsBox.IsChecked = false;
         DayZeroRoiBox.Value = (decimal)TikTokPublishOptions.DefaultDayZeroRoi;

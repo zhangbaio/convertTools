@@ -20,6 +20,7 @@ public sealed class KuaishouArtifactColumnStatusReaderTests : IDisposable
     [InlineData("failed", "final_action", false, KuaishouUploadDeletionState.Unconfirmed)]
     [InlineData("failed", "final_action", true, KuaishouUploadDeletionState.Submitted)]
     [InlineData("failed", "submission_pending", false, KuaishouUploadDeletionState.Unconfirmed)]
+    [InlineData("failed", KuaishouNativeDraftUpload.SaleSubmissionPending, false, KuaishouUploadDeletionState.Unconfirmed)]
     [InlineData("failed", "not_submitted", false, KuaishouUploadDeletionState.NotSubmitted)]
     public void DeletionDistinguishesDownloadAndDraftFromAConfirmedOrUncertainSubmission(
         string status, string stage, bool submitted, KuaishouUploadDeletionState expected)

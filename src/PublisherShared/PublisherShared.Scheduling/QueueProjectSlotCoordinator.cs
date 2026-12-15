@@ -2,8 +2,7 @@ namespace PublisherShared.Scheduling;
 
 /// <summary>
 /// 本机所有账号队列共享的剧集运行名额。一部剧从开始执行到上传结束、失败或停止都占 1 个名额，
-/// 已经完成的剧不占。单个账号最多同时跑几部由该账号发布配置里的项目并发数决定，
-/// 达到上限的队列不再登记需求，也就不会挡住后面的账号。
+/// 已经完成的剧不占。按当前调度顺序在有待执行项目的账号之间分配名额。
 /// </summary>
 public sealed class QueueProjectSlotCoordinator
 {

@@ -7,7 +7,7 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAiSettings>? readAiSettings = null)
 {
     private const string Origin = "https://kdj.kuaishou.com";
-    private const string CreateUrl = Origin + "/rest/ad/miniSeries/product/pc/create";
+    internal const string CreateUrl = Origin + "/rest/ad/miniSeries/product/pc/create";
     private const string UpdateUrl = Origin + "/rest/ad/miniSeries/product/pc/update";
     private const string QueryListUrl = Origin + "/rest/ad/miniSeries/product/pc/queryList";
     private const string EpisodeDetailUrl = Origin + "/rest/ad/miniSeries/product/pc/episode/videoUpload/detail";
@@ -60,6 +60,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
             RequireFile(path, "工程图");
         cancellationToken.ThrowIfCancellationRequested();
         var enterprise = config.StoragePlatform == PublishPlatform.KuaishouEnterpriseRevenue;
+        var (director, screenwriter) = KuaishouPersonalFormResolver.ResolveCrew(config, form, enterprise);
         progress?.Report($"{label}：正在通过接口读取分类并上传封面、工程图和承诺函。");
         var catalog = await KuaishouClassificationCatalog.LoadAsync(gateway, cancellationToken);
         var autoFillPath = Path.Combine(data.WorkflowDirectory, enterprise ? "kuaishou-enterprise-auto-fill.json" : "kuaishou-auto-fill.json");
@@ -67,7 +68,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
             KuaishouClassificationRepair.ForAccount(readAiSettings, AccountKey(config)), progress, cancellationToken);
         var audience = ReadAudienceGender(data.WorkflowDirectory, enterprise);
         if (audience is null && (enterprise || plotIds.Length > 0))
-            throw new InvalidOperationException("请选择男女频道。");
+            throw new InvalidOperationException("缺少有效的剧集受众，请先执行 AI 改写或补字段。");
 
         var coverKey = await UploadFileAsync(gateway, data.HorizontalCoverPath, "短剧封面", ImageByteLimit, cancellationToken);
         var episodeCoverKey = await UploadFileAsync(gateway, data.VerticalCoverPath, "单集封面", ImageByteLimit, cancellationToken);
@@ -101,8 +102,10 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         var productionOrg = enterprise
             ? First(config.CommitmentRecipientCompanyName, config.ProductionOrganization)
             : form.ProductionOrg;
-        var director = ReadPerson(data.WorkflowDirectory, "director_info_list", "男", enterprise);
-        var screenwriter = ReadPerson(data.WorkflowDirectory, "screenwriter_info_list", "女", enterprise);
+        var actors = KuaishouPersonalFormResolver.ResolveUploadActors(data.WorkflowDirectory, config, enterprise);
+        var producer = enterprise
+            ? KuaishouPersonalFormResolver.ResolveEnterpriseProducer(data.WorkflowDirectory, config)
+            : (Name: form.CreditName, Gender: form.Gender);
         var seriesYuan = string.IsNullOrWhiteSpace(form.EpisodePrice) ? "0.11" : form.EpisodePrice;
         var episodeYuan = enterprise ? First(config.SeriesPrice, seriesYuan) : seriesYuan;
         if (!DateTime.TryParse(form.BroadcastDate, out var broadcastDate))
@@ -128,14 +131,15 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
             TagIds = tagIds,
             PlotIds = plotIds,
             AudienceGender = audience,
+            SyncProfile = form.FullSceneDisplay,
             CoverImgKey = coverKey,
             EpisodeCoverImgKey = episodeCoverKey,
             EpisodeTitles = Enumerable.Repeat(data.Title, data.VideoPaths.Count).ToArray(),
             EpisodeIds = episodeIds,
             ProductionForm = form.ProductionForm,
-            ProductionCost = double.TryParse(form.ProductionCost, out var cost) ? cost : 1.0,
+            ProductionCost = double.TryParse(form.ProductionCost, out var cost) ? cost : KuaishouPersonalConfig.DefaultProductionCost,
             EpisodeAvgTime = form.AverageDurationMinutes,
-            ProductionDate = KuaishouSeriesDraft.ChinaMidnightUnixMilliseconds(new DateTime(form.ProductionYear, 1, 1)),
+            ProductionDate = form.ProductionDate,
             DisplayDate = KuaishouSeriesDraft.ChinaMidnightUnixMilliseconds(broadcastDate),
             BroadcastPlatform = form.BroadcastPlatform,
             BroadcastChannel = form.BroadcastChannel,
@@ -146,9 +150,9 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
             DirectorGender = director.Gender,
             ScreenwriterName = screenwriter.Name,
             ScreenwriterGender = screenwriter.Gender,
-            ProducerName = screenwriter.Name,
-            ProducerGender = screenwriter.Gender,
-            Actors = KuaishouPersonalFormResolver.ResolveUploadActors(data.WorkflowDirectory, config, enterprise),
+            ProducerName = producer.Name,
+            ProducerGender = producer.Gender,
+            Actors = actors,
             ProjectImageKeys = projectKeys,
             CommitmentKey = commitmentKey,
         };
@@ -277,7 +281,7 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         var text = wrapper.RootElement.TryGetProperty("text", out var textElement) && textElement.ValueKind == JsonValueKind.String
             ? textElement.GetString() ?? string.Empty
             : string.Empty;
-        if (status == 401 || status == 403)
+        if (status == 401 || KuaishouPassTokenLogin.IsRejected(text))
             throw new InvalidOperationException("快手登录态无效，请先扫码登录。");
         if (status >= 500)
             throw new HttpRequestException($"{label}返回 HTTP {status}。");
@@ -290,15 +294,21 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         return text;
     }
 
-    private static int? ReadAudienceGender(string workflowDirectory, bool enterprise)
+    internal static int? ReadAudienceGender(string workflowDirectory, bool enterprise)
     {
-        if (!TryRead(workflowDirectory, enterprise, out var root)) return null;
-        if (root.TryGetProperty("audience_gender", out var code) && code.TryGetInt32(out var value) && value is >= 1 and <= 3)
+        if (!TryRead(workflowDirectory, enterprise, out var root) || root.ValueKind != JsonValueKind.Object)
+            return null;
+        if (root.TryGetProperty("audience_gender", out var code) && code.ValueKind == JsonValueKind.Number &&
+            code.TryGetInt32(out var value) && value is >= 1 and <= 3)
             return value;
         if (!root.TryGetProperty("audience_gender_label", out var label) || label.ValueKind != JsonValueKind.String)
             return null;
-        var text = label.GetString()?.Trim() ?? string.Empty;
-        return text.Length == 0 ? null : KuaishouSeriesDraft.AudienceGenderCode(text);
+        var text = label.GetString()?.Trim();
+        if (text is "男" or "女")
+            text += "频";
+        return KuaishouFormCatalog.TryMatch(KuaishouFormCatalog.Audience, text, out var option)
+            ? option?.Value
+            : null;
     }
 
     private static string ReadLabel(string workflowDirectory, string property, bool enterprise)
@@ -310,22 +320,23 @@ public sealed class KuaishouSeriesDraftClient(Func<string, KuaishouPublishInfoAi
         return value.GetString()?.Trim() ?? string.Empty;
     }
 
-    private static (string Name, string Gender) ReadPerson(string workflowDirectory, string property, string defaultGender, bool enterprise)
+    internal static (string Name, string Gender) ReadEnterpriseProducer(string workflowDirectory)
     {
-        if (!TryRead(workflowDirectory, enterprise, out var root) ||
-            !root.TryGetProperty(property, out var people) ||
-            people.ValueKind != JsonValueKind.Array)
-            return (string.Empty, defaultGender);
-        foreach (var person in people.EnumerateArray())
+        var info = KuaishouPersonalProjectDataService.ParseInfo(Path.Combine(workflowDirectory, "短剧信息.txt"));
+        var explicitName = First(info.GetValueOrDefault("制片人"), info.GetValueOrDefault("制片人姓名"));
+        if (explicitName.Length > 0)
+            return (explicitName, info.GetValueOrDefault("制片人性别", ""));
+
+        if (TryRead(workflowDirectory, enterprise: true, out var root) && root.ValueKind == JsonValueKind.Object &&
+            root.TryGetProperty("producer_info", out var person) && person.ValueKind == JsonValueKind.Object)
         {
-            if (person.ValueKind != JsonValueKind.Object) continue;
-            var name = person.TryGetProperty("name", out var nameValue) ? nameValue.GetString()?.Trim() ?? string.Empty : string.Empty;
-            if (name.Length == 0) continue;
-            var gender = person.TryGetProperty("gender", out var genderValue) ? genderValue.GetString()?.Trim() : string.Empty;
-            return (name, string.IsNullOrWhiteSpace(gender) ? defaultGender : gender);
+            var name = person.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString()?.Trim() : null;
+            var gender = person.TryGetProperty("gender", out var g) && g.ValueKind == JsonValueKind.String ? g.GetString()?.Trim() : null;
+            if (!string.IsNullOrWhiteSpace(name))
+                return (name, gender ?? "");
         }
 
-        return (string.Empty, defaultGender);
+        return ("", "");
     }
 
     private static bool TryRead(string workflowDirectory, bool enterprise, out JsonElement root)

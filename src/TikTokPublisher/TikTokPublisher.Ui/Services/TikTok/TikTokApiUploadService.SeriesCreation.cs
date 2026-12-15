@@ -25,6 +25,8 @@ public static partial class TikTokApiUploadService
         internal DateTimeOffset ConfirmedAt { get; set; }
     }
 
+    internal sealed class SeriesCreationQuotaBlockedException : InvalidOperationException { }
+
     internal sealed class SeriesCreationReviewException(string reason, Exception? cause = null)
         : InvalidOperationException($"建剧结果待核对：{reason}", cause);
 
@@ -36,7 +38,8 @@ public static partial class TikTokApiUploadService
         string? accountId,
         Action<string>? log,
         CancellationToken ct,
-        Func<TimeSpan, CancellationToken, Task> waitAsync)
+        Func<TimeSpan, CancellationToken, Task> waitAsync,
+        Func<bool>? isCreationQuotaFull)
     {
         title = title.Trim();
         if (title.Length == 0)
@@ -70,6 +73,9 @@ public static partial class TikTokApiUploadService
                 if (seriesId is not null)
                     log?.Invoke($"接口上传：使用已有草稿 {seriesId}。");
             }
+
+            if (seriesId is null && isCreationQuotaFull?.Invoke() == true)
+                throw new SeriesCreationQuotaBlockedException();
 
             seriesId ??= await CreateSeriesWithReviewAsync(
                 page, title, contractBinding, workflowDir, accountKey, gate, log, ct, waitAsync).ConfigureAwait(false);
@@ -124,7 +130,7 @@ public static partial class TikTokApiUploadService
                 log?.Invoke($"接口上传：已新建剧集 {seriesId}。");
                 return seriesId;
             }
-            catch (PageFetchException ex) when (ex.Code == 3016009 || ex.Message.Contains("3016009", StringComparison.Ordinal))
+            catch (PageFetchException ex) when (ex.Code == 3016009)
             {
                 if (!wasPending && retries == 0)
                     ClearPending();

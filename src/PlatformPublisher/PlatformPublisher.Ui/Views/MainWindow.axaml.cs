@@ -112,6 +112,9 @@ public partial class MainWindow : Window
             _xingeDispatch?.Stop();
             WeixinPublisherView.StopWorkspace();
             _weixinSeriesUpload?.Stop();
+            var iqiyiStopping = IqiyiPage.DataContext is IqiyiWorkspaceViewModel iqiyi
+                ? iqiyi.StopAsync()
+                : Task.CompletedTask;
 
             var stopping = Task.CompletedTask;
             if (ViewModel is { } viewModel)
@@ -120,7 +123,7 @@ public partial class MainWindow : Window
                 stopping = viewModel.ShutdownAsync();
             }
 
-            await Task.WhenAll(stopping, MediaProcessGroup.Shared.StopAsync());
+            await Task.WhenAll(stopping, iqiyiStopping, MediaProcessGroup.Shared.StopAsync());
             while (WeixinPublisherView.HasActivePublish || _weixinSeriesUpload?.IsRunning == true)
                 await Task.Delay(50);
             await WeixinPublisherView.DisposeWorkspaceAsync();
@@ -148,7 +151,11 @@ public partial class MainWindow : Window
     {
         SharedSettingsView.Bind(viewModel);
         viewModel.Load();
-        viewModel.SettingsSaved += _ => ViewModel?.RefreshDramaSourceStatus();
+        viewModel.SettingsSaved += settings =>
+        {
+            ViewModel?.RefreshDramaSourceStatus();
+            _weixinDownloadSettingsTarget?.ApplyClientSettings(settings);
+        };
     }
 
     public void BindAdxSettings(AdxAutomationService service) => AdxSettingsView.Bind(service);
@@ -236,6 +243,7 @@ public partial class MainWindow : Window
     public void BindAccountDatabase(ChannelsPublisher.Core.Services.AccountStore accountStore)
     {
         WeixinPublisherView.UseAccountStore(accountStore);
+        KuaishouConfigPage.LoginHost = ViewModel;
         KuaishouConfigPage.UseAccountStore(accountStore);
         if (ViewModel is { } viewModel)
             KuaishouConfigPage.UseAccountAiStore(viewModel.AccountAiStore);
@@ -268,6 +276,8 @@ public partial class MainWindow : Window
         KuaishouConfigPage.ConfigSaved += (accountId, platform, path) =>
         {
             ViewModel?.RememberKuaishouConfigPath(accountId, platform, path);
+            if (AnalyticsPage.DataContext is AnalyticsViewModel analytics)
+                analytics.RefreshAccountNames();
             return Task.CompletedTask;
         };
         KuaishouConfigPage.ConfirmAccountEdition += (account, edition) =>
@@ -300,11 +310,14 @@ public partial class MainWindow : Window
         };
     }
 
+    private DramaDownloadViewModel? _weixinDownloadSettingsTarget;
+
     public void BindWeixinDownload(MainWindowViewModel mainViewModel)
     {
         var repository = YunfanClientSettingsRepository.Shared;
         var viewModel = new DramaDownloadViewModel(settingsRepository: repository,
             queueRepository: new YunfanDramaDownloadQueueRepository(new PlatformDatabase(repository.DatabasePath)));
+        _weixinDownloadSettingsTarget = viewModel;
         viewModel.ConfigurePlatformQueues(DramaQueuePlatformKeys()
             .Select(key => (key, DramaQueuePlatformLabel(key)))
             .ToArray());
@@ -323,6 +336,9 @@ public partial class MainWindow : Window
         };
         var view = new DramaDownloadView();
         view.Bind(viewModel, message => mainViewModel.StatusMessage = message);
+        var autoDispatch = mainViewModel.UseKuaishouReleaseDispatcher(
+            _windowSettings ?? new JsonSettingStore(new PlatformDatabase(repository.DatabasePath)));
+        view.BindKuaishouReleaseDispatch(owner => new KuaishouReleaseDispatchDialog(autoDispatch).ShowDialog(owner));
         void RefreshTarget()
         {
             var account = WeixinPublisherView.SelectedAccountProfile;
@@ -388,7 +404,7 @@ public partial class MainWindow : Window
         if (workspace is null) return null;
         return new TikTokQueueImportTarget(
             account.Id,
-            account.Name,
+            DramaQueueAccountName(account, platformKey),
             workspace,
             platformKey,
             DramaQueuePlatformLabel(platformKey));
@@ -405,7 +421,7 @@ public partial class MainWindow : Window
                 if (workspace is null) continue;
                 targets.Add(new TikTokQueueImportTarget(
                     account.Id,
-                    account.Name,
+                    DramaQueueAccountName(account, platformKey),
                     workspace,
                     platformKey,
                     DramaQueuePlatformLabel(platformKey)));
@@ -416,9 +432,7 @@ public partial class MainWindow : Window
 
     private static string? ResolveDramaQueueWorkspace(ChannelsPublisher.Core.Models.PublishAccount account, string platformKey)
     {
-        var kuaishou = platformKey is DramaQueuePlatforms.Kuaishou
-            or DramaQueuePlatforms.KuaishouPersonal
-            or DramaQueuePlatforms.KuaishouEnterprise;
+        var kuaishou = IsKuaishouDramaQueue(platformKey);
         var configPath = kuaishou
             ? FirstExisting(account.KuaishouPersonalConfigPath, account.KuaishouEnterpriseConfigPath)
             : string.Empty;
@@ -435,6 +449,12 @@ public partial class MainWindow : Window
         if (Directory.Exists(configured)) return Path.GetFullPath(configured);
         return Directory.Exists(account.WorkRootDirectory) ? Path.GetFullPath(account.WorkRootDirectory) : null;
     }
+
+    private static string DramaQueueAccountName(ChannelsPublisher.Core.Models.PublishAccount account, string platformKey) =>
+        IsKuaishouDramaQueue(platformKey) ? KuaishouAccountConfig.DisplayName(account) : account.Name;
+
+    private static bool IsKuaishouDramaQueue(string platformKey) =>
+        platformKey is DramaQueuePlatforms.Kuaishou or DramaQueuePlatforms.KuaishouPersonal or DramaQueuePlatforms.KuaishouEnterprise;
 
     private static string FirstExisting(params string?[] paths) =>
         paths.Select(path => path?.Trim()).FirstOrDefault(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path)) ?? "";
@@ -520,6 +540,28 @@ public partial class MainWindow : Window
     private void OnDramaDownloadNavClick(object? sender, RoutedEventArgs e) => ShowDramaDownloadPage();
 
     private void OnKuaishouNavClick(object? sender, RoutedEventArgs e) => ShowKuaishouPage();
+
+    public void BindIqiyi(IqiyiWorkspaceViewModel viewModel)
+    {
+        IqiyiPage.DataContext = viewModel;
+        IqiyiNavButton.IsVisible = true;
+    }
+
+    private void OnIqiyiNavClick(object? sender, RoutedEventArgs e)
+    {
+        IqiyiPage.Activate();
+        WeixinPublisherView.IsVisible = false;
+        DramaDownloadPage.IsVisible = false;
+        PipelinePage.IsVisible = false;
+        KuaishouWorkflowPage.IsVisible = false;
+        KuaishouLogPage.IsVisible = false;
+        KuaishouArchivePage.IsVisible = false;
+        KuaishouConfigPage.IsVisible = false;
+        SettingsPage.IsVisible = false;
+        XingeServicesPage.IsVisible = false;
+        AnalyticsPage.IsVisible = false;
+        SetActiveNavigation(IqiyiNavButton);
+    }
 
     private void OnKuaishouConfigNavClick(object? sender, RoutedEventArgs e) =>
         ShowKuaishouConfigPage(KuaishouConfigPage.CurrentPlatform);
@@ -832,11 +874,14 @@ public partial class MainWindow : Window
 
     private void SetActiveNavigation(Button activeButton)
     {
+        IqiyiPage.IsVisible = ReferenceEquals(activeButton, IqiyiNavButton);
+        ApplySidebarWidth();
         foreach (var button in new[]
                  {
                      WeixinNavButton,
                      DramaDownloadNavButton,
                      KuaishouNavButton,
+                     IqiyiNavButton,
                      KuaishouConfigNavButton,
                      KuaishouArchiveNavButton,
                      AnalyticsNavButton,
@@ -1078,6 +1123,7 @@ public partial class MainWindow : Window
         SetNavLabel(WeixinNavButton, "视频号助手", "视频号", shortenNav);
         SetNavLabel(DramaDownloadNavButton, "短剧下载", "下载", shortenNav);
         SetNavLabel(KuaishouNavButton, "快手分账", "快手", shortenNav);
+        SetNavLabel(IqiyiNavButton, "爱奇艺发布", "爱奇艺", shortenNav);
         SetNavLabel(AnalyticsNavButton, "数据统计", "统计", shortenNav);
         SetNavLabel(DatabaseNavButton, "数据库", "数据库", shortenNav);
         SetNavLabel(SettingsNavButton, "系统设置", "设置", shortenNav);
@@ -1087,9 +1133,9 @@ public partial class MainWindow : Window
     private void ApplySidebarWidth()
     {
         ShellLayout.ColumnDefinitions[0].Width = new GridLength(
-            _isGlobalSidebarCollapsed ? CollapsedSidebarWidth : ExpandedSidebarWidth);
-        ExpandedGlobalSidebar.IsVisible = !_isGlobalSidebarCollapsed;
-        CollapsedGlobalSidebar.IsVisible = _isGlobalSidebarCollapsed;
+            IqiyiPage.IsVisible ? 0 : _isGlobalSidebarCollapsed ? CollapsedSidebarWidth : ExpandedSidebarWidth);
+        ExpandedGlobalSidebar.IsVisible = !IqiyiPage.IsVisible && !_isGlobalSidebarCollapsed;
+        CollapsedGlobalSidebar.IsVisible = !IqiyiPage.IsVisible && _isGlobalSidebarCollapsed;
     }
 
     private static void SetNavLabel(Button button, string full, string shortLabel, bool shorten)

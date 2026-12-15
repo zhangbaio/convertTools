@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,6 +15,7 @@ using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Desktop.ViewModels;
 using PlatformPublisher.Kuaishou.Publishing;
 using PlatformPublisher.Persistence;
+using TikTokPublisher.Core.Services;
 using TikTokPublisher.Ui.Common;
 using TikTokPublisher.Ui.ViewModels;
 using TikTokPublisher.Ui.Views;
@@ -61,6 +63,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         Workflow.UseEmbeddedUploadLayout();
         Configuration.UseWorkspaceNavigation();
         Workflow.KuaishouConfigRequested += async (_, _) => await ShowPageAsync("config");
+        Workflow.KuaishouCookieImported += (_, _) => RefreshSidebar();
         Workflow.SettingsRequested += (_, _) => SettingsRequested?.Invoke();
         Workflow.ViewLogsRequested += async (_, _) => await ShowPageAsync("logs");
         LogView.ReturnRequested += async (_, _) => await ShowPageAsync("queue");
@@ -125,6 +128,11 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                     .Where(account => account.Platform is PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue)
                     .ToArray());
             analytics.DataContext = analyticsModel;
+        }
+        else if (analytics.IsVisible && analytics.DataContext is AnalyticsViewModel existingAnalytics)
+        {
+            // Re-entering statistics can show its parent without changing the child's IsVisible.
+            existingAnalytics.RefreshAccountNames();
         }
         return true;
     }
@@ -202,8 +210,10 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             _services = services;
             _lease = lease;
             _viewModel = viewModel;
+            _viewModel.KsSettleLoginRefresh.Updated += OnSidebarProbeCompleted;
+            _viewModel.KsSettleLogins.Invalidated += OnSidebarLoginInvalidated;
             _viewModel.KuaishouTodayUploadCountsChanged += RefreshSidebarUploadCounts;
-            _viewModel.KuaishouAccountRunChanged += RefreshSidebarQueueStatuses;
+            _viewModel.KuaishouAccountRunChanged += OnSidebarQueueChanged;
             lease = null;
             services = null;
             viewModel = null;
@@ -211,6 +221,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             DataContext = _viewModel;
             Sidebar.DataContext = _viewModel;
             Workflow.Bind(() => _selectedAccount);
+            Configuration.LoginHost = _viewModel;
             Configuration.UseAccountStore(accounts);
             Configuration.UseAccountAiStore(_viewModel.AccountAiStore);
             Configuration.ConfigSaved += OnConfigSavedAsync;
@@ -220,13 +231,13 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             var selectedId = settings.Load(SelectedAccountKey, () => "");
             SelectAccount(WorkspaceAccounts.FirstOrDefault(account => account.Id == selectedId) ??
                 WorkspaceAccounts.FirstOrDefault());
+            _viewModel.UseKuaishouReleaseDispatcher(settings);
             _services.GetRequiredService<KuaishouOnlineQueueWorker>().Start();
             _dispatch = new YunfanXingeDispatchService(
                 _viewModel,
                 _services.GetRequiredService<YunfanDramaSettingsProvider>(),
                 followSoftwareLogin: true);
             _viewModel.KuaishouDailyUploadLimitReached += OnDailyLimitReached;
-            _dispatch.QuotaFullAccountsChanged += OnQuotaFullAccountsChanged;
             _dispatch.Start();
             ApplyPage();
             RuntimeChanged?.Invoke();
@@ -334,7 +345,6 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         try
         {
             var keyword = AccountSearch.Text?.Trim() ?? "";
-            var now = DateTimeOffset.UtcNow;
             var configStore = _services?.GetRequiredService<AccountJsonSettingStore>();
             var visible = new List<SidebarAccount>();
             var stale = _sidebarAccounts.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -348,11 +358,11 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                 }
 
                 var name = refreshNames && configStore is not null
-                    ? KuaishouAccountConfig.SidebarName(account, configStore)
+                    ? KuaishouAccountConfig.DisplayName(account, configStore)
                     : row.Name;
                 row.UpdateAccount(account, name, AccountSummary(account));
                 row.UploadCountText = FormatUploadCount(account);
-                row.QueueStatus = ReadQueueStatus(account, now);
+                row.QueueStatus = ReadQueueStatus(account);
                 if (row.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Id.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
@@ -372,6 +382,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         {
             _updatingSelection = false;
         }
+        if (refreshNames)
+            RefreshSidebarLoginStatuses();
     }
 
     private static string AccountSummary(Account account) =>
@@ -391,32 +403,84 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             row.UploadCountText = FormatUploadCount(row.Account);
     }
 
-    private KuaishouAccountQueueStatus ReadQueueStatus(Account account, DateTimeOffset now)
+    private KuaishouAccountQueueStatus ReadQueueStatus(Account account)
     {
         if (_viewModel is not { } viewModel ||
             !KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
             return default;
 
         return new KuaishouAccountQueueStatus(
-            viewModel.IsKuaishouPublishRunning(account.Id, platform),
-            viewModel.IsKuaishouDailyUploadLimited(account.Id) ||
-            _dispatch?.IsAccountQuotaFull(account.Id, platform, now) == true);
+            viewModel.IsKuaishouPublishRunning(account.Id, platform));
     }
 
     private void RefreshSidebarQueueStatuses(string? accountId = null)
     {
         if (_disposed)
             return;
-        var now = DateTimeOffset.UtcNow;
         foreach (var row in _sidebarAccounts.Values)
         {
             if (accountId is null || string.Equals(row.Account.Id, accountId, StringComparison.OrdinalIgnoreCase))
-                row.QueueStatus = ReadQueueStatus(row.Account, now);
+                row.QueueStatus = ReadQueueStatus(row.Account);
         }
     }
 
-    private void OnQuotaFullAccountsChanged() =>
-        Dispatcher.UIThread.Post(() => RefreshSidebarQueueStatuses());
+    private void OnSidebarQueueChanged(string accountId)
+    {
+        RefreshSidebarQueueStatuses(accountId);
+        if (_active) RefreshSidebarLoginStatuses(accountId);
+    }
+
+    private void OnSidebarLoginInvalidated(string accountId, string edition) =>
+        Dispatcher.UIThread.Post(() => RefreshSidebarLoginStatuses(accountId, edition));
+
+    private void OnSidebarProbeCompleted(string accountId, string edition) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_active && !_disposed && _viewModel is { } vm && _services is not null)
+                CaptureSidebarLogins(vm, _services.GetRequiredService<AccountJsonSettingStore>(), accountId, edition);
+        });
+
+    private void RefreshSidebarLoginStatuses(string? accountId = null, string? edition = null)
+    {
+        if (_disposed || _viewModel is not { } viewModel || _services is null)
+            return;
+        var store = _services.GetRequiredService<AccountJsonSettingStore>();
+        var snapshots = CaptureSidebarLogins(viewModel, store, accountId, edition);
+        viewModel.TrackKuaishouLogins(snapshots, fullRoster: accountId is null);
+    }
+
+    private KuaishouDispatchLoginCache.Snapshot[] CaptureSidebarLogins(
+        WorkspaceViewModel viewModel, AccountJsonSettingStore configStore, string? accountId, string? edition)
+    {
+        var snapshots = new List<KuaishouDispatchLoginCache.Snapshot>();
+        foreach (var row in _sidebarAccounts.Values)
+        {
+            var account = row.Account;
+            if (accountId is not null && !string.Equals(accountId, account.Id, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
+            {
+                row.UpdateLoginStatus(null);
+                continue;
+            }
+            var accountEdition = WorkspaceViewModel.KsSettleEdition(platform);
+            if (edition is not null && !string.Equals(edition, accountEdition, StringComparison.OrdinalIgnoreCase))
+                continue;
+            try
+            {
+                var path = WorkspaceViewModel.ReadKsSettleAuthPath(account, platform, configStore);
+                var snapshot = viewModel.KsSettleLogins.Capture(account.Id, accountEdition, path);
+                snapshots.Add(snapshot);
+                row.UpdateLoginStatus(snapshot, nextCheck: viewModel.KsSettleLoginRefresh.NextCheck(snapshot));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                                      InvalidOperationException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                row.UpdateLoginStatus(null, "暂时无法读取快手登录态。");
+            }
+        }
+        return snapshots.ToArray();
+    }
 
     private async void AccountList_SelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
@@ -572,14 +636,26 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     public Task PrepareAsync() => EnsureInitializedAsync();
 
+    public async Task<ManagementSeriesCollection> ReadManagementSeriesAsync(CancellationToken ct)
+    {
+        if (!await EnsureInitializedAsync() || _viewModel is null)
+            return new([], [StartupError.Text ?? "快手工作区未就绪。"]);
+        return await _viewModel.ReadKuaishouManagementSeriesAsync(ct);
+    }
+
     public async Task<TikTokPublisher.Core.Services.IKuaishouCloudConfigSection> GetCloudConfigSectionAsync()
     {
         if (!await EnsureInitializedAsync() || _services is not { } services)
             throw new InvalidOperationException("快手账号存储尚未就绪。");
+        if (Owner is { } owner && !await TryLeaveAsync(owner))
+            throw new OperationCanceledException();
         return new KuaishouCloudConfigTransfer(
             services.GetRequiredService<PlatformDatabase>(),
             services.GetRequiredService<KuaishouAccountAiStore>(),
-            TikTokPublisher.Core.Services.VideoDedup.VideoDedupTemplateCatalog.OpenDefault());
+            TikTokPublisher.Core.Services.VideoDedup.VideoDedupTemplateCatalog.OpenDefault(),
+            services.GetRequiredService<KuaishouCredentialStore>(),
+            new TikTokPublisher.Core.Services.TikTokClientSettingsRepository(),
+            YunfanClientSettingsRepository.Shared);
     }
 
     public void RefreshCloudConfig()
@@ -588,6 +664,9 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             return;
         var selectedId = _selectedAccount?.Id;
         _accounts.Load();
+        foreach (var account in WorkspaceAccounts)
+            if (KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
+                _viewModel.KsSettleLogins.Invalidate(account.Id, WorkspaceViewModel.KsSettleEdition(platform));
         SelectAccount(WorkspaceAccounts.FirstOrDefault(account => account.Id == selectedId) ??
             WorkspaceAccounts.FirstOrDefault());
     }
@@ -595,27 +674,40 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     internal async Task<IServiceProvider?> GetEmbeddedPlatformServicesAsync() =>
         await EnsureInitializedAsync() ? _services : null;
 
-    public IReadOnlyList<TikTokQueueImportTarget> GetDownloadTargets() =>
-        WorkspaceAccounts.Select(CreateTarget).OfType<TikTokQueueImportTarget>().ToArray();
+    public IReadOnlyList<TikTokQueueImportTarget> GetDownloadTargets()
+    {
+        var configStore = _services?.GetRequiredService<AccountJsonSettingStore>();
+        return WorkspaceAccounts.Select(account => CreateTarget(account, configStore))
+            .OfType<TikTokQueueImportTarget>().ToArray();
+    }
+
+    public async Task ShowKuaishouReleaseDispatchAsync(Window owner)
+    {
+        if (!await EnsureInitializedAsync() || _viewModel is null || _settings is null)
+            throw new InvalidOperationException(StartupError.Text ?? "快手工作区未就绪。");
+        await new KuaishouReleaseDispatchDialog(_viewModel.UseKuaishouReleaseDispatcher(_settings)).ShowDialog(owner);
+    }
 
     public TikTokQueueImportTarget? SelectedDownloadTarget =>
-        _selectedAccount is { } account ? CreateTarget(account) : null;
+        _selectedAccount is { } account
+            ? CreateTarget(account, _services?.GetRequiredService<AccountJsonSettingStore>())
+            : null;
 
-    private TikTokQueueImportTarget? CreateTarget(Account account)
+    internal static TikTokQueueImportTarget? CreateTarget(Account account, AccountJsonSettingStore? configStore)
     {
         if (!KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
             return null;
         var enterprise = platform == PublishPlatform.KuaishouEnterpriseRevenue;
         var directory = enterprise ? account.KuaishouEnterpriseWorkRootDirectory : account.KuaishouPersonalWorkRootDirectory;
         if (!Directory.Exists(directory) &&
-            _services?.GetRequiredService<AccountJsonSettingStore>()
-                .TryLoad<KuaishouPersonalConfig>(account.Id, enterprise ? "kuaishou.enterprise.config" : "kuaishou.personal.config", out var config) == true &&
+            configStore?.TryLoad<KuaishouPersonalConfig>(
+                account.Id, enterprise ? "kuaishou.enterprise.config" : "kuaishou.personal.config", out var config) == true &&
             Directory.Exists(config?.LastWorkspace))
             directory = config!.LastWorkspace;
         if (!Directory.Exists(directory))
             directory = account.WorkRootDirectory;
         return Directory.Exists(directory)
-            ? new TikTokQueueImportTarget(account.Id, account.Name, Path.GetFullPath(directory),
+            ? new TikTokQueueImportTarget(account.Id, KuaishouAccountConfig.DisplayName(account, configStore), Path.GetFullPath(directory),
                 DramaQueuePlatforms.Kuaishou, "快手")
             : null;
     }
@@ -624,7 +716,16 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     {
         if (!await EnsureInitializedAsync())
             throw new InvalidOperationException(StartupError.Text ?? "快手工作区未就绪。");
-        if (await _viewModel!.ImportDownloadedProjectsAsync(request) == 0)
+        var reported = false;
+        var added = await _viewModel!.ImportDownloadedProjectsAsync(request with
+        {
+            ReportOutcome = (count, message) =>
+            {
+                reported = true;
+                request.ReportOutcome?.Invoke(count, message);
+            },
+        });
+        if (added == 0 && !reported)
             throw new InvalidOperationException(_viewModel.StatusMessage);
     }
 
@@ -647,17 +748,19 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     private void ReleaseRuntime()
     {
         _queueStatusTimer.Stop();
+        Configuration.LoginHost = null;
         if (_dispatch is not null)
         {
-            _dispatch.QuotaFullAccountsChanged -= OnQuotaFullAccountsChanged;
             _dispatch.Stop();
             _dispatch = null;
         }
         if (_viewModel is not null)
         {
+            _viewModel.KsSettleLogins.Invalidated -= OnSidebarLoginInvalidated;
+            _viewModel.KsSettleLoginRefresh.Updated -= OnSidebarProbeCompleted;
             _viewModel.KuaishouDailyUploadLimitReached -= OnDailyLimitReached;
             _viewModel.KuaishouTodayUploadCountsChanged -= RefreshSidebarUploadCounts;
-            _viewModel.KuaishouAccountRunChanged -= RefreshSidebarQueueStatuses;
+            _viewModel.KuaishouAccountRunChanged -= OnSidebarQueueChanged;
             _viewModel.Shutdown();
             _viewModel = null;
         }
@@ -669,13 +772,43 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     private sealed class SidebarAccount(Account account) : ObservableObject
     {
+        private static readonly IBrush ValidLogin = Brush.Parse("#16834A");
+        private static readonly IBrush InvalidLogin = Brush.Parse("#C63836");
+        private static readonly IBrush UncertainLogin = Brush.Parse("#D97706");
+        private static readonly IBrush UnknownLogin = Brush.Parse("#748094");
         private string _name = account.Name;
         private string _summary = "";
         private string _uploadCountText = "—";
         private KuaishouAccountQueueStatus _queueStatus;
+        private IBrush _loginStatusBrush = UnknownLogin;
+        private string _loginStatusText = "快手登录态尚未核验";
         public Account Account { get; private set; } = account;
         public string Name => _name;
         public string Summary => _summary;
+        public IBrush LoginStatusBrush => _loginStatusBrush;
+        public string LoginStatusText => _loginStatusText;
+
+        public void UpdateLoginStatus(KuaishouDispatchLoginCache.Snapshot? snapshot, string? detail = null,
+            DateTimeOffset? nextCheck = null)
+        {
+            var (brush, text) = snapshot?.State switch
+            {
+                _ when snapshot is { Failures: >= 3 } => (UncertainLogin, "连续核验失败，登录状态待确认"),
+                KuaishouDispatchLoginState.Verified => (ValidLogin, "快手登录态有效"),
+                KuaishouDispatchLoginState.Expired when snapshot.Value.File.Exists == false => (InvalidLogin, "未保存快手登录态"),
+                KuaishouDispatchLoginState.Expired => (InvalidLogin, "快手登录态已失效"),
+                _ => (UnknownLogin, detail ?? "快手登录态尚未核验"),
+            };
+            text = $"{Name} · {Summary}\n{text}";
+            if (snapshot?.ConfirmedAt is { } confirmed)
+                text += $"\n最近确认 {confirmed.ToLocalTime():MM-dd HH:mm:ss}";
+            if (snapshot is { Uncertain: true, CheckedAt: { } checkedAt })
+                text += $"\n{checkedAt.ToLocalTime():HH:mm:ss} 本次核验超时或暂不可用";
+            if (nextCheck is { } next && snapshot?.File.Exists != false)
+                text += $"\n预计下次检测 {next.ToLocalTime():HH:mm:ss}";
+            SetProperty(ref _loginStatusBrush, brush, nameof(LoginStatusBrush));
+            SetProperty(ref _loginStatusText, text, nameof(LoginStatusText));
+        }
 
         public void UpdateAccount(Account value, string name, string summary)
         {
@@ -698,12 +831,10 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                     return;
                 OnPropertyChanged(nameof(HasQueueStatus));
                 OnPropertyChanged(nameof(QueueStatusText));
-                OnPropertyChanged(nameof(IsQuotaReached));
             }
         }
 
         public bool HasQueueStatus => _queueStatus.IsVisible;
         public string QueueStatusText => _queueStatus.Text;
-        public bool IsQuotaReached => _queueStatus.IsQuotaReached;
     }
 }

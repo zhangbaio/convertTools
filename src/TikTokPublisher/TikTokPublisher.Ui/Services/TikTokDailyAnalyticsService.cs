@@ -8,8 +8,6 @@ namespace TikTokPublisher.Ui.Services;
 
 public static class TikTokDailyAnalyticsService
 {
-    private const string DailyStatsPath = "/api/content-partner/analytics/institution/daily-stats";
-
     public static async Task<TikTokDailyAnalyticsReport> FetchViaApiAsync(
         TikTokAccountProfile account,
         DateOnly requestedStart,
@@ -22,9 +20,20 @@ public static class TikTokDailyAnalyticsService
         var name = string.IsNullOrWhiteSpace(account.DisplayName) ? account.Id : account.DisplayName;
         var (cookie, proxy) = TikTokAccountAnalyticsSyncService.ReadConnection(account, name);
         var client = new TikTokAccountAnalyticsClient();
-        var json = await client.PostDailyStatsAsync(cookie, proxy, requestedStart, requestedEnd, ct)
-            .ConfigureAwait(false);
-        return Parse(json, requestedStart, requestedEnd);
+        var reports = new List<TikTokDailyAnalyticsReport>();
+        foreach (var (start, end) in TikTokAccountAnalyticsLogic.Windows(requestedStart, requestedEnd))
+        {
+            var json = await client.PostDailyStatsAsync(cookie, proxy, start, end, ct).ConfigureAwait(false);
+            if (ParseWindow(json, start, end) is { } report)
+                reports.Add(report);
+        }
+
+        if (reports.Count == 0)
+            throw NoData(requestedStart, requestedEnd);
+
+        return new TikTokDailyAnalyticsReport(reports.Min(report => report.ActualStart),
+            reports.Max(report => report.ActualEnd), reports.Max(report => report.LatestEventDate),
+            reports.SelectMany(report => report.Rows).ToArray());
     }
 
     public static async Task<TikTokDailyAnalyticsReport> FetchAsync(
@@ -49,7 +58,7 @@ public static class TikTokDailyAnalyticsService
             var responseSource = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             async void OnResponse(object? _, IResponse response)
             {
-                if (!response.Url.Contains(DailyStatsPath, StringComparison.OrdinalIgnoreCase) || !response.Ok)
+                if (!response.Url.Contains(TikTokAccountAnalyticsClient.DailyStatsPath, StringComparison.OrdinalIgnoreCase) || !response.Ok)
                     return;
                 try
                 {
@@ -91,7 +100,13 @@ public static class TikTokDailyAnalyticsService
         }
     }
 
-    internal static TikTokDailyAnalyticsReport Parse(string json, DateOnly requestedStart, DateOnly requestedEnd)
+    internal static TikTokDailyAnalyticsReport Parse(string json, DateOnly requestedStart, DateOnly requestedEnd) =>
+        ParseWindow(json, requestedStart, requestedEnd) ?? throw NoData(requestedStart, requestedEnd);
+
+    private static InvalidOperationException NoData(DateOnly start, DateOnly end) =>
+        new($"{start:yyyy-MM-dd} 至 {end:yyyy-MM-dd} 暂无播放数据。");
+
+    private static TikTokDailyAnalyticsReport? ParseWindow(string json, DateOnly requestedStart, DateOnly requestedEnd)
     {
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
@@ -118,12 +133,14 @@ public static class TikTokDailyAnalyticsService
             returnedRows[date] = new TikTokDailyAnalyticsRow(
                 date,
                 ReadLong(metrics, "vv"),
-                ReadLong(metrics, "innerfeedVv"));
+                ReadLong(metrics, "innerfeedVv") ?? 0);
         }
 
+        if (latest == DateOnly.MinValue && returnedRows.Count > 0)
+            latest = returnedRows.Keys.Max();
         var lastDate = requestedEnd < latest ? requestedEnd : latest;
         if (lastDate < requestedStart)
-            throw new InvalidOperationException($"{requestedStart:yyyy-MM-dd} 至 {requestedEnd:yyyy-MM-dd} 暂无播放数据。");
+            return null;
 
         // actualDateRangeStart/End 表示账号实际产生数据的边界，并不等于页面的查询边界。
         // 因此所选范围内接口未返回的日期应按 0 处理，而不是误报“日期范围不完整”。
@@ -131,22 +148,19 @@ public static class TikTokDailyAnalyticsService
         for (var date = requestedStart; date <= lastDate; date = date.AddDays(1))
         {
             rows.Add(returnedRows.GetValueOrDefault(date)
-                ?? new TikTokDailyAnalyticsRow(date, TotalViews: 0, ValidViews: 0));
+                ?? new TikTokDailyAnalyticsRow(date, TotalViews: null, ValidViews: 0));
         }
 
-        return new TikTokDailyAnalyticsReport(actualStart, actualEnd, latest, rows);
+        return new TikTokDailyAnalyticsReport(actualStart == DateOnly.MinValue ? rows[0].Date : actualStart,
+            actualEnd == DateOnly.MinValue ? rows[^1].Date : actualEnd, latest, rows);
     }
 
     private static DateOnly ReadDate(JsonElement data, string name) =>
-        DateOnly.TryParse(data.GetProperty(name).GetString(), out var value)
-            ? value
-            : throw new InvalidOperationException($"TikTok 返回的 {name} 日期无效。");
+        data.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String &&
+        DateOnly.TryParse(field.GetString(), out var value) ? value : DateOnly.MinValue;
 
-    private static long ReadLong(JsonElement data, string name)
-    {
-        var value = data.GetProperty(name);
-        return value.ValueKind == JsonValueKind.String
-            ? long.Parse(value.GetString()!, System.Globalization.CultureInfo.InvariantCulture)
-            : value.GetInt64();
-    }
+    private static long? ReadLong(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && long.TryParse(value.ToString(),
+            System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var number)
+            ? number : null;
 }

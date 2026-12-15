@@ -1,0 +1,249 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="using:PlatformPublisher.Desktop.Views"
+             xmlns:vm="using:PlatformPublisher.Desktop.ViewModels"
+             x:Class="PlatformPublisher.Desktop.Views.IqiyiWorkspaceView">
+    <UserControl.Styles>
+        <StyleInclude Source="avares://TikTokPublisher.Ui/Themes/ConfigurationFormStyles.axaml" />
+        <Style Selector="Border.iqiyiStep">
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="Padding" Value="5,2" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Border.iqiyiStep.done">
+            <Setter Property="Background" Value="#DDF7EA" />
+        </Style>
+        <Style Selector="Border.iqiyiStep.done TextBlock">
+            <Setter Property="Foreground" Value="#08734E" />
+        </Style>
+        <Style Selector="Border.iqiyiStep.active">
+            <Setter Property="Background" Value="#D9EBFF" />
+        </Style>
+        <Style Selector="Border.iqiyiStep.attention">
+            <Setter Property="Background" Value="#FFF0CC" />
+        </Style>
+        <Style Selector="Border.iqiyiStep.attention TextBlock">
+            <Setter Property="Foreground" Value="#975000" />
+        </Style>
+    </UserControl.Styles>
+    <UserControl.DataTemplates>
+        <DataTemplate DataType="vm:IqiyiStepDisplay">
+            <Border Classes="iqiyiStep" Classes.done="{Binding IsDone}" Classes.active="{Binding IsRunning}"
+                    Classes.attention="{Binding NeedsAttention}" ToolTip.Tip="{Binding Result.Message}">
+                <TextBlock Text="{Binding Text}" />
+            </Border>
+        </DataTemplate>
+    </UserControl.DataTemplates>
+    <Grid Margin="10,8" ColumnDefinitions="Auto,*" RowDefinitions="*,Auto" ColumnSpacing="10" RowSpacing="8">
+        <Border Grid.RowSpan="2" Classes="accountSidebarFrame" Padding="7" AutomationProperties.Name="爱奇艺账号栏">
+            <Grid RowDefinitions="Auto,*" RowSpacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="☰" Click="OnToggleAccountsClick" ToolTip.Tip="展开或收起账号栏"
+                            AutomationProperties.Name="展开或收起爱奇艺账号栏" />
+                    <TextBlock Text="账号" IsVisible="{Binding AccountsExpanded}" VerticalAlignment="Center" />
+                </StackPanel>
+                <Grid Grid.Row="1" Width="176" IsVisible="{Binding AccountsExpanded}" IsEnabled="{Binding !IsBusy}"
+                      RowDefinitions="Auto,Auto,*" RowSpacing="7">
+                    <WrapPanel ItemSpacing="5" LineSpacing="4">
+                        <Button Content="添加账号" Click="OnAddAccountClick" />
+                        <Button Content="编辑" IsEnabled="{Binding HasActiveAccount}"
+                                Click="OnEditAccountClick" />
+                        <Button Content="启用或停用" IsEnabled="{Binding HasActiveAccount}" Click="OnToggleAccountEnabledClick" />
+                    </WrapPanel>
+                    <TextBox Grid.Row="1" Watermark="账号名称 / ID" Text="{Binding AccountSearch}" AutomationProperties.Name="搜索爱奇艺账号" />
+                    <ListBox Grid.Row="2" x:Name="IqiyiAccountList" ItemsSource="{Binding AccountChoices}"
+                             SelectedItem="{Binding SelectedAccountScope}" AutomationProperties.Name="爱奇艺账号">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="1,4" Spacing="2">
+                                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding Subtitle}" IsVisible="{Binding HasSubtitle}" TextTrimming="CharacterEllipsis" FontSize="11" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </Grid>
+        </Border>
+        <TabControl Grid.Column="1" Classes="secondaryTabs">
+            <TabItem Header="任务队列">
+                <Grid Margin="4,10,4,0" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="8">
+                    <WrapPanel ItemSpacing="6" LineSpacing="6">
+                        <WrapPanel IsEnabled="{Binding !IsBusy}" ItemSpacing="6" LineSpacing="6">
+                            <Button Content="导入本地短剧" Click="OnImportClick" IsEnabled="{Binding CanImport}" />
+                            <Button Content="执行勾选队列" Classes="accent" Click="OnExecuteClick" />
+                            <Button Content="预检勾选" Click="OnPrecheckClick" />
+                            <Button Content="重试失败" Click="OnRetryClick" />
+                            <Button Content="移出队列" Click="OnRemoveClick" />
+                            <Button Content="调整账号" Click="OnReassignClick" />
+                            <Button Content="打开爱奇艺后台" Click="OnCreatorCenterClick" />
+                        </WrapPanel>
+                        <Button Content="停止" IsEnabled="{Binding IsBusy}" Click="OnCancelClick" />
+                    </WrapPanel>
+                    <WrapPanel Grid.Row="1" ItemSpacing="6" LineSpacing="6" IsEnabled="{Binding !IsBusy}">
+                        <TextBox Width="220" Watermark="搜索剧名、账号、方案或问题" Text="{Binding Search}"
+                                 AutomationProperties.Name="搜索任务" />
+                        <ComboBox Width="116" SelectedIndex="{Binding StatusFilter}" AutomationProperties.Name="状态筛选">
+                            <ComboBoxItem Content="全部状态" />
+                            <ComboBoxItem Content="待执行" />
+                            <ComboBoxItem Content="待处理" />
+                            <ComboBoxItem Content="待后台上传" />
+                        </ComboBox>
+                        <ComboBox Width="156" ItemsSource="{Binding Presets}" SelectedItem="{Binding QueuePreset}" IsVisible="{Binding CanConfigure}"
+                                  PlaceholderText="选择发布方案" AutomationProperties.Name="入队发布方案">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate><TextBlock Text="{Binding Name}" /></DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <Button Content="应用到勾选任务" IsVisible="{Binding CanConfigure}" Click="OnApplyQueuePresetClick" />
+                        <Button Content="全选当前结果" Click="OnCheckAllClick" />
+                        <Button Content="取消当前勾选" Click="OnUncheckAllClick" />
+                        <Button Content="刷新" Click="OnRefreshClick" />
+                        <TextBlock Text="{Binding SelectionSummary}" VerticalAlignment="Center" />
+                    </WrapPanel>
+                    <Border Grid.Row="2" Classes="taskStepFrame" Padding="8,5">
+                        <WrapPanel IsEnabled="{Binding !IsBusy}" ItemSpacing="12" LineSpacing="4">
+                            <TextBlock Text="执行步骤" VerticalAlignment="Center" FontWeight="SemiBold" />
+                            <CheckBox Content="分集预检" IsChecked="{Binding RunPrecheck}" />
+                            <CheckBox Content="AI 文本" IsChecked="{Binding RunAiText}" />
+                            <CheckBox Content="生成海报" IsChecked="{Binding RunAiPoster}" />
+                            <CheckBox Content="生成表单" IsChecked="{Binding RunForm}" />
+                            <CheckBox Content="导出资料包" IsChecked="{Binding RunPackage}" />
+                            <CheckBox Content="强制重跑" IsChecked="{Binding ForceRerun}"
+                                      ToolTip.Tip="将重新执行勾选的本地步骤，并更新依赖这些结果的后续步骤。" />
+                        </WrapPanel>
+                    </Border>
+                    <Border Grid.Row="3" Classes="queueTableFrame">
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                            <Grid RowDefinitions="Auto,*" MinWidth="1185">
+                                <Border Background="{DynamicResource PythonPanelBgBrush}" Padding="10,8">
+                                    <Grid ColumnDefinitions="41,1*,1.3*,42,47,88,90,91,72,68,72,72,86,113,94" ColumnSpacing="7">
+                                        <TextBlock Text="执行" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="1" Text="原剧名" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="2" Text="发布剧名" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="3" Text="集数" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="4" Text="类型" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="5" Text="发布方案" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="6" Text="加入时间" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="7" Text="账号" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="8" Text="分集预检" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="9" Text="AI 文本" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="10" Text="生成海报" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="11" Text="生成表单" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="12" Text="导出资料包" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="13" Text="状态" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Column="14" Text="操作" FontWeight="SemiBold" />
+                                    </Grid>
+                                </Border>
+                                <ListBox Grid.Row="1" ItemsSource="{Binding VisibleRows}" SelectedItem="{Binding SelectedRow}"
+                                         IsEnabled="{Binding !IsBusy}" AutomationProperties.Name="爱奇艺任务队列">
+                                    <ListBox.Styles>
+                                        <Style Selector="ListBoxItem">
+                                            <Setter Property="Padding" Value="10,5" />
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                        </Style>
+                                    </ListBox.Styles>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid ColumnDefinitions="41,1*,1.3*,42,47,88,90,91,72,68,72,72,86,113,94" ColumnSpacing="7">
+                                                <CheckBox IsChecked="{Binding IsChecked}" AutomationProperties.Name="勾选任务" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Item.OriginalTitle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                <Button Grid.Column="2" Content="{Binding Item.Fields.Title}" HorizontalContentAlignment="Left"
+                                                        HorizontalAlignment="Stretch" Click="OnEditTaskClick" />
+                                                <TextBlock Grid.Column="3" Text="{Binding Item.EpisodeCount}" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="4" Text="{Binding TypeText}" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="5" Text="{Binding Item.Preset.Name, FallbackValue=未指定, TargetNullValue=未指定}"
+                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="6" Text="{Binding Item.AddedAt.LocalDateTime, StringFormat='{}{0:MM-dd HH:mm}'}" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="7" Text="{Binding AccountName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                <ContentControl Grid.Column="8" Content="{Binding Precheck}" />
+                                                <ContentControl Grid.Column="9" Content="{Binding Text}" />
+                                                <ContentControl Grid.Column="10" Content="{Binding Poster}" />
+                                                <ContentControl Grid.Column="11" Content="{Binding Form}" />
+                                                <ContentControl Grid.Column="12" Content="{Binding Package}" />
+                                                <StackPanel Grid.Column="13" VerticalAlignment="Center" ToolTip.Tip="{Binding Item.Message}">
+                                                    <TextBlock Text="{Binding StatusText}" FontWeight="SemiBold" />
+                                                    <TextBlock Text="{Binding Item.Message}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                                <Button Grid.Column="14" Content="打开资料包" IsVisible="{Binding HasReceipt}"
+                                                        Click="OnTaskPackageClick" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Grid>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+            </TabItem>
+            <TabItem Header="发布配置">
+                <Grid Margin="8,10" RowDefinitions="*,Auto" RowSpacing="10" IsEnabled="{Binding !IsBusy}">
+                    <ScrollViewer>
+                    <StackPanel Margin="0,4,8,10" Spacing="12">
+                        <TextBlock Text="{Binding AccountContext}" FontWeight="SemiBold" />
+                        <StackPanel Spacing="12" IsVisible="{Binding CanConfigure}">
+                        <WrapPanel ItemSpacing="8" LineSpacing="6">
+                            <ComboBox Width="220" ItemsSource="{Binding Presets}" SelectedItem="{Binding SelectedPreset}"
+                                      PlaceholderText="选择已保存的方案" AutomationProperties.Name="已保存的方案">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate><TextBlock Text="{Binding Name}" /></DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                            <Button Content="编辑所选" Click="OnEditPresetClick" />
+                            <Button Content="新建方案" Click="OnNewPresetClick" />
+                            <Button Content="另存方案" Click="OnCopyPresetClick" />
+                            <Button Content="设为默认" Click="OnDefaultPresetClick" />
+                        </WrapPanel>
+                        <TextBlock Text="{Binding DefaultPresetLabel}" />
+                        <Border Classes="panel controlsFrame" Padding="12">
+                            <Grid ColumnDefinitions="128,*,Auto" RowDefinitions="Auto,Auto,Auto" RowSpacing="8" ColumnSpacing="8">
+                                <TextBlock Text="方案名称" VerticalAlignment="Center" />
+                                <TextBox Grid.Column="1" Grid.ColumnSpan="2" Classes="configurationInput" Text="{Binding PresetName}" AutomationProperties.Name="方案名称" />
+                                <TextBlock Grid.Row="1" Text="项目根目录" VerticalAlignment="Center" />
+                                <TextBox Grid.Row="1" Grid.Column="1" Classes="configurationInput" Text="{Binding ProjectRoot}" AutomationProperties.Name="项目根目录" />
+                                <Button Grid.Row="1" Grid.Column="2" Content="选择目录" Tag="project" Click="OnPresetFolderClick" />
+                                <TextBlock Grid.Row="2" Text="资料包输出目录" VerticalAlignment="Center" />
+                                <TextBox Grid.Row="2" Grid.Column="1" Classes="configurationInput" Text="{Binding OutputRoot}" AutomationProperties.Name="资料包输出目录" />
+                                <Button Grid.Row="2" Grid.Column="2" Content="选择目录" Tag="output" Click="OnPresetFolderClick" />
+                            </Grid>
+                        </Border>
+                        <TextBlock Text="素材可填写相对于剧集项目的路径，例如 materials/cover.jpg。" TextWrapping="Wrap" />
+                        <views:IqiyiPublishingOptionsView DataContext="{Binding Config}" />
+                        <Separator />
+                        <views:IqiyiAiConfigurationView DataContext="{Binding AiConfig}" />
+                        </StackPanel>
+                    </StackPanel>
+                    </ScrollViewer>
+                    <Border Grid.Row="1" Classes="controlsFrame" Padding="10,8" IsVisible="{Binding CanConfigure}">
+                        <StackPanel HorizontalAlignment="Right" Spacing="8" Orientation="Horizontal">
+                            <Button Content="放弃修改" Click="OnDiscardConfigClick" />
+                            <Button x:Name="SaveIqiyiConfigButton" Content="保存配置" Classes="primaryAction" Click="OnSavePresetClick" />
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+            <TabItem Header="线上剧集">
+                <Grid Margin="8,12" RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="10">
+                    <TextBlock Text="请在打开的爱奇艺后台确认登录的是目标账号，再查看草稿、审核和上线状态。" TextWrapping="Wrap" />
+                    <Button Grid.Row="1" Content="打开爱奇艺后台" Click="OnCreatorCenterClick" />
+                    <TextBlock Grid.Row="2" Text="本机生成的资料包" FontWeight="SemiBold" />
+                    <ListBox Grid.Row="3" ItemsSource="{Binding History}" SelectedItem="{Binding SelectedReceipt}"
+                             AutomationProperties.Name="本机资料包记录">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Margin="0,4" Spacing="3">
+                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding Summary}" />
+                                    <TextBlock Text="{Binding PackagePath}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <Button Grid.Row="4" Content="打开选中的资料包" Click="OnHistoryPackageClick" />
+                </Grid>
+            </TabItem>
+        </TabControl>
+        <TextBlock Grid.Row="1" Grid.Column="1" Margin="4,0" Text="{Binding Status}" TextWrapping="Wrap" MaxLines="3" />
+    </Grid>
+</UserControl>

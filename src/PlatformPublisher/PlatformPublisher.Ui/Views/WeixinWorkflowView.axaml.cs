@@ -41,6 +41,7 @@ public partial class WeixinWorkflowView : UserControl
     public event EventHandler? ViewLogsRequested;
     public event EventHandler? ArchiveRequested;
     public event EventHandler? KuaishouConfigRequested;
+    public event EventHandler? KuaishouCookieImported;
     public event EventHandler<KuaishouAdxRequestedEventArgs>? KuaishouAdxRequested;
 
     public bool IsKuaishouMode
@@ -56,7 +57,7 @@ public partial class WeixinWorkflowView : UserControl
     public WeixinWorkflowView()
     {
         InitializeComponent();
-        QueueTableGrid.SetColumnWidths(KuaishouTableRoot, _kuaishouColumnWidths);
+        ApplyKuaishouColumnWidths();
         KuaishouQueueList.ContainerPrepared += (_, _) => ScheduleKuaishouQueueArtifactRefresh();
         AttachedToVisualTree += (_, _) =>
         {
@@ -175,26 +176,43 @@ public partial class WeixinWorkflowView : UserControl
         WorkflowQueueScroll.AllowAutoHide = false;
     }
 
-    private void OnWorkflowQueueViewportSizeChanged(object? sender, SizeChangedEventArgs e)
+    private void OnKuaishouQueueScrollChanged(object? sender, ScrollChangedEventArgs e)
     {
-        if (_embeddedUploadLayout)
-            ApplyKuaishouColumnWidths(e.NewSize.Width);
+        if ((ReferenceEquals(e.Source, WorkflowQueueScroll) && e.ViewportDelta.X != 0) ||
+            (ReferenceEquals(e.Source, KuaishouQueueList.Scroll) && (e.ViewportDelta != default || e.ExtentDelta.Y != 0)))
+            ApplyKuaishouColumnWidths();
     }
 
-    private void ApplyKuaishouColumnWidths(double viewportWidth)
+    private void ApplyKuaishouColumnWidths()
     {
+        var viewportWidth = WorkflowQueueScroll.Viewport.Width;
+        var scrollbarWidth = KuaishouQueueList.Scroll is ScrollViewer { Viewport.Width: > 0 } listScroll
+            ? Math.Max(0, listScroll.Bounds.Width - listScroll.Viewport.Width)
+            : 0;
         var widths = _kuaishouColumnWidths.ToArray();
-        if (_embeddedUploadLayout)
+        var columnsWidth = widths.Sum();
+        if (_embeddedUploadLayout && !_kuaishouColumnsAdjusted)
         {
-            KuaishouTableRoot.MinWidth = viewportWidth;
-            if (!_kuaishouColumnsAdjusted)
-            {
-                var titleExtra = Math.Max(0, viewportWidth - widths.Sum()) / 2;
-                widths[2] += titleExtra;
-                widths[3] += titleExtra;
-            }
+            var titleExtra = Math.Max(0, viewportWidth - scrollbarWidth - columnsWidth) / 2;
+            widths[2] += titleExtra;
+            widths[3] += titleExtra;
+            columnsWidth += titleExtra * 2;
         }
-        QueueTableGrid.SetColumnWidths(KuaishouTableRoot, widths);
+        var minWidth = _embeddedUploadLayout ? viewportWidth : 0;
+        KuaishouTableRoot.MinWidth = Math.Max(minWidth, columnsWidth + scrollbarWidth);
+        if (QueueTableGrid.GetColumnWidths(KuaishouTableRoot) is not { } current || !widths.SequenceEqual(current))
+        {
+            QueueTableGrid.SetColumnWidths(KuaishouTableRoot, widths);
+            QueueTableGrid.SetColumnWidths(KuaishouQueueHeaderGrid, widths);
+            foreach (var row in KuaishouQueueList.GetVisualDescendants().OfType<QueueTableGrid>())
+                QueueTableGrid.SetColumnWidths(row, widths);
+        }
+    }
+
+    private void OnKuaishouQueueRowAttached(object? sender, VisualTreeAttachmentEventArgs e)
+    {
+        if (sender is QueueTableGrid row)
+            QueueTableGrid.SetColumnWidths(row, QueueTableGrid.GetColumnWidths(KuaishouTableRoot));
     }
 
     private void OnKuaishouColumnResizerPressed(object? sender, PointerPressedEventArgs e)
@@ -228,7 +246,7 @@ public partial class WeixinWorkflowView : UserControl
             _kuaishouColumnsAdjusted = true;
         }
         _kuaishouColumnWidths[_kuaishouResizeColumn] = width;
-        ApplyKuaishouColumnWidths(WorkflowQueueScroll.Bounds.Width);
+        ApplyKuaishouColumnWidths();
         e.Handled = true;
     }
 
@@ -496,35 +514,53 @@ public partial class WeixinWorkflowView : UserControl
     private void OnViewKuaishouLogsClick(object? sender, RoutedEventArgs e) =>
         ViewLogsRequested?.Invoke(this, EventArgs.Empty);
 
-    private async void OnKuaishouDraftActionClick(object? sender, RoutedEventArgs e)
+    private async void OnKuaishouCookieImportClick(object? sender, RoutedEventArgs e)
     {
-        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel || sender is not Button button)
+        if (TopLevel.GetTopLevel(this) is Window owner && ViewModel is { } viewModel &&
+            await viewModel.ShowKuaishouCookieImportAsync(owner))
+            KuaishouCookieImported?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async void OnKuaishouCookieExportClick(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel)
             return;
-        var submit = button.Tag as string == "submit";
-        KuaishouCheckDraftButton.IsEnabled = false;
-        KuaishouSubmitDraftButton.IsEnabled = false;
         try
         {
-            var message = await viewModel.CheckKuaishouDraftAsync(submit
-                ? inspection => ConfirmDialog.ShowAsync(owner, "仅提交审核", inspection.Describe() + "\n\n确认提交原草稿？",
-                    560, 300, "确认提交")
-                : null);
-            await InfoDialog.ShowAsync(owner, message, submit ? "仅提交审核" : "检查草稿", 620, 370);
+            await viewModel.ShowKuaishouCookieExportAsync(owner);
+        }
+        catch (Exception ex)
+        {
+            await InfoDialog.ShowAsync(owner, ex.Message, "提取 Cookie", 540, 240);
+        }
+    }
+
+    private async void OnKuaishouManualShelfClick(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel)
+            return;
+
+        KuaishouManualShelfButton.IsEnabled = false;
+        try
+        {
+            await viewModel.ShowKuaishouManualShelfAsync(owner);
+        }
+        catch (Exception ex)
+        {
+            await InfoDialog.ShowAsync(owner, ex.Message, "上架剧集", 540, 240);
         }
         finally
         {
-            KuaishouCheckDraftButton.IsEnabled = true;
-            KuaishouSubmitDraftButton.IsEnabled = true;
+            KuaishouManualShelfButton.IsEnabled = true;
         }
     }
 
     private async void OnResubmitKuaishouCommitmentClick(object? sender, RoutedEventArgs e)
     {
         var owner = TopLevel.GetTopLevel(this) as Window;
-        if (owner is null || ViewModel is null)
+        if (owner is null || ViewModel is null || sender is not MenuItem item)
             return;
-        KuaishouResubmitButton.IsEnabled = false;
-        KuaishouResubmitButton.Content = "正在提交…";
+        item.IsEnabled = false;
         try
         {
             var message = await ViewModel.ResubmitKuaishouCommitmentAsync();
@@ -532,17 +568,16 @@ public partial class WeixinWorkflowView : UserControl
         }
         finally
         {
-            KuaishouResubmitButton.Content = "重新提交";
-            KuaishouResubmitButton.IsEnabled = true;
+            item.IsEnabled = true;
         }
     }
 
     private async void OnResubmitKuaishouAuditTimeoutClick(object? sender, RoutedEventArgs e)
     {
-        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel)
+        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel || sender is not MenuItem item)
             return;
 
-        KuaishouAuditTimeoutButton.IsEnabled = false;
+        item.IsEnabled = false;
         try
         {
             var message = await viewModel.ResubmitKuaishouAuditTimeoutAsync(owner);
@@ -551,20 +586,19 @@ public partial class WeixinWorkflowView : UserControl
         }
         finally
         {
-            KuaishouAuditTimeoutButton.IsEnabled = true;
+            item.IsEnabled = true;
         }
     }
 
     private async void OnReplaceKuaishouDraftClick(object? sender, RoutedEventArgs e)
     {
         var owner = TopLevel.GetTopLevel(this) as Window;
-        if (owner is null || ViewModel is null)
+        if (owner is null || ViewModel is null || sender is not MenuItem item)
             return;
         var seriesId = await KuaishouDraftReplaceDialog.ShowAsync(owner);
         if (string.IsNullOrWhiteSpace(seriesId))
             return;
-        KuaishouReplaceDraftButton.IsEnabled = false;
-        KuaishouReplaceDraftButton.Content = "正在替换…";
+        item.IsEnabled = false;
         try
         {
             var message = await ViewModel.ReplaceKuaishouDraftAsync(seriesId);
@@ -572,30 +606,25 @@ public partial class WeixinWorkflowView : UserControl
         }
         finally
         {
-            KuaishouReplaceDraftButton.Content = "新剧替换草稿";
-            KuaishouReplaceDraftButton.IsEnabled = true;
+            item.IsEnabled = true;
         }
     }
 
     private async void OnRepairKuaishouVideosClick(object? sender, RoutedEventArgs e)
     {
-        var owner = TopLevel.GetTopLevel(this) as Window;
-        if (owner is null || ViewModel is null)
+        if (TopLevel.GetTopLevel(this) is not Window owner || ViewModel is not { } viewModel || sender is not MenuItem item)
             return;
         var titles = await KuaishouVideoRepairDialog.ShowAsync(owner);
-        if (string.IsNullOrWhiteSpace(titles))
-            return;
-        KuaishouRepairVideosButton.IsEnabled = false;
-        KuaishouRepairVideosButton.Content = "正在补传…";
+        if (string.IsNullOrWhiteSpace(titles)) return;
+        item.IsEnabled = false;
         try
         {
-            var message = await ViewModel.RepairKuaishouVideosAsync(titles);
+            var message = await viewModel.RepairKuaishouVideosAsync(titles);
             await InfoDialog.ShowAsync(owner, message, "视频补传", 560, 320);
         }
         finally
         {
-            KuaishouRepairVideosButton.Content = "视频补传";
-            KuaishouRepairVideosButton.IsEnabled = true;
+            item.IsEnabled = true;
         }
     }
 

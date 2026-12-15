@@ -1,42 +1,90 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using TikTokPublisher.Core.Licensing;
 using PublisherShared.Licensing;
 using TikTokPublisher.Core.Services;
+using TikTokPublisher.Core.Updating;
 
 namespace TikTokPublisher.Ui.ViewModels;
 
 public sealed partial class SystemServicesViewModel
 {
-    public int LicenseVerifyIntervalMinutes => LicenseAuthService.VerifyIntervalMinutes;
+    [ObservableProperty] private string _authorizationAccount = "未登录";
+    [ObservableProperty] private string _authorizationStatus = "未登录";
+    [ObservableProperty] private string _authorizationDevice = "—";
+    [ObservableProperty] private string _authorizationLastVerified = "—";
+    [ObservableProperty] private string _authorizationExpiresAt = "—";
+    [ObservableProperty] private bool _authorizationActive;
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(AuthorizationLoginLabel))]
+    private bool _hasAuthorizationSession;
 
-    public string ServiceSummaryText
+    public string AuthorizationLoginLabel => HasAuthorizationSession ? "更换账号" : "登录";
+    public string ClientVersion => ClientUpdateRuntime.CurrentVersion;
+    public Func<Task<string>>? VerifyAuthorizationAsync { private get; set; }
+
+    public void RefreshLicenseSummaryDisplay() => UpdateLicenseDisplay(LicenseStore.Load());
+
+    internal void UpdateLicenseDisplay(LicenseState state)
     {
-        get
-        {
-            var state = LicenseStore.Load();
-            var licenseStatus = state.IsActivated() ? "已登录" : "未登录";
-            return $"授权：{licenseStatus} | {XingeRemoteStatus} | 联网校验：启动时 + 每 {LicenseAuthService.VerifyIntervalMinutes} 分钟";
-        }
+        HasAuthorizationSession = state.IsActivated();
+        AuthorizationActive = HasAuthorizationSession && !state.IsExpired();
+        CloudConfigSyncEnabled = HasAuthorizationSession;
+        AuthorizationStatus = AuthorizationActive ? "已登录" : HasAuthorizationSession ? "已到期" : "未登录";
+        AuthorizationAccount = HasAuthorizationSession
+            ? FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKeyMasked, "授权账号")
+            : "未登录";
+        AuthorizationDevice = HasAuthorizationSession ? MaskDevice(state.MachineId) : "—";
+        AuthorizationExpiresAt = HasAuthorizationSession && DateTimeOffset.TryParse(state.ExpiresAt, out var expiresAt)
+            ? expiresAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+            : "—";
+        AuthorizationLastVerified = HasAuthorizationSession && DateTimeOffset.TryParse(state.LastVerifiedAt, out var verifiedAt)
+            ? verifiedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+            : "—";
     }
 
-    public void RefreshLicenseSummaryDisplay()
+    private static string MaskDevice(string? machineId)
     {
-        var state = LicenseStore.Load();
-        CloudConfigSyncEnabled = state.IsActivated();
-        if (!state.IsActivated())
+        var value = machineId?.Trim() ?? "";
+        if (value.Length == 0) return "—";
+        if (value.Length <= 4) return "••••";
+        if (value.Length <= 12) return value[..2] + "…";
+        return value[..8] + "…" + value[^4..];
+    }
+
+    [RelayCommand]
+    private async Task RefreshAuthorizationAsync()
+    {
+        if (IsBusy || VerifyAuthorizationAsync is not { } verify)
+            return;
+        if (!AuthorizationActive)
         {
-            LicenseSummary = "未登录";
-        }
-        else
-        {
-            var parts = new List<string> { "已登录" };
-            if (!string.IsNullOrWhiteSpace(state.ExpiresAt))
-                parts.Add($"到期时间：{state.ExpiresAt}");
-            if (!string.IsNullOrWhiteSpace(state.LastVerifiedAt))
-                parts.Add($"最近校验：{state.LastVerifiedAt}");
-            LicenseSummary = string.Join(Environment.NewLine, parts);
+            LoginStatus = HasAuthorizationSession ? "授权已到期，请重新登录。" : "请先登录软件授权账号。";
+            return;
         }
 
-        OnPropertyChanged(nameof(ServiceSummaryText));
+        IsBusy = true;
+        LoginStatus = "正在刷新授权状态…";
+        try
+        {
+            LoginStatus = await verify();
+        }
+        catch (LicenseNetworkException)
+        {
+            LoginStatus = "联网失败，请稍后再试。";
+        }
+        catch (LicenseServiceException)
+        {
+            LoginStatus = "无法刷新授权状态，请重新登录。";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LoginStatus = "无法读取或保存本机授权状态，请稍后再试。";
+        }
+        finally
+        {
+            RefreshLicenseSummaryDisplay();
+            IsBusy = false;
+        }
     }
 
     public void ApplyLicenseLoginResult(string serverUrl, string account, string password, LicenseState state)
@@ -49,9 +97,9 @@ public sealed partial class SystemServicesViewModel
         ApplyAuthorizationSettings(settings);
         LicenseSettingsBridge.ApplyAccountLoginCredentials(settings, state, AuthServerUrl, LoginAccount, LoginPassword);
         ClientSettingsStore.Save(settings);
+        Load();
 
         LoginStatus = "登录成功";
-        RefreshLicenseSummaryDisplay();
         StatusRequested?.Invoke("授权登录成功");
     }
 
@@ -63,14 +111,16 @@ public sealed partial class SystemServicesViewModel
         try
         {
             await LicenseAuthService.LogoutAsync();
+            LoginPassword = "";
+            LoginAccount = "";
             LoginStatus = "已退出登录";
             RefreshLicenseSummaryDisplay();
             StatusRequested?.Invoke("已退出授权登录");
         }
         catch (Exception ex)
         {
-            LoginStatus = ex.Message;
-            StatusRequested?.Invoke($"退出授权登录失败：{ex.Message}");
+            LoginStatus = ex is LicenseNetworkException ? "联网失败，请稍后再试。" : "退出登录失败，请稍后再试。";
+            StatusRequested?.Invoke(LoginStatus);
         }
         finally
         {

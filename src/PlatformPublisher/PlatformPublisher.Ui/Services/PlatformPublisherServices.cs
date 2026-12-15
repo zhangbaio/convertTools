@@ -4,6 +4,7 @@ using PlatformPublisher.Common.Models;
 using PlatformPublisher.Common.Publishing;
 using PlatformPublisher.Common.Services;
 using PlatformPublisher.Kuaishou.Publishing;
+using PlatformPublisher.Iqiyi.Publishing;
 using PlatformPublisher.Weixin.Publishing;
 using PlatformPublisher.Desktop.ViewModels;
 using ShortDrama.Infrastructure.Automation;
@@ -11,6 +12,7 @@ using ShortDrama.Infrastructure.DependencyInjection;
 using ShortDrama.Core.Interfaces;
 using ShortDrama.Infrastructure.Rendering;
 using TikTokPublisher.Core.Drama;
+using TikTokPublisher.Core.Services.VideoDedup;
 using OverLimitEpisodePolicy = TikTokPublisher.Core.Services.OverLimitEpisodePolicy;
 using TikTokPublisher.Ui.ViewModels;
 using PlatformPublisher.Adx.Automation;
@@ -60,6 +62,13 @@ internal static class PlatformPublisherServices
             return database;
         });
         services.AddSingleton<IJsonSettingStore, JsonSettingStore>();
+        services.AddSingleton<IqiyiWorkspaceStore>();
+        services.AddSingleton<IqiyiProjectImporter>();
+        services.AddSingleton<IqiyiPackageExporter>();
+        services.AddSingleton<IIqiyiAiCatalog, IqiyiSharedAiCatalog>();
+        services.AddSingleton<IIqiyiAiGenerator, IqiyiAiService>();
+        services.AddSingleton<IqiyiQueue>();
+        services.AddSingleton<IqiyiWorkspaceViewModel>();
         services.AddSingleton<ISecureBlobStore, SecureBlobStore>();
         if (OperatingSystem.IsMacOS())
             services.AddSingleton<IDataProtector, MacKeychainDataProtector>();
@@ -88,6 +97,7 @@ internal static class PlatformPublisherServices
         services.AddSingleton<WeixinAnalyticsCollector>();
         services.AddSingleton<KuaishouAnalyticsCollector>();
         services.AddSingleton<KuaishouWorksPlayCollector>();
+        services.AddSingleton<KuaishouMonthlyBillClient>();
         services.AddSingleton(provider => new WeixinWorkflowSettingsStore(
             provider.GetRequiredService<IJsonSettingStore>(), jobScope == PublishJobScope.Kuaishou));
         services.AddSingleton<LegacyAccountSessionImportService>();
@@ -155,7 +165,8 @@ internal static class PlatformPublisherServices
             {
                 var (minimum, maximum) = OverLimitEpisodePolicy.ResolveEpisodeBounds();
                 return UploadTitleImportService.ResolveEpisodeLimitError(count, minimum, maximum);
-            }));
+            },
+            VideoProcessingConcurrency.RunWithSlotAsync));
         services.AddSingleton<KuaishouPersonalPreparationService>();
         services.AddSingleton<Func<string, KuaishouPublishInfoAiSettings>>(provider => accountId =>
         {

@@ -19,6 +19,7 @@ public sealed class LicenseState
     public string Edition { get; set; } = "";
     public string Licensee { get; set; } = "";
     public string ServerUrl { get; set; } = "";
+    public bool CustomServerConfirmed { get; set; }
     public string ServerKind { get; set; } = "";
     public bool XingeRemoteDispatch { get; set; }
     public string BoundLicenseKey { get; set; } = "";

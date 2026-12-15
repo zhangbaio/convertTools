@@ -112,6 +112,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     private int _kuaishouLogNotifyPending;
     private long _nextKuaishouLogNotifyTick;
     private readonly Dictionary<string, Task> _managementBrowsers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CancellationTokenSource _managementBrowserLifetime = new();
     private readonly object _managementBrowserGate = new();
     private bool _scheduleTickRunning;
     private CancellationTokenSource? _episodeLoadCts;
@@ -156,6 +157,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         _store = store;
         _jobScope = jobScope;
+        KsSettleLoginRefresh = new(KsSettleLogins, KuaishouApiSession.ProbeDispatchLoginAsync,
+            error => LogKsSettleDispatch($"快手登录检查暂不可用（{error.GetType().Name}），等待下次检查。"),
+            (account, edition) => KuaishouAccountEdition.TryGetPlatform(edition, out var platform) &&
+                IsKuaishouPublishRunning(account, platform));
         _persistJobScope = jobScope == PublishJobScope.Kuaishou ? PublishJobScope.All : jobScope;
         _accountStore = accountStore;
         _globalAccountStore = globalAccountStore;
@@ -212,6 +217,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         RunRunnableCommand = new AsyncRelayCommand(RunRunnableAsync, CanRunRunnable);
         RetryFailedCommand = new AsyncRelayCommand(RetryFailedAsync, CanRetryFailed);
         OpenLoginCommand = new AsyncRelayCommand(OpenLoginAsync, CanOpenLogin);
+        OpenKuaishouLegacyPlatformCommand = new AsyncRelayCommand(
+            () => OpenKuaishouManagementPlatformAsync(KuaishouOperatorPortal.Legacy), CanOpenKuaishouPlatform);
+        OpenKuaishouNativePlatformCommand = new AsyncRelayCommand(
+            () => OpenKuaishouManagementPlatformAsync(KuaishouOperatorPortal.Native), CanOpenKuaishouPlatform);
         RemoveSelectedCommand = new AsyncRelayCommand(RemoveSelectedAsync, () => SelectedJob is not null && !IsBusy);
         StopCommand = new RelayCommand(Stop, CanStopCurrentWork);
         TakeoverInteractionCommand = new RelayCommand(() => ResolveInteraction("manual"), () => CanResolveInteraction("manual"));
@@ -276,6 +285,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public IAsyncRelayCommand RunRunnableCommand { get; }
     public IAsyncRelayCommand RetryFailedCommand { get; }
     public IAsyncRelayCommand OpenLoginCommand { get; }
+    public IAsyncRelayCommand OpenKuaishouLegacyPlatformCommand { get; }
+    public IAsyncRelayCommand OpenKuaishouNativePlatformCommand { get; }
     public IAsyncRelayCommand RemoveSelectedCommand { get; }
     public IRelayCommand StopCommand { get; }
     public IRelayCommand TakeoverInteractionCommand { get; }
@@ -527,6 +538,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         _globalAccounts.Clear();
         _globalAccounts.AddRange(accounts);
+        if (_jobScope == PublishJobScope.Kuaishou)
+            Interlocked.Increment(ref _ksSettleRosterRevision);
         UseGlobalAccount(selectedAccount);
     }
 
@@ -1057,7 +1070,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         try
         {
             if (_jobScope != PublishJobScope.Weixin)
+            {
                 _globalAccountStore.Load();
+                _ksSettleRosterLoaded = true;
+            }
             _globalAccounts.Clear();
             _globalAccounts.AddRange(_globalAccountStore.Accounts);
             var loadJobs = _store.LoadAsync(_persistJobScope);
@@ -1326,6 +1342,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
             ? platform.DisplayName()
             : request.Target.PlatformLabel;
 
+        var kuaishou = platform is PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue;
+        var newJobs = kuaishou ? new List<PublishJob>() : null;
         var added = await AddImportedProjectJobsAsync(
             request.ProjectDirs,
             account.Id,
@@ -1333,9 +1351,20 @@ public sealed partial class MainWindowViewModel : ObservableObject
             account.ProfileDir,
             platform,
             ResolveGlobalConfigPath(account, platform),
-            checkNewJobs: platform is PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue);
-        StatusMessage = $"已加入「{account.Name}」的{platformLabel}队列：新增 {added} 个任务，工作目录 {request.Target.WorkspaceRoot}";
-        AppendActivityLog(StatusMessage);
+            batchJobs: newJobs, checkNewJobs: kuaishou);
+        if (kuaishou && added == 0 && !request.ProjectDirs.Any(Directory.Exists))
+        {
+            StatusMessage = $"账号「{account.Name}」没有可入队的项目目录。";
+            AppendActivityLog(StatusMessage);
+            return 0;
+        }
+        var message = newJobs is null
+            ? $"已加入「{account.Name}」的{platformLabel}队列：新增 {added} 个任务，工作目录 {request.Target.WorkspaceRoot}"
+            : await AppendImportedKuaishouProjectsAsync(account.Id, account.Name, platform, newJobs);
+        StatusMessage = message;
+        AppendActivityLog(message);
+        if (kuaishou)
+            request.ReportOutcome?.Invoke(added, message);
         return added;
     }
 
@@ -1425,13 +1454,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
             .Where(job => job.Platform == effectivePlatform && job.Kind == PublishJobKind.Series)
             .Where(job => string.Equals(job.AccountId, effectiveAccountId, StringComparison.OrdinalIgnoreCase))
             .Where(job => !string.IsNullOrWhiteSpace(job.ProjectDirectory))
-            .Select(job => Path.GetFullPath(job.ProjectDirectory))
+            .Select(job => Path.TrimEndingDirectorySeparator(Path.GetFullPath(job.ProjectDirectory)))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var added = 0;
         foreach (var rawDirectory in directories)
         {
             if (string.IsNullOrWhiteSpace(rawDirectory) || !Directory.Exists(rawDirectory)) continue;
-            var directory = Path.GetFullPath(rawDirectory);
+            var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawDirectory));
             if (!existing.Add(directory)) continue;
             var job = new PublishJob
             {
@@ -1850,7 +1879,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         if (IsKuaishouPlatform)
         {
-            await RunCurrentKuaishouAccountPipelineAsync(targets);
+            await RunCurrentKuaishouAccountPipelineAsync(targets, allowAppend: targetsOverride is null);
             return;
         }
 
@@ -2217,13 +2246,14 @@ public sealed partial class MainWindowViewModel : ObservableObject
         bool AutoFill,
         bool Upload,
         bool Force,
-        int Parallelism,
         string EditionLabel,
         bool AutoArchive = false,
         VideoDedupPreset? VideoDedupPreset = null,
         bool? RemoteVideoDedup = null)
     {
         public bool RunVideoDedup => RemoteVideoDedup ?? (VideoDedupPreset is not null);
+        public string? DramaSourceChain { get; init; }
+        public KuaishouQueueSessionManager? Session { get; init; }
     }
 
     private KuaishouPipelineRequest CreateKuaishouPipelineRequest(out KuaishouPersonalConfig config)
@@ -2251,13 +2281,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
             PipelineAutoFillEnabled,
             PipelineUploadEpisodesEnabled,
             PipelineForceRerun,
-            KuaishouProjectQueue.NormalizeParallelism(config.QueueMaxParallelProjects),
             enterprise ? "企业版" : "个人版",
             PipelineAutoArchiveAfterUpload,
             GetKuaishouDedupPreset(accountId, PipelineKuaishouDedupEnabled));
     }
 
-    private async Task RunCurrentKuaishouAccountPipelineAsync(IReadOnlyList<string> targets)
+    private async Task RunCurrentKuaishouAccountPipelineAsync(IReadOnlyList<string> targets, bool allowAppend)
     {
         var account = _activeGlobalAccount;
         if (account is null)
@@ -2333,14 +2362,18 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 ? $"账号「{account.Name}」的{request.EditionLabel}开始执行。另一版本的队列继续执行。"
                 : $"账号「{account.Name}」开始执行勾选队列。其他账号和个人版、企业版可以同时执行。";
             PrepareKuaishouLogProjects(targets, key);
-            await RunKuaishouCheckedProjectsAsync(targets, key, request, cts.Token);
+            await RunKuaishouCheckedProjectsAsync(targets, key, request, KuaishouMachineGate.Shared, cts.Token,
+                appendConfig: allowAppend ? config : null);
         }
         finally
         {
             lock (_kuaishouRunGate)
             {
                 if (_kuaishouAccountRuns.TryGetValue(key, out var current) && ReferenceEquals(current, cts))
+                {
                     _kuaishouAccountRuns.Remove(key);
+                    _kuaishouManualRuns.Remove(key);
+                }
             }
 
             cts.Dispose();
@@ -2351,7 +2384,17 @@ public sealed partial class MainWindowViewModel : ObservableObject
     }
 
     private void NotifyKuaishouAccountRunChanged(string accountId) =>
-        PostUi(() => KuaishouAccountRunChanged?.Invoke(accountId));
+        PostUi(() =>
+        {
+            KsSettleLoginRefresh.QueueChanged(accountId);
+            KuaishouAccountRunChanged?.Invoke(accountId);
+        });
+
+    internal void TrackKuaishouLogins(KuaishouDispatchLoginCache.Snapshot[] accounts, bool fullRoster = true)
+    {
+        KsSettleLoginRefresh.UpdateAccounts(accounts, DateTimeOffset.UtcNow, fullRoster);
+        KsSettleLoginRefresh.Start(_managementBrowserLifetime.Token);
+    }
 
     private static string KuaishouRunKey(string accountId, PublishPlatform platform) =>
         accountId + "|" + (int)platform;
@@ -2454,7 +2497,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         if (id.Length == 0)
             return;
         KuaishouDailyUploadLimit.TryNote(id);
-        var today = DateOnly.FromDateTime(DateTime.Now);
+        var today = KuaishouDailyUploadLimit.CurrentBusinessDay;
         var first = false;
         lock (_ksDailyLimitGate)
         {
@@ -2476,12 +2519,17 @@ public sealed partial class MainWindowViewModel : ObservableObject
         IReadOnlyList<string> targets,
         string accountKey,
         KuaishouPipelineRequest request,
-        CancellationToken cancellationToken)
+        KuaishouMachineGate machineGate,
+        CancellationToken cancellationToken,
+        KuaishouPersonalConfig? appendConfig = null)
     {
         var lastError = "";
+        var waitingForLogin = 0;
+        var loginHint = "快手登录未恢复，请核对当前账号后重新执行勾选队列。";
 
-        if (request.Parallelism > 1 && targets.Count > 1)
-            AppendActivityLog($"启用快手分账{request.EditionLabel}项目并发执行：{request.Parallelism}");
+        var projectCapacity = machineGate.ProjectCapacity;
+        if (targets.Count > 1)
+            AppendActivityLog($"快手分账{request.EditionLabel}勾选队列使用快手全局项目并发上限：{projectCapacity} 部。");
 
         void ReportRunStatus(string message)
         {
@@ -2489,6 +2537,27 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 SetStatusMessage(message);
         }
 
+        if (request.Upload)
+        {
+            var session = CreateQueueSession(request, cancellationToken);
+            try
+            {
+                await session.WaitAsync(cancellationToken);
+                request = request with { Session = session };
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                ReportRunStatus("快手队列已停止。");
+                return (0, 0, "已停止");
+            }
+            catch (Exception ex)
+            {
+                var message = $"账号「{request.AccountName}」启动校验失败：{ex.Message}";
+                ReportRunStatus(message);
+                AppendActivityLog(message);
+                return (0, 0, message);
+            }
+        }
         var counts = new int[3];
         var work = targets.Select(directory =>
         {
@@ -2502,111 +2571,178 @@ public sealed partial class MainWindowViewModel : ObservableObject
             var trackedRow = trackedJob is null
                 ? null
                 : RowForJob(trackedJob);
-            return (directory, trackedJob, trackedRow);
+            return new KuaishouQueueWork(directory, trackedJob, trackedRow);
         }).ToArray();
         await MarkQueuedRetriesAsync(work, request);
 
+        KuaishouLiveProjectQueue<KuaishouQueueWork>? liveQueue = null;
+        if (appendConfig is not null)
+        {
+            liveQueue = new(work, item => Path.TrimEndingDirectorySeparator(item.Directory), cancellationToken);
+            lock (_kuaishouRunGate)
+                _kuaishouManualRuns[accountKey] = new(liveQueue, request with { Force = false }, appendConfig, cancellationToken);
+        }
+
+        async Task ExecuteAsync(KuaishouQueueWork item, int index, bool appended, CancellationToken ct)
+        {
+            var projectRequest = appended ? request with { Force = false } : request;
+            var projectName = string.IsNullOrWhiteSpace(item.Job?.ProjectName)
+                ? Path.GetFileName(item.Directory)
+                : item.Job!.ProjectName;
+            ActivityLogProjectScope.Value = projectName;
+            ActivityLogAccountScope.Value = accountKey;
+            ActivityLogPlatformScope.Value = projectRequest.Platform;
+
+            bool ShouldDeferForDailyLimit()
+            {
+                if (!IsKuaishouDailyUploadLimited(projectRequest.AccountId) ||
+                    CanResumeKuaishouUpload(item.Directory, projectRequest.Platform) ||
+                    ShouldContinueKuaishouReplace(item.Directory, projectRequest.Platform))
+                    return false;
+
+                AppendActivityLog($"{KuaishouDailyUploadLimit.Detail}，{projectName} 还没开始上传，今天不再新建。", projectName);
+                SetKuaishouLogTone(item.Directory, "none");
+                return true;
+            }
+
+            try
+            {
+                if (Volatile.Read(ref waitingForLogin) != 0)
+                {
+                    Interlocked.Increment(ref counts[2]);
+                    return;
+                }
+                if (ShouldDeferForDailyLimit())
+                    return;
+                Task<IDisposable> AcquireProject(CancellationToken token) => machineGate.AcquireProjectAsync(
+                    projectRequest.AccountId,
+                    KuaishouAccountOrder(projectRequest.AccountId),
+                    token,
+                    () => AppendActivityLog($"等待全局剧集名额：{projectName}", projectName));
+                var lease = await AcquireProject(ct);
+                using var projectSlot = projectRequest.Session?.TrackSlot(lease, AcquireProject) ?? lease;
+                if (Volatile.Read(ref waitingForLogin) != 0)
+                {
+                    Interlocked.Increment(ref counts[2]);
+                    return;
+                }
+                if (ShouldDeferForDailyLimit())
+                    return;
+                if (!ClientFeaturePermissions.Allows("kuaishou"))
+                {
+                    AppendActivityLog("当前用户无快手功能权限，暂停新项目。", projectName);
+                    return;
+                }
+                SetKuaishouLogTone(item.Directory, "running");
+                AppendActivityLog($"快手分账{projectRequest.EditionLabel} {index + 1}/{liveQueue?.ProjectCount ?? work.Length}：{projectName}", projectName);
+                await RunKuaishouSettlementPipelineAsync(
+                    item.Directory,
+                    item.Job,
+                    item.Row,
+                    projectRequest,
+                    ct,
+                    index);
+                if (projectRequest.Upload && item.Job?.Status == PublishJobStatus.Blocked &&
+                    LoadKuaishouUploadState(item.Directory, projectRequest.Platform).HasNativeDraftReadyForReview())
+                {
+                    SetKuaishouLogTone(item.Directory, "none");
+                    ReportRunStatus(item.Job.StatusMessage);
+                    AppendActivityLog(item.Job.StatusMessage, projectName);
+                    Interlocked.Increment(ref counts[2]);
+                    return;
+                }
+                SetKuaishouLogTone(item.Directory, "ok");
+                RememberKuaishouUploadReport(item.Directory, projectRequest, succeeded: true, error: "");
+                var done = $"共享项目流水线完成：{Path.GetFileName(item.Directory)}";
+                ReportRunStatus(done);
+                AppendActivityLog(done, projectName);
+                Interlocked.Increment(ref counts[0]);
+            }
+            catch (KuaishouDraftOnHoldException ex)
+            {
+                SetKuaishouLogTone(item.Directory, "none");
+                ReportRunStatus(ex.Message);
+                AppendActivityLog(ex.Message, projectName);
+                Interlocked.Increment(ref counts[2]);
+            }
+            catch (OperationCanceledException)
+            {
+                SetKuaishouLogTone(item.Directory, "none");
+                throw;
+            }
+            catch (Exception ex) when (projectRequest.Upload && !string.IsNullOrWhiteSpace(projectRequest.AccountId) && IsKuaishouLoginFailure(ex))
+            {
+                var first = Interlocked.Exchange(ref waitingForLogin, 1) == 0;
+                if (first)
+                {
+                    loginHint = KuaishouQueueSessionManager.Failure(ex)?.Message ?? loginHint;
+                    NotifyKsSettleLoginChanged();
+                }
+                liveQueue?.StopAccepting();
+                Interlocked.Increment(ref counts[2]);
+                if (item.Job is { } job)
+                {
+                    job.Status = PublishJobStatus.Blocked;
+                    job.StatusMessage = loginHint;
+                    await UpdateStepStateAsync(job, item.Row, "weixin-upload", "上传剧集", PublishJobStepStatus.Pending, loginHint);
+                }
+                SetKuaishouLogTone(item.Directory, "none");
+                if (first)
+                {
+                    ReportRunStatus(loginHint);
+                    AppendActivityLog(loginHint, projectName);
+                }
+            }
+            catch (Exception ex) when (KuaishouDailyUploadLimit.Is(ex))
+            {
+                NoteKuaishouDailyUploadLimit(projectRequest.AccountId, projectRequest.AccountName);
+                if (ShouldContinueKuaishouReplace(item.Directory, projectRequest.Platform))
+                {
+                    SetKuaishouLogTone(item.Directory, "running");
+                    var kept = $"{projectName} 正在替换已有短剧，今日新建限额不中断，继续替换。";
+                    ReportRunStatus(kept);
+                    AppendActivityLog(kept, projectName);
+                }
+                else if (HasKuaishouUploadStarted(item.Directory, projectRequest.Platform))
+                {
+                    SetKuaishouLogTone(item.Directory, "running");
+                    var kept = $"{projectName} 已在上传，今日新建限额不中断，继续传完。";
+                    ReportRunStatus(kept);
+                    AppendActivityLog(kept, projectName);
+                }
+                else
+                {
+                    SetKuaishouLogTone(item.Directory, "none");
+                    var skipped = $"{KuaishouDailyUploadLimit.Detail}，{projectName} 还没开始上传，今天不再新建。";
+                    ReportRunStatus(skipped);
+                    AppendActivityLog(skipped, projectName);
+                }
+            }
+            catch (Exception ex)
+            {
+                Interlocked.Increment(ref counts[1]);
+                lastError = ex.Message;
+                SetKuaishouLogTone(item.Directory, "failed");
+                RememberKuaishouUploadReport(item.Directory, projectRequest, succeeded: false, error: ex.Message);
+                var message = $"共享项目流水线失败：{ex.Message}";
+                ReportRunStatus(message);
+                AppendActivityLog(message, projectName);
+            }
+            finally
+            {
+                ActivityLogProjectScope.Value = null;
+                ActivityLogAccountScope.Value = null;
+                ActivityLogPlatformScope.Value = null;
+            }
+        }
+
         try
         {
-            await KuaishouProjectQueue.RunAsync(work.Length, request.Parallelism, async (index, ct) =>
-            {
-                var item = work[index];
-                var projectName = string.IsNullOrWhiteSpace(item.trackedJob?.ProjectName)
-                    ? Path.GetFileName(item.directory)
-                    : item.trackedJob!.ProjectName;
-                ActivityLogProjectScope.Value = projectName;
-                ActivityLogAccountScope.Value = accountKey;
-                ActivityLogPlatformScope.Value = request.Platform;
-                try
-                {
-                    if (IsKuaishouDailyUploadLimited(request.AccountId) &&
-                        !CanResumeKuaishouUpload(item.directory, request.Platform) &&
-                        !ShouldContinueKuaishouReplace(item.directory, request.Platform))
-                    {
-                        AppendActivityLog($"{KuaishouDailyUploadLimit.Detail}，{projectName} 还没开始上传，今天不再新建。", projectName);
-                        SetKuaishouLogTone(item.directory, "none");
-                        return;
-                    }
-                    using var projectSlot = await KuaishouMachineGate.Shared.AcquireProjectAsync(
-                        request.AccountId,
-                        KuaishouAccountOrder(request.AccountId),
-                        ct,
-                        () => AppendActivityLog($"等待全局剧集名额：{projectName}", projectName));
-                    if (!ClientFeaturePermissions.Allows("kuaishou"))
-                    {
-                        AppendActivityLog("当前用户无快手功能权限，暂停新项目。", projectName);
-                        return;
-                    }
-                    SetKuaishouLogTone(item.directory, "running");
-                    AppendActivityLog($"快手分账{request.EditionLabel} {index + 1}/{work.Length}：{projectName}", projectName);
-                    await RunKuaishouSettlementPipelineAsync(
-                        item.directory,
-                        item.trackedJob,
-                        item.trackedRow,
-                        request,
-                        ct,
-                        index);
-                    SetKuaishouLogTone(item.directory, "ok");
-                    RememberKuaishouUploadReport(item.directory, request, succeeded: true, error: "");
-                    var done = $"共享项目流水线完成：{Path.GetFileName(item.directory)}";
-                    ReportRunStatus(done);
-                    AppendActivityLog(done, projectName);
-                    Interlocked.Increment(ref counts[0]);
-                }
-                catch (KuaishouDraftOnHoldException ex)
-                {
-                    SetKuaishouLogTone(item.directory, "none");
-                    ReportRunStatus(ex.Message);
-                    AppendActivityLog(ex.Message, projectName);
-                    Interlocked.Increment(ref counts[2]);
-                }
-                catch (OperationCanceledException)
-                {
-                    SetKuaishouLogTone(item.directory, "none");
-                    throw;
-                }
-                catch (Exception ex) when (KuaishouDailyUploadLimit.Is(ex))
-                {
-                    NoteKuaishouDailyUploadLimit(request.AccountId, request.AccountName);
-                    if (ShouldContinueKuaishouReplace(item.directory, request.Platform))
-                    {
-                        SetKuaishouLogTone(item.directory, "running");
-                        var kept = $"{projectName} 正在替换已有短剧，今日新建限额不中断，继续替换。";
-                        ReportRunStatus(kept);
-                        AppendActivityLog(kept, projectName);
-                    }
-                    else if (HasKuaishouUploadStarted(item.directory, request.Platform))
-                    {
-                        SetKuaishouLogTone(item.directory, "running");
-                        var kept = $"{projectName} 已在上传，今日新建限额不中断，继续传完。";
-                        ReportRunStatus(kept);
-                        AppendActivityLog(kept, projectName);
-                    }
-                    else
-                    {
-                        SetKuaishouLogTone(item.directory, "none");
-                        var skipped = $"{KuaishouDailyUploadLimit.Detail}，{projectName} 还没开始上传，今天不再新建。";
-                        ReportRunStatus(skipped);
-                        AppendActivityLog(skipped, projectName);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Interlocked.Increment(ref counts[1]);
-                    lastError = ex.Message;
-                    SetKuaishouLogTone(item.directory, "failed");
-                    RememberKuaishouUploadReport(item.directory, request, succeeded: false, error: ex.Message);
-                    var message = $"共享项目流水线失败：{ex.Message}";
-                    ReportRunStatus(message);
-                    AppendActivityLog(message, projectName);
-                }
-                finally
-                {
-                    ActivityLogProjectScope.Value = null;
-                    ActivityLogAccountScope.Value = null;
-                    ActivityLogPlatformScope.Value = null;
-                }
-            }, cancellationToken);
+            if (liveQueue is null)
+                await KuaishouProjectQueue.RunAsync(work.Length, projectCapacity,
+                    (index, ct) => ExecuteAsync(work[index], index, false, ct), cancellationToken);
+            else
+                await liveQueue.RunAsync(projectCapacity, ExecuteAsync);
         }
         catch (OperationCanceledException)
         {
@@ -2623,14 +2759,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         var pending = counts[2] > 0 ? $"，待确认 {counts[2]}" : "";
-        var summary = $"勾选队列执行结束：成功 {counts[0]}，失败 {counts[1]}{pending}。";
+        var loginPaused = Volatile.Read(ref waitingForLogin) != 0;
+        var summary = $"勾选队列执行结束：成功 {counts[0]}，失败 {counts[1]}{pending}。" + (loginPaused ? loginHint : "");
         ReportRunStatus(summary);
         AppendActivityLog(summary);
-        return (counts[0], counts[1], lastError);
+        return (counts[0], counts[1], loginPaused ? loginHint : lastError);
     }
 
     private async Task MarkQueuedRetriesAsync(
-        IReadOnlyList<(string directory, PublishJob? trackedJob, PublishJobRowViewModel? trackedRow)> work,
+        IReadOnlyList<KuaishouQueueWork> work,
         KuaishouPipelineRequest request)
     {
         var steps = new List<(string Key, string Label)>();
@@ -2643,7 +2780,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         if (request.Upload) steps.Add(("weixin-upload", "上传剧集"));
         foreach (var item in work)
         {
-            var job = item.trackedJob;
+            var job = item.Job;
             if (job is null)
                 continue;
             var failedBefore = job.Status == PublishJobStatus.Failed;
@@ -2658,7 +2795,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             {
                 if (!job.StepStates.TryGetValue(step.Key, out var state) || state.Status != PublishJobStepStatus.Failed)
                     continue;
-                await UpdateStepStateAsync(job, item.trackedRow, step.Key, step.Label, PublishJobStepStatus.Pending, "未执行");
+                await UpdateStepStateAsync(job, item.Row, step.Key, step.Label, PublishJobStepStatus.Pending, "未执行");
                 cleared = true;
             }
 
@@ -2668,12 +2805,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 (failedBefore || upload.Status == PublishJobStepStatus.Failed) &&
                 !string.Equals(upload.Message, "未执行", StringComparison.Ordinal))
             {
-                await UpdateStepStateAsync(job, item.trackedRow, "weixin-upload", "上传剧集", PublishJobStepStatus.Pending, "未执行");
+                await UpdateStepStateAsync(job, item.Row, "weixin-upload", "上传剧集", PublishJobStepStatus.Pending, "未执行");
                 cleared = true;
             }
 
             if (failedBefore && !cleared)
-                item.trackedRow?.Refresh(reloadArtifacts: false);
+                item.Row?.Refresh(reloadArtifacts: false);
         }
     }
 
@@ -2835,7 +2972,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
         Func<string, string, Task>? reportDispatchStep)
     {
         if (request.Upload && !request.Force && reportDispatchStep is null && trackedJob is not null)
-            await CheckKuaishouDraftBeforeRetryAsync(trackedJob, trackedRow, cancellationToken);
+        {
+            if (request.Session is { } session)
+                await session.RunAsync(_ => CheckKuaishouDraftBeforeRetryAsync(trackedJob, trackedRow, cancellationToken), cancellationToken);
+            else
+                await CheckKuaishouDraftBeforeRetryAsync(trackedJob, trackedRow, cancellationToken);
+        }
 
         var steps = new (string YunfanKey, string AssistantKey, string Label, bool Enabled)[]
         {
@@ -2856,13 +2998,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
         PublishVideoBatch? preparedVideos = null;
         if (enabled.Length > 0)
         {
-            var config = KuaishouPersonalConfig.Load(new PublishJob
+            var preparationJob = new PublishJob
             {
                 Platform = request.Platform,
                 AccountId = request.AccountId,
                 ConfigPath = request.ConfigPath,
                 ProjectDirectory = projectDirectory,
-            });
+                UseOriginalUploadVideos = !request.RunVideoDedup,
+            };
+            var config = KuaishouPersonalConfig.Load(preparationJob);
             var preserved = new HashSet<string>(StringComparer.Ordinal);
             if (!request.Force)
             {
@@ -2959,6 +3103,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     else
                     {
                         var runtimeSettings = KuaishouAccountAiSettings.WithoutAiKeys(_dramaSettings.LoadClientSettings());
+                        if (request.DramaSourceChain is { } sourceChain)
+                            runtimeSettings.DramaSourceChain = sourceChain;
                         AppendActivityLog($"下载链路：{VisibleDramaSource.Label(runtimeSettings.DramaSourceChain)}（本土剧）", projectName);
                         var runtimeConfigPath = PrepareWeixinRuntimeConfig(runtimeSettings, directories.SourceDirectory, "");
                         try
@@ -3060,7 +3206,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     if (request.AutoFill && !preserved.Contains("auto-fill-info"))
                         await UpdateStepStateAsync(trackedJob, trackedRow, "auto-fill-info", "补齐字段", PublishJobStepStatus.Running, "正在补齐快手字段");
                     var ai = aiSettings!;
-                    await new KuaishouPublishInfoService().PrepareAsync(
+                    await new KuaishouPublishInfoService(request.Session).PrepareAsync(
                         projectDirectory,
                         config,
                         new KuaishouPublishInfoAiSettings(
@@ -3080,11 +3226,21 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         await UpdateStepStateAsync(trackedJob, trackedRow, "rewrite", "改写信息", PublishJobStepStatus.Succeeded, "执行完成");
                         MarkPrepareStep("rewrite_info");
                     }
-                    if (request.AutoFill && !preserved.Contains("auto-fill-info"))
-                    {
-                        await UpdateStepStateAsync(trackedJob, trackedRow, "auto-fill-info", "补齐字段", PublishJobStepStatus.Succeeded, "执行完成");
-                        MarkPrepareStep("auto_fill_info");
-                    }
+                }
+                if (request.AutoFill && config.VideoMetadataEnabled && !skipDedupForCompletedUpload &&
+                    (!request.Upload || !preserved.Contains("auto-fill-info")))
+                {
+                    preparationJob.PreparedUploadVideos = preparedVideos;
+                    preserved.Remove("auto-fill-info");
+                    await UpdateStepStateAsync(trackedJob, trackedRow, "auto-fill-info", "补齐字段",
+                        PublishJobStepStatus.Running, "正在修改视频元数据");
+                    await _kuaishouPersonalProjectDataService.PrepareFormVideosAsync(
+                        preparationJob, config, cancellationToken, new Progress<string>(message => AppendActivityLog(message, projectName)));
+                }
+                if (request.AutoFill && !preserved.Contains("auto-fill-info"))
+                {
+                    await UpdateStepStateAsync(trackedJob, trackedRow, "auto-fill-info", "补齐字段", PublishJobStepStatus.Succeeded, "执行完成");
+                    MarkPrepareStep("auto_fill_info");
                 }
                 await SkipIfCompletedMeanwhileAsync("poster-rename");
                 if (request.Poster && !preserved.Contains("poster-rename"))
@@ -3167,6 +3323,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
         if (trackedJob is null || trackedRow is null)
             throw new InvalidOperationException("上传剧集需要先把项目加入队列。");
 
+        var uploadConfig = KuaishouPersonalConfig.Load(trackedJob);
+        var usesNativeDraft = _kuaishouUploadService.UsesNativeDraft(trackedJob.Platform, projectDirectory, uploadConfig);
+
         var uploadStepSucceeded = trackedJob.StepStates.TryGetValue("weixin-upload", out var existingUpload)
             && existingUpload.Status == PublishJobStepStatus.Succeeded;
         if (skipDedupForCompletedUpload && !uploadStepSucceeded)
@@ -3186,7 +3345,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         IDisposable? machineUploadLease = null;
         var announcedUploadWait = false;
         var browserUpload = !uploadAlreadyDone
-            && !KuaishouUploadTransport.IsApi(KuaishouPersonalConfig.Load(trackedJob).UploadTransport);
+            && !usesNativeDraft && !KuaishouUploadTransport.IsApi(uploadConfig.UploadTransport);
         if (browserUpload)
         {
             async Task AnnounceUploadWaitAsync(string message)
@@ -3199,8 +3358,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
             try
             {
-                machineUploadLease = await KuaishouMachineGate.Shared.AcquireUploadAsync(
-                    cancellationToken,
+                Task<IDisposable> AcquireBrowser(CancellationToken ct) => KuaishouMachineGate.Shared.AcquireUploadAsync(
+                    ct,
                     KuaishouUploadHolderLabel(request.AccountName, projectName),
                     async holder =>
                     {
@@ -3209,6 +3368,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     },
                     KuaishouUploadAccountKey(request),
                     listOrder);
+                var lease = await AcquireBrowser(cancellationToken);
+                machineUploadLease = request.Session?.TrackSlot(lease, AcquireBrowser) ?? lease;
             }
             catch (OperationCanceledException)
             {
@@ -3224,13 +3385,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             await RunTrackedStepAsync(trackedJob, trackedRow, "weixin-upload", "上传剧集", rerunUploadStep, async () =>
             {
-                if (reportDispatchStep is not null && request.RunVideoDedup)
-                    await reportDispatchStep("upload_series", "正在上传剧集");
                 var adapter = _coordinator.GetAdapter(trackedJob.Platform);
                 if (!adapter.IsAvailable)
                     throw new InvalidOperationException(adapter.AvailabilityMessage);
                 await PublisherShared.Licensing.LicenseQueueAccess.WaitBeforeUploadAsync(
                     message => AppendActivityLog(message, projectName), cancellationToken);
+                if (reportDispatchStep is not null)
+                    await reportDispatchStep("upload_series", "正在上传剧集");
                 trackedJob.AttemptCount++;
                 trackedJob.LastStartedAt = DateTimeOffset.Now;
                 trackedJob.Status = PublishJobStatus.Running;
@@ -3254,15 +3415,20 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 trackedJob.UseOriginalUploadVideos = !request.RunVideoDedup;
                 try
                 {
-                    await adapter.RunAsync(trackedJob, uploadProgress, cancellationToken);
+                    if (request.Session is { } queue)
+                        await _kuaishouUploadService.RunQueuedAsync(trackedJob, queue, uploadProgress, cancellationToken);
+                    else
+                        await adapter.RunAsync(trackedJob, uploadProgress, cancellationToken);
                 }
                 finally
                 {
                     trackedJob.PreparedUploadVideos = null;
                     trackedJob.UseOriginalUploadVideos = false;
                 }
-                trackedJob.Status = PublishJobStatus.Succeeded;
-                trackedJob.StatusMessage = "发布流程执行完成";
+                var uploadState = LoadKuaishouUploadState(projectDirectory, request.Platform);
+                var nativeDraftReady = uploadState.HasNativeDraftReadyForReview();
+                trackedJob.Status = nativeDraftReady ? PublishJobStatus.Blocked : PublishJobStatus.Succeeded;
+                trackedJob.StatusMessage = nativeDraftReady ? "新版草稿已保存，待提审" : "发布流程执行完成";
                 trackedJob.LastCompletedAt = DateTimeOffset.Now;
             });
         }
@@ -3271,6 +3437,12 @@ public sealed partial class MainWindowViewModel : ObservableObject
             machineUploadLease?.Dispose();
         }
 
+        if (LoadKuaishouUploadState(projectDirectory, request.Platform) is { NativeDraft: not null, ReviewSubmitted: false })
+        {
+            if (reportDispatchStep is not null)
+                await reportDispatchStep("upload_series", "新版草稿已保存，等待继续执行队列上传并提审。");
+            return;
+        }
         if (beforeArchive is not null)
             await beforeArchive();
         else if (KsSettleMarker.Read(projectDirectory) is { AssignmentId: > 0 } assignment)
@@ -3286,16 +3458,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         return id + "|" + edition;
     }
 
-    private static bool IsKuaishouLoginFailure(Exception ex)
-    {
-        for (var current = ex; current is not null; current = current.InnerException)
-        {
-            if (current.Message.Contains("登录态无效", StringComparison.Ordinal))
-                return true;
-        }
-
-        return false;
-    }
+    private static bool IsKuaishouLoginFailure(Exception ex) =>
+        KuaishouQueueSessionManager.Failure(ex) is not null || KuaishouQueueSessionManager.IsExpired(ex);
 
     private static string KuaishouUploadHolderLabel(string? accountName, string projectName)
     {
@@ -3463,6 +3627,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
             templateId = config.ProjectImageTemplateId;
         if (!string.IsNullOrWhiteSpace(templateId))
             settings.TiktokProjectImageTemplateId = templateId.Trim();
+        if (Directory.Exists(config.RestoredProjectImageRoot))
+            settings.TiktokProjectImageTemplateRoot = config.RestoredProjectImageRoot;
 
         await TikTokProjectImageService.GenerateAsync(
             new QueueProjectItem
@@ -3518,7 +3684,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
         try
         {
             await action();
-            await UpdateStepStateAsync(job, row, key, label, PublishJobStepStatus.Succeeded, "执行完成");
+            if (key == "weixin-upload" && job?.Status == PublishJobStatus.Blocked)
+                await UpdateStepStateAsync(job, row, key, label, PublishJobStepStatus.Pending, job.StatusMessage);
+            else
+                await UpdateStepStateAsync(job, row, key, label, PublishJobStepStatus.Succeeded, "执行完成");
         }
         catch (OperationCanceledException)
         {
@@ -3664,8 +3833,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
         (_jobScope != PublishJobScope.Weixin ||
          row.Model.StepStates.GetValueOrDefault("weixin-upload")?.Status == PublishJobStepStatus.Failed);
     private bool CanOpenLogin() => IsKuaishouPlatform
-        ? ResolveOperatorPlatformJob() is not null
+        ? CanOpenKuaishouPlatform()
         : SelectedJob is not null && !IsBusy;
+
+    private bool CanOpenKuaishouPlatform() =>
+        !_shuttingDown && IsKuaishouPlatform && ResolveOperatorPlatformJob() is not null;
 
     private async Task RunSelectedAsync()
     {
@@ -4406,12 +4578,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     private PublishJob? ResolveOperatorPlatformJob()
     {
-        if (SelectedJob is not null)
-            return SelectedJob.Model;
-        var running = _jobs.FirstOrDefault(job =>
-            job.Platform == SelectedPlatform.Value && job.Status == PublishJobStatus.Running);
-        if (running is not null)
-            return running;
         if (_activeGlobalAccount is not null)
         {
             return new PublishJob
@@ -4424,6 +4590,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 ProjectName = string.IsNullOrWhiteSpace(_activeGlobalAccount.Name) ? "经营者管理平台" : _activeGlobalAccount.Name,
             };
         }
+        if (SelectedJob?.Model is { } selected && selected.Platform == SelectedPlatform.Value &&
+            (SelectedAccount is null || string.Equals(selected.AccountId, SelectedAccount.Model.Id, StringComparison.OrdinalIgnoreCase)))
+            return selected;
         var account = SelectedAccount?.Model;
         if (account is null)
             return null;
@@ -4438,7 +4607,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         };
     }
 
-    private Task OpenKuaishouManagementPlatformAsync()
+    private Task OpenKuaishouManagementPlatformAsync(KuaishouOperatorPortal? portal = null)
     {
         var job = ResolveOperatorPlatformJob();
         if (job is null)
@@ -4446,19 +4615,26 @@ public sealed partial class MainWindowViewModel : ObservableObject
             StatusMessage = "请先选择账号后再打开经营者管理平台。";
             return Task.CompletedTask;
         }
+        return OpenKuaishouManagementPlatformAsync(job, portal);
+    }
 
-        var key = ManagementBrowserKey(job);
-        var accountName = string.IsNullOrWhiteSpace(job.AccountName) ? job.ProjectName : job.AccountName.Trim();
-        lock (_managementBrowserGate)
+    internal Task OpenKuaishouManagementPlatformAsync(PublishJob job, KuaishouOperatorPortal? portal, string? nickname = null)
+    {
+        KuaishouOperatorPortal selectedPortal;
+        try
         {
-            if (_managementBrowsers.TryGetValue(key, out var running) && !running.IsCompleted)
-            {
-                StatusMessage = $"「{accountName}」的经营者管理平台已打开，请先在该浏览器中操作。";
-                AppendActivityLog(StatusMessage);
-                return Task.CompletedTask;
-            }
+            selectedPortal = portal ?? KuaishouPersonalConfig.Load(job).ResolveUploadPortal();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"读取快手发布配置失败：{ex.Message}";
+            AppendActivityLog(StatusMessage);
+            return Task.CompletedTask;
         }
 
+        var key = ManagementBrowserKey(job, selectedPortal);
+        var accountName = string.IsNullOrWhiteSpace(job.AccountName) ? job.ProjectName : job.AccountName.Trim();
+        var platformName = selectedPortal == KuaishouOperatorPortal.Native ? "新平台" : "旧平台";
         var adapter = _coordinator.GetAdapter(job.Platform);
         if (!adapter.IsAvailable)
         {
@@ -4466,50 +4642,83 @@ public sealed partial class MainWindowViewModel : ObservableObject
             return Task.CompletedTask;
         }
 
-        StatusMessage = $"正在打开「{accountName}」的经营者管理平台。请等待内容列表加载完成，登录确认后会自动保存。";
-        AppendActivityLog(StatusMessage);
-        Task? task = null;
-        task = Task.Run(async () =>
+        void Report(string message)
         {
-            try
+            if (_shuttingDown)
+                return;
+            var line = $"「{accountName}」{platformName}{message}";
+            var active = IsKuaishouPlatform ? ResolveOperatorPlatformJob() : null;
+            if (active is not null && ManagementBrowserKey(active, selectedPortal) == key)
+                StatusMessage = line;
+            AppendActivityLog(line);
+        }
+
+        KuaishouOperatorLoginStatus? logoutStatus = null;
+        var progress = new Progress<KuaishouOperatorLoginStatus>(status =>
+        {
+            if (status is KuaishouOperatorLoginStatus.LoggedOut or KuaishouOperatorLoginStatus.LogoutNewerStateKept)
+                logoutStatus = status;
+            if (status is KuaishouOperatorLoginStatus.Saved or KuaishouOperatorLoginStatus.NewerStateKept
+                or KuaishouOperatorLoginStatus.LoggedOut or KuaishouOperatorLoginStatus.LogoutNewerStateKept)
+                KsSettleLogins.Invalidate(job.AccountId, KsSettleEdition(job.Platform));
+            Report(status switch
             {
-                var saved = await _kuaishouSessionService.OpenLoginAsync(job, CancellationToken.None);
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    StatusMessage = saved
-                        ? $"「{accountName}」的经营者管理平台已关闭，登录态已保存。"
-                        : $"「{accountName}」的经营者管理平台已关闭，未确认登录，登录态未更新。";
-                    AppendActivityLog(StatusMessage);
-                });
+                KuaishouOperatorLoginStatus.ScanRequired => "登录态已过期，请在窗口内扫码登录。",
+                KuaishouOperatorLoginStatus.AccountMismatch => "扫码账号不匹配，请切换到当前选中的快手账号后重试。",
+                KuaishouOperatorLoginStatus.AccountUnverified => "暂时无法核对扫码账号，请检查账号配置和网络后刷新页面。",
+                KuaishouOperatorLoginStatus.Saved => "登录态已保存，可以继续执行队列。",
+                KuaishouOperatorLoginStatus.NewerStateKept => "账号已确认，已保留更新的本地登录态。",
+                KuaishouOperatorLoginStatus.OtherPortalOpened => "被快手跳转到了另一个入口。请使用对应的旧平台或新平台按钮确认登录。",
+                KuaishouOperatorLoginStatus.LoggedOut => "已退出登录，本机登录态已清除。请重新扫码登录。",
+                KuaishouOperatorLoginStatus.LogoutNewerStateKept => "当前窗口已退出，已保留更新的本机登录态。",
+                _ => "",
+            });
+        });
+
+        lock (_managementBrowserGate)
+        {
+            if (_managementBrowsers.TryGetValue(key, out var running) && !running.IsCompleted)
+            {
+                Report("已打开，请在该浏览器窗口中操作。");
+                return Task.CompletedTask;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            Report("正在打开，确认登录后会自动保存登录态。");
+            _managementBrowsers[key] = Task.Run(async () =>
             {
-                await Dispatcher.UIThread.InvokeAsync(() =>
+                try
                 {
-                    StatusMessage = $"打开「{accountName}」的经营者管理平台失败：{ex.Message}";
-                    AppendActivityLog(StatusMessage);
-                });
-            }
-            finally
-            {
-                lock (_managementBrowserGate)
+                    var saved = await _kuaishouSessionService.OpenLoginAsync(job, _managementBrowserLifetime.Token,
+                        selectedPortal, progress, nickname);
+                    await Dispatcher.UIThread.InvokeAsync(() => Report(saved
+                        ? "窗口已关闭，登录态已保存。"
+                        : logoutStatus switch
+                        {
+                            KuaishouOperatorLoginStatus.LoggedOut => "窗口已关闭，登录态已清除。下次打开请扫码登录。",
+                            KuaishouOperatorLoginStatus.LogoutNewerStateKept => "窗口已关闭，已保留更新的本机登录态。",
+                            _ => "窗口已关闭，登录态未更新。",
+                        }));
+                }
+                catch (OperationCanceledException) when (_managementBrowserLifetime.IsCancellationRequested) { }
+                catch (Exception ex)
                 {
-                    if (_managementBrowsers.TryGetValue(key, out var current) && ReferenceEquals(current, task))
+                    await Dispatcher.UIThread.InvokeAsync(() => Report($"打开失败：{ex.Message}"));
+                }
+                finally
+                {
+                    lock (_managementBrowserGate)
                         _managementBrowsers.Remove(key);
                 }
-            }
-        });
-        lock (_managementBrowserGate)
-            _managementBrowsers[key] = task;
+            });
+        }
         return Task.CompletedTask;
     }
 
-    private static string ManagementBrowserKey(PublishJob job)
+    private static string ManagementBrowserKey(PublishJob job, KuaishouOperatorPortal portal)
     {
         var account = job.AccountId?.Trim() ?? string.Empty;
         if (account.Length == 0)
             account = string.IsNullOrWhiteSpace(job.ConfigPath) ? job.ProjectName?.Trim() ?? string.Empty : job.ConfigPath.Trim();
-        return account + "|" + job.Platform;
+        return account + "|" + job.Platform + "|" + portal;
     }
 
     private async Task RemoveSelectedAsync()
@@ -4596,6 +4805,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     public void Shutdown()
     {
+        _releaseDispatcher?.Stop();
         _scheduleTimer.Stop();
         _interactionService.RequestChanged -= OnInteractionRequestChanged;
         CancellationTokenSource[] runs;
@@ -4605,6 +4815,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             runs = _kuaishouAccountRuns.Values.Distinct().ToArray();
         }
         _operationCts?.Cancel();
+        _managementBrowserLifetime.Cancel();
         foreach (var run in runs)
         {
             try { run.Cancel(); }
@@ -4614,8 +4825,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
     public async Task ShutdownAsync()
     {
+        var dispatchStopping = _releaseDispatcher?.StopForExitAsync() ?? Task.CompletedTask;
         Shutdown();
         await Initialization;
+        await dispatchStopping;
         _scheduleTimer.Stop();
         while (HasRunningWork())
             await Task.Delay(50);
@@ -5743,17 +5956,20 @@ public sealed partial class MainWindowViewModel : ObservableObject
             _kuaishouListedMisses.Clear();
             var jobs = _jobs.ToArray();
             var rows = new List<PublishJobRowViewModel>();
-            foreach (var job in jobs
-                         .Where(job => job.Platform == SelectedPlatform.Value)
-                         .Where(job => !IsKuaishouPlatform || HasKuaishouEdition)
-                         .Where(job => !IsKuaishouPlatform ||
-                                       IsKuaishouJobListed(DraftProjectDirectory, job.ProjectDirectory))
-                         .Where(job => IsKuaishouPlatform || IsVisibleWeixinJob(job))
-                         .Where(job => SelectedPlatform.Value != PublishPlatform.WeixinChannel ||
-                                       (_materialWorkflowActive
-                                           ? job.Kind != PublishJobKind.Series
-                                           : job.Kind == PublishJobKind.Series))
-                         .OrderByDescending(job => job.CreatedAt))
+            var visibleJobs = jobs
+                .Where(job => job.Platform == SelectedPlatform.Value)
+                .Where(job => !IsKuaishouPlatform || HasKuaishouEdition)
+                .Where(job => !IsKuaishouPlatform ||
+                              IsKuaishouJobListed(DraftProjectDirectory, job.ProjectDirectory))
+                .Where(job => IsKuaishouPlatform || IsVisibleWeixinJob(job))
+                .Where(job => SelectedPlatform.Value != PublishPlatform.WeixinChannel ||
+                              (_materialWorkflowActive
+                                  ? job.Kind != PublishJobKind.Series
+                                  : job.Kind == PublishJobKind.Series));
+            var orderedJobs = IsKuaishouPlatform
+                ? visibleJobs.OrderBy(job => job.CreatedAt)
+                : visibleJobs.OrderByDescending(job => job.CreatedAt);
+            foreach (var job in orderedJobs)
             {
                 var row = RowForJob(job);
                 if ((IsWeixinPlatform && ShowOnlyWeixinPendingUpload && !row.IsReadyForWeixinUpload) ||
@@ -6039,6 +6255,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         RunRunnableCommand.NotifyCanExecuteChanged();
         RetryFailedCommand.NotifyCanExecuteChanged();
         OpenLoginCommand.NotifyCanExecuteChanged();
+        OpenKuaishouLegacyPlatformCommand.NotifyCanExecuteChanged();
+        OpenKuaishouNativePlatformCommand.NotifyCanExecuteChanged();
         RemoveSelectedCommand.NotifyCanExecuteChanged();
         StopCommand.NotifyCanExecuteChanged();
         TakeoverInteractionCommand.NotifyCanExecuteChanged();

@@ -73,7 +73,6 @@ public static class KuaishouFormChoices
 
     public static IReadOnlyList<KuaishouFormChoice> Genders { get; } =
     [
-        new("未设置", ""),
         new("男", "男"),
         new("女", "女"),
     ];

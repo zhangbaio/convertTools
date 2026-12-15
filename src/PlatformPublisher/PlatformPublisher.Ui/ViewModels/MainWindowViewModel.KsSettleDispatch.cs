@@ -21,6 +21,10 @@ public sealed partial class MainWindowViewModel
     private bool _ksRestartResumeConfirmed;
     private readonly SemaphoreSlim _ksSettleImportDeletionGate = new(1, 1);
     private string? _ksSettleDeletionKey;
+    internal KuaishouDispatchLoginCache KsSettleLogins { get; } = new();
+    internal KuaishouDispatchLoginRefresh KsSettleLoginRefresh { get; }
+    private void NotifyKsSettleLoginChanged() => KsSettleLogins.NotifyChanged();
+    internal const string KsSettleLoginRequired = "登录失效，请重新扫码";
 
     private static readonly string[] DefaultKsSettleDispatchSteps =
     [
@@ -37,7 +41,8 @@ public sealed partial class MainWindowViewModel
         string Edition,
         string Workspace,
         bool AuthReady,
-        bool QueueRunning = false);
+        bool QueueRunning = false,
+        string? AuthStatePath = null);
 
     public sealed record KsSettleCommand(
         string Command,
@@ -66,31 +71,51 @@ public sealed partial class MainWindowViewModel
         return !stored.Any(job => job.Id == entry.LocalKey);
     }
 
-    public IReadOnlyList<KsSettleRegistrationAccount> KsSettleRegistrationAccounts()
+    private bool _ksSettleRosterLoaded;
+    private int _ksSettleRosterRevision;
+    internal int KsSettleRosterRevision => Volatile.Read(ref _ksSettleRosterRevision);
+
+    internal (IReadOnlyList<KsSettleRegistrationAccount> Accounts, bool Complete) ReadKsSettleRegistrationRoster() =>
+        _ksSettleRosterLoaded
+            ? (BuildKsSettleRegistrationAccounts(_globalAccountStore.Accounts), true)
+            : (KsSettleRegistrationAccounts(), false);
+
+    public IReadOnlyList<KsSettleRegistrationAccount> KsSettleRegistrationAccounts() =>
+        BuildKsSettleRegistrationAccounts(_globalAccounts);
+
+    private IReadOnlyList<KsSettleRegistrationAccount> BuildKsSettleRegistrationAccounts(IEnumerable<GlobalAccount> source)
     {
         var accounts = new List<KsSettleRegistrationAccount>();
         var configStore = new AccountJsonSettingStore(new PlatformDatabase(PlatformPublisherPaths.MainDatabasePath));
-        foreach (var account in _globalAccounts)
+        foreach (var account in source)
         {
-            if (!KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
+            if (account.KuaishouRemovedFromWorkspace ||
+                !KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
                 continue;
-            var edition = platform == PublishPlatform.KuaishouEnterpriseRevenue
-                ? "enterprise"
-                : "personal";
+            var edition = KsSettleEdition(platform);
             var workspace = ResolveKuaishouWorkRoot(account, platform);
-            var authPath = platform == PublishPlatform.KuaishouEnterpriseRevenue
-                ? account.KuaishouEnterpriseAuthStatePath
-                : account.KuaishouPersonalAuthStatePath;
+            var authPath = ReadKsSettleAuthPath(account, platform, configStore);
             accounts.Add(new KsSettleRegistrationAccount(
                 account.Id,
-                KuaishouAccountConfig.SidebarName(account, configStore),
+                KuaishouAccountConfig.DisplayName(account, configStore),
                 edition,
                 workspace,
                 !string.IsNullOrWhiteSpace(authPath) && File.Exists(authPath),
-                IsKuaishouAccountRunning(KuaishouRunKey(account.Id, platform))));
+                IsKuaishouAccountRunning(KuaishouRunKey(account.Id, platform)), authPath));
         }
         return accounts;
     }
+
+    internal static string KsSettleEdition(PublishPlatform platform) =>
+        platform == PublishPlatform.KuaishouEnterpriseRevenue ? "enterprise" : "personal";
+
+    internal static string ReadKsSettleAuthPath(GlobalAccount account, PublishPlatform platform, AccountJsonSettingStore? store = null) =>
+        KuaishouPersonalConfig.ReadAuthStatePath(new PublishJob
+        {
+            AccountId = account.Id,
+            Platform = platform,
+            ConfigPath = ResolveGlobalConfigPath(account, platform)
+        }, store);
 
     internal void NoteKsSettleAssignmentReceived(long assignmentId) => _ksRecoverySession.TryRecord(assignmentId);
 
@@ -150,6 +175,11 @@ public sealed partial class MainWindowViewModel
                 await reportAsync(item.Id, "success", "upload_series", "已核对到本地完成记录").ConfigureAwait(false);
                 continue;
             }
+            if (located.Directory is not null && located.Account is not null &&
+                KuaishouAccountEdition.TryGetPlatform(located.Account.KuaishouAccountEdition, out var platform) &&
+                LoadKuaishouUploadState(located.Directory, platform).HasNativeDraftReadyForReview())
+                continue;
+
             if (_ksRecoverySession.HasSeen(item.Id) || IsKsRecoveryQuotaFull(item, located.Account?.Id, isQuotaFull))
                 continue;
             var action = KsSettleAutoPublishRecovery.Decide(
@@ -373,7 +403,7 @@ public sealed partial class MainWindowViewModel
         }
 
         EnqueueKsSettleLane(account, key, dirs.ToArray(), request, command, reportAsync);
-        AppendActivityLog($"快手分账{request.EditionLabel}已加入执行队列「{command.Title}」，按任务队列并发数同时执行 {request.Parallelism} 部。");
+        AppendActivityLog($"快手分账{request.EditionLabel}已加入执行队列「{command.Title}」，使用快手全局项目并发上限。");
         return new YunfanRemoteCommandResult("accepted", $"已开始执行「{command.Title}」");
     }
 
@@ -393,7 +423,7 @@ public sealed partial class MainWindowViewModel
         try
         {
             PrepareKuaishouLogProjects(targets, key);
-            var (succeeded, failed, error) = await RunKuaishouCheckedProjectsAsync(targets, key, request, cts.Token)
+            var (succeeded, failed, error) = await RunKuaishouCheckedProjectsAsync(targets, key, request, KuaishouMachineGate.Shared, cts.Token)
                 .ConfigureAwait(false);
             if (KuaishouDailyUploadLimit.Matches(error))
             {
@@ -549,6 +579,7 @@ public sealed partial class MainWindowViewModel
     private sealed class KsSettleAccountLane
     {
         public CancellationTokenSource Cts { get; } = new();
+        public KuaishouQueueSessionManager? Session { get; set; }
         public KuaishouDispatchLane<KsSettleLaneWork> Scheduler { get; } = new();
         public HashSet<string> Directories { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int Parallelism { get; set; } = 1;
@@ -630,6 +661,7 @@ public sealed partial class MainWindowViewModel
             Command = command,
             ReportAsync = reportAsync,
         };
+        var projectCapacity = KuaishouMachineGate.Shared.ProjectCapacity;
         IReadOnlyList<KsSettleLaneWork> started;
         var laneStarted = false;
         lock (_ksSettleLaneGate)
@@ -640,16 +672,13 @@ public sealed partial class MainWindowViewModel
                     throw new OperationCanceledException("软件正在退出，快手队列已停止启动。");
                 if (!_ksSettleLanes.TryGetValue(key, out var lane) || lane.Cts.IsCancellationRequested)
                 {
-                    lane = new KsSettleAccountLane { Parallelism = request.Parallelism };
+                    lane = new KsSettleAccountLane();
                     _ksSettleLanes[key] = lane;
                     _kuaishouAccountRuns[key] = lane.Cts;
                     laneStarted = true;
                     NotifyCommands();
                 }
-                else
-                {
-                    lane.Parallelism = request.Parallelism;
-                }
+                lane.Parallelism = projectCapacity;
                 foreach (var dir in directories)
                     lane.Directories.Add(dir);
                 started = lane.Scheduler.Enqueue(work, lane.Parallelism);
@@ -670,18 +699,31 @@ public sealed partial class MainWindowViewModel
             return;
         await Task.Delay(1).ConfigureAwait(false);
         var token = lane.Cts.Token;
+        KuaishouDispatchLoginCache.Snapshot? login = null;
         try
         {
             var remaining = work.Directories.Count;
             AppendKuaishouLogProjects(work.Directories, work.Key);
+            if (work.Request.Upload)
+            {
+                lock (_ksSettleLaneGate)
+                    lane.Session ??= CreateQueueSession(work.Request, token);
+                work.Request = work.Request with { Session = lane.Session };
+                await lane.Session.WaitAsync(token).ConfigureAwait(false);
+            }
             foreach (var directory in work.Directories)
             {
                 token.ThrowIfCancellationRequested();
-                using var projectSlot = await KuaishouMachineGate.Shared.AcquireProjectAsync(
+                Task<IDisposable> AcquireProject(CancellationToken ct) => KuaishouMachineGate.Shared.AcquireProjectAsync(
                     work.Account.Id,
                     KuaishouAccountOrder(work.Account.Id),
-                    token,
+                    ct,
                     () => AppendActivityLog($"等待全局剧集名额：{work.Command.Title}"));
+                var lease = await AcquireProject(token);
+                using var projectSlot = work.Request.Session?.TrackSlot(lease, AcquireProject) ?? lease;
+                if (work.Request.Upload)
+                    login = KsSettleLogins.Capture(work.Account.Id, KsSettleEdition(work.Request.Platform),
+                        ReadKsSettleAuthPath(work.Account, work.Request.Platform));
                 await work.ReportAsync("running", "download", $"开始执行「{work.Command.Title}」", "").ConfigureAwait(false);
                 if (!ClientFeaturePermissions.Allows("kuaishou"))
                     throw new InvalidOperationException("当前用户无快手功能权限，暂停新项目。");
@@ -721,6 +763,13 @@ public sealed partial class MainWindowViewModel
                         },
                         reportDispatchStep: (step, detail) => work.ReportAsync("running", step, detail, ""))
                         .ConfigureAwait(false);
+                    if (work.Request.Upload && LoadKuaishouUploadState(directory, work.Request.Platform)
+                        .HasNativeDraftReadyForReview())
+                    {
+                        SetKuaishouLogTone(directory, "none");
+                        AppendActivityLog("新版草稿已保存，待提审。", projectName);
+                        continue;
+                    }
                     SetKuaishouLogTone(directory, "ok");
                     RememberKuaishouUploadReport(directory, work.Request, succeeded: true, error: "");
                 }
@@ -773,15 +822,9 @@ public sealed partial class MainWindowViewModel
                 KsSettleMarker.WriteFinal(dir, work.Command.AssignmentId, "failed");
             }
 
-            try
-            {
-                lane.Cts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-
-            await work.ReportAsync("failed", "", ex.Message, KsSettleAutoPublishRecovery.FailureKindForPipeline(ex.Message)).ConfigureAwait(false);
+            if (login is { } snapshot)
+                KsSettleLogins.Observe(snapshot, KuaishouDispatchLoginState.Expired);
+            await work.ReportAsync("failed", "", KsSettleLoginRequired, "account_login").ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -857,12 +900,6 @@ public sealed partial class MainWindowViewModel
             }
             : selected.Contains(step);
         var configPath = ResolveGlobalConfigPath(account, platform);
-        var config = KuaishouPersonalConfig.Load(new PublishJob
-        {
-            Platform = platform,
-            AccountId = account.Id,
-            ConfigPath = configPath,
-        });
         var dedup = selected.Contains(KuaishouVideoDedup.DispatchStep);
         return new KuaishouPipelineRequest(
             platform,
@@ -876,7 +913,6 @@ public sealed partial class MainWindowViewModel
             Has("auto_fill_info"),
             Has("upload_series"),
             applyVisible ? PipelineForceRerun : false,
-            KuaishouProjectQueue.NormalizeParallelism(config.QueueMaxParallelProjects),
             platform == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版",
             Has("auto_archive"),
             VideoDedupPreset: GetKuaishouDedupPreset(account.Id, dedup),

@@ -26,6 +26,8 @@ TikTok 助手里的「红果APP下载」（链路 id `hongguoapp`）按本目录
 
 剧集 id 仍用 `HongguoHighCrypto.EncodeEpisodeId`（`hghigh_ep:`）。路由在 `DramaSourceRouter` 的 `SearchHongguoAppAsync`、`GetHongguoAppEpisodesAsync`、`GetHongguoAppVideoUrlAsync`。
 
+剧集详情使用本机已保存的设备身份，缺少该身份时走本机模拟器或现有回退链路。此前本地版本写入的共享设备身份会被忽略。分集列表支持数组及按键组织的对象。
+
 ## 不要一起改的路径
 
 榜单仍走红果短剧助手账号，入口是 `DramaSourceRouter.ForHongguoApp` 和 `GetRankPageAsync`，背后是 `_hghighApiService`。漫剧上新和 AI短剧上新走 `HongguoAppDirectClient.GetNewReleaseAsync`，不按本地日期再滤掉没有上线时间的剧。`hghigh` 的 `/video/batch-parse` 也不属于这条客户端直连。

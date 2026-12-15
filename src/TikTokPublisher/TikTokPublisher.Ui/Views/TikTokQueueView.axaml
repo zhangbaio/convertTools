@@ -184,11 +184,6 @@
                     <Button Content="编辑剧集" Click="OnEditSelectedClick" Classes="contentAction compactAction" />
                     <Button Content="替换草稿" AutomationProperties.Name="新剧替换草稿" Click="OnReplaceDraftClick" Classes="contentAction compactAction" />
                     <Button Content="改新剧名" Click="OnRenameNewTitleClick" Classes="contentAction compactAction" />
-                    <Button Content="补版权证明" AutomationProperties.Name="补全版权证明" Click="OnCompleteCopyrightProofClick" Classes="contentAction compactAction" />
-                    <Button Content="补勾选材料" AutomationProperties.Name="补全勾选证明材料" Click="OnResumeSelectedCopyrightProofClick" Classes="contentAction compactAction" />
-                    <Button Content="补已删证明" AutomationProperties.Name="手动补已删除证明" Click="OnManualDeletedCopyrightProofClick" Classes="contentAction compactAction" />
-                    <Button Content="批量导出下架证明" Click="OnDelistedProofExportClick" Classes="contentAction compactAction" />
-                    <Button Content="检查缺证" AutomationProperties.Name="检查未补版权证明" Click="OnAuditPublishedCopyrightProofClick" Classes="contentAction compactAction" />
                     <Button Content="删除版权辅助材料" Click="OnCleanupCopyrightProofMaterialsClick" Classes="dangerSoftAction compactAction" IsVisible="False" />
                 </WrapPanel>
 

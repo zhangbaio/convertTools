@@ -121,6 +121,22 @@ public sealed class LicenseAuthServiceScopeTests
         transport.RequestCount.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData("https://xinge.dramaflow.vip", true)]
+    [InlineData("https://manjushortdrama.dramaflow.vip", false)]
+    [InlineData("", false)]
+    public void LoginFormDoesNotPrefillPasswordsSavedForAnUntrustedOrigin(string origin, bool allowsPrefill)
+    {
+        var settings = new TikTokPublisher.Core.Models.ClientSettings
+        {
+            AuthServerUrl = origin,
+            AuthPassword = "test-only",
+        };
+
+        TikTokPublisher.Core.Licensing.LicenseSettingsBridge.ResolveSavedPassword(settings)
+            .Should().Be(allowsPrefill ? "test-only" : "");
+    }
+
     [Fact]
     public void ImportedUntrustedServerCannotCarryItsCredentialsToTheOfficialServer()
     {
@@ -130,6 +146,47 @@ public sealed class LicenseAuthServiceScopeTests
         settings.ContainsKey("auth_password").Should().BeFalse();
         settings.ContainsKey("auth_account").Should().BeFalse();
         settings["setting"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(" https://EXAMPLE.org:8443/ ", "https://example.org:8443")]
+    [InlineData("https://example.org:443/", "https://example.org")]
+    [InlineData("http://example.org", "")]
+    [InlineData("https://example.org/path", "")]
+    [InlineData("https://example.org/../", "")]
+    [InlineData("https://example.org?x=1", "")]
+    [InlineData("https://user@example.org", "")]
+    [InlineData("https://example.org#test", "")]
+    [InlineData("", "")]
+    public void LoginServerAcceptsOnlyHttpsOrigins(string input, string expected)
+    {
+        LicenseServerTrust.TryNormalizeServer(input, out var actual).Should().Be(expected.Length > 0);
+        actual.Should().Be(expected);
+    }
+
+    [Fact]
+    public void CustomServerRequiresConfirmationAndCannotReceiveAnotherSessionsToken()
+    {
+        var state = new LicenseState { ServerUrl = "https://auth.example:8443" };
+        LicenseServerTrust.MatchesSession(state.ServerUrl, state).Should().BeFalse();
+        state.CustomServerConfirmed = true;
+        LicenseServerTrust.MatchesSession("https://AUTH.example:8443/", state).Should().BeTrue();
+        LicenseServerTrust.MatchesSession("https://auth.example", state).Should().BeFalse();
+        LicenseServerTrust.MatchesSession(LicenseServerTrust.ProductionOrigin, state).Should().BeFalse();
+        LicenseServerTrust.LoginAddress(null, state).Should().Be(state.ServerUrl);
+        LicenseServerTrust.LoginAddress("https://other.example/", state).Should().Be("https://other.example");
+    }
+
+    [Fact]
+    public async Task InteractiveLoginTransportIsPinnedToTheSelectedServer()
+    {
+        using var transport = new RecordingTransport();
+        using var client = new HttpClient(new LicenseServerTrust.OriginHandler(transport, "https://auth.example:8443"));
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync("https://auth.example/login"));
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync(LicenseServerTrust.ProductionOrigin));
+        using var result = await client.GetAsync("https://auth.example:8443/login");
+        result.StatusCode.Should().Be(HttpStatusCode.TemporaryRedirect);
+        transport.RequestCount.Should().Be(1);
     }
 
     private sealed class RecordingTransport : HttpMessageHandler

@@ -83,9 +83,9 @@ internal static class YunfanLicenseGate
     {
         var settings = LoadSettings();
         var state = LicenseStore.Load();
-        var serverUrl = FirstNonEmpty(settings.AuthServerUrl, state.ServerUrl);
+        var serverUrl = LicenseServerTrust.LoginAddress(settings.AuthServerUrl, state);
         var account = FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKey, settings.AuthAccount);
-        return (serverUrl, account, settings.AuthPassword);
+        return (serverUrl, account, LicenseSettingsBridge.ResolveSavedPassword(settings));
     }
 
     private static ClientSettings LoadSettings() =>

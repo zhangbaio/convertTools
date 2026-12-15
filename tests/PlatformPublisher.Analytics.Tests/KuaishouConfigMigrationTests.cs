@@ -80,7 +80,8 @@ public sealed class KuaishouConfigMigrationTests : IDisposable
             """)!;
         using var legacy = JsonDocument.Parse("""
             {"kuaishou_content_type":"短剧","kuaishou_comic_production_method":4,"kuaishou_production_form":"竖屏","kuaishou_author_declaration":0,
-             "kuaishou_copyright_proof_type":2,"kuaishou_broadcast_platform":"其他平台","kuaishou_broadcast_channel":"PC端"}
+             "kuaishou_copyright_proof_type":2,"kuaishou_broadcast_platform":"其他平台","kuaishou_broadcast_channel":"PC端",
+             "kuaishou_production_year":2001}
             """);
 
         var import = KuaishouLegacyConfigImporter.ImportElement(legacy.RootElement, config, platform);
@@ -95,6 +96,7 @@ public sealed class KuaishouConfigMigrationTests : IDisposable
             Assert.False(saved.RootElement.TryGetProperty(name, out _), name);
 
         var form = KuaishouPersonalFormResolver.Resolve(config, width, height);
+        Assert.Equal(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).Year, form.ProductionYear);
         Assert.Equal("漫剧", form.ContentTypeLabel);
         Assert.Equal("AIGC剧", form.ComicMethodLabel);
         Assert.Equal("含AI生成内容", form.AuthorDeclarationLabel);
@@ -104,6 +106,7 @@ public sealed class KuaishouConfigMigrationTests : IDisposable
         Assert.Equal("小屏APP", form.BroadcastChannel);
 
         var overlay = KuaishouPersonalFormResolver.SettingsOverlay(config, platform == PublishPlatform.KuaishouEnterpriseRevenue);
+        Assert.Equal(form.ProductionYear, overlay["kuaishou_production_year"]);
         Assert.Equal("漫剧", overlay["kuaishou_content_type"]);
         Assert.Equal(3, overlay["kuaishou_comic_production_method"]);
         Assert.Equal(1, overlay["kuaishou_author_declaration"]);

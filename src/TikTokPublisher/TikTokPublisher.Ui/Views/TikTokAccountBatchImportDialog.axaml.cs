@@ -25,6 +25,7 @@ public partial class TikTokAccountBatchImportDialog : Window
     public TikTokAccountBatchImportDialog()
     {
         InitializeComponent();
+        EnglishBox.IsChecked = TikTokAccountProfile.DefaultLocalDramaEnglishPublishText;
         MarketBox.SelectionChanged += (_, _) =>
         {
             var local = SelectedTag(MarketBox) == TikTokAccountProfile.DramaMarketLocal;

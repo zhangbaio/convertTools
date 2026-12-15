@@ -1,0 +1,246 @@
+using System.Text.Json;
+using PlatformPublisher.Common.Models;
+using PlatformPublisher.Kuaishou.Publishing;
+using PlatformPublisher.Persistence;
+using Xunit;
+
+namespace PlatformPublisher.Kuaishou.Tests;
+
+public sealed class KuaishouNativeShelfTests
+{
+    [Fact]
+    public void Queue_keeps_native_and_legacy_records_distinct_and_preserves_concurrent_registrations()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var storage = new AccountJsonSettingStore(new PlatformDatabase(Path.Combine(folder.FullName, "queue.db")));
+            var queue = new KuaishouOnlineQueueStore(storage);
+            var platform = PublishPlatform.KuaishouEnterpriseRevenue;
+            var job = new PublishJob { AccountId = "account-a", Platform = platform };
+            storage.Save(job.AccountId, "kuaishou.enterprise.online.queue", new[] { new { id = ":42", miniSeriesId = "42" } });
+
+            var config = new KuaishouPersonalConfig { AutoOnlineEnabled = true };
+            var state = new KuaishouPersonalUploadState
+            {
+                MiniSeriesId = "42", NativeDraft = new(), ReviewSubmitted = true, SubmittedAt = DateTimeOffset.UtcNow,
+            };
+            var native = queue.Register(job, "短剧", folder.FullName, folder.FullName, state, config)!;
+            var lastUpdated = native.UpdatedAt;
+            state.MiniSeriesId = "43";
+            queue.Register(job, "另一部短剧", folder.FullName, folder.FullName, state, config);
+            native.Status = "online";
+            queue.SaveProcessed(job.AccountId, platform, native, lastUpdated);
+
+            state.MiniSeriesId = "42";
+            Assert.Equal("online", queue.Register(job, "短剧", folder.FullName, folder.FullName, state, config)!.Status);
+            var records = queue.Load(job.AccountId, platform);
+            Assert.Equal(3, records.Count);
+            Assert.Contains(records, item => item.Id == ":42" && item.Portal == KuaishouOperatorPortal.Legacy);
+            Assert.Contains(records, item => item.Id == "native:42" && item.Portal == KuaishouOperatorPortal.Native);
+            Assert.Contains(records, item => item.Id == "native:43");
+            Assert.Empty(queue.Load("account-b", platform));
+            Assert.Empty(queue.Load(job.AccountId, PublishPlatform.KuaishouPersonalRevenue));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task Scheduled_round_uses_native_filters_and_skips_ineligible_rows()
+    {
+        var gateway = new ShelfGateway();
+        gateway.Rows[42] = new(4, 2);
+        gateway.Rows[43] = new(3, 2);
+        gateway.Rows[44] = new(4, 2, Allowed: false);
+        gateway.Rows[45] = new(4, 2, ScheduledAt: 1234567890);
+        gateway.Rows[46] = new(4, 3);
+
+        var result = await KuaishouScheduledShelfService.RunApiRoundAsync(gateway, true, 5, null, CancellationToken.None);
+
+        Assert.Equal(new KuaishouScheduledShelfResult(1, 0, 4, 5), result);
+        Assert.Equal(new long[] { 42 }, gateway.Writes);
+        Assert.Equal(1, gateway.Rows[42].Status);
+        Assert.All(gateway.ListFilters, filter =>
+        {
+            Assert.Equal(2, filter.GetProperty("seriesStatus").GetInt32());
+            Assert.Equal(4, filter.GetProperty("seriesAuditStatus").GetInt32());
+            Assert.Equal(20, filter.GetProperty("pageQueryParam").GetProperty("pageSize").GetInt32());
+        });
+    }
+
+    [Fact]
+    public async Task Manual_list_loads_all_pages_and_only_returns_eligible_series()
+    {
+        var gateway = new ShelfGateway { FilterAndPaginate = true };
+        for (var id = 1; id <= 25; id++)
+            gateway.Rows[id] = new(4, 2);
+        gateway.Rows[26] = new(4, 3);
+        gateway.Rows[27] = new(4, 2, ScheduledAt: 100);
+        gateway.Rows[28] = new(4, 2, Allowed: false);
+        gateway.Rows[29] = new(3, 2);
+        gateway.Rows[30] = new(4, 1);
+
+        var targets = await KuaishouManualShelfService.ListAsync(gateway, KuaishouOperatorPortal.Native, CancellationToken.None);
+
+        Assert.Equal(Enumerable.Range(1, 26).Select(id => id.ToString()), targets.Select(row => row.SeriesId));
+        Assert.Equal(3, gateway.ListFilters.Count);
+        Assert.Empty(gateway.Writes);
+    }
+
+    [Fact]
+    public async Task Manual_batch_skips_changed_status_and_continues_after_one_failure()
+    {
+        var gateway = new ShelfGateway { RefusedId = 43 };
+        gateway.Rows[42] = new(4, 1);
+        gateway.Rows[43] = new(4, 2);
+        gateway.Rows[44] = new(4, 2);
+        gateway.Rows[45] = new(4, 2, ScheduledAt: 100);
+        var targets = new[] { new KuaishouShelfTarget("42", "甲"), new("43", "乙"), new("44", "丙"), new("45", "丁"), new("44", "丙") };
+
+        var result = await KuaishouManualShelfService.SetOnlineAsync(gateway, KuaishouOperatorPortal.Native, targets, null, CancellationToken.None);
+
+        Assert.Equal(new long[] { 43, 44 }, gateway.Writes);
+        Assert.Equal(new[] { KuaishouShelfOutcome.Skipped, KuaishouShelfOutcome.Failed,
+            KuaishouShelfOutcome.Online, KuaishouShelfOutcome.Skipped }, result.Select(row => row.Outcome));
+    }
+
+    [Fact]
+    public async Task Legacy_manual_shelf_checks_permission_and_verifies_the_write()
+    {
+        var gateway = new ShelfGateway();
+        gateway.Rows[42] = new(3, 2);
+        gateway.Rows[43] = new(3, 2, Allowed: false);
+        var targets = await KuaishouManualShelfService.ListAsync(gateway, KuaishouOperatorPortal.Legacy, CancellationToken.None);
+        Assert.Equal("42", Assert.Single(targets).SeriesId);
+
+        var results = await KuaishouManualShelfService.SetOnlineAsync(gateway, KuaishouOperatorPortal.Legacy, targets, null, CancellationToken.None);
+
+        Assert.Equal(KuaishouShelfOutcome.Online, Assert.Single(results).Outcome);
+        Assert.Equal(new long[] { 42 }, gateway.Writes);
+    }
+
+    [Theory]
+    [InlineData(4, 3, true, 0, "online", true)]
+    [InlineData(4, 1, true, 0, "online", false)]
+    [InlineData(4, 2, true, 123456, "audit_passed", false)]
+    [InlineData(4, 2, false, 0, "audit_passed", false)]
+    [InlineData(4, 9, true, 0, "audit_passed", false)]
+    [InlineData(3, 2, true, 0, "pending_audit", false)]
+    [InlineData(5, 2, true, 0, "rejected", false)]
+    public async Task Queue_checks_native_status_before_changing_it(int audit, int shelf, bool allowed,
+        long schedule, string expectedStatus, bool write)
+    {
+        var gateway = new ShelfGateway();
+        gateway.Rows[42] = new(audit, shelf, allowed, schedule);
+        var item = new KuaishouOnlineQueueItem { MiniSeriesId = "42", Portal = KuaishouOperatorPortal.Native };
+        var changed = await KuaishouOnlineQueueProcessor.ProcessNativeAsync(item, new(), new(gateway), CancellationToken.None);
+
+        Assert.Equal(expectedStatus, item.Status);
+        Assert.Equal(write, changed);
+        Assert.Equal(write ? 1 : 0, gateway.Writes.Count);
+    }
+
+    [Fact]
+    public async Task Lost_response_is_reconciled_without_a_second_write()
+    {
+        var gateway = new ShelfGateway { LoseWriteResponse = true };
+        gateway.Rows[42] = new(4, 2);
+        var client = new KuaishouNativeShelfApiClient(gateway);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.SetOnlineAsync(42, CancellationToken.None));
+        Assert.False(await client.SetOnlineAsync(42, CancellationToken.None));
+        Assert.Equal(new long[] { 42 }, gateway.Writes);
+    }
+
+    [Fact]
+    public async Task Successful_response_requires_confirmed_online_status()
+    {
+        var gateway = new ShelfGateway { LeaveOffline = true };
+        gateway.Rows[42] = new(4, 2);
+        var item = new KuaishouOnlineQueueItem { MiniSeriesId = "42", Portal = KuaishouOperatorPortal.Native };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            KuaishouOnlineQueueProcessor.ProcessNativeAsync(item, new(), new(gateway), CancellationToken.None));
+
+        Assert.Equal("pending_audit", item.Status);
+        Assert.Single(gateway.Writes);
+    }
+
+    private sealed record ShelfRow(int Audit, int Status, bool Allowed = true, long ScheduledAt = 0);
+
+    private sealed class ShelfGateway : IKuaishouKdjGateway
+    {
+        internal Dictionary<long, ShelfRow> Rows { get; } = [];
+        internal List<long> Writes { get; } = [];
+        internal List<JsonElement> ListFilters { get; } = [];
+        internal bool LoseWriteResponse { get; init; }
+        internal bool LeaveOffline { get; init; }
+        internal bool FilterAndPaginate { get; init; }
+        internal long RefusedId { get; init; }
+
+        public Task<string> PostJsonAsync(string url, string body, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            using var request = JsonDocument.Parse(body);
+            var payload = request.RootElement;
+            if (url == KuaishouShelfApi.ListUrl)
+            {
+                var ids = payload.GetProperty("seriesIdList");
+                var rows = Rows.Where(pair => ids.GetArrayLength() == 0 || pair.Key.ToString() == ids[0].GetString());
+                return Task.FromResult(JsonSerializer.Serialize(new
+                {
+                    result = 1, data = new { data = rows.Select(pair => new
+                    {
+                        miniSeriesId = pair.Key, miniSeriesTitle = $"短剧 {pair.Key}", auditStatus = pair.Value.Audit,
+                        sellingStatus = pair.Value.Status, canOnlineOffline = pair.Value.Allowed,
+                    }) },
+                }));
+            }
+            if (url.EndsWith(KuaishouNativeDraftClient.ListPath, StringComparison.Ordinal))
+            {
+                var rows = Rows.AsEnumerable();
+                if (payload.TryGetProperty("seriesIdList", out var ids))
+                    rows = rows.Where(pair => pair.Key == ids[0].GetInt64());
+                else
+                {
+                    ListFilters.Add(payload.Clone());
+                    if (FilterAndPaginate)
+                    {
+                        var status = payload.GetProperty("seriesStatus").GetInt32();
+                        var audit = payload.GetProperty("seriesAuditStatus").GetInt32();
+                        var page = payload.GetProperty("pageQueryParam");
+                        var size = page.GetProperty("pageSize").GetInt32();
+                        var index = page.GetProperty("pageIndex").GetInt32();
+                        rows = rows.Where(pair => pair.Value.Status == status && pair.Value.Audit == audit)
+                            .Skip((index - 1) * size).Take(size);
+                    }
+                }
+                return Task.FromResult(JsonSerializer.Serialize(new
+                {
+                    result = 1,
+                    data = new { data = rows.Select(pair => new
+                    {
+                        seriesId = pair.Key, seriesName = $"短剧 {pair.Key}", seriesAuditStatus = pair.Value.Audit,
+                        seriesStatus = pair.Value.Status, canOnlineOffline = pair.Value.Allowed,
+                        scheduleOnlineTime = pair.Value.ScheduledAt,
+                    }) },
+                }));
+            }
+            if (url != KuaishouShelfApi.OnlineOfflineUrl)
+                Assert.EndsWith(KuaishouNativeShelfApiClient.ChangeStatusPath, url);
+            Assert.True(payload.GetProperty("online").GetBoolean());
+            var id = payload.GetProperty(url == KuaishouShelfApi.OnlineOfflineUrl ? "miniSeriesId" : "seriesId").GetInt64();
+            Writes.Add(id);
+            if (id == RefusedId)
+                return Task.FromResult("""{"result":0,"message":"平台不允许上架"}""");
+            if (!LeaveOffline)
+                Rows[id] = Rows[id] with { Status = 1 };
+            if (LoseWriteResponse)
+                throw new HttpRequestException("上架响应丢失");
+            return Task.FromResult("""{"result":1}""");
+        }
+
+        public Task<string> UploadFileAsync(string url, string path, string label, int byteLimit, CancellationToken ct) =>
+            throw new NotSupportedException();
+    }
+}

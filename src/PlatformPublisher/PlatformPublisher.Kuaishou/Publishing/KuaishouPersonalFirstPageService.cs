@@ -24,15 +24,15 @@ public sealed class KuaishouPersonalFirstPageService(Func<string, KuaishouPublis
         {
             if (string.IsNullOrWhiteSpace(config.KuaishouNickname) ||
                 string.IsNullOrWhiteSpace(FirstNonEmpty(config.AdvertiserId, config.KuaishouId)))
-                throw new InvalidOperationException("请先在快手分账配置的“登录授权”中填写快手昵称和用户快手号 ID。");
+                throw new InvalidOperationException("请核对发布配置中的快手昵称，再登录或导入 Cookie 以绑定账号。");
         }
         else if (string.IsNullOrWhiteSpace(form.CreditName))
         {
-            throw new InvalidOperationException("请先在快手分账配置的“分账配置”中填写用户名。");
+            throw new InvalidOperationException("请先在快手「发布配置 → 播出与人员」中填写制片人姓名。");
         }
         else if (string.IsNullOrWhiteSpace(config.KuaishouNickname) || !form.ProductionOrg.Contains('+'))
         {
-            throw new InvalidOperationException("请先在快手分账配置的“登录授权”中填写快手昵称和用户快手号 ID。");
+            throw new InvalidOperationException("请核对发布配置中的快手昵称，再登录或导入 Cookie 以绑定账号。");
         }
 
         if (await KuaishouDailyUploadLimit.IsVisibleAsync(page))

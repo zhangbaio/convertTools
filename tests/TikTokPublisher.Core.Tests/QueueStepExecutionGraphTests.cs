@@ -181,10 +181,10 @@ public sealed class QueueStepExecutionGraphTests
     }
 
     [Fact]
-    public void Project_Gate_Uses_The_Smaller_Of_Account_And_Global_Limits()
+    public void Project_Gate_Follows_The_Global_Limit_When_It_Changes()
     {
-        QueueWorkloadResourceScheduler.Configure(new ClientSettings { TiktokGlobalProjectConcurrency = 4 });
-        var gate = QueueWorkloadResourceScheduler.CreateProjectGate(accountLimit: 2);
+        QueueWorkloadResourceScheduler.Configure(new ClientSettings { TiktokGlobalProjectConcurrency = 2 });
+        var gate = QueueWorkloadResourceScheduler.CreateProjectGate();
         try
         {
             gate.TryAcquire(CancellationToken.None).Should().BeTrue();

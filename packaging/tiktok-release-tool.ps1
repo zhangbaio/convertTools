@@ -2,6 +2,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'tiktok-release-credentials.ps1')
 Add-Type -AssemblyName PresentationFramework
 
 function Read-ToolWindow([string]$Xaml) {
@@ -14,7 +15,7 @@ $window = Read-ToolWindow (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ti
 $ui = @{}
 foreach ($name in @(
     'ServerUrl', 'RefreshVersion', 'OnlineVersion', 'CopySetupUrl', 'ReleaseVersion', 'ReleaseNotes',
-    'BuildRelease', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
+    'FullRelease', 'FileDelta', 'QuickRelease', 'BuildRelease', 'PublishRelease', 'DraftRelease', 'OpenReleaseFolder', 'LocalPackage', 'ReleaseLog',
     'OperationStatus', 'OperationProgress', 'OperationPercent', 'PackedVersions', 'NoPackedVersions'
 )) {
     $ui[$name] = $window.FindName($name)
@@ -44,6 +45,11 @@ function Test-LocalPackage([string]$Directory, [string]$Version) {
     $feedPath = Join-Path $Directory 'releases.win.json'
     $fullName = "TikTok.ShortDramaAssistant-$Version-full.nupkg"
     try {
+        $fileDeltaManifest = Join-Path $Directory 'file-delta.json'
+        if (Test-Path -LiteralPath $fileDeltaManifest -PathType Leaf) {
+            $delta = Get-Content -LiteralPath $fileDeltaManifest -Raw | ConvertFrom-Json
+            return $delta.version -eq $Version -and (Test-Path -LiteralPath (Join-Path $Directory 'file-delta.zip') -PathType Leaf)
+        }
         if (-not (Test-Path -LiteralPath $feedPath -PathType Leaf) -or
             -not (Test-Path -LiteralPath (Join-Path $Directory $fullName) -PathType Leaf) -or
             -not (Get-ChildItem -LiteralPath $Directory -Filter '*Setup.exe' -File | Select-Object -First 1)) {
@@ -79,10 +85,13 @@ function Update-Controls {
     $ui.LocalPackage.Text = if (-not $folder) { '请输入三段版本号' }
         elseif ($ready -and [version]$version -eq $script:onlineVersion) { '该版本已发布' }
         elseif (-not $canRelease) { '版本须高于线上版本' }
+        elseif ($ready -and (Test-Path -LiteralPath (Join-Path $folder 'quick-release.json'))) { '已快速打包' }
         elseif ($ready) { '已打包' }
         elseif ($exists) { '产物不完整' }
         else { '未打包' }
     $ui.ServerUrl.IsEnabled = $ui.RefreshVersion.IsEnabled = $ui.ReleaseVersion.IsEnabled = $ui.ReleaseNotes.IsEnabled = -not $busy
+    $ui.FullRelease.IsEnabled = -not $busy
+    $ui.FileDelta.IsEnabled = $ui.QuickRelease.IsEnabled = -not $busy -and $null -ne $script:onlineVersion
     $ui.BuildRelease.IsEnabled = -not $busy -and $canRelease -and -not $exists
     $ui.PublishRelease.IsEnabled = -not $busy -and $canRelease -and $ready
     $ui.DraftRelease.IsEnabled = $ui.PublishRelease.IsEnabled
@@ -131,6 +140,9 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft
         <TextBox x:Name="Account" Height="32" Padding="6,4" Margin="0,0,0,10" />
         <Label Content="密码" Target="{Binding ElementName=Password}" Padding="0,0,0,4" />
         <PasswordBox x:Name="Password" Height="32" Padding="6,4" />
+        <TextBlock x:Name="PasswordHint" Text="此账号已有本机密码，留空可使用已保存的密码。"
+                   Foreground="#536579" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,5,0,0" />
+        <CheckBox x:Name="RememberPassword" Content="在此电脑记住密码" Margin="0,8,0,0" />
         <TextBlock x:Name="InputError" Foreground="#9C2424" Margin="0,6,0,0" />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
             <Button Content="取消" IsCancel="True" Width="82" Height="32" Margin="0,0,8,0" />
@@ -148,32 +160,61 @@ function Read-AdminCredential([string]$ServerUrl, [string]$Version, [bool]$Draft
     $dialog.FindName('Destination').Text = if ($Draft) { "将 $Version 登记为待发布，需在后台确认后才推送。" } else { "将 $Version 发布到 $ServerUrl" }
     $account = $dialog.FindName('Account')
     $password = $dialog.FindName('Password')
+    $rememberPassword = $dialog.FindName('RememberPassword')
+    $passwordHint = $dialog.FindName('PasswordHint')
+    $accountPath = Get-TikTokReleaseAccountPath -ServerUrl $ServerUrl
+    $saved = Read-TikTokReleaseAccount -Path $accountPath
+    $account.Text = $saved.UserName
+    $updateSavedPassword = {
+        $canUseSavedPassword = $null -ne $saved.Password -and $account.Text.Trim() -ceq $saved.UserName
+        $passwordHint.Visibility = if ($canUseSavedPassword) { 'Visible' } else { 'Collapsed' }
+        $rememberPassword.IsChecked = $canUseSavedPassword
+    }.GetNewClosure()
+    & $updateSavedPassword
+    $account.Add_TextChanged($updateSavedPassword)
     $dialog.FindName('Confirm').Add_Click({
+        $userName = $account.Text.Trim()
         $secure = $password.SecurePassword
-        if (-not $account.Text.Trim() -or $secure.Length -eq 0) {
+        if ($secure.Length -eq 0 -and $null -ne $saved.Password -and $userName -ceq $saved.UserName) {
+            $secure.Dispose()
+            $secure = $saved.Password.Copy()
+        }
+        if (-not $userName -or $secure.Length -eq 0) {
             $secure.Dispose()
             $dialog.FindName('InputError').Text = '请输入管理员账号和密码。'
             return
         }
-        $dialog.Tag = [pscredential]::new($account.Text.Trim(), $secure)
+        $dialog.Tag = [pscredential]::new($userName, $secure)
         $dialog.DialogResult = $true
     }.GetNewClosure())
-    [void]$account.Focus()
     try {
-        if ($dialog.ShowDialog()) { $dialog.Tag }
+        if ($account.Text) { [void]$password.Focus() }
+        else { [void]$account.Focus() }
+        if ($dialog.ShowDialog()) {
+            $credential = $dialog.Tag
+            try {
+                $passwordToSave = if ($rememberPassword.IsChecked) { $credential.Password }
+                Save-TikTokReleaseAccount -Path $accountPath -UserName $credential.UserName -Password $passwordToSave
+            }
+            catch { Write-ReleaseLog '未能在本机保存发布账号。下次可能需要重新输入。' }
+            $credential
+        }
     }
-    finally { $password.Clear() }
+    finally {
+        $password.Clear()
+        if ($null -ne $saved.Password) { $saved.Password.Dispose() }
+    }
 }
 
 $worker = {
-    param($Action, $PackageDir, $ServerUrl, $Version, $ReleaseDir, $Notes, $Credential, $Messages)
+    param($Action, $PackageDir, $ServerUrl, $Version, $ReleaseDir, $Notes, $Credential, $Messages, $Quick, $FileDelta)
 
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     $PSStyle.OutputRendering = 'PlainText'
 
     function Read-OnlineRelease {
-        $release = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/current" -TimeoutSec 15
+        $release = Invoke-RestMethod -Uri "$ServerUrl/api/client-update/current?fileDelta=1" -TimeoutSec 15
         if ($release.available -isnot [bool] -or
             ($release.available -and ($release.version -isnot [string] -or $release.setupUrl -isnot [string]))) {
             throw '更新接口返回的版本信息无效。'
@@ -188,9 +229,9 @@ $worker = {
         $Messages.Enqueue(@{ Percent = $Percent; Stage = $Stage })
     }.GetNewClosure()
 
-    & {
+    $runOperation = {
         if ($Action -eq 'Build') {
-            if (-not (Get-Command vpk -CommandType Application -ErrorAction SilentlyContinue)) {
+            if (-not $FileDelta -and -not (Get-Command vpk -CommandType Application -ErrorAction SilentlyContinue)) {
                 $toolDir = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.dotnet/tools'
                 if (($env:PATH -split ';') -notcontains $toolDir) { $env:PATH = "$toolDir;$env:PATH" }
                 if (-not (Get-Command vpk -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -204,7 +245,7 @@ $worker = {
                     if ($LASTEXITCODE -ne 0) { throw '安装 Velopack 失败，请检查 .NET SDK 和 NuGet 连接。' }
                 }
             }
-            & (Join-Path $PackageDir 'build-tiktok-client-update.ps1') -ServerUrl $ServerUrl -Version $Version -OnProgress $reportProgress
+            & (Join-Path $PackageDir 'build-tiktok-client-update.ps1') -ServerUrl $ServerUrl -Version $Version -OnProgress $reportProgress -Quick:$Quick -FileDelta:$FileDelta
         }
         else {
             $publishArgs = @{
@@ -218,7 +259,25 @@ $worker = {
             }
             & (Join-Path $PackageDir 'publish-tiktok-client-update.ps1') @publishArgs
         }
-    } *>&1 | ForEach-Object { $Messages.Enqueue([string]$_) }
+    }
+
+    $previousConsoleEncoding = $null
+    try {
+        if ($Action -eq 'Build') {
+            # PowerShell decodes redirected native output using Console.OutputEncoding.
+            $previousConsoleEncoding = [Console]::OutputEncoding
+            $previousDotnetUtf8 = $env:DOTNET_CLI_FORCE_UTF8_ENCODING
+            [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+            $env:DOTNET_CLI_FORCE_UTF8_ENCODING = '1'
+        }
+        & $runOperation *>&1 | ForEach-Object { $Messages.Enqueue([string]$_) }
+    }
+    finally {
+        if ($null -ne $previousConsoleEncoding) {
+            $env:DOTNET_CLI_FORCE_UTF8_ENCODING = $previousDotnetUtf8
+            [Console]::OutputEncoding = $previousConsoleEncoding
+        }
+    }
 
     if ($Action -in @('Publish', 'Draft')) {
         & $reportProgress 98 '刷新线上版本'
@@ -258,7 +317,7 @@ function Start-ReleaseOperation([string]$Action) {
     $messages = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
     $pipeline = [powershell]::Create()
     [void]$pipeline.AddScript($worker.ToString()).AddArgument($Action).AddArgument($PSScriptRoot).AddArgument($serverUrl).
-        AddArgument($version).AddArgument($folder).AddArgument($notes).AddArgument($credential).AddArgument($messages)
+        AddArgument($version).AddArgument($folder).AddArgument($notes).AddArgument($credential).AddArgument($messages).AddArgument([bool]$ui.QuickRelease.IsChecked).AddArgument([bool]$ui.FileDelta.IsChecked)
     try { $pending = $pipeline.BeginInvoke() }
     catch {
         $pipeline.Dispose()

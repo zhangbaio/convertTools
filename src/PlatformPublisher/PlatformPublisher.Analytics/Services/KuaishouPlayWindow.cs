@@ -10,6 +10,19 @@ public static class KuaishouPlayWindow
 
     public static DateOnly End(DateOnly today) => today.AddDays(-1);
 
+    public static (DateOnly Start, DateOnly End) PreviousMonth(DateOnly today)
+    {
+        var thisMonth = new DateOnly(today.Year, today.Month, 1);
+        return (thisMonth.AddMonths(-1), thisMonth.AddDays(-1));
+    }
+
+    public static DateOnly CacheStart(DateOnly today)
+    {
+        var monthStart = PreviousMonth(today).Start;
+        var rollingStart = today.AddDays(-Days);
+        return monthStart < rollingStart ? monthStart : rollingStart;
+    }
+
     public static IReadOnlyList<DateOnly> Dates(DateOnly today)
     {
         var end = End(today);
@@ -24,14 +37,6 @@ public static class KuaishouPlayWindow
         return dates.Skip(Days - count).ToArray();
     }
 
-    public static IReadOnlyList<DateOnly> DatesToRefresh(IReadOnlyList<DateOnly> window, IEnumerable<DateOnly> successfulDates)
-    {
-        if (window.Count == 0) return [];
-        var saved = successfulDates.ToHashSet();
-        var end = window[^1];
-        return window.Where(date => date == end || !saved.Contains(date)).ToArray();
-    }
-
     public static bool NeedsCollection(IReadOnlyList<DateOnly> window, IEnumerable<DateOnly> successfulDates, int hour)
     {
         if (window.Count == 0) return false;
@@ -39,6 +44,25 @@ public static class KuaishouPlayWindow
         var missing = window.Where(date => !saved.Contains(date)).ToArray();
         if (missing.Length == 0) return false;
         return missing.Length > 1 || missing[0] != window[^1] || hour >= 12;
+    }
+
+    public static IReadOnlyList<(DateOnly Start, DateOnly End)> CollectionRanges(
+        DateOnly today, IEnumerable<DateOnly> successfulDates, int hour, bool refreshRollingWindow)
+    {
+        var start = CacheStart(today);
+        var end = End(today);
+        var required = Enumerable.Range(0, end.DayNumber - start.DayNumber + 1).Select(start.AddDays).ToArray();
+        var saved = successfulDates.ToHashSet();
+        if (!refreshRollingWindow && !NeedsCollection(required, saved, hour))
+            return [];
+
+        return required.Reverse().Chunk(Days)
+            .Select((block, index) => refreshRollingWindow && index == 0
+                ? block
+                : block.Where(date => !saved.Contains(date)).ToArray())
+            .Where(block => block.Length > 0)
+            .Select(block => (block[^1], block[0]))
+            .ToArray();
     }
 }
 
@@ -73,7 +97,8 @@ public static class KuaishouPlayBoard
         int rangeDays,
         string? selectedKey)
     {
-        var window = KuaishouPlayWindow.Dates(today);
+        var (monthStart, monthEnd) = KuaishouPlayWindow.PreviousMonth(today);
+        var monthDays = monthEnd.DayNumber - monthStart.DayNumber + 1;
         var visible = KuaishouPlayWindow.Visible(today, rangeDays);
         var ordered = accounts
             .Where(account => account.Platform is PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue)
@@ -87,16 +112,20 @@ public static class KuaishouPlayBoard
             var mine = records.Where(record => SameAccount(record, account) && record.Status == AnalyticsRecordStatus.Success && record.SeriesViewsTotal.HasValue)
                 .GroupBy(record => record.MetricDate)
                 .ToDictionary(group => group.Key, group => group.Last().SeriesViewsTotal!.Value);
-            var values = mine.Where(pair => pair.Key >= window[0] && pair.Key <= window[^1]).Select(pair => pair.Value).ToArray();
+            var values = mine.Where(pair => pair.Key >= monthStart && pair.Key <= monthEnd).Select(pair => pair.Value).ToArray();
             var hasData = values.Length > 0;
-            var latest = mine.TryGetValue(window[^1], out var latestValue) ? KuaishouPlayFormat.Count(latestValue) : "未出数";
+            var totalViews = hasData ? values.Sum() : (long?)null;
+            var latest = mine.TryGetValue(KuaishouPlayWindow.End(today), out var latestValue) ? KuaishouPlayFormat.Count(latestValue) : "未出数";
             cards.Add(new KuaishouPlayCard(
                 Key(account),
                 account.Name,
                 Edition(account.Platform),
-                hasData ? KuaishouPlayFormat.Count(values.Sum()) : "暂无数据",
+                hasData ? KuaishouPlayFormat.Count(totalViews) : "暂无数据",
                 latest,
-                hasData));
+                hasData,
+                hasData && values.Length < monthDays ? $"已出 {values.Length}/{monthDays} 天" : "",
+                totalViews,
+                values.Length == monthDays));
             if (!string.IsNullOrEmpty(selectedKey) && !string.Equals(selectedKey, Key(account), StringComparison.Ordinal))
                 continue;
             series.Add(new KuaishouPlaySeries(Key(account), Label(account), visible.Select(date =>
@@ -114,19 +143,12 @@ public static class KuaishouPlayStore
 {
     public static int Save(AnalyticsRepository repository, AnalyticsAccount account, IReadOnlyDictionary<DateOnly, long> plays, DateOnly today)
     {
-        var window = KuaishouPlayWindow.Dates(today);
-        var saved = repository.ListDaily(window[0], window[^1])
-            .Where(record => record.Platform == account.Platform &&
-                             string.Equals(record.AccountId, account.Id, StringComparison.OrdinalIgnoreCase) &&
-                             record.Status == AnalyticsRecordStatus.Success &&
-                             record.SeriesViewsTotal.HasValue)
-            .Select(record => record.MetricDate)
-            .ToHashSet();
-        var refresh = KuaishouPlayWindow.DatesToRefresh(window, saved).ToHashSet();
+        var start = KuaishouPlayWindow.CacheStart(today);
+        var end = KuaishouPlayWindow.End(today);
         var written = 0;
         foreach (var pair in plays)
         {
-            if (!refresh.Contains(pair.Key)) continue;
+            if (pair.Key < start || pair.Key > end) continue;
             repository.UpsertDaily(new DailyAnalyticsRecord
             {
                 Platform = account.Platform,
@@ -138,12 +160,23 @@ public static class KuaishouPlayStore
             });
             written++;
         }
-        repository.DeleteDailyBefore(account.Platform, account.Id, window[0]);
+        repository.DeleteDailyBefore(account.Platform, account.Id, start);
         return written;
     }
 }
 
-public sealed record KuaishouPlayCard(string Key, string Name, string Edition, string TotalText, string LatestText, bool HasData);
+public sealed record KuaishouPlayCard(string Key, string Name, string Edition, string TotalText, string LatestText,
+    bool HasData, string CoverageText, long? MonthViews, bool HasCompleteMonth)
+{
+    public (decimal? Price, string? UnavailableReason) PricePerTenThousand(decimal? billAmount, bool sharedSupplier)
+    {
+        if (sharedSupplier) return (null, "共用结算主体，账单金额无法归属到单个账号。");
+        if (!HasCompleteMonth) return (null, "上个月播放数据未齐全。");
+        if (MonthViews is not > 0) return (null, "上个月播放次数为 0。");
+        if (billAmount is not { } amount) return (null, "暂无可计算的上个月账单金额。");
+        return (decimal.Round(amount * 10_000m / MonthViews.Value, 2, MidpointRounding.AwayFromZero), null);
+    }
+}
 
 public sealed record KuaishouPlayPoint(DateOnly Date, long? Views);
 

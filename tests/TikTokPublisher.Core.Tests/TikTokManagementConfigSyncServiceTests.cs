@@ -16,19 +16,110 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class TikTokManagementConfigSyncServiceTests
 {
     [Fact]
+    public void Account_config_drops_obsolete_per_account_project_concurrency_on_export_and_restore()
+    {
+        var source = CreateRoot();
+        var package = Path.Combine(source, "config.zip");
+        const string legacyAccounts = """[{"id":"a","name":"A","tiktokProjectConcurrency":1},{"id":"b","name":"B","tiktokProjectConcurrency":8}]""";
+        using (var scope = new DataRootScope(source))
+        {
+            File.WriteAllText(AppPaths.AccountsFile, legacyAccounts);
+            PublisherConfigTransfer.ExportTo(package, includeRunData: false);
+        }
+        using (var zip = ZipFile.Open(package, ZipArchiveMode.Update))
+        {
+            var entry = zip.GetEntry("accounts.json")!;
+            using (var reader = new StreamReader(entry.Open()))
+                reader.ReadToEnd().Should().NotContain("tiktokProjectConcurrency");
+            entry.Delete();
+            using var writer = new StreamWriter(zip.CreateEntry("accounts.json").Open());
+            writer.Write(legacyAccounts);
+        }
+        using (var scope = new DataRootScope(CreateRoot()))
+        {
+            ClientSettingsStore.Save(new ClientSettings { TiktokGlobalProjectConcurrency = 4 });
+            PublisherConfigTransfer.ImportFrom(package, includeRunData: false, cloudDirectories: []);
+            File.ReadAllText(AppPaths.AccountsFile).Should().NotContain("tiktokProjectConcurrency");
+            ReadAccounts(AppPaths.AccountsFile).Select(account => account.Id).Should().Equal("a", "b");
+            ClientSettingsStore.Load().TiktokGlobalProjectConcurrency.Should().Be(4);
+        }
+    }
+
+    [Fact]
+    public void Cloud_config_omits_platform_limits_and_old_backups_cannot_overwrite_local_limits()
+    {
+        var cloudRoot = CreateRoot();
+        var localRoot = CreateRoot();
+        var package = Path.Combine(cloudRoot, "cloud.zip");
+        const string settingsEntry = "app-settings.json";
+        const string portableKey = "portable-test-setting";
+        const string legacyLimitKey = "tiktok_platform_daily_limits";
+        var cloudUntil = DateTimeOffset.Parse("2026-12-10T08:00:00+08:00");
+        var localUntil = cloudUntil.AddHours(-1);
+        var cloudLimits = new Dictionary<string, DateTimeOffset> { ["same-account"] = cloudUntil, ["cloud-only"] = cloudUntil };
+        using (var scope = new DataRootScope(cloudRoot))
+        {
+            AppSettingStore.SaveJson(AppSettingStore.TikTokPlatformDailyLimitsKey, cloudLimits);
+            AppSettingStore.SaveJson(portableKey, "cloud-value");
+            PublisherConfigTransfer.ExportTo(package, includeRunData: false);
+        }
+
+        using (var zip = ZipFile.Open(package, ZipArchiveMode.Update))
+        {
+            var entry = zip.GetEntry(settingsEntry)!;
+            System.Text.Json.Nodes.JsonArray settings;
+            using (var reader = new StreamReader(entry.Open()))
+                settings = System.Text.Json.Nodes.JsonNode.Parse(reader.ReadToEnd())!.AsArray();
+            settings.Any(row => row?["key"]?.GetValue<string>() == legacyLimitKey).Should().BeFalse();
+
+            // Recreate a backup built before runtime limits were excluded.
+            settings.Add(JsonSerializer.SerializeToNode(new
+            {
+                key = legacyLimitKey,
+                valueJson = JsonSerializer.Serialize(cloudLimits),
+                updatedAt = cloudUntil.ToString("O"),
+            }));
+            entry.Delete();
+            using var writer = new StreamWriter(zip.CreateEntry(settingsEntry).Open());
+            writer.Write(settings.ToJsonString());
+        }
+
+        using (var scope = new DataRootScope(localRoot))
+        {
+            AppSettingStore.SaveJson(AppSettingStore.TikTokPlatformDailyLimitsKey,
+                new Dictionary<string, DateTimeOffset> { ["same-account"] = localUntil });
+            PublisherConfigTransfer.ImportFrom(package, includeRunData: false, cloudDirectories: []);
+            PublisherConfigTransfer.ImportFrom(package, includeRunData: false, cloudDirectories: []);
+
+            AppSettingStore.TryLoadJson<Dictionary<string, DateTimeOffset>>(legacyLimitKey, out var limits).Should().BeTrue();
+            limits.Should().Equal(new Dictionary<string, DateTimeOffset> { ["same-account"] = localUntil });
+            AppSettingStore.TryLoadJson<string>(portableKey, out var value).Should().BeTrue();
+            value.Should().Be("cloud-value");
+        }
+    }
+
+    [Fact]
     public async Task KuaishouUploadContainsOnlyItsOwnSection()
     {
         var config = new KuaishouCloudConfigExport("{}"u8.ToArray(), 1)
         {
             LoginStateCount = 1,
-            ProtectLoginStates = passphrase =>
+            ProtectForAccount = (key, wrapped) =>
             {
-                passphrase.Should().Be("fixture-backup-passphrase");
+                key.Should().Equal(Enumerable.Repeat((byte)42, 32));
+                wrapped.Should().Equal(Enumerable.Repeat((byte)7, 60));
                 return """{"encrypted":"fixture"}"""u8.ToArray();
             }
         };
         using var http = new HttpClient(new StubHandler(async request =>
         {
+            if (request.Method == HttpMethod.Post)
+            {
+                request.RequestUri!.AbsolutePath.Should().Be("/client-api/config-backup/kuaishou-key");
+                var key = new ByteArrayContent([.. Enumerable.Repeat((byte)42, 32), .. Enumerable.Repeat((byte)7, 60)]);
+                key.Headers.ContentType = new("application/octet-stream");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = key };
+            }
             request.RequestUri!.AbsolutePath.Should().Be("/client-api/config-backup");
             using var archive = new ZipArchive(new MemoryStream(await request.Content!.ReadAsByteArrayAsync()), ZipArchiveMode.Read);
             archive.Entries.Select(entry => entry.FullName).Should().Equal("kuaishou.json");
@@ -39,10 +130,6 @@ public sealed class TikTokManagementConfigSyncServiceTests
         var service = CreateService(http, kuaishou: new TestKuaishouSection { Exported = config });
         using var package = service.PrepareUpload(kuaishouOnly: true);
         package.Ok.Should().BeTrue(package.Message);
-        package.NeedsKuaishouBackupPassphrase.Should().BeTrue();
-        (await service.UploadAsync(package)).Ok.Should().BeFalse();
-        package.SetKuaishouBackupPassphrase("fixture-backup-passphrase");
-        package.NeedsKuaishouBackupPassphrase.Should().BeFalse();
         var result = await service.UploadAsync(package);
         result.Ok.Should().BeTrue(result.Message);
     }
@@ -94,7 +181,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
             Directory.EnumerateFileSystemEntries(root.FullName).Should().BeEmpty();
             work.Selected.Should().StartWith(Path.Combine(root.FullName, "TikTok") + Path.DirectorySeparatorChar);
             other.Selected.Should().NotBe(work.Selected);
-            ks.Selected.Should().StartWith(Path.Combine(root.FullName, "Kuaishou") + Path.DirectorySeparatorChar);
+            ks.Selected.Should().Be(Path.Combine(root.FullName, "同名"));
             work.PrepareSelectedDirectory();
             Directory.Exists(work.Selected).Should().BeTrue();
             var unused = other.Selected;
@@ -150,13 +237,18 @@ public sealed class TikTokManagementConfigSyncServiceTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task CombinedDownloadPreviewsBeforeApplyingAndChecksTheSectionHash(bool validHash)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task CombinedDownloadPreviewsBeforeApplyingAndChecksTheSectionHash(bool validHash, bool accountKey)
     {
+        var unlocked = false;
         var section = new TestKuaishouSection
         {
-            UnlockLoginStates = (passphrase, replace) =>
+            WrappedKey = accountKey ? new byte[60] : null,
+            UnlockForAccount = key => unlocked = key.SequenceEqual(Enumerable.Repeat((byte)17, 32)),
+            UnlockLoginStates = accountKey ? null : (passphrase, replace) =>
                 passphrase == "fixture-backup-passphrase" && replace ? null : "无法解密"
         };
         var bytes = Encoding.UTF8.GetBytes("kuaishou test configuration");
@@ -167,6 +259,15 @@ public sealed class TikTokManagementConfigSyncServiceTests
             entry.Write(bytes);
         using var http = new HttpClient(new StubHandler(request =>
         {
+            if (request.Method == HttpMethod.Post)
+            {
+                accountKey.Should().BeTrue();
+                request.RequestUri!.AbsolutePath.Should().Be("/client-api/config-backup/kuaishou-key");
+                request.Content!.Headers.ContentLength.Should().Be(60);
+                var key = new ByteArrayContent(Enumerable.Repeat((byte)17, 32).ToArray());
+                key.Headers.ContentType = new("application/octet-stream");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = key });
+            }
             if (request.RequestUri!.AbsolutePath.EndsWith("/meta", StringComparison.Ordinal))
             {
                 return Task.FromResult(Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
@@ -193,6 +294,14 @@ public sealed class TikTokManagementConfigSyncServiceTests
         prepared.Ok.Should().BeTrue(prepared.Message);
         prepared.Summary.Should().Contain("快手配置 · 云端版本 2");
         section.Read.Should().Equal(bytes);
+        if (accountKey)
+        {
+            prepared.UnlockKuaishouLoginStates.Should().BeNull();
+            unlocked.Should().BeTrue();
+            (await prepared.Apply!()).Ok.Should().BeTrue();
+            section.Applied.Should().BeTrue();
+            return;
+        }
         (await prepared.Apply!()).Ok.Should().BeFalse();
         prepared.UnlockKuaishouLoginStates!("wrong-passphrase", true).Should().Be("无法解密");
         (await prepared.Apply!()).Ok.Should().BeFalse();
@@ -209,13 +318,17 @@ public sealed class TikTokManagementConfigSyncServiceTests
         public bool Applied { get; private set; }
         public KuaishouCloudConfigExport? Exported { get; init; }
         public Func<string, bool, string?>? UnlockLoginStates { get; init; }
+        public byte[]? WrappedKey { get; init; }
+        public Action<byte[]>? UnlockForAccount { get; init; }
         public KuaishouCloudConfigExport? Export() => Exported;
         public KuaishouCloudConfigRestore PrepareRestore(byte[] data)
         {
             Read = data;
             return new("快手恢复预览", () => { Applied = true; return "快手已恢复"; })
             {
-                UnlockLoginStates = UnlockLoginStates
+                UnlockLoginStates = UnlockLoginStates,
+                WrappedKey = WrappedKey,
+                UnlockForAccount = UnlockForAccount
             };
         }
     }

@@ -31,6 +31,7 @@ public partial class TikTokQueueView : UserControl
     private BrowserSessionHost? _browserHost;
     private Action? _ensureBrowserMounted;
     private readonly EmbeddedBrowserPublishAutomation _automation = new();
+    private readonly SemaphoreSlim _dailyLimitDialogGate = new(1, 1);
     private EmbeddedBrowserProvider? _browserProvider;
     private PublishScheduler? _scheduler;
     private bool _ready;
@@ -106,8 +107,25 @@ public partial class TikTokQueueView : UserControl
         vm.NavigateRequested += OnNavigateRequested;
         vm.AccountSwitchRequested += OnAccountSwitchRequested;
         vm.ManualInterventionDialogRequested += OnManualInterventionDialogRequested;
+        vm.DailyLimitReached += OnDailyLimitReached;
         vm.PropertyChanged += OnQueueRunningPropertyChanged;
         RefreshQueueRunButtons();
+    }
+
+    private void OnDailyLimitReached(string message) => _ = ShowDailyLimitDialogAsync(message);
+
+    private async Task ShowDailyLimitDialogAsync(string message)
+    {
+        await _dailyLimitDialogGate.WaitAsync();
+        try
+        {
+            if (TopLevel.GetTopLevel(this) is Window { IsVisible: true } owner)
+                await ShowMessageAsync(owner, "TikTok 剧集日上限", message, warning: true);
+        }
+        finally
+        {
+            _dailyLimitDialogGate.Release();
+        }
     }
 
     private void OnQueueRunningPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -3290,7 +3308,7 @@ public partial class TikTokQueueView : UserControl
         var missingTitles = await TikTokCopyrightProofAuditDialog.ShowAsync(
             owner,
             accountVm.DisplayName,
-            Math.Clamp(Math.Max(6, account.TiktokProjectConcurrency), 2, 8),
+            Math.Clamp(ClientSettingsStore.Load().TiktokGlobalProjectConcurrency, 1, 8),
             (selection, progress, ct) =>
                 AuditPublishedCopyrightProofAsync(account, selection, progress, ct));
         if (missingTitles is null || missingTitles.Count == 0)
@@ -3841,7 +3859,8 @@ public partial class TikTokQueueView : UserControl
                 runTarget,
                 preserveProjectLogsSince,
                 onPrepared: OnQueuePrepared,
-                checkContract: interactiveCheckedQueue ? (account, ct) => EnsureLicenseContractAsync(account, vm.AppendLog, ct) : null);
+                checkContract: interactiveCheckedQueue ? (account, ct) => EnsureLicenseContractAsync(account, vm.AppendLog, ct) : null,
+                reviewPlatformBeforeUpload: interactiveCheckedQueue);
             RefreshQueueRunButtons();
             var summary = await runTask;
             workerReturnedSummary = summary is not null;
@@ -4489,6 +4508,8 @@ public partial class TikTokQueueView : UserControl
 
         var item = QueuePublishHost.ToPublishItem(project);
         item.VerifyPreviousUpload = options.VerifyPreviousUpload;
+        item.IsSeriesCreationQuotaFull = options.IsSeriesCreationQuotaFull;
+        item.NotifyPlatformDailyLimit = options.NotifyPlatformDailyLimit;
         item.EnabledQueueSteps = options.EnabledSteps.ToArray();
         item.ForceEditUpload = string.Equals(options.UploadEntryMode, "edit", StringComparison.OrdinalIgnoreCase);
         item.ReplaceDraftTarget = options.ResolveReplaceDraftTarget(project.ProjectDir);

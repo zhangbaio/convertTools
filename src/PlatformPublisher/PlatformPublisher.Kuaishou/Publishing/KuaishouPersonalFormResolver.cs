@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace PlatformPublisher.Kuaishou.Publishing;
 
 /// <summary>
@@ -32,7 +34,12 @@ public static class KuaishouPersonalFormResolver
         int FreeEpisodeCount,
         int UnlockCount,
         string EpisodePrice,
-        bool SmallAmountUnlock);
+        bool SmallAmountUnlock)
+    {
+        internal long ProductionDate => KuaishouSeriesDraft.ChinaMidnightUnixMilliseconds(new DateTime(ProductionYear, 1, 1));
+    }
+
+    internal static int ProductionYearAt(DateTimeOffset instant) => instant.ToOffset(TimeSpan.FromHours(8)).Year;
 
     public static Resolved ClampToEpisodeCount(Resolved form, int episodeCount)
     {
@@ -56,9 +63,10 @@ public static class KuaishouPersonalFormResolver
         var creditName = First(config.Username, config.RealName);
         var gender = First(config.Gender, "男");
         if (gender is not ("男" or "女")) gender = "男";
-        var year = Math.Max(2000, ParseInt(config.ProductionYear, DateTime.Now.Year));
+        var year = today?.Year ?? ProductionYearAt(DateTimeOffset.UtcNow);
         var duration = Math.Max(1, ParseInt(config.AverageEpisodeMinutes, 1));
-        var cost = string.IsNullOrWhiteSpace(config.ProductionCost) ? "1.0" : config.ProductionCost.Trim();
+        var cost = string.IsNullOrWhiteSpace(config.ProductionCost)
+            ? KuaishouPersonalConfig.DefaultProductionCost.ToString() : config.ProductionCost.Trim();
         var mode = string.IsNullOrWhiteSpace(config.BroadcastTimeMode) ? "today" : config.BroadcastTimeMode.Trim();
         return new Resolved(
             KuaishouFormChoices.LabelOf(KuaishouFormChoices.ContentTypes, config.ContentType, "漫剧"),
@@ -115,11 +123,11 @@ public static class KuaishouPersonalFormResolver
         bool enterprise = false)
     {
         var prepared = ReadPreparedActors(workflowDirectory, enterprise);
-        if (prepared.Count > 0) return prepared;
-
         var characters = ReadPreparedCharacters(workflowDirectory, enterprise);
-        var selected = SelectLibraryActors(config, characters);
-        return selected.Count > 0 ? selected : PlaceholderActors();
+        var candidates = prepared.Concat(characters
+            .Where(character => !prepared.Any(actor => actor.Role == character.Name))
+            .Select(character => new KuaishouPersonalActor("", character.Gender, character.Name))).Take(2).ToArray();
+        return CompleteActors(config, candidates);
     }
 
     public static IReadOnlyList<KuaishouPersonalActor> ResolveActors(string? actorInfoJson)
@@ -173,8 +181,12 @@ public static class KuaishouPersonalFormResolver
             if (item.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
             var name = Text(item, "name", "姓名");
             if (string.IsNullOrWhiteSpace(name) || IsPlaceholderName(name)) continue;
-            var gender = First(Text(item, "gender", "性别"), "男");
-            if (gender is not ("男" or "女")) gender = "男";
+            var gender = Text(item, "gender", "性别").ToLowerInvariant() switch
+            {
+                "男" or "male" => "男",
+                "女" or "female" => "女",
+                _ => "",
+            };
             prepared.Add(new KuaishouPersonalActor(name, gender, First(Text(item, "role", "角色"), "主演")));
             if (prepared.Count == 2) break;
         }
@@ -221,9 +233,9 @@ public static class KuaishouPersonalFormResolver
         }
     }
 
-    private static IReadOnlyList<KuaishouPersonalActor> SelectLibraryActors(
+    internal static IReadOnlyList<KuaishouPersonalActor> CompleteActors(
         KuaishouPersonalConfig config,
-        IReadOnlyList<(string Name, string Gender)> characters)
+        IReadOnlyList<KuaishouPersonalActor> candidates)
     {
         var pool = new List<KuaishouPersonalActor>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -234,27 +246,93 @@ public static class KuaishouPersonalFormResolver
 
         var selected = new List<KuaishouPersonalActor>();
         var used = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var character in characters.Take(2))
+        static bool HasCredit(KuaishouPersonalActor actor) =>
+            !string.IsNullOrWhiteSpace(actor.Name) && !IsPlaceholderName(actor.Name) &&
+            actor.Gender is "男" or "女" && !string.IsNullOrWhiteSpace(actor.Role);
+        var reserved = candidates.Take(2).Where(HasCredit).Select(actor => actor.Name).ToHashSet(StringComparer.Ordinal);
+        for (var index = 0; index < 2; index++)
         {
+            var candidate = candidates.ElementAtOrDefault(index);
+            if (candidate is not null && HasCredit(candidate) && used.Add(candidate.Name))
+            {
+                selected.Add(candidate);
+                continue;
+            }
+            var gender = candidate?.Gender ?? (selected.Any(actor => actor.Gender == "男") ? "女" : "男");
             var match = pool.FirstOrDefault(actor =>
-                !used.Contains(actor.Name) &&
-                (character.Gender is not ("男" or "女") || actor.Gender == character.Gender));
+                !used.Contains(actor.Name) && !reserved.Contains(actor.Name) &&
+                (gender is not ("男" or "女") || actor.Gender == gender));
             if (match is null) continue;
             used.Add(match.Name);
-            selected.Add(match with { Role = character.Name });
-        }
-
-        if (selected.Count == 0)
-        {
-            foreach (var gender in new[] { "男", "女" })
-            {
-                var match = pool.FirstOrDefault(actor => !used.Contains(actor.Name) && actor.Gender == gender);
-                if (match is null) continue;
-                used.Add(match.Name);
-                selected.Add(match);
-            }
+            selected.Add(match with { Role = string.IsNullOrWhiteSpace(candidate?.Role) ? match.Role : candidate.Role });
         }
         return selected;
+    }
+
+    public static (string Name, string Gender) ReadConfiguredCrewMember(string? json, string defaultGender)
+    {
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(json);
+                if (document.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var person in document.RootElement.EnumerateArray())
+                    {
+                        if (person.ValueKind != JsonValueKind.Object) continue;
+                        var name = Text(person, "name", "姓名");
+                        if (name.Length == 0) continue;
+                        return (name, Text(person, "gender", "性别").ToLowerInvariant() switch
+                        {
+                            "男" or "male" => "男",
+                            "女" or "female" => "女",
+                            _ => defaultGender,
+                        });
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Older imports can contain malformed optional crew settings.
+            }
+        }
+        return ("", defaultGender);
+    }
+
+    internal static ((string Name, string Gender) Director, (string Name, string Gender) Screenwriter) ResolveCrew(
+        KuaishouPersonalConfig config, Resolved form, bool enterprise)
+    {
+        var director = ReadConfiguredCrewMember(config.DirectorInfoJson, "男");
+        var screenwriter = ReadConfiguredCrewMember(config.ScreenwriterInfoJson, "女");
+        if (!enterprise)
+        {
+            var producer = (form.CreditName, form.Gender);
+            return (director.Name.Length == 0 ? producer : director,
+                screenwriter.Name.Length == 0 ? producer : screenwriter);
+        }
+        var missing = new List<string>(2);
+        if (director.Name.Length == 0)
+            missing.Add("导演姓名");
+        if (screenwriter.Name.Length == 0)
+            missing.Add("编剧姓名");
+        if (missing.Count > 0)
+            throw new InvalidOperationException($"请在企业版「发布配置 → 播出与人员」填写{string.Join("、", missing)}。");
+
+        return (director, screenwriter);
+    }
+
+    internal static (string Name, string Gender) ResolveEnterpriseProducer(string workflowDirectory, KuaishouPersonalConfig config)
+    {
+        var (name, gender) = config.NativeProducerCredit;
+        if (name.Length == 0)
+            (name, gender) = KuaishouSeriesDraftClient.ReadEnterpriseProducer(workflowDirectory);
+        return (name, gender?.Trim().ToLowerInvariant() switch
+        {
+            "male" => "男",
+            "female" => "女",
+            _ => gender?.Trim() ?? "",
+        });
     }
 
     private static void AddActor(List<KuaishouPersonalActor> pool, HashSet<string> seen, KuaishouPersonalActor actor)
@@ -293,9 +371,9 @@ public static class KuaishouPersonalFormResolver
             ["kuaishou_comic_production_method"] = int.TryParse(comic, out var comicCode) ? comicCode : 3,
             ["kuaishou_author_declaration"] = int.TryParse(author, out var authorCode) ? authorCode : 1,
             ["kuaishou_production_form"] = config.ProductionForm,
-            ["kuaishou_production_year"] = ParseInt(config.ProductionYear, DateTime.Now.Year),
+            ["kuaishou_production_year"] = ProductionYearAt(DateTimeOffset.UtcNow),
             ["kuaishou_episode_average_duration_minutes"] = Math.Max(1, ParseInt(config.AverageEpisodeMinutes, 1)),
-            ["kuaishou_production_cost"] = double.TryParse(config.ProductionCost, out var cost) ? cost : 1.0,
+            ["kuaishou_production_cost"] = double.TryParse(config.ProductionCost, out var cost) ? cost : KuaishouPersonalConfig.DefaultProductionCost,
             ["kuaishou_sale_type"] = sale,
             ["kuaishou_free_episode_count"] = Math.Max(1, config.FreeEpisodeCount),
             ["kuaishou_unlock_count"] = Math.Max(1, config.UnlockEpisodeCount),
@@ -330,7 +408,6 @@ public static class KuaishouPersonalFormResolver
             ["kuaishou_revenue_share_headless_enabled"] = config.RevenueShareHeadless,
             ["kuaishou_keep_browser_open_on_failure"] = config.KeepBrowserOpenOnFailure,
             ["kuaishou_login_timeout_seconds"] = config.LoginTimeoutSeconds,
-            ["kuaishou_queue_max_parallel_projects"] = config.QueueMaxParallelProjects,
             [prefix + "username"] = First(config.Username, config.RealName),
             [prefix + "gender"] = config.Gender,
             [prefix + "nickname"] = config.KuaishouNickname,

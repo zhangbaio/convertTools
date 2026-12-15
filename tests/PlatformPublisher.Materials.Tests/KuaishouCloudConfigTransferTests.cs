@@ -1,4 +1,6 @@
 using System.Text;
+using System.Security.Cryptography;
+using CloudDirectoryConflict = TikTokPublisher.Core.Services.CloudDirectoryConflict;
 using ChannelsPublisher.Core.Services;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Desktop.Services;
@@ -12,6 +14,158 @@ namespace PlatformPublisher.Materials.Tests;
 
 public sealed class KuaishouCloudConfigTransferTests
 {
+    [Theory]
+    [InlineData("enterprise", PublishPlatform.KuaishouEnterpriseRevenue)]
+    [InlineData("personal", PublishPlatform.KuaishouPersonalRevenue)]
+    public async Task NewComputerRestoresAccountProtectedPackageAndUsesNicknameWorkspace(string edition, PublishPlatform platform)
+    {
+        var root = Directory.CreateTempSubdirectory("ks-switch-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            var pdf = Path.Combine(root.FullName, "source", "agreement.pdf");
+            var state = Path.Combine(root.FullName, "source", "session.json");
+            await File.WriteAllBytesAsync(pdf, "%PDF-1.7\nexample\n%%EOF"u8.ToArray());
+            await File.WriteAllTextAsync(state, FixtureState("fixture-cookie"));
+            source.Add(new PublishAccount { Id = "acct", Name = "旧档案", KuaishouAccountEdition = edition },
+                new KuaishouPersonalConfig
+                {
+                    KuaishouId = "101", KuaishouNickname = "幻影剧场", NativeProducerName = "测试制片",
+                    NativeProducerGender = "女", CommitmentPdfPath = pdf, AuthStatePath = state,
+                    RevenueShareHeadless = true, KeepBrowserOpenOnFailure = true, SubmitPreCheckWaitSeconds = 5
+                });
+            source.Credentials.Save("acct", platform, new KuaishouCredentials("", "", "", "")
+                { LoginPhone = "13200000000", LoginPassword = "fixture-password" });
+            source.Ai.Save("acct", new KuaishouAccountAiOptions
+            {
+                TextPresetId = "t", TextPresets = [new("t", "文本", "https://test.example/v1", "test", 45)],
+                TextKeys = { ["https://test.example/v1"] = "fixture-ai-key" },
+                ImagePresetId = "i", ImagePresets = [new("i", "图片", "https://test.example/img", "test", "doubao", "3:4", "2K")],
+                ImageKeys = { ["https://test.example/img"] = "fixture-image-key" }
+            });
+            var binding = VideoDedupTemplateAccount.ForKuaishou("acct");
+            var preset = source.Templates.Load().DefaultFor(binding).Preset.Clone();
+            preset.TrimStartSeconds += 1;
+            source.Templates.SaveAccountConfiguration(binding, null, "换机模板", preset);
+            var export = source.Transfer.Export()!;
+            var key = RandomNumberGenerator.GetBytes(32);
+            var envelope = RandomNumberGenerator.GetBytes(60);
+            var bytes = export.ProtectForAccount!(key.ToArray(), envelope);
+            var wire = Encoding.UTF8.GetString(bytes);
+            foreach (var secret in new[] { "fixture-password", "fixture-ai-key", "fixture-image-key", "fixture-cookie", "13200000000", Convert.ToBase64String(key) })
+                Assert.DoesNotContain(secret, wire);
+            var plan = await target.Transfer.PrepareRestoreAsync(bytes, (_, ct) => File.ReadAllBytesAsync(pdf, ct), default);
+            Assert.Null(plan.UnlockLoginStates);
+            Assert.Equal(envelope, plan.WrappedKey);
+            Assert.Throws<InvalidDataException>(() => plan.UnlockForAccount!(new byte[32]));
+            Assert.Throws<InvalidOperationException>(() => plan.Apply());
+            Assert.Empty(target.ReadAccounts());
+            plan.UnlockForAccount!(key.ToArray());
+            var workspace = root.CreateSubdirectory("workspace").FullName;
+            CloudDirectoryConflict.SelectKuaishouRoot(plan.Directories, workspace);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(workspace));
+            plan.Apply();
+            var expected = Path.Combine(workspace, "幻影剧场");
+            var item = Assert.Single(target.ReadAccounts());
+            Assert.Equal(expected, KuaishouAccountDirectories.WorkRoot(item, platform));
+            Assert.Equal(Path.Combine(expected, "archive"), KuaishouAccountDirectories.SavedPaths(item, platform).Archive);
+            Assert.True(Directory.Exists(Path.Combine(expected, "archive")));
+            var job = new PublishJob { AccountId = item.Id, Platform = platform };
+            var restored = KuaishouPersonalConfig.ReadPortableConfigSource(job, target.Settings);
+            Assert.True(File.Exists(restored.CommitmentPdfPath));
+            Assert.NotEqual(pdf, restored.CommitmentPdfPath);
+            Assert.Equal(("测试制片", "女"), restored.NativeProducerCredit);
+            Assert.True(restored.RevenueShareHeadless && restored.KeepBrowserOpenOnFailure);
+            Assert.Equal(5, restored.SubmitPreCheckWaitSeconds);
+            Assert.Equal("fixture-ai-key", target.Ai.Load(item.Id).TextKeys["https://test.example/v1"]);
+            Assert.Equal("fixture-image-key", target.Ai.Load(item.Id).ImageKeys["https://test.example/img"]);
+            Assert.Equal(preset.Fingerprint(), target.Templates.Load().DefaultFor(binding).Preset.Fingerprint());
+            Assert.Equal("fixture-password", target.Credentials.Load(item.Id, platform).LoginPassword);
+            Assert.Contains("fixture-cookie", await File.ReadAllTextAsync(KuaishouPersonalConfig.ReadAuthStatePath(job, target.Settings)));
+            var again = await target.Transfer.PrepareRestoreAsync(bytes, (_, _) => throw new Exception("重复下载 PDF"), default);
+            again.UnlockForAccount!(key.ToArray());
+            CloudDirectoryConflict.SelectKuaishouRoot(again.Directories, workspace);
+            again.Apply();
+            Assert.Single(Directory.GetDirectories(workspace));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void RestoresDownloadAndTemplateAssetsUsingNewMachinePaths()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-switch-assets-");
+        try
+        {
+            var from = new LocalSettings();
+            var to = new LocalSettings();
+            from.Settings.DramaSourceChain = "hghigh";
+            from.Settings.HghighAccount = "fixture-downloader";
+            from.Settings.HghighPassword = "fixture-downloader-secret";
+            from.Settings.HghighDeviceId = "source-device";
+            to.Settings.HghighDeviceId = "target-device";
+            var source = new Fixture(root.CreateSubdirectory("source").FullName, from);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName, to);
+            var seal = Path.Combine(root.FullName, "stamp.png");
+            File.WriteAllBytes(seal, [137, 80, 78, 71, 13, 10, 26, 10]);
+            var doc = Path.Combine(root.FullName, "example.docx");
+            using (var zip = System.IO.Compression.ZipFile.Open(doc, System.IO.Compression.ZipArchiveMode.Create))
+                zip.CreateEntry("word/document.xml");
+            var imageTemplate = root.CreateSubdirectory("template");
+            File.Copy(seal, Path.Combine(imageTemplate.FullName, "page.png"));
+            File.WriteAllText(Path.Combine(imageTemplate.FullName, "template.json"),
+                """{"id":"image-template-project-image-10","name":"模板","count":1,"templates":[{"file":"page.png","regions":{}}]}""");
+            source.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "enterprise" },
+                new KuaishouPersonalConfig { CommitmentTemplateDocxPath = doc, CommitmentSealPath = seal,
+                    RestoredProjectImageRoot = imageTemplate.FullName });
+            var key = RandomNumberGenerator.GetBytes(32);
+            var data = source.Transfer.Export()!.ProtectForAccount!(key.ToArray(), RandomNumberGenerator.GetBytes(60));
+            Assert.DoesNotContain("fixture-downloader-secret", Encoding.UTF8.GetString(data));
+            var plan = target.Transfer.PrepareRestore(data);
+            plan.UnlockForAccount!(key);
+            plan.Apply();
+            var config = KuaishouPersonalConfig.ReadPortableConfigSource(new PublishJob
+                { AccountId = "acct", Platform = PublishPlatform.KuaishouEnterpriseRevenue }, target.Settings);
+            Assert.Equal(File.ReadAllBytes(doc), File.ReadAllBytes(config.CommitmentTemplateDocxPath));
+            Assert.Equal(File.ReadAllBytes(seal), File.ReadAllBytes(config.CommitmentSealPath));
+            Assert.True(File.Exists(Path.Combine(config.RestoredProjectImageRoot, "page.png")));
+            Assert.Equal("fixture-downloader-secret", to.Settings.HghighPassword);
+            Assert.Equal("target-device", to.Settings.HghighDeviceId);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void NewFoldersAreDistinctSafeAndLeaveExistingProjectsAlone()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-folder-");
+        try
+        {
+            root.CreateSubdirectory("已有项目");
+            CloudDirectoryConflict[] choices =
+            [
+                new("1", "旧名", "", "", true) { Nickname = "同名" },
+                new("2", "同名", "", "", true) { Nickname = "同名", KuaishouId = "12345678" },
+                new("3", "已有项目", "", "", true),
+                new("4", "备用", "", "", true) { Nickname = "../A:B*?" },
+                new("5", "备用", "", "", true) { Nickname = "CON" },
+            ];
+            CloudDirectoryConflict.SelectKuaishouRoot(choices, root.FullName);
+            Assert.Equal("同名", Path.GetFileName(choices[0].Selected));
+            Assert.Equal("同名-345678", Path.GetFileName(choices[1].Selected));
+            Assert.Equal(5, choices.Select(item => item.Selected).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+            foreach (var choice in choices)
+            {
+                Assert.Equal(root.FullName, Path.GetDirectoryName(choice.Selected));
+                choice.PrepareSelectedDirectory();
+                Assert.True(Directory.Exists(Path.Combine(choice.Selected, "archive")));
+            }
+            Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(root.FullName, "已有项目")));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public async Task ExistingLocalCommitmentIsRetainedUntilCloudReplacementIsSelected()
     {
@@ -65,10 +219,16 @@ public sealed class KuaishouCloudConfigTransferTests
             await File.WriteAllBytesAsync(path, bytes);
             foreach (var edition in new[] { "personal", "enterprise" })
                 source.Add(new PublishAccount { Id = edition, Name = edition, KuaishouAccountEdition = edition },
-                    new KuaishouPersonalConfig { CommitmentPdfPath = path });
+                    new KuaishouPersonalConfig
+                    {
+                        CommitmentPdfPath = path,
+                        VideoMetadataEnabled = edition == "enterprise",
+                        UploadPortal = edition == "personal" ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy,
+                    });
             var exported = source.Transfer.Export()!;
             var pdf = Assert.Single(exported.PDFs);
             Assert.DoesNotContain(root.FullName, Encoding.UTF8.GetString(exported.Data));
+            Assert.DoesNotContain("ProductionYear", Encoding.UTF8.GetString(exported.Data), StringComparison.OrdinalIgnoreCase);
             var downloads = 0;
             Task<byte[]> Download(string hash, CancellationToken _)
             {
@@ -87,13 +247,17 @@ public sealed class KuaishouCloudConfigTransferTests
             var enterprise = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "enterprise", PublishPlatform.KuaishouEnterpriseRevenue)!;
             Assert.NotEqual(path, personal.CommitmentPdfPath);
             Assert.Equal(personal.CommitmentPdfPath, enterprise.CommitmentPdfPath);
+            Assert.Equal(KuaishouOperatorPortal.Native, personal.UploadPortal);
+            Assert.Equal(KuaishouOperatorPortal.Legacy, enterprise.UploadPortal);
+            Assert.False(personal.VideoMetadataEnabled);
+            Assert.True(enterprise.VideoMetadataEnabled);
             Assert.Equal(bytes, await File.ReadAllBytesAsync(personal.CommitmentPdfPath));
         }
         finally { root.Delete(recursive: true); }
     }
 
     [Fact]
-    public void RestoreOffersOnlyTheWorkspaceAndPreservesTheLocalArchive()
+    public void RestoreOffersSeparateWorkspaceAndArchiveChoices()
     {
         var root = Directory.CreateTempSubdirectory("ks-cloud-dirs-");
         try
@@ -109,13 +273,19 @@ public sealed class KuaishouCloudConfigTransferTests
             target.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "enterprise",
                 KuaishouEnterpriseWorkRootDirectory = localWork, KuaishouEnterpriseArchiveRootDirectory = localArchive }, new());
             var plan = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
-            var choice = Assert.Single(plan.Directories);
+            var choice = Assert.Single(plan.Directories, item => !item.IsArchive);
+            var archive = Assert.Single(plan.Directories, item => item.IsArchive);
+            Assert.Equal(localArchive, archive.Selected);
             Assert.Equal(localWork, choice.Selected);
             choice.Select(cloudWork);
             plan.Apply();
             var account = Assert.Single(target.ReadAccounts());
             Assert.Equal(cloudWork, account.KuaishouEnterpriseWorkRootDirectory);
             Assert.Equal(localArchive, account.KuaishouEnterpriseArchiveRootDirectory);
+            var next = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
+            next.Directories.Single(item => item.IsArchive).Select(cloudArchive);
+            next.Apply();
+            Assert.Equal(cloudArchive, Assert.Single(target.ReadAccounts()).KuaishouEnterpriseArchiveRootDirectory);
         }
         finally { root.Delete(recursive: true); }
     }
@@ -132,9 +302,9 @@ public sealed class KuaishouCloudConfigTransferTests
                 source.Add(new PublishAccount { Id = edition, Name = edition, KuaishouAccountEdition = edition }, new());
             var plan = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
             var shared = root.CreateSubdirectory("projects").FullName;
-            var work = plan.Directories.ToDictionary(item => item.AccountId);
+            var work = plan.Directories.Where(item => !item.IsArchive).ToDictionary(item => item.AccountId);
             Assert.Equal(2, work.Count);
-            foreach (var item in work.Values) item.SelectSharedRoot(shared);
+            TikTokPublisher.Core.Services.CloudDirectoryConflict.SelectKuaishouRoot(plan.Directories, shared);
             Assert.Empty(Directory.EnumerateFileSystemEntries(shared));
             plan.Apply();
             var saved = target.ReadAccounts().ToDictionary(a => a.Id);
@@ -142,6 +312,8 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Equal(work["enterprise"].Selected, saved["enterprise"].KuaishouEnterpriseWorkRootDirectory);
             Assert.NotEqual(work["personal"].Selected, work["enterprise"].Selected);
             Assert.All(work.Values, item => Assert.True(Directory.Exists(item.Selected)));
+            Assert.Equal(Path.Combine(shared, "personal", "archive"), saved["personal"].KuaishouPersonalArchiveRootDirectory);
+            Assert.True(Directory.Exists(saved["enterprise"].KuaishouEnterpriseArchiveRootDirectory));
         }
         finally { root.Delete(recursive: true); }
     }
@@ -264,6 +436,14 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Equal(2, export.LoginStateCount);
             var protectedPackage = export.ProtectLoginStates!(passphrase);
             var cloudJson = Encoding.UTF8.GetString(protectedPackage);
+            // Older backups carried only the total snapshot count.
+            var legacyPackage = System.Text.Json.Nodes.JsonNode.Parse(cloudJson)!.AsObject();
+            var legacyMetadata = legacyPackage["loginStates"]!.AsObject();
+            legacyMetadata.Remove("sessionCount");
+            legacyMetadata.Remove("credentialCount");
+            protectedPackage = Encoding.UTF8.GetBytes(legacyPackage.ToJsonString());
+            target.Credentials.Save("target-personal", PublishPlatform.KuaishouPersonalRevenue,
+                new KuaishouCredentials("", "", "", "") { LoginPhone = "13200000001", LoginPassword = "keep-local" });
             Assert.DoesNotContain("personal-cookie", cloudJson);
             Assert.DoesNotContain("enterprise-cookie", cloudJson);
             Assert.DoesNotContain(passphrase, cloudJson);
@@ -294,6 +474,7 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Contains("恢复 1 份，沿用本机 1 份", restore.Apply());
             var restoredPersonal = KuaishouPersonalConfig.ReadAuthStatePath(personalJob, target.Settings);
             Assert.Contains("personal-cookie", File.ReadAllText(restoredPersonal));
+            Assert.Equal("keep-local", target.Credentials.Load("target-personal", PublishPlatform.KuaishouPersonalRevenue).LoginPassword);
             Assert.Contains("existing-cookie", File.ReadAllText(targetPath));
             Assert.Equal(targetPath, KuaishouPersonalConfig.ReadAuthStatePath(
                 new PublishJob { AccountId = personalJob.AccountId, Platform = PublishPlatform.KuaishouEnterpriseRevenue },
@@ -303,6 +484,115 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Null(legacy.UnlockLoginStates);
             legacy.Apply();
             Assert.Equal(restoredPersonal, KuaishouPersonalConfig.ReadAuthStatePath(personalJob, target.Settings));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("personal", PublishPlatform.KuaishouPersonalRevenue)]
+    [InlineData("enterprise", PublishPlatform.KuaishouEnterpriseRevenue)]
+    public void CredentialsTravelOnlyInEncryptedBackupAndRestoreByPlatformId(string edition, PublishPlatform platform)
+    {
+        const string phrase = "fixture-only-backup";
+        const string phone = "13200000000";
+        const string password = "fixture-login-secret";
+        var root = Directory.CreateTempSubdirectory("ks-cloud-credentials-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            source.Add(new PublishAccount { Id = "origin", Name = "原账号", KuaishouAccountEdition = edition },
+                new KuaishouPersonalConfig { KuaishouId = "101", LoginPhone = phone, EpisodePrice = "0.35" });
+            source.Credentials.Save("origin", platform, new KuaishouCredentials("private-key", "", "", "")
+                { LoginPhone = phone, LoginPassword = password });
+            target.Add(new PublishAccount { Id = "local", Name = "本机", KuaishouAccountEdition = edition },
+                new KuaishouPersonalConfig { KuaishouId = "101", LoginPhone = "13200000001", EpisodePrice = "0.12" });
+            target.Credentials.Save("local", platform, new KuaishouCredentials("local-key", "", "local-token", "")
+                { LoginPhone = "13200000001", LoginPassword = "previous" });
+
+            var export = source.Transfer.Export()!;
+            Assert.Equal(1, export.CredentialCount);
+            Assert.Equal(0, export.LoginStateCount);
+            var data = export.ProtectLoginStates!(phrase);
+            foreach (var bytes in new[] { export.Data, data })
+            {
+                var json = Encoding.UTF8.GetString(bytes);
+                Assert.DoesNotContain(phone, json);
+                Assert.DoesNotContain(password, json);
+                Assert.DoesNotContain("private-key", json);
+                Assert.DoesNotContain(phrase, json);
+            }
+
+            var restore = target.Transfer.PrepareRestore(data);
+            Assert.False(restore.Options.Sessions);
+            Assert.True(restore.Options.Credentials);
+            Assert.NotNull(restore.UnlockLoginStates!("wrong", true));
+            Assert.Throws<InvalidOperationException>(() => restore.Apply());
+            Assert.Equal("previous", target.Credentials.Load("local", platform).LoginPassword);
+            restore.Options.PublishSettings = false;
+            Assert.Null(restore.UnlockLoginStates(phrase, false));
+            restore.Apply();
+            Assert.Equal("local", Assert.Single(target.ReadAccounts()).Id);
+            var config = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "local", platform)!;
+            Assert.Equal("0.12", config.EpisodePrice);
+            Assert.Empty(config.LoginPhone);
+            var saved = target.Credentials.Load("local", platform);
+            Assert.Equal(phone, saved.LoginPhone);
+            Assert.Equal(password, saved.LoginPassword);
+            Assert.Equal("local-key", saved.AppSecret);
+            Assert.Equal("local-token", saved.AccessToken);
+            Assert.Equal(1, target.Transfer.Export()!.CredentialCount);
+
+            var skip = target.Transfer.PrepareRestore(data);
+            skip.Options.Credentials = false;
+            target.Credentials.Save("local", platform, saved with { LoginPassword = "changed" });
+            skip.Apply();
+            Assert.Equal("changed", target.Credentials.Load("local", platform).LoginPassword);
+            Assert.Equal("0.35", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "local", platform)!.EpisodePrice);
+            target.Transfer.PrepareRestore(export.Data).Apply();
+            Assert.Equal("changed", target.Credentials.Load("local", platform).LoginPassword);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void MixedBackupRestoresSessionsIndependentlyAndRollsBackCredentialsOnFailure()
+    {
+        const string phrase = "fixture-mixed-passphrase";
+        var root = Directory.CreateTempSubdirectory("ks-mixed-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var destination = root.CreateSubdirectory("target").FullName;
+            var target = new Fixture(destination);
+            var state = Path.Combine(root.FullName, "source-state.json");
+            File.WriteAllText(state, FixtureState("new-session"));
+            var edition = PublishPlatform.KuaishouPersonalRevenue;
+            source.Add(new PublishAccount { Id = "source", Name = "源", KuaishouAccountEdition = "personal" },
+                new KuaishouPersonalConfig { KuaishouId = "321", AuthStatePath = state });
+            target.Add(new PublishAccount { Id = "local", Name = "本机", KuaishouAccountEdition = "personal" },
+                new KuaishouPersonalConfig { KuaishouId = "321" });
+            source.Credentials.Save("source", edition, new KuaishouCredentials("", "", "", "")
+                { LoginPhone = "13200000002", LoginPassword = "new-password" });
+            target.Credentials.Save("local", edition, new KuaishouCredentials("", "", "", "")
+                { LoginPhone = "13200000001", LoginPassword = "previous-password" });
+            var export = source.Transfer.Export()!;
+            Assert.Equal(1, export.LoginStateCount);
+            Assert.Equal(1, export.CredentialCount);
+            var plan = target.Transfer.PrepareRestore(export.ProtectLoginStates!(phrase));
+            Assert.Null(plan.UnlockLoginStates!(phrase, true));
+            var blocker = Path.Combine(destination, "cloud-login-states");
+            File.WriteAllText(blocker, "blocked");
+            Assert.ThrowsAny<IOException>(() => plan.Apply());
+            Assert.Equal("previous-password", target.Credentials.Load("local", edition).LoginPassword);
+            File.Delete(blocker);
+            plan.Options.Credentials = false;
+            plan.Options.PublishSettings = false;
+            Assert.Contains("登录状态恢复 1 份", plan.Apply());
+            Assert.Equal("previous-password", target.Credentials.Load("local", edition).LoginPassword);
+            var job = new PublishJob { AccountId = "local", Platform = edition };
+            var restored = KuaishouPersonalConfig.ReadAuthStatePath(job, target.Settings);
+            Assert.Contains("new-session", File.ReadAllText(restored));
         }
         finally { root.Delete(recursive: true); }
     }
@@ -336,22 +626,34 @@ public sealed class KuaishouCloudConfigTransferTests
         finally { root.Delete(recursive: true); }
     }
 
+    private sealed class LocalSettings : TikTokPublisher.Core.Services.IClientSettingsRepository
+    {
+        public TikTokPublisher.Core.Models.ClientSettings Settings { get; private set; } = new();
+        public string DatabasePath => "";
+        public string WorkspaceDatabasePath(string? path) => "";
+        public TikTokPublisher.Core.Models.ClientSettings Load() => Settings;
+        public void Save(TikTokPublisher.Core.Models.ClientSettings settings) => Settings = settings;
+        public void Update(Action<TikTokPublisher.Core.Models.ClientSettings> update) => update(Settings);
+    }
+
     private sealed class Fixture
     {
         private readonly PlatformDatabase _db;
         public AccountJsonSettingStore Settings { get; }
         public KuaishouAccountAiStore Ai { get; }
         public VideoDedupTemplateCatalog Templates { get; }
+        public KuaishouCredentialStore Credentials { get; }
         public KuaishouCloudConfigTransfer Transfer { get; }
 
-        public Fixture(string root)
+        public Fixture(string root, LocalSettings? download = null)
         {
             _db = new PlatformDatabase(Path.Combine(root, "test.db"));
             PlatformDatabaseInitializer.EnsureMainDatabase(_db);
             Settings = new AccountJsonSettingStore(_db);
             Ai = new KuaishouAccountAiStore(new SecureBlobStore(_db), new FixtureProtector());
             Templates = new VideoDedupTemplateCatalog(root);
-            Transfer = new KuaishouCloudConfigTransfer(_db, Ai, Templates);
+            Credentials = new KuaishouCredentialStore(new SecureBlobStore(_db), new FixtureProtector());
+            Transfer = new KuaishouCloudConfigTransfer(_db, Ai, Templates, Credentials, download);
         }
 
         public IReadOnlyList<PublishAccount> ReadAccounts()

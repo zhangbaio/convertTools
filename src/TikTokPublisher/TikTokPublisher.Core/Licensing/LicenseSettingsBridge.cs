@@ -5,6 +5,8 @@ namespace TikTokPublisher.Core.Licensing;
 
 public static class LicenseSettingsBridge
 {
+    public static string ResolveSavedPassword(ClientSettings settings) =>
+        LicenseServerTrust.IsTrustedOrigin(settings.AuthServerUrl) ? settings.AuthPassword ?? "" : "";
     public static void ApplyAccountLoginCredentials(
         ClientSettings settings,
         LicenseState state,

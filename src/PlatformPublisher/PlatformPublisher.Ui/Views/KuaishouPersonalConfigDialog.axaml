@@ -48,7 +48,6 @@
                             <Border Height="1" Background="#E4E9F0" Margin="0,4" />
 
                             <TextBlock Classes="configurationHeading" Text="账号与上传" />
-                            <TextBlock x:Name="LoginStatusText" Foreground="#64748B" TextWrapping="Wrap" />
                             <StackPanel Spacing="5">
                                 <TextBlock Classes="configurationLabel" Text="账号类型" />
                                 <StackPanel Spacing="18" Orientation="Horizontal">
@@ -60,21 +59,42 @@
                             <UniformGrid Classes="compactPublishFields" Columns="3" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="快手昵称" />
-                                    <TextBox x:Name="NicknameBox" Classes="configurationInput" AutomationProperties.Name="快手昵称" Watermark="个人版制作机构使用快手昵称和快手号 ID" />
-                                </StackPanel>
-                                <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="用户快手号 ID" />
-                                    <TextBox x:Name="AdvertiserIdBox" Classes="configurationInput" AutomationProperties.Name="用户快手号 ID" />
+                                    <TextBox x:Name="NicknameBox" Classes="configurationInput" AutomationProperties.Name="快手昵称" Watermark="首次登录时用于核对账号" />
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="上传方式" />
-                                    <ComboBox x:Name="UploadTransportBox" Classes="configurationInput" AutomationProperties.Name="上传方式" SelectionChanged="UploadTransportBox_SelectionChanged" />
+                                    <ComboBox x:Name="UploadTransportBox" Classes="configurationInput" AutomationProperties.Name="上传方式"
+                                              ToolTip.Tip="适用于旧平台上传" SelectionChanged="UploadTransportBox_SelectionChanged" />
                                 </StackPanel>
                                 <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="任务队列并发数" />
-                                    <TextBox x:Name="QueueParallelBox" Classes="configurationInput" AutomationProperties.Name="任务队列并发数" ToolTip.Tip="当前账号同时执行的项目数，范围 1 到 5" />
+                                    <TextBlock Classes="configurationLabel" Text="接口站点" />
+                                    <ComboBox x:Name="UploadPortalBox" Classes="configurationInput" AutomationProperties.Name="接口站点"
+                                              ToolTip.Tip="用于默认扫码和新剧上传，已有草稿沿用原平台">
+                                        <ComboBoxItem Content="旧平台" />
+                                        <ComboBoxItem Content="新平台" />
+                                    </ComboBox>
                                 </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="登录账号" />
+                                    <TextBox x:Name="LoginPhoneBox" Classes="configurationInput" AutomationProperties.Name="登录账号"
+                                             Watermark="手机号" ToolTip.Tip="登录态失效时，上传前用这个手机号自动登录" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="登录密码" />
+                                    <TextBox x:Name="LoginPasswordBox" Classes="configurationInput" AutomationProperties.Name="登录密码"
+                                             PasswordChar="●" Watermark="登录密码" ToolTip.Tip="同一手机号留空可沿用已保存密码。更换手机号后留空保存会清除旧密码。" />
+                                </StackPanel>
+                                <Button x:Name="LoginKuaishouButton" Content="登录快手" Classes="primaryAction"
+                                        HorizontalAlignment="Left" VerticalAlignment="Bottom" MinWidth="110"
+                                        Click="LoginKuaishou_Click" />
                             </UniformGrid>
+                            <TextBlock x:Name="LoginStatusText" Foreground="#64748B" TextWrapping="Wrap" />
+                            <StackPanel Spacing="4">
+                                <ToggleSwitch x:Name="VideoMetadataBox" OnContent="修改视频元数据" OffContent="修改视频元数据"
+                                              AutomationProperties.Name="修改视频元数据" />
+                                <TextBlock Text="生成发布表单时更新每集的标题和创建时间，清除其他描述性标签。将直接覆盖本次选用的原片或去重成片。"
+                                           Foreground="#64748B" TextWrapping="Wrap" />
+                            </StackPanel>
                             <StackPanel x:Name="PageUploadOptions" Spacing="10" IsVisible="False">
                                 <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
                                     <StackPanel Spacing="5">
@@ -93,10 +113,6 @@
                             <TextBlock Classes="configurationHeading" Text="剧集与售卖" />
                             <UniformGrid Classes="compactPublishFields" Columns="3" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="出品年份" />
-                                    <TextBox x:Name="ProductionYearBox" Classes="configurationInput" AutomationProperties.Name="出品年份" />
-                                </StackPanel>
-                                <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="制作成本（万元）" />
                                     <TextBox x:Name="ProductionCostBox" Classes="configurationInput" AutomationProperties.Name="制作成本（万元）" />
                                 </StackPanel>
@@ -104,19 +120,26 @@
                                     <TextBlock Classes="configurationLabel" Text="单集平均时长" />
                                     <TextBox x:Name="AverageDurationBox" Classes="configurationInput" AutomationProperties.Name="单集平均时长" />
                                 </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="是否全场景展示" />
+                                    <ComboBox x:Name="RevenueShareFullSceneBox" Classes="configurationInput" SelectedIndex="0" AutomationProperties.Name="是否全场景展示">
+                                        <ComboBoxItem Content="否" />
+                                        <ComboBoxItem Content="是" />
+                                    </ComboBox>
+                                </StackPanel>
                             </UniformGrid>
                             <UniformGrid Classes="compactPublishFields" Columns="3" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="售卖类型" />
-                                    <ComboBox x:Name="SaleTypeBox" Classes="configurationInput" AutomationProperties.Name="售卖类型" SelectionChanged="SaleTypeBox_SelectionChanged" />
+                                    <TextBlock Classes="configurationLabel" Text="旧版草稿售卖类型" />
+                                    <ComboBox x:Name="SaleTypeBox" Classes="configurationInput" AutomationProperties.Name="旧版草稿售卖类型" SelectionChanged="SaleTypeBox_SelectionChanged" />
                                 </StackPanel>
                                 <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="免费集数" />
-                                    <TextBox x:Name="FreeEpisodeCountBox" Classes="configurationInput" AutomationProperties.Name="免费集数" Watermark="例如 3" />
+                                    <TextBlock Classes="configurationLabel" Text="前 N 集免费" />
+                                    <TextBox x:Name="FreeEpisodeCountBox" Classes="configurationInput" AutomationProperties.Name="前 N 集免费" Watermark="例如 3" />
                                 </StackPanel>
-                                <StackPanel Spacing="5" x:Name="UnlockCountField">
-                                    <TextBlock Classes="configurationLabel" Text="广告解锁集数" />
-                                    <TextBox x:Name="UnlockEpisodeCountBox" Classes="configurationInput" AutomationProperties.Name="广告解锁集数" Watermark="1 至 8" />
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="观看一次广告解锁集数" />
+                                    <TextBox x:Name="UnlockEpisodeCountBox" Classes="configurationInput" AutomationProperties.Name="观看一次广告解锁集数" Watermark="例如 1" />
                                 </StackPanel>
                                 <StackPanel Spacing="5" x:Name="EpisodePriceField">
                                     <TextBlock Classes="configurationLabel" Text="单集价格（元）" />
@@ -129,7 +152,11 @@
                             </UniformGrid>
                             <Border Height="1" Background="#E4E9F0" Margin="0,4" />
 
-                            <TextBlock Classes="configurationHeading" Text="播出与人员" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <TextBlock Classes="configurationHeading" Text="播出与人员" VerticalAlignment="Center" />
+                                <Button x:Name="RandomizeCrewButton" Grid.Column="1" Content="随机填充人员"
+                                        Click="RandomizeCrew_Click" />
+                            </Grid>
                             <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="播出时间模式" />
@@ -142,14 +169,34 @@
                             </UniformGrid>
                             <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">
-                                    <TextBlock Classes="configurationLabel" Text="用户名" />
-                                    <TextBox x:Name="UsernameBox" Classes="configurationInput" AutomationProperties.Name="用户名" Watermark="用于人员署名和承诺函" />
+                                    <TextBlock Classes="configurationLabel" Text="导演姓名" />
+                                    <TextBox x:Name="DirectorNameBox" Classes="configurationInput" AutomationProperties.Name="导演姓名" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="导演性别" />
+                                    <ComboBox x:Name="DirectorGenderBox" Classes="configurationInput" AutomationProperties.Name="导演性别" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="编剧姓名" />
+                                    <TextBox x:Name="ScreenwriterNameBox" Classes="configurationInput" AutomationProperties.Name="编剧姓名" />
+                                </StackPanel>
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="编剧性别" />
+                                    <ComboBox x:Name="ScreenwriterGenderBox" Classes="configurationInput" AutomationProperties.Name="编剧性别" />
+                                </StackPanel>
+                            </UniformGrid>
+                            <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
+                                <StackPanel Spacing="5">
+                                    <TextBlock Classes="configurationLabel" Text="制片人姓名" />
+                                    <TextBox x:Name="UsernameBox" Classes="configurationInput" AutomationProperties.Name="制片人姓名" Watermark="用于人员署名和承诺函" />
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="性别" />
                                     <ComboBox x:Name="GenderBox" Classes="configurationInput" AutomationProperties.Name="性别" />
                                 </StackPanel>
                             </UniformGrid>
+                            <TextBlock x:Name="FixedCommitmentCrewNotice" IsVisible="False" Foreground="#64748B" TextWrapping="Wrap"
+                                       Text="已配置固定承诺函 PDF，保存前请核对 PDF 署名与制片人姓名。" />
                             <Border Height="1" Background="#E4E9F0" Margin="0,4" />
 
                             <TextBlock Classes="configurationHeading" Text="承诺函与工程图" />
@@ -173,28 +220,6 @@
                             <Border Height="1" Background="#E4E9F0" Margin="0,4" />
 
                             <views:KuaishouAccountAiEditor x:Name="AiEditor" />
-                            <Border Height="1" Background="#E4E9F0" Margin="0,4" />
-
-                            <TextBlock Classes="configurationHeading" Text="剧名与合规" />
-                            <Expander Header="内容合规词库" HorizontalContentAlignment="Stretch">
-                                <StackPanel Spacing="10">
-                                    <TextBlock Text="下方展示当前完整有效词库，可直接增加、修改或删除词语。每行格式：分类：词1、词2。保存后会写进生成新剧名、短标题和简介的提示词，由 AI 生成时直接避开；生成后若仍命中会自动重写，上传时不再拦截。软件升级新增的系统词会自动合并。"
-                                               TextWrapping="Wrap" Foreground="#64748B" />
-                                    <TextBlock Text="快手新剧名敏感词（普通上传、分账个人版、分账企业版）" FontWeight="SemiBold" />
-                                    <TextBlock x:Name="TitlePolicySummary" Foreground="#64748B" />
-                                    <TextBox Classes="configurationInput" x:Name="TitlePolicyBox" AcceptsReturn="True" MinHeight="140" TextWrapping="Wrap" />
-                                    <TextBlock Text="快手简介敏感词（普通上传、分账个人版、分账企业版）" FontWeight="SemiBold" />
-                                    <TextBlock x:Name="SynopsisTermsSummary" Foreground="#64748B" />
-                                    <TextBox Classes="configurationInput" x:Name="SynopsisTermsBox" AcceptsReturn="True" MinHeight="140" TextWrapping="Wrap" />
-                                    <TextBlock Text="快手简介语义概念组（用于识别同义词和跨句组合）" FontWeight="SemiBold" />
-                                    <TextBlock x:Name="ConceptGroupsSummary" Foreground="#64748B" />
-                                    <TextBox Classes="configurationInput" x:Name="ConceptGroupsBox" AcceptsReturn="True" MinHeight="120" TextWrapping="Wrap" />
-                                    <TextBlock Text="快手简介组合语义规则" FontWeight="SemiBold" />
-                                    <TextBlock Text="每行格式：风险分类：概念组1+概念组2；删除整行即可停用该组合。" Foreground="#64748B" TextWrapping="Wrap" />
-                                    <TextBox Classes="configurationInput" x:Name="CombinationRulesBox" AcceptsReturn="True" MinHeight="100" TextWrapping="Wrap" />
-                                    <Button Content="恢复系统默认词库" Click="RestoreContentPolicy_Click" HorizontalAlignment="Left" />
-                                </StackPanel>
-                            </Expander>
                         </StackPanel>
                     </Grid>
                 </ScrollViewer>
@@ -260,7 +285,7 @@
 
         <Border Grid.Row="1" BorderBrush="#E5E7EB" BorderThickness="1,1,1,0" CornerRadius="8,8,0,0" Padding="12,10"
                 IsVisible="{Binding !IsSelected, ElementName=StandaloneDedupTab}">
-            <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8">
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button x:Name="ImportConfigButton" Content="导入配置">
                         <Button.Flyout>
@@ -278,8 +303,7 @@
                     <ProgressBar x:Name="ImportProgress" IsVisible="False" IsIndeterminate="True" Width="160" Height="4"
                                  HorizontalAlignment="Left" AutomationProperties.Name="导入配置进度" />
                 </StackPanel>
-                <Button x:Name="DiscardConfigButton" Grid.Column="2" Content="放弃修改" Click="Cancel_Click" />
-                <Button x:Name="SaveConfigButton" Grid.Column="3" Classes="primaryAction" Content="保存配置" Click="Save_Click" />
+                <Button x:Name="SaveConfigButton" Grid.Column="2" Classes="primaryAction" Content="保存配置" Click="Save_Click" />
             </Grid>
         </Border>
     </Grid>

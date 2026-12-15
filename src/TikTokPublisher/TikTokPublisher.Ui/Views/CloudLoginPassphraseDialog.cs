@@ -8,50 +8,37 @@ namespace TikTokPublisher.Ui.Views;
 
 internal sealed class CloudLoginPassphraseDialog : Window
 {
-    private CloudLoginPassphraseDialog(bool uploading, Func<string, bool, string?> submit)
+    private CloudLoginPassphraseDialog(Func<string, bool, string?> submit, bool restoreSessions)
     {
-        Title = uploading ? "设置快手备份口令" : "恢复快手登录状态";
+        Title = "恢复旧版快手登录信息";
         Width = 520;
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var explanation = new TextBlock
         {
-            Text = uploading
-                ? "口令用于加密本次备份的快手登录状态。在另一台电脑恢复时需要输入同一口令。"
-                : "请输入上传这份快手备份时设置的口令。",
+            Text = "此备份由旧版软件加密。可输入原口令，或在原电脑用新版重新上传后免口令恢复。",
             TextWrapping = TextWrapping.Wrap,
         };
         var password = PasswordBox("备份口令");
         var fields = new StackPanel { Spacing = 10, Children = { explanation, password } };
-        TextBox? confirmation = null;
         var replace = new CheckBox { Content = "用云端登录状态替换本机已有登录状态" };
-        if (uploading)
-        {
-            confirmation = PasswordBox("再次输入备份口令");
-            fields.Children.Add(confirmation);
-        }
-        else
+        if (restoreSessions)
         {
             fields.Children.Add(replace);
         }
 
         var status = new TextBlock { Foreground = Brushes.Firebrick, TextWrapping = TextWrapping.Wrap };
         fields.Children.Add(status);
-        var ok = new Button { Content = uploading ? "加密并继续" : "解密并继续", IsDefault = true };
+        var ok = new Button { Content = "解密并继续", IsDefault = true };
         var cancel = new Button { Content = "取消", IsCancel = true };
         cancel.Click += (_, _) => Close(false);
         ok.Click += async (_, _) =>
         {
             var secret = password.Text ?? "";
-            if (string.IsNullOrWhiteSpace(secret) || confirmation is not null && secret.Length < 12)
+            if (string.IsNullOrWhiteSpace(secret))
             {
-                status.Text = uploading ? "备份口令至少需要 12 个字符。" : "请输入备份口令。";
-                return;
-            }
-            if (confirmation is not null && secret != confirmation.Text)
-            {
-                status.Text = "两次输入的备份口令不一致。";
+                status.Text = "请输入原备份口令。";
                 return;
             }
 
@@ -66,7 +53,6 @@ internal sealed class CloudLoginPassphraseDialog : Window
                 if (status.Text.Length == 0)
                 {
                     password.Clear();
-                    confirmation?.Clear();
                     Close(true);
                 }
             }
@@ -89,9 +75,9 @@ internal sealed class CloudLoginPassphraseDialog : Window
         Opened += (_, _) => password.Focus();
     }
 
-    public static async Task<bool> ShowAsync(Window? owner, bool uploading, Func<string, bool, string?> submit)
+    public static async Task<bool> ShowAsync(Window? owner, Func<string, bool, string?> submit, bool restoreSessions = true)
     {
-        var dialog = new CloudLoginPassphraseDialog(uploading, submit);
+        var dialog = new CloudLoginPassphraseDialog(submit, restoreSessions);
         return await dialog.ShowDialog<bool>(owner ?? new Window());
     }
 

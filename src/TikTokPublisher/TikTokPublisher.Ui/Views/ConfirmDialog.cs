@@ -10,7 +10,8 @@ public sealed class ConfirmDialog : Window
     private bool? _accepted;
 
     private ConfirmDialog(string title, string message, double width, double height, string confirmText, string cancelText,
-        string? discardText = null, Func<Window, Task<string?>>? editDetails = null, Func<Window, Task<string?>>? editCommitments = null)
+        string? discardText = null, Func<Window, Task<string?>>? editDetails = null, Func<Window, Task<string?>>? editCommitments = null,
+        Control? options = null, Func<string?>? validate = null)
     {
         Title = title;
         Width = width;
@@ -34,8 +35,13 @@ public sealed class ConfirmDialog : Window
         };
         var ok = new Button { Content = confirmText, MinWidth = 88 };
         var cancel = new Button { Content = cancelText, MinWidth = 88 };
-        ok.Click += (_, _) =>
+        ok.Click += async (_, _) =>
         {
+            if (validate?.Invoke() is { } error)
+            {
+                await InfoDialog.ShowAsync(this, error, "请检查恢复设置", 460, 180);
+                return;
+            }
             _accepted = true;
             Close();
         };
@@ -72,7 +78,8 @@ public sealed class ConfirmDialog : Window
             buttons.Children.Add(discard);
         }
         buttons.Children.Add(cancel);
-        Content = MessageDialogLayout.Create(body, buttons);
+        Content = MessageDialogLayout.Create(options is null ? body :
+            new StackPanel { Spacing = 12, Children = { options, body } }, buttons);
     }
 
     public static async Task<bool> ShowAsync(
@@ -84,9 +91,9 @@ public sealed class ConfirmDialog : Window
         string confirmText = "确定",
         string cancelText = "取消",
         Func<Window, Task<string?>>? editDetails = null,
-        Func<Window, Task<string?>>? editCommitments = null)
+        Func<Window, Task<string?>>? editCommitments = null, Control? options = null, Func<string?>? validate = null)
     {
-        var dialog = new ConfirmDialog(title, message, width, height, confirmText, cancelText, editDetails: editDetails, editCommitments: editCommitments);
+        var dialog = new ConfirmDialog(title, message, width, height, confirmText, cancelText, editDetails: editDetails, editCommitments: editCommitments, options: options, validate: validate);
         if (owner is not null)
             await dialog.ShowDialog(owner);
         else

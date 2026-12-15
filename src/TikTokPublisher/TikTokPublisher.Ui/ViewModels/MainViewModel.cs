@@ -155,11 +155,12 @@ public sealed partial class MainViewModel : ViewModelBase
 
     public event Action<ManualInterventionDialogRequest>? ManualInterventionDialogRequested;
 
-    /// <summary>检测到 TikTok 单日创建剧集上限、队列已停止时触发（用于弹窗提示，对齐 Python）。</summary>
+    /// <summary>检测到 TikTok 单日创建剧集上限时触发，用于提示该账号暂停创建。</summary>
     public event Action<string>? DailyLimitReached;
     private bool _dailyLimitNotified;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateOnly> _dailyLimitReportedAccounts =
-        new(StringComparer.OrdinalIgnoreCase);
+    private bool _dailyLimitDraftNotified;
+    private readonly TikTokPlatformDailyLimits _platformDailyLimits = new(AppPaths.AppDatabaseFile);
+    private DateTimeOffset? _scheduledPlatformLimitReset;
     private readonly HashSet<long> _autoPublishResumeAbandoned = new();
     private readonly HashSet<long> _restartStoredStarted = new();
     private readonly HashSet<long> _stoppedThisSession = new();
@@ -352,7 +353,7 @@ public sealed partial class MainViewModel : ViewModelBase
     private void WireQueueOrchestrator()
     {
         _xingeRemoteCommandService.IsLocalDailyLimitReached = IsTikTokLocalDailyLimitReached;
-        _queueOrchestrator.IsUploadQuotaFull = _xingeRemoteCommandService.IsAccountQuotaFull;
+        _queueOrchestrator.IsUploadQuotaFull = IsTikTokLocalDailyLimitReached;
         _queueOrchestrator.ManualInterventionPending += OnOrchestratorManualInterventionPending;
         _queueOrchestrator.QueueActivityChanged += () =>
             Avalonia.Threading.Dispatcher.UIThread.Post(() =>
@@ -491,7 +492,6 @@ public sealed partial class MainViewModel : ViewModelBase
     {
         var message = XingeRemoteCommandService.StatusWithoutDispatch(LicenseStore.Load()) ??
             _xingeRemoteCommandService.CurrentStatus;
-        SystemServices.XingeRemoteStatus = message;
         if (!string.IsNullOrWhiteSpace(message))
             StatusMessage = message;
     }
@@ -1293,21 +1293,28 @@ public sealed partial class MainViewModel : ViewModelBase
             if (!TryNormalizeWorkspace(account.Model.ResolveWorkspacePath(), out var workspace))
                 continue;
             _dispatchScheduler.ClearPending(workspace);
-            lock (_checkedQueueFollowUpLock)
-            {
-                _checkedQueueFollowUps.Remove(workspace);
-                _checkedQueueFollowUpArmed.Remove(workspace);
-            }
             _queueOrchestrator.DisableAccountProjectsBeforeUpload(workspace, account.Id, autoPublishOnly: true);
         }
         RefreshAccountQueueActivities();
     }
 
     private bool IsTikTokLocalDailyLimitReached(string accountId) =>
-        _dailyLimitReportedAccounts.TryGetValue(accountId, out var day) && day == DateOnly.FromDateTime(DateTime.Today);
+        _platformDailyLimits.IsReached(accountId, DateTimeOffset.Now);
 
     internal void RefreshAccountQueueActivities()
     {
+        var now = DateTimeOffset.Now;
+        if (_platformDailyLimits.NextReset(now) is { } reset && _scheduledPlatformLimitReset != reset)
+        {
+            _scheduledPlatformLimitReset = reset;
+            Avalonia.Threading.DispatcherTimer.RunOnce(() =>
+            {
+                if (_scheduledPlatformLimitReset == reset)
+                    _scheduledPlatformLimitReset = null;
+                if (!_exiting)
+                    RefreshAccountQueueActivities();
+            }, reset - now);
+        }
         var running = _queueOrchestrator.Snapshot().Where(run => run.IsRunning).ToArray();
         var byAccount = new Dictionary<string, WorkspaceQueueActivity>(StringComparer.OrdinalIgnoreCase);
         var byWorkspace = new Dictionary<string, WorkspaceQueueActivity>(StringComparer.OrdinalIgnoreCase);
@@ -1339,10 +1346,8 @@ public sealed partial class MainViewModel : ViewModelBase
                 (waitingIds.Contains(account.Id) ||
                  (waitingRoots.Count > 0 && waitingRoots.Contains(NormalizeWorkspaceRootKey(account.Model.ResolveWorkspacePath())))))
                 activity = WorkspaceQueueActivity.WaitingForProjectSlot;
-            var remoteQuota = _xingeRemoteCommandService.QuotaReachedText(account.Id, dispatchIdentity);
-            account.QuotaReachedText = remoteQuota.Length > 0
-                ? remoteQuota
-                : IsTikTokLocalDailyLimitReached(account.Id) ? "已达上限" : "";
+            account.QuotaReachedText = IsTikTokLocalDailyLimitReached(account.Id) ? "TikTok 已达上限" : "";
+            account.XingeQuotaReachedText = _xingeRemoteCommandService.QuotaReachedText(account.Id, dispatchIdentity);
             account.QueueActivity = activity;
         }
     }
@@ -2425,6 +2430,7 @@ public sealed partial class MainViewModel : ViewModelBase
             Item = progress.Item,
             Message = progress.Message,
             StepKey = progress.StepKey,
+            PlatformDailyLimitAccountId = progress.PlatformDailyLimitAccountId,
         });
 
     private WorkspaceQueueExecutionContext? GetWorkspaceQueueExecutionContext(string workspaceRoot)
@@ -2865,7 +2871,8 @@ public sealed partial class MainViewModel : ViewModelBase
         WorkspaceQueueTarget? targetOverride = null,
         DateTime? preserveProjectLogsSince = null,
         Action? onPrepared = null,
-        Func<TikTokAccountProfile, CancellationToken, Task<string?>>? checkContract = null)
+        Func<TikTokAccountProfile, CancellationToken, Task<string?>>? checkContract = null,
+        bool reviewPlatformBeforeUpload = false)
     {
         var target = targetOverride ?? CaptureCurrentWorkspaceQueueTarget();
         if (target is null || string.IsNullOrWhiteSpace(target.WorkspaceRoot))
@@ -2875,7 +2882,7 @@ public sealed partial class MainViewModel : ViewModelBase
         return await _queueExecution.InSessionAsync([target], _store,
             (executions, token) => RunQueueWorkerCoreAsync(
                 host, onProgress, onPersist, token, optionsOverride,
-                onStarted, executions[0], preserveProjectLogsSince, onPrepared, checkContract), ct).ConfigureAwait(true);
+                onStarted, executions[0], preserveProjectLogsSince, onPrepared, checkContract, reviewPlatformBeforeUpload), ct).ConfigureAwait(true);
     }
     private async Task<QueueWorkerSummary?> RunQueueWorkerCoreAsync(
         IQueuePublishHost host,
@@ -2887,7 +2894,8 @@ public sealed partial class MainViewModel : ViewModelBase
         QueueExecutionTarget execution,
         DateTime? preserveProjectLogsSince,
         Action? onPrepared,
-        Func<TikTokAccountProfile, CancellationToken, Task<string?>>? checkContract)
+        Func<TikTokAccountProfile, CancellationToken, Task<string?>>? checkContract,
+        bool reviewPlatformBeforeUpload)
     {
         var target = execution.Target;
         var root = target.WorkspaceRoot;
@@ -2907,6 +2915,8 @@ public sealed partial class MainViewModel : ViewModelBase
         var runOptions = optionsOverride?.Clone() ?? (isDisplayedWorkspace
             ? BuildQueueRunOptionsFromUi()
             : LoadQueueRunOptionsForAccountWorkspace(root, effectiveAccount));
+        runOptions.ProjectConcurrency = QueueProjectSlotCoordinator.NormalizeCapacity(ClientSettingsStore.Load().TiktokGlobalProjectConcurrency);
+        runOptions.ReviewPlatformBeforeUpload = reviewPlatformBeforeUpload;
 
         var preparation = await _queueExecution.PrepareAsync(execution, runOptions, _store, displayedSnapshot, ct)
             .ConfigureAwait(true);
@@ -3079,7 +3089,6 @@ public sealed partial class MainViewModel : ViewModelBase
             if (optionsOverride is not null)
             {
                 options = optionsOverride.Clone();
-                options.ProjectConcurrency = Math.Clamp(account.TiktokProjectConcurrency, 1, 20);
             }
             else if (account.Id == SelectedAccount?.Id && IsActiveWorkspace(root))
             {
@@ -3217,8 +3226,6 @@ public sealed partial class MainViewModel : ViewModelBase
     private QueueRunOptions BuildQueueRunOptionsFromUi()
     {
         SyncEnabledStepsFromUi();
-        var concurrency = SelectedAccount?.Model.TiktokProjectConcurrency ?? _queueRunOptions.ProjectConcurrency;
-        _queueRunOptions.ProjectConcurrency = Math.Clamp(concurrency < 1 ? 4 : concurrency, 1, 20);
         _queueRunOptions.UploadEntryMode = "";
         return _queueRunOptions.Clone();
     }
@@ -3310,8 +3317,6 @@ public sealed partial class MainViewModel : ViewModelBase
         ActivateRemoteWorkspace(workspace);
 
         var options = BuildRemoteEnabledStepOptions(command);
-        if (options is not null)
-            options.ProjectConcurrency = Math.Clamp(SelectedAccount?.Model.TiktokProjectConcurrency ?? options.ProjectConcurrency, 1, 20);
 
         var runQueueRequested = RemoteQueueRunRequested;
         if (runQueueRequested is null)
@@ -4182,7 +4187,7 @@ public sealed partial class MainViewModel : ViewModelBase
                     }
                     try
                     {
-                        if (!_exiting && await StartAutoPublishSliceAsync(start, settings, roundRobin).ConfigureAwait(true))
+                        if (!_exiting && await StartAutoPublishSliceAsync(start, roundRobin).ConfigureAwait(true))
                             continue;
                     }
                     catch (Exception ex)
@@ -4256,7 +4261,6 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private async Task<bool> StartAutoPublishSliceAsync(
         TikTokDispatchStart start,
-        ClientSettings settings,
         bool roundRobin)
     {
         if (_xingeRemoteCommandService.IsAccountQuotaFull(start.AccountId))
@@ -4283,14 +4287,6 @@ public sealed partial class MainViewModel : ViewModelBase
         options.PrioritizeFailedProjects = true;
         if (_dispatchScheduler.RetryProjects(start.Workspace).Count > 0)
             options.ForceRerunCompletedSteps = false;
-        var accountParallel = FindAccountById(start.AccountId)?.Model.TiktokProjectConcurrency ?? options.ProjectConcurrency;
-        if (accountParallel < 1)
-            accountParallel = 4;
-        var machineParallel = Math.Clamp(
-            settings.TiktokGlobalProjectConcurrency <= 0 ? QueueProjectSlotCoordinator.DefaultCapacity : settings.TiktokGlobalProjectConcurrency,
-            1,
-            QueueProjectSlotCoordinator.MaxCapacity);
-        options.ProjectConcurrency = start.SingleDrama ? 1 : Math.Clamp(Math.Min(accountParallel, machineParallel), 1, 20);
         var account = FindAccountById(start.AccountId)?.Model;
         var target = new WorkspaceQueueTarget(
             start.Workspace,
@@ -4646,7 +4642,6 @@ public sealed partial class MainViewModel : ViewModelBase
         ActivateRemoteWorkspace(targetWorkspace);
 
         var options = TikTokRemoteRunOptions.BuildTikTokUploadRunOptions(command);
-        options.ProjectConcurrency = Math.Clamp(targetAccount?.TiktokProjectConcurrency ?? options.ProjectConcurrency, 1, 20);
         if (command.EnabledSteps is { Count: > 0 })
         {
             ApplyServerConfiguredQueueSteps(targetAccount, options);
@@ -5229,6 +5224,7 @@ public sealed partial class MainViewModel : ViewModelBase
     {
         _activeQueueRunCount++;
         _dailyLimitNotified = false;
+        _dailyLimitDraftNotified = false;
         RefreshRunningWorkspacesSummary();
     }
 
@@ -5358,30 +5354,24 @@ public sealed partial class MainViewModel : ViewModelBase
     private void NotifyDailyLimitIfPresent(QueueWorkerProgress progress, bool showInFooter)
     {
         var text = progress.Message ?? "";
-        if (!text.Contains("单日创建剧集上限", StringComparison.Ordinal) ||
-            !text.Contains("已停止", StringComparison.Ordinal))
+        if (progress.PlatformDailyLimitAccountId is not { Length: > 0 } accountId)
             return;
 
-        var accountId = progress.Item?.AccountProfileId?.Trim();
-        if (string.IsNullOrEmpty(accountId))
-            accountId = GetWorkspaceQueueExecutionContext(progress.WorkspaceRoot)?.Account?.Id;
-        if (!string.IsNullOrWhiteSpace(accountId))
+        if (_platformDailyLimits.Record(accountId, DateTimeOffset.Now))
         {
-            var today = DateOnly.FromDateTime(DateTime.Today);
-            if (!IsTikTokLocalDailyLimitReached(accountId))
-            {
-                _dailyLimitReportedAccounts[accountId] = today;
-                RefreshAccountQueueActivities();
-                _xingeRemoteCommandService.ReportDailySeriesLimit(accountId);
-            }
+            RefreshAccountQueueActivities();
+            _xingeRemoteCommandService.ReportDailySeriesLimit(accountId);
         }
 
-        if (_dailyLimitNotified)
+        var draftPreserved = progress.Item is
+            { UploadSeriesStatus: QueueStepStatus.UploadDailyLimit, UploadConfirmationPending: true };
+        if (draftPreserved ? _dailyLimitDraftNotified : _dailyLimitNotified)
             return;
 
         _dailyLimitNotified = true;
+        _dailyLimitDraftNotified |= draftPreserved;
         if (showInFooter)
-            StatusMessage = "已达单日创建剧集上限，队列已停止";
+            StatusMessage = "TikTok 已达单日创建剧集上限，已暂停该账号新建剧集";
         DailyLimitReached?.Invoke(text);
     }
 
@@ -5783,8 +5773,6 @@ public sealed partial class MainViewModel : ViewModelBase
         UpdateAiProductionRowSteps(aiProductionSteps);
         _queueRunOptions.ForceRerunCompletedSteps = ForceRerunCompletedSteps;
         _queueRunOptions.AutoArchiveAfterUpload = AutoArchiveAfterUpload;
-        var concurrency = SelectedAccount?.Model.TiktokProjectConcurrency ?? _queueRunOptions.ProjectConcurrency;
-        _queueRunOptions.ProjectConcurrency = Math.Clamp(concurrency < 1 ? 4 : concurrency, 1, 20);
         _queueRunOptions.UploadEntryMode = "";
     }
 
@@ -5802,7 +5790,6 @@ public sealed partial class MainViewModel : ViewModelBase
             local.ForceRerunCompletedSteps = serverOptions.ForceRerunCompletedSteps;
         }
 
-        local.ProjectConcurrency = Math.Clamp(account?.TiktokProjectConcurrency ?? local.ProjectConcurrency, 1, 20);
         return local;
     }
 
@@ -5896,8 +5883,6 @@ public sealed partial class MainViewModel : ViewModelBase
                 _context.NotifyProfileUpdated(account);
         }
 
-        var concurrency = account?.TiktokProjectConcurrency ?? options.ProjectConcurrency;
-        options.ProjectConcurrency = Math.Clamp(concurrency < 1 ? 4 : concurrency, 1, 20);
         options.UploadEntryMode = "";
         return options;
     }
