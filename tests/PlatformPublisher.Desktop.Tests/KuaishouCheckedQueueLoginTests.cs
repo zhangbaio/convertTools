@@ -149,11 +149,19 @@ public sealed class KuaishouCheckedQueueLoginTests
                 var request = Activator.CreateInstance(requestType,
                     [PublishPlatform.KuaishouEnterpriseRevenue, knownAccount ? "test-account" : "", "", "", false, false, false, false, false,
                         true, false, "企业版", false, null, remoteVideoDedup])!;
+                var verified = 0;
+                var session = new KuaishouQueueSessionManager(_ =>
+                {
+                    verified++;
+                    return Task.CompletedTask;
+                }, _ => throw new InvalidOperationException("初始校验应通过"), timeout.Token);
+                requestType.GetProperty("Session")!.SetValue(request, session);
                 var gate = new KuaishouMachineGate(() => (1, QueueProjectSlotCoordinator.RoundRobinMode, 2, 3));
                 var run = (Task<(int Succeeded, int Failed, string Error)>)vmType
                     .GetMethod("RunKuaishouCheckedProjectsAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
                     .Invoke(vm, [new[] { first.ProjectDirectory, second.ProjectDirectory }, "test", request, gate, timeout.Token, null])!;
                 var result = await run.WaitAsync(timeout.Token);
+                Assert.Equal(1, verified);
 
                 var saved = await jobs.LoadAsync(PublishJobScope.Kuaishou, timeout.Token);
                 var failed = saved.Single(job => job.Id == first.Id);

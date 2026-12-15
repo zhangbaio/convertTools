@@ -5708,6 +5708,7 @@ public sealed partial class MainViewModel : ViewModelBase
 
     private static string NormalizeProjectDir(string projectDir)
     {
+        if (ImportedPath.IsForeignWindowsPath(projectDir)) return projectDir;
         try { return Path.GetFullPath(projectDir); }
         catch { return projectDir.Trim(); }
     }

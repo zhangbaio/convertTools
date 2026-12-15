@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
+using PublisherShared.Security;
 using System.Text.Json;
 using ShortDrama.Core.Posters;
 using TikTokPublisher.Core.Models;
@@ -30,8 +31,19 @@ public static class TikTokAccountAiSettings
 
     private static string LibraryPath => Path.Combine(AppPaths.DataRoot, "account-ai-local.json");
 
-    private static ITikTokAiKeyProtector? KeyProtector => PlatformAiDefaults.Store as ITikTokAiKeyProtector ??
-        (OperatingSystem.IsWindows() ? new CurrentUserKeyProtector() : null);
+    internal static readonly AsyncLocal<Func<bool, byte[]>?> MacTestKey = new();
+    private static ITikTokAiKeyProtector? KeyProtector => PlatformAiDefaults.Current as ITikTokAiKeyProtector ??
+        (OperatingSystem.IsWindows() ? new CurrentUserKeyProtector() :
+            OperatingSystem.IsMacOS() ? new MacAccountKeyProtector() : null);
+
+    [SupportedOSPlatform("macos")]
+    private sealed class MacAccountKeyProtector : ITikTokAiKeyProtector
+    {
+        // Match the desktop host's existing PlatformAiDefaultsStore ciphertext and keychain service.
+        private readonly MacKeychainCipher _cipher = new("ConvertTools.PlatformPublisher", MacTestKey.Value);
+        public byte[] Protect(byte[] data) => _cipher.Protect(data);
+        public byte[] Unprotect(byte[] data) => _cipher.Unprotect(data);
+    }
 
     [SupportedOSPlatform("windows")]
     private sealed class CurrentUserKeyProtector : ITikTokAiKeyProtector

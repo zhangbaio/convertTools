@@ -1,10 +1,60 @@
 using FluentAssertions;
 using PublisherShared.Licensing;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace TikTokPublisher.Core.Tests;
 
-public sealed class LicenseStoreIsolationTests
+[Collection("Account AI data root")]
+public sealed class LicenseStoreIsolationTests : IDisposable
 {
+    private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
+
+    public LicenseStoreIsolationTests() => LicenseStore.MacTestKey.Value = _ => _key.ToArray();
+
+    public void Dispose()
+    {
+        LicenseStore.MacTestKey.Value = null;
+        CryptographicOperations.ZeroMemory(_key);
+    }
+
+    [Fact]
+    public void Mac_migration_preserves_the_original_on_key_failure_and_rejects_tampering()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var previous = LicenseStore.StateDirectory;
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            LicenseStore.UseStateDirectory(directory.FullName);
+            const string legacy = "TUC-ACCOUNT-STATE-V1\n{\"token\":\"sample-token\",\"refresh_token\":\"sample-refresh\"}";
+            File.WriteAllText(LicenseStore.StatePath, legacy);
+            LicenseStore.MacTestKey.Value = _ => throw new CryptographicException("locked");
+            LicenseStore.MigrateMacStateOnStartup();
+            Assert.Equal("sample-token", LicenseStore.Load().Token);
+            Assert.Throws<CryptographicException>(() => LicenseStore.Save(new LicenseState { Token = "replacement" }));
+            Assert.Equal(legacy, File.ReadAllText(LicenseStore.StatePath));
+            LicenseStore.MacTestKey.Value = _ => _key.ToArray();
+            Assert.Equal("sample-refresh", LicenseStore.Load().RefreshToken);
+            Assert.Equal(legacy, File.ReadAllText(LicenseStore.StatePath));
+            LicenseStore.MigrateMacStateOnStartup();
+            var encrypted = File.ReadAllBytes(LicenseStore.StatePath);
+            Assert.DoesNotContain("sample-", Encoding.UTF8.GetString(encrypted));
+            Assert.Equal("sample-token", LicenseStore.Load().Token);
+            LicenseStore.MigrateMacStateOnStartup();
+            Assert.Equal(encrypted, File.ReadAllBytes(LicenseStore.StatePath));
+            encrypted[^1] ^= 1;
+            File.WriteAllBytes(LicenseStore.StatePath, encrypted);
+            Assert.Empty(LicenseStore.Load().Token);
+            Assert.Equal(encrypted, File.ReadAllBytes(LicenseStore.StatePath));
+        }
+        finally
+        {
+            LicenseStore.UseStateDirectory(previous);
+            directory.Delete(true);
+        }
+    }
+
     [Fact]
     public void VerificationFromPreviousLoginCannotReplaceOrClearCurrentLogin()
     {

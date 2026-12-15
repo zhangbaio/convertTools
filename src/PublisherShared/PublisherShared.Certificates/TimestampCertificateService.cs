@@ -184,6 +184,16 @@ public static class TimestampCertificateService
     public static void EnsureSharedFontResolver() =>
         EnsureFontResolver(FindAssetsDirectory() ?? AppContext.BaseDirectory);
 
+    public static string ResolveChineseSerifFamily()
+    {
+        if (TimestampFontResolver.FindBundledOrSystemFont("simsun.ttc") is not null)
+            return "SimSun";
+        var fallback = Path.Combine(FindAssetsDirectory() ?? AppContext.BaseDirectory, "NotoSerifSC-Light.ttf");
+        if (!File.Exists(fallback))
+            throw new FileNotFoundException("未找到宋体或随程序附带的备用中文字体 NotoSerifSC-Light.ttf。", fallback);
+        return TimestampFontResolver.SerifFamily;
+    }
+
     private static void EnsureFontResolver(string assets)
     {
         lock (FontLock)
@@ -281,7 +291,11 @@ public static class TimestampCertificateService
         private static byte[] ReadSimSun() =>
             ExtractFirstTtcFont(File.ReadAllBytes(ResolveBundledOrSystemFont("simsun.ttc")));
 
-        private static string ResolveBundledOrSystemFont(string fileName)
+        private static string ResolveBundledOrSystemFont(string fileName) =>
+            FindBundledOrSystemFont(fileName) ?? throw new FileNotFoundException(
+                $"未找到字体文件 {fileName}。安装包应包含 articles-of-incorporation\\fonts\\{fileName}。", fileName);
+
+        internal static string? FindBundledOrSystemFont(string fileName)
         {
             var candidates = new[]
             {
@@ -289,10 +303,7 @@ public static class TimestampCertificateService
                 Path.Combine(AppContext.BaseDirectory, "tools", "fonts", fileName),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), fileName),
             };
-            return candidates.FirstOrDefault(File.Exists)
-                ?? throw new FileNotFoundException(
-                    $"未找到字体文件 {fileName}。安装包应包含 articles-of-incorporation\\fonts\\{fileName}。",
-                    candidates[0]);
+            return candidates.FirstOrDefault(File.Exists);
         }
 
         private static byte[] ExtractFirstTtcFont(byte[] ttc)

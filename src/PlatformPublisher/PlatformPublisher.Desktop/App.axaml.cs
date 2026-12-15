@@ -33,6 +33,7 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             YunfanLicenseGate.Configure();
+            PublisherShared.Licensing.LicenseStore.MigrateMacStateOnStartup();
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             Dispatcher.UIThread.Post(async () =>
             {

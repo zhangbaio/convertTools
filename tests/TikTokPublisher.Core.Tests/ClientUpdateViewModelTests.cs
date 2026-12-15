@@ -11,6 +11,26 @@ namespace TikTokPublisher.Core.Tests;
 public sealed class ClientUpdateViewModelTests : IDisposable
 {
     private readonly Func<string, CancellationToken, Task<ClientUpdateCheckResult>>? _originalCheck = ClientUpdateRuntime.CheckAsync;
+    private readonly bool _previousChannel = ClientUpdateRuntime.WindowsChannelAvailable;
+
+    public ClientUpdateViewModelTests() => ClientUpdateRuntime.WindowsChannelAvailable = true;
+
+    [Fact]
+    public async Task MacSkipsStartupAndManualCheckExplainsSourceUpdateWithoutRequestingTheFeed()
+    {
+        ClientUpdateRuntime.WindowsChannelAvailable = false;
+        using var server = new UpdateServer();
+        var services = new SystemServicesViewModel { AuthServerUrl = server.Url };
+        var dialogs = new List<ClientUpdateViewModel>();
+        Task Present(ClientUpdateViewModel model) { dialogs.Add(model); return Task.CompletedTask; }
+        await services.CheckClientUpdateOnStartupAsync(Present).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Empty(dialogs);
+        await services.CheckClientUpdateManuallyAsync(Present).WaitAsync(TimeSpan.FromSeconds(3));
+        var info = Assert.Single(dialogs);
+        Assert.Equal(ClientUpdateStage.Information, info.Stage);
+        Assert.Contains("macOS 源码版", info.Message);
+        Assert.False(info.ShowPrimaryAction);
+    }
 
     [Fact]
     public async Task CheckingOffersTheUpdateAndExplicitConfirmationDownloadsAndAppliesIt()
@@ -296,7 +316,11 @@ public sealed class ClientUpdateViewModelTests : IDisposable
         Assert.Equal(2, downloads);
     }
 
-    public void Dispose() => ClientUpdateRuntime.CheckAsync = _originalCheck;
+    public void Dispose()
+    {
+        ClientUpdateRuntime.CheckAsync = _originalCheck;
+        ClientUpdateRuntime.WindowsChannelAvailable = _previousChannel;
+    }
 
     private sealed class UpdateServer : IDisposable
     {

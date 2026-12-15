@@ -1,3 +1,5 @@
+using TikTokPublisher.Core.Updating;
+
 namespace TikTokPublisher.Ui.ViewModels;
 
 public sealed partial class SystemServicesViewModel
@@ -8,7 +10,7 @@ public sealed partial class SystemServicesViewModel
     private bool _clientUpdatesClosed;
 
     public Task CheckClientUpdateOnStartupAsync(Func<ClientUpdateViewModel, Task> showDialog) =>
-        CheckClientUpdateAsync(showDialog, automatic: true);
+        ClientUpdateRuntime.WindowsChannelAvailable ? CheckClientUpdateAsync(showDialog, automatic: true) : Task.CompletedTask;
 
     public Task CheckClientUpdateManuallyAsync(Func<ClientUpdateViewModel, Task> showDialog) =>
         CheckClientUpdateAsync(showDialog, automatic: false);

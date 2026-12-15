@@ -8,6 +8,7 @@ internal static class ClientUpdateCoordinator
 {
     public static void Bind(Func<bool> hasActiveTasks, Action saveBeforeRestart)
     {
+        if (!ClientUpdateRuntime.WindowsChannelAvailable) return;
         ClientUpdateRuntime.ReadInstalledVersion = () => VelopackLocator.CreateDefaultForPlatform().CurrentlyInstalledVersion?.ToString();
         ClientUpdateRuntime.CheckAsync = async (feedUrl, cancellationToken) =>
         {

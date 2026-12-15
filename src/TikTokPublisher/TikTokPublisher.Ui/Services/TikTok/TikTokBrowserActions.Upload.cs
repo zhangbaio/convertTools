@@ -688,10 +688,10 @@ public static partial class TikTokBrowserActions
     {
         foreach (var path in paths)
         {
-            var name = Path.GetFileName(path);
+            var name = ImportedPath.FileName(path);
             if (name.Length > 0 && body.Contains(name, StringComparison.OrdinalIgnoreCase))
                 return true;
-            var title = Path.GetFileNameWithoutExtension(path);
+            var title = Path.GetFileNameWithoutExtension(name);
             if (title.Length >= 4 && body.Contains(title, StringComparison.OrdinalIgnoreCase))
                 return true;
         }

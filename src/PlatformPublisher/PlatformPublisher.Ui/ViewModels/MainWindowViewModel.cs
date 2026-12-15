@@ -2526,7 +2526,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     {
         var lastError = "";
         var waitingForLogin = 0;
-        var loginHint = "快手登录未恢复，请核对当前账号后重新执行勾选队列。";
+        var loginHint = "快手登录未恢复，请核对当前账号并扫码登录后重新执行勾选队列。";
 
         var projectCapacity = machineGate.ProjectCapacity;
         if (targets.Count > 1)
@@ -2540,7 +2540,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         if (request.Upload)
         {
-            var session = CreateQueueSession(request, cancellationToken);
+            var session = request.Session ?? CreateQueueSession(request, cancellationToken);
             try
             {
                 await session.WaitAsync(cancellationToken);
@@ -3415,7 +3415,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 trackedJob.UseOriginalUploadVideos = !request.RunVideoDedup;
                 try
                 {
-                    if (request.Session is { } queue)
+                    if (request.Session is { } queue && adapter is KuaishouPersonalPublishAdapter or KuaishouEnterprisePublishAdapter)
                         await _kuaishouUploadService.RunQueuedAsync(trackedJob, queue, uploadProgress, cancellationToken);
                     else
                         await adapter.RunAsync(trackedJob, uploadProgress, cancellationToken);

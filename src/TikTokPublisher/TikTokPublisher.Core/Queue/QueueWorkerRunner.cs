@@ -412,7 +412,7 @@ public sealed class QueueWorkerRunner
             return "";
         try
         {
-            return Path.GetFullPath(projectDir);
+            return ImportedPath.IsForeignWindowsPath(projectDir) ? projectDir : Path.GetFullPath(projectDir);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {

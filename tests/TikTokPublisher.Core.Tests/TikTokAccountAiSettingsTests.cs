@@ -325,6 +325,8 @@ public sealed class TikTokAccountAiSettingsTests
     [Fact]
     public void Account_uses_local_model_and_keys_without_serializing_keys_into_the_profile()
     {
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        TikTokAccountAiSettings.MacTestKey.Value = _ => key.ToArray();
         var root = Path.Combine(Path.GetTempPath(), $"tiktok-account-ai-{Guid.NewGuid():N}");
         var previous = AppPaths.DataRootOverride;
         AppPaths.DataRootOverride = root;
@@ -383,6 +385,7 @@ public sealed class TikTokAccountAiSettingsTests
         }
         finally
         {
+            TikTokAccountAiSettings.MacTestKey.Value = null;
             AppPaths.DataRootOverride = previous;
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);

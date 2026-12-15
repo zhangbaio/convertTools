@@ -12,7 +12,22 @@ public sealed class SharedAiPresetTests : IDisposable
     private readonly string? _previousRoot = AppPaths.DataRootOverride;
     private readonly DirectoryInfo _temporary = Directory.CreateTempSubdirectory("shared-ai-presets-");
 
-    public SharedAiPresetTests() => AppPaths.DataRootOverride = _temporary.FullName;
+    public SharedAiPresetTests()
+    {
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        TikTokAccountAiSettings.MacTestKey.Value = _ => key.ToArray();
+        AppPaths.DataRootOverride = _temporary.FullName;
+    }
+
+    [Fact]
+    public void Altering_the_stored_endpoint_does_not_release_the_original_key()
+    {
+        var preset = SharedAiPresetStore.Save(
+            new("", SharedAiPresetKind.Text, "测试", "https://first.example.test", "model"), "fixture-only");
+        var file = Path.Combine(_temporary.FullName, "shared-ai-presets.json");
+        File.WriteAllText(file, File.ReadAllText(file).Replace("first.example.test", "other.example.test"));
+        Assert.Throws<InvalidOperationException>(() => SharedAiPresetStore.ApplyText(new(), preset.Id));
+    }
 
     [Fact]
     public void Stores_only_encrypted_keys_and_requires_a_new_key_for_a_changed_endpoint()
@@ -87,6 +102,7 @@ public sealed class SharedAiPresetTests : IDisposable
 
     public void Dispose()
     {
+        TikTokAccountAiSettings.MacTestKey.Value = null;
         AppPaths.DataRootOverride = _previousRoot;
         _temporary.Delete(recursive: true);
     }

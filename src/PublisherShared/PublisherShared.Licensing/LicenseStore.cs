@@ -2,12 +2,15 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using PublisherShared.Security;
 
 namespace PublisherShared.Licensing;
 
 public static class LicenseStore
 {
     private static readonly byte[] StateMagic = "TUC-ACCOUNT-STATE-V1\n"u8.ToArray();
+    private static readonly byte[] MacMagic = "TUC-ACCOUNT-STATE-MAC-V2\n"u8.ToArray();
+    internal static readonly AsyncLocal<Func<bool, byte[]>?> MacTestKey = new();
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
@@ -33,6 +36,30 @@ public static class LicenseStore
     {
         lock (StateLock)
             return ReadState();
+    }
+
+    public static void MigrateMacStateOnStartup()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        lock (StateLock)
+        {
+            try
+            {
+                if (!File.Exists(StatePath)) return;
+                var raw = File.ReadAllBytes(StatePath);
+                try
+                {
+                    if (!raw.AsSpan().StartsWith(StateMagic)) return;
+                    var state = JsonSerializer.Deserialize<LicenseState>(raw.AsSpan(StateMagic.Length), JsonOptions);
+                    if (state is not null) WriteState(state, migrating: raw);
+                }
+                finally { CryptographicOperations.ZeroMemory(raw); }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
+            {
+                System.Diagnostics.Trace.TraceWarning("旧版 Mac 授权迁移未完成，保留原文件，下次启动时重试。");
+            }
+        }
     }
 
     private static LicenseState ReadState()
@@ -96,19 +123,28 @@ public static class LicenseStore
         }
     }
 
-    private static void WriteState(LicenseState state)
+    private static void WriteState(LicenseState state, byte[]? migrating = null)
     {
         Directory.CreateDirectory(StateDirectory);
-        var json = JsonSerializer.Serialize(state, JsonOptions);
-        var payload = Encoding.UTF8.GetBytes(json);
-        var protectedBytes = DpapiProtect(payload);
+        var payload = JsonSerializer.SerializeToUtf8Bytes(state, JsonOptions);
+        byte[] protectedBytes;
+        if (OperatingSystem.IsMacOS())
+        {
+            try { protectedBytes = new MacKeychainCipher("ConvertTools.Licensing", MacTestKey.Value).Protect(payload); }
+            finally { CryptographicOperations.ZeroMemory(payload); }
+        }
+        else protectedBytes = DpapiProtect(payload);
         using var stream = new MemoryStream();
-        stream.Write(StateMagic);
+        stream.Write(OperatingSystem.IsMacOS() ? MacMagic : StateMagic);
         stream.Write(protectedBytes);
         var temporary = StatePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllBytes(temporary, stream.ToArray());
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (OperatingSystem.IsMacOS()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var file = new FileStream(temporary, options)) file.Write(stream.ToArray());
+            if (migrating is not null && !File.ReadAllBytes(StatePath).AsSpan().SequenceEqual(migrating))
+                return;
             File.Move(temporary, StatePath, overwrite: true);
         }
         finally
@@ -135,11 +171,17 @@ public static class LicenseStore
 
     private static LicenseState ReadEncrypted(byte[] raw)
     {
-        if (raw.Length <= StateMagic.Length || !raw.AsSpan(0, StateMagic.Length).SequenceEqual(StateMagic))
-            return new LicenseState();
-        var payload = DpapiUnprotect(raw.AsSpan(StateMagic.Length).ToArray());
-        var state = JsonSerializer.Deserialize<LicenseState>(Encoding.UTF8.GetString(payload), JsonOptions)
-                    ?? new LicenseState();
+        var legacy = raw.AsSpan().StartsWith(StateMagic);
+        byte[] payload;
+        if (OperatingSystem.IsMacOS() && raw.AsSpan().StartsWith(MacMagic))
+            payload = new MacKeychainCipher("ConvertTools.Licensing", MacTestKey.Value).Unprotect(raw[MacMagic.Length..]);
+        else if (legacy && raw.Length > StateMagic.Length)
+            payload = DpapiUnprotect(raw[StateMagic.Length..]);
+        else return new LicenseState();
+        LicenseState? state;
+        try { state = JsonSerializer.Deserialize<LicenseState>(payload, JsonOptions); }
+        finally { CryptographicOperations.ZeroMemory(payload); }
+        if (state is null) return new LicenseState();
         if (string.IsNullOrWhiteSpace(state.LicenseKeyMasked) && !string.IsNullOrWhiteSpace(state.LicenseKey))
             state.LicenseKeyMasked = MaskLicenseKey(state.LicenseKey);
         return state;

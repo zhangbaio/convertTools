@@ -756,7 +756,8 @@ public sealed class TikTokProofMaterialServiceTests
             AllowLibreOfficeFallback = true,
         });
 
-        await action.Should().ThrowAsync<InvalidOperationException>().WithMessage("*内置 PDF*模板错误*");
+        var failure = await action.Should().ThrowAsync<InvalidOperationException>().WithMessage("*内置 PDF*模板错误*");
+        failure.Which.InnerException.Should().BeOfType<InvalidDataException>();
         calls.Should().Be(0);
         (await File.ReadAllTextAsync(output)).Should().Be("%PDF-1.4\nprevious");
     }
