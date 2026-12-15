@@ -414,7 +414,7 @@ public sealed class KuaishouPersonalConfig
     }
 
     internal static async Task BindIdentityAsync(PublishJob job, KuaishouOperatorIdentity verified, CancellationToken ct,
-        string? nicknameAtLogin = null, string? enteredNickname = null)
+        string? nicknameAtLogin = null, string? enteredNickname = null, bool refreshNickname = false)
     {
         var id = KuaishouOperatorIdentity.FromConfiguration(verified.UserId, null).UserId;
         if (id.Length == 0 || string.IsNullOrWhiteSpace(job.AccountId))
@@ -435,11 +435,12 @@ public sealed class KuaishouPersonalConfig
                 throw new InvalidOperationException("快手身份与当前档案不匹配，请核对登录账号。");
 
             if (!string.IsNullOrWhiteSpace(config.KuaishouId) && !string.IsNullOrWhiteSpace(config.AdvertiserId)
-                && !string.IsNullOrWhiteSpace(config.KuaishouNickname))
+                && !string.IsNullOrWhiteSpace(config.KuaishouNickname)
+                && (!refreshNickname || config.KuaishouNickname == verified.Nickname))
                 return;
             if (string.IsNullOrWhiteSpace(config.KuaishouId)) config.KuaishouId = id;
             if (string.IsNullOrWhiteSpace(config.AdvertiserId)) config.AdvertiserId = id;
-            if (string.IsNullOrWhiteSpace(config.KuaishouNickname)) config.KuaishouNickname = verified.Nickname;
+            if (refreshNickname || string.IsNullOrWhiteSpace(config.KuaishouNickname)) config.KuaishouNickname = verified.Nickname;
             var path = SharedConfigFiles(job).FirstOrDefault(File.Exists);
             path ??= string.IsNullOrWhiteSpace(job.ConfigPath) ? DefaultConfigPath(job.AccountId, job.Platform) : job.ConfigPath;
             await config.WriteConfigAsync(Path.GetFullPath(path), job.AccountId, ct).ConfigureAwait(false);

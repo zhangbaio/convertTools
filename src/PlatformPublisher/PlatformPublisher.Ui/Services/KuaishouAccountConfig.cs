@@ -9,7 +9,10 @@ namespace PlatformPublisher.Desktop.Services;
 
 internal static class KuaishouAccountConfig
 {
-    internal static string DisplayName(PublishAccount account, AccountJsonSettingStore? store = null)
+    internal static string DisplayName(PublishAccount account, AccountJsonSettingStore? store = null) =>
+        SidebarIdentity(account, store).Name;
+
+    internal static (string Name, string UserId) SidebarIdentity(PublishAccount account, AccountJsonSettingStore? store)
     {
         try
         {
@@ -18,13 +21,14 @@ internal static class KuaishouAccountConfig
                 AccountId = account.Id,
                 ConfigPath = ResolvePath(account),
             }, store);
-            return string.IsNullOrWhiteSpace(config.KuaishouNickname) ? account.Name : config.KuaishouNickname.Trim();
+            return (string.IsNullOrWhiteSpace(config.KuaishouNickname) ? account.Name : config.KuaishouNickname.Trim(),
+                config.KuaishouId?.Trim() ?? "");
         }
         catch (Exception ex) when (ex is DbException or ArgumentException or IOException or
             InvalidOperationException or NotSupportedException or UnauthorizedAccessException)
         {
             Trace.TraceWarning($"读取快手账号 {account.Id} 的昵称失败：{ex.Message}");
-            return account.Name;
+            return (account.Name, "");
         }
     }
 

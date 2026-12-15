@@ -12,6 +12,33 @@ namespace PlatformPublisher.Materials.Tests;
 
 public sealed class KuaishouAccountConfigTests
 {
+    [Theory]
+    [InlineData("personal", PublishPlatform.KuaishouPersonalRevenue)]
+    [InlineData("enterprise", PublishPlatform.KuaishouEnterpriseRevenue)]
+    public void CookieImportSeparatesNamesakesAndReusesOnlyTheVerifiedIdentity(string edition, PublishPlatform platform)
+    {
+        var old = new PublishAccount { Id = "old", Name = "时光剧场", KuaishouAccountEdition = edition };
+        var added = new PublishAccount { Id = "new", Name = "新档案", KuaishouAccountEdition = edition };
+        var original = new KuaishouPersonalConfig { KuaishouId = "101", ProductionOrganization = "原出品方" };
+        var incoming = new KuaishouPersonalConfig { KuaishouId = "202", KuaishouNickname = "时光剧场" };
+        PublishAccount? Find(PublishAccount[] accounts, string nickname = "时光剧场") =>
+            MainWindowViewModel.MatchCookieAccount(accounts, platform, "202", nickname, a => a == old ? original : incoming);
+
+        Assert.Null(Find([old]));
+        Assert.Same(added, Find([old, added]));
+        Assert.Same(added, Find([added, old], "改名后"));
+        Assert.Equal("101", original.KuaishouId);
+        Assert.Equal("原出品方", original.ProductionOrganization);
+        original.KuaishouId = "";
+        Assert.Same(old, Find([old]));
+        Assert.Same(added, Find([old, added]));
+        added.KuaishouAccountEdition = edition == "personal" ? "enterprise" : "personal";
+        Assert.Null(Find([added]));
+        added.KuaishouAccountEdition = edition;
+        added.KuaishouRemovedFromWorkspace = true;
+        Assert.Null(Find([added]));
+    }
+
     [Fact]
     public void SidebarAnalyticsAndDownloadUseTheSavedNicknameForTheSameAccount()
     {

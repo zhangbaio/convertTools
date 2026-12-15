@@ -63,7 +63,12 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         Workflow.UseEmbeddedUploadLayout();
         Configuration.UseWorkspaceNavigation();
         Workflow.KuaishouConfigRequested += async (_, _) => await ShowPageAsync("config");
-        Workflow.KuaishouCookieImported += (_, _) => RefreshSidebar();
+        Workflow.KuaishouCookieImported += account =>
+        {
+            AccountSearch.Text = "";
+            SelectAccount(account);
+            if (AccountList.SelectedItem is { } selected) AccountList.ScrollIntoView(selected);
+        };
         Workflow.SettingsRequested += (_, _) => SettingsRequested?.Invoke();
         Workflow.ViewLogsRequested += async (_, _) => await ShowPageAsync("logs");
         LogView.ReturnRequested += async (_, _) => await ShowPageAsync("queue");
@@ -365,14 +370,17 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                     _sidebarAccounts.Add(account.Id, row);
                 }
 
-                var name = refreshNames && configStore is not null
-                    ? KuaishouAccountConfig.DisplayName(account, configStore)
-                    : row.Name;
-                row.UpdateAccount(account, name, AccountSummary(account));
+                if (refreshNames && configStore is not null)
+                {
+                    var identity = KuaishouAccountConfig.SidebarIdentity(account, configStore);
+                    row.UpdateAccount(account, identity.Name, AccountSummary(account));
+                    row.UserId = identity.UserId;
+                }
                 row.UploadCountText = FormatUploadCount(account);
                 row.QueueStatus = ReadQueueStatus(account);
                 if (row.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
+                    row.UserId.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Id.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Nickname.Contains(keyword, StringComparison.OrdinalIgnoreCase))
                     visible.Add(row);
@@ -380,6 +388,20 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
             foreach (var id in stale)
                 _sidebarAccounts.Remove(id);
+            if (refreshNames)
+            {
+                foreach (var group in _sidebarAccounts.Values.GroupBy(row => row.Name).Where(g => g.Count() > 1))
+                {
+                    foreach (var row in group)
+                    {
+                        var id = row.UserId.Length > 0 ? row.UserId : row.Account.Id;
+                        var suffix = id.Length > 4 ? id[^4..] : id;
+                        if (group.Any(other => other != row && other.UserId.EndsWith(suffix, StringComparison.Ordinal)))
+                            suffix = id;
+                        row.UpdateAccount(row.Account, row.Name, $"{AccountSummary(row.Account)} · {suffix}");
+                    }
+                }
+            }
             SidebarListState.UpdateRows(_visibleSidebarAccounts, visible);
             var selected = visible.FirstOrDefault(row =>
                 string.Equals(row.Account.Id, _selectedAccount?.Id, StringComparison.OrdinalIgnoreCase));
@@ -802,6 +824,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         private string _loginStatusText = "快手登录态尚未核验";
         public Account Account { get; private set; } = account;
         public string Name => _name;
+        public string UserId { get; set; } = "";
         public string Summary => _summary;
         public IBrush LoginStatusBrush => _loginStatusBrush;
         public string LoginStatusText => _loginStatusText;

@@ -51,7 +51,7 @@ public partial class KuaishouCookieImportDialog : Window
         {
             var verified = await KuaishouCookieImport.VerifyAsync(CookieInput.Text, CancellationToken.None);
             var enterprise = verified.Platform == PublishPlatform.KuaishouEnterpriseRevenue;
-            NicknameText.Text = $"昵称：{verified.Nickname}";
+            NicknameText.Text = $"昵称：{verified.Nickname}（快手 ID：{verified.UserId}）";
             EditionText.Text = enterprise ? "账号类型：企业版" : "账号类型：个人版";
             CompanyText.IsVisible = enterprise;
             CompanyText.Text = $"公司：{(verified.Company.Length == 0 ? "平台未返回" : verified.Company)}";

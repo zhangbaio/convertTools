@@ -63,6 +63,11 @@ public partial class MainWindow : Window
             ShowKuaishouConfigPage(ViewModel?.IsKuaishouPlatform == true
                 ? ViewModel.SelectedPlatform.Value
                 : PublishPlatform.KuaishouPersonalRevenue);
+        KuaishouWorkflowPage.KuaishouCookieImported += account =>
+        {
+            WeixinPublisherView.RefreshImportedAccounts([account]);
+            ViewModel?.UseGlobalAccounts(WeixinPublisherView.AccountProfiles, account);
+        };
         KuaishouWorkflowPage.SettingsRequested += (_, _) => ShowSettingsPage();
         KuaishouWorkflowPage.ViewLogsRequested += (_, _) => ShowKuaishouLogs();
         KuaishouWorkflowPage.ArchiveRequested += (_, _) => _ = ConfirmAndArchiveKuaishouAsync();

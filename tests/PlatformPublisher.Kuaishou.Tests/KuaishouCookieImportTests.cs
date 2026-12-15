@@ -85,6 +85,10 @@ public sealed class KuaishouCookieImportTests
             Assert.Equal("42", saved.KuaishouId);
             Assert.Equal("700", saved.AdvertiserId);
             Assert.Equal("新昵称", saved.KuaishouNickname);
+            await verified.SaveAsync(state, File.GetLastWriteTimeUtc(state), default, job);
+            var refreshed = KuaishouPersonalConfig.ReadPortableConfigSource(job);
+            Assert.Equal("测试昵称", refreshed.KuaishouNickname);
+            Assert.Equal("700", refreshed.AdvertiserId);
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
                 KuaishouPersonalConfig.BindIdentityAsync(job, new("43", "新昵称"), default));
             Assert.Equal("42", KuaishouPersonalConfig.ReadPortableConfigSource(job).KuaishouId);
