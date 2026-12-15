@@ -1678,8 +1678,7 @@ public sealed class WorkService : IWorkService
             : KeyValueConfigReader.Read(context.ConfigFile);
 
         var outputDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".weixin_channel_tool",
+            ShortDrama.Infrastructure.Automation.Weixin.WeixinRuntimePaths.UserDataRootDirectory,
             "output",
             $"weixin-channel-submit-{info.Title}");
         var projectImages = Directory.EnumerateFiles(context.WorkflowProjectDir, "工程图_*.png", SearchOption.TopDirectoryOnly)
@@ -1896,8 +1895,7 @@ public sealed class WorkService : IWorkService
 
         var changed = false;
         var outputDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".weixin_channel_tool",
+            ShortDrama.Infrastructure.Automation.Weixin.WeixinRuntimePaths.UserDataRootDirectory,
             "output",
             $"weixin-channel-submit-{title}");
         root["output_dir"] = outputDir;

@@ -439,12 +439,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
     {
         var workspace = NormalizeDirectory(WorkDirectoryBox.Text, "上传工作目录");
         var archive = NormalizeDirectory(ArchiveDirectoryBox.Text, "归档目录");
+        ClientWorkspace.CheckDirectory(workspace);
+        ClientWorkspace.CheckDirectory(archive);
         var stored = ReadDirectoryValues(platform);
         if (workspace.Length > 0 && !Directory.Exists(workspace) &&
             !string.Equals(workspace, Path.TrimEndingDirectorySeparator(stored.Workspace), StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("上传工作目录不存在。");
         if (archive.Length > 0 && File.Exists(archive))
             throw new ArgumentException("归档目录必须是文件夹。");
+        ClientWorkspace.RegisterDirectories(workspace, archive);
         return (workspace, archive);
     }
 

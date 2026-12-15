@@ -108,7 +108,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
         // Cloud account IDs are not necessarily safe or unique as case-insensitive directory names.
         var id = System.Text.Encoding.UTF8.GetBytes(localAccountId ?? AccountId);
         var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(id))[..20].ToLowerInvariant();
-        Selected = Path.Combine(root, "TikTok", key);
+        Selected = Path.Combine(ClientWorkspace.WorkRoot(root), "TikTok", key);
         if (IsArchive) Selected = Path.Combine(Selected, "archive");
         _sharedRoot = root;
         KeepLocal = false;
@@ -119,6 +119,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
         if (!Path.IsPathFullyQualified(root) || !Directory.Exists(root))
             throw new InvalidOperationException("所选根目录在本机不可用。");
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        if (ClientWorkspace.Active) root = Directory.CreateDirectory(Path.Combine(ClientWorkspace.WorkRoot(root), "快手")).FullName;
         var used = Directory.EnumerateFileSystemEntries(root).Select(Path.GetFileName)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -171,6 +172,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
 
     public void PrepareSelectedDirectory()
     {
+        if (!KeepLocal) ClientWorkspace.CheckDirectory(Selected);
         if (_sharedRoot is null)
         {
             if (!KeepLocal && !IsUsable(Selected))

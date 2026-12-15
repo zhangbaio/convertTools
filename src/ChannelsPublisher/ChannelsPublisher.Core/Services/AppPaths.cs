@@ -3,7 +3,8 @@ namespace ChannelsPublisher.Core.Services;
 /// <summary>应用数据目录解析。每账号的会话目录在 profiles/&lt;accountId&gt; 下。</summary>
 public static class AppPaths
 {
-    public static string DataRoot { get; } = Path.Combine(
+    public static string DataRoot => AppContext.GetData("Yunfan.ClientWorkspace.Root") is string workspace
+        ? Path.Combine(workspace, "channels") : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "ChannelsPublisher");
 

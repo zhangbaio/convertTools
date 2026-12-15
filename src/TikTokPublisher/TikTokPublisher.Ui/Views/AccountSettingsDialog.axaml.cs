@@ -341,10 +341,17 @@ public partial class AccountSettingsDialog : Window
         SelectByTag(SourceLanguageCombo, "en", "zh");
     }
 
-    private void OnSave(object? sender, RoutedEventArgs e)
+    private async void OnSave(object? sender, RoutedEventArgs e)
     {
-        SaveFromUi();
-        Close(true);
+        try
+        {
+            ClientWorkspace.CheckDirectory(WorkspaceBox.Text?.Trim());
+            ClientWorkspace.CheckDirectory(ArchiveRootBox.Text?.Trim());
+            ClientWorkspace.RegisterDirectories(WorkspaceBox.Text?.Trim(), ArchiveRootBox.Text?.Trim());
+            SaveFromUi();
+            Close(true);
+        }
+        catch (Exception ex) { await InfoDialog.ShowAsync(this, ex.Message, "保存账号失败", 490, 190); }
     }
 
     private void OnCancel(object? sender, RoutedEventArgs e) => Close(false);

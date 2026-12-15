@@ -61,7 +61,7 @@ public partial class MainWindow
             var current = LicenseStore.Load();
             if (current.IsActivated() && current.Token != (state?.Token ?? previousToken))
                 return;
-            if (state is not null)
+            if (state is not null && TikTokPublisher.Core.Services.ClientWorkspace.Matches(state))
             {
                 YunfanLicenseGate.SaveVerifiedState(state);
                 if (DataContext is MainWindowViewModel viewModel)

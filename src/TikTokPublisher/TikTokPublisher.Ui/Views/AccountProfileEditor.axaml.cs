@@ -350,6 +350,9 @@ public partial class AccountProfileEditor : UserControl
 
         try
         {
+            ClientWorkspace.CheckDirectory(WorkspaceBox.Text?.Trim());
+            ClientWorkspace.CheckDirectory(ArchiveRootBox.Text?.Trim());
+            ClientWorkspace.RegisterDirectories(WorkspaceBox.Text?.Trim(), ArchiveRootBox.Text?.Trim());
             profile.TiktokAccountNickname = NicknameBox.Text?.Trim() ?? "";
             profile.TiktokLoginEmail = LoginEmailBox.Text?.Trim() ?? "";
             profile.TiktokLoginPassword = PasswordBox.Text ?? "";

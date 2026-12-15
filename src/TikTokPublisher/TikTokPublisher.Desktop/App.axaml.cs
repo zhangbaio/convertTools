@@ -1,4 +1,4 @@
-﻿using PlatformPublisher.Desktop.Services;
+using PlatformPublisher.Desktop.Services;
 using PublisherShared.Licensing.Ui;
 using Avalonia;
 using Avalonia.Controls;
@@ -43,6 +43,7 @@ public partial class App : Application
 
     private static async Task StartWithLicenseGateAsync(IClassicDesktopStyleApplicationLifetime desktop)
     {
+        ClientWorkspace.ReserveLegacyOwner(LicenseStore.Load());
         if (!await EnsureLicenseBeforeMainWindowAsync())
         {
             desktop.Shutdown();
@@ -97,6 +98,7 @@ public partial class App : Application
         var state = await LicenseGate.VerifyAsync(forceVerify: true);
         if (state is not null)
         {
+            if (!await ClientWorkspace.SelectAsync(state, WorkspaceDialogs.ConfirmMigrationAsync)) return false;
             LicenseGate.SaveVerifiedState(state);
             return true;
         }
@@ -116,6 +118,7 @@ public partial class App : Application
         if (result is null)
             return false;
 
+        if (!await ClientWorkspace.SelectAsync(result.State, WorkspaceDialogs.ConfirmMigrationAsync)) return false;
         LicenseGate.SaveLoginResult(result);
         return true;
     }

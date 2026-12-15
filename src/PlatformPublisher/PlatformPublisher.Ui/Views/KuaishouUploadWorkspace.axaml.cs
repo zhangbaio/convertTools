@@ -201,6 +201,9 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             var accounts = services.GetRequiredService<AccountStore>();
             var settings = services.GetRequiredService<IJsonSettingStore>();
             accounts.Load();
+            foreach (var profile in accounts.Accounts)
+                ClientWorkspace.RegisterDirectories(profile.KuaishouPersonalWorkRootDirectory, profile.KuaishouEnterpriseWorkRootDirectory,
+                    profile.KuaishouPersonalArchiveRootDirectory, profile.KuaishouEnterpriseArchiveRootDirectory);
             viewModel = services.GetRequiredService<WorkspaceViewModel>();
             await viewModel.Initialization;
             if (_disposed)

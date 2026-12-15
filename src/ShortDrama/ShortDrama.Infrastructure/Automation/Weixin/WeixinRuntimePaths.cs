@@ -4,7 +4,8 @@ internal static class WeixinRuntimePaths
 {
     private const string UserDataDirectoryName = ".weixin_channel_tool";
 
-    public static string UserDataRootDirectory => Path.GetFullPath(Path.Combine(
+    public static string UserDataRootDirectory => AppContext.GetData("Yunfan.ClientWorkspace.Root") is string root
+        ? Path.Combine(root, "legacy") : Path.GetFullPath(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         UserDataDirectoryName));
 
@@ -14,7 +15,7 @@ internal static class WeixinRuntimePaths
 
     public static string DefaultOutputDirectory => Path.Combine(UserDataRootDirectory, "output", "weixin-channel-assistant");
 
-    public static string DefaultPlaywrightBrowserDirectory => Path.Combine(UserDataRootDirectory, "ms-playwright");
+    public static string DefaultPlaywrightBrowserDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), UserDataDirectoryName, "ms-playwright");
 
     public static string? ResolveExistingPlaywrightBrowserDirectory()
     {

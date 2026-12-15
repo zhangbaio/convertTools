@@ -15,6 +15,39 @@ namespace PlatformPublisher.Materials.Tests;
 public sealed class KuaishouCloudConfigTransferTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LocalTransferImportsOnlySelectedProfilesIntoIndependentRoot(bool secrets)
+    {
+        var root = Directory.CreateTempSubdirectory("ks-workspace-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("A").FullName);
+            var target = new Fixture(root.CreateSubdirectory("B").FullName);
+            var platform = PublishPlatform.KuaishouPersonalRevenue;
+            foreach (var id in new[] { "acct", "other" })
+                source.Add(new PublishAccount { Id = id, Name = id, KuaishouAccountEdition = "personal" },
+                    new KuaishouPersonalConfig { KuaishouId = id == "acct" ? "42" : "43", KuaishouNickname = "示例剧场" });
+            source.Ai.Save("acct", new KuaishouAccountAiOptions { PublishPrompt = "示例提示词" });
+            source.Credentials.Save("acct", platform, new KuaishouCredentials("", "", "", "")
+                { LoginPhone = "13200000000", LoginPassword = "test-only-password" });
+            var ids = new HashSet<string> { "acct" };
+            var package = source.Transfer.ExportSelected(ids, secrets);
+            Assert.Equal(secrets, Encoding.UTF8.GetString(Assert.Single(package.Accounts).Data).Contains("test-only-password"));
+            Assert.False(Assert.Single(target.Transfer.Preview(package)).Exists);
+            await target.Transfer.ImportAsync(package, ids, root.FullName, false, secrets, default);
+            var saved = Assert.Single(target.ReadAccounts());
+            Assert.True(Directory.Exists(Path.Combine(saved.KuaishouPersonalWorkRootDirectory, "archive")));
+            Assert.Equal("示例提示词", target.Ai.Load(saved.Id).PublishPrompt);
+            Assert.Equal(secrets, target.Credentials.Load(saved.Id, platform).LoginPassword == "test-only-password");
+            Assert.True(Assert.Single(target.Transfer.Preview(package)).Exists);
+            await target.Transfer.ImportAsync(package, ids, root.FullName, false, secrets, default);
+            Assert.Single(target.ReadAccounts());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
     [InlineData("enterprise", PublishPlatform.KuaishouEnterpriseRevenue)]
     [InlineData("personal", PublishPlatform.KuaishouPersonalRevenue)]
     public async Task NewComputerRestoresAccountProtectedPackageAndUsesNicknameWorkspace(string edition, PublishPlatform platform)

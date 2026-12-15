@@ -6,6 +6,8 @@ public static class PlatformPublisherPaths
     {
         get
         {
+            if (AppContext.GetData("Yunfan.ClientWorkspace.Root") is string workspace)
+                return Path.Combine(workspace, "platform");
             var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             // A fresh Mac profile may not have an Application Support folder yet.
             if (OperatingSystem.IsMacOS() && string.IsNullOrEmpty(root))

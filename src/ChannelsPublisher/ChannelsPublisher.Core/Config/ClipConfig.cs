@@ -216,6 +216,7 @@ public sealed class ClipConfig
 
     private static ClipConfig ImportLegacySettings(ClipConfig config)
     {
+        if (AppContext.GetData("Yunfan.ClientWorkspace.Root") != null) return config;
         var legacyPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             ".weixin_channel_tool",

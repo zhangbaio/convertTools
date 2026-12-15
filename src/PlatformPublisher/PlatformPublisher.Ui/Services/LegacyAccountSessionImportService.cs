@@ -22,7 +22,8 @@ public sealed class LegacyAccountSessionImportService
         _dataRoot = Path.GetFullPath(dataRoot);
     }
 
-    public string DefaultLegacyRoot => Path.Combine(
+    public string DefaultLegacyRoot => AppContext.GetData("Yunfan.ClientWorkspace.Root") is string root
+        ? Path.Combine(root, "legacy") : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".weixin_channel_tool");
 
     public IReadOnlyList<LegacyAccountSessionCandidate> Discover(string? sourceRoot = null)

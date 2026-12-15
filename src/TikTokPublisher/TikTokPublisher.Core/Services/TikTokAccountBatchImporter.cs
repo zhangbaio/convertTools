@@ -50,6 +50,8 @@ public sealed class TikTokAccountBatchImporter(AccountStore store, VideoDedupTem
         var candidates = new List<ImportCandidate>();
         var root = NormalizeDirectory(options.WorkspaceRoot);
         var rootValid = root.Length > 0 && Directory.Exists(root);
+        if (rootValid && options.CreateWorkspaces && ClientWorkspace.Active)
+            root = Path.Combine(ClientWorkspace.WorkRoot(root), "TikTok");
         var settingsError = CheckSeal(options);
         foreach (var lines in SplitRecords(text))
         {
@@ -131,7 +133,10 @@ public sealed class TikTokAccountBatchImporter(AccountStore store, VideoDedupTem
             try
             {
                 if (options.CreateWorkspaces)
+                {
+                    if (ClientWorkspace.Active) Directory.CreateDirectory(options.WorkspaceRoot);
                     workspace = created = CreateWorkspace(options.WorkspaceRoot, row.Company, existing.Workspaces);
+                }
                 else if (workspace.Length > 0 && (!Directory.Exists(workspace) || existing.Workspaces.Contains(workspace)))
                     throw new IOException("工作目录已变更或被占用。");
 
@@ -323,7 +328,7 @@ public sealed class TikTokAccountBatchImporter(AccountStore store, VideoDedupTem
         return name;
     }
 
-    private static string FindAvailablePath(string root, string company, HashSet<string> reserved)
+    internal static string FindAvailablePath(string root, string company, HashSet<string> reserved)
     {
         var name = SafeFolderName(company);
         for (var number = 1; ; number++)

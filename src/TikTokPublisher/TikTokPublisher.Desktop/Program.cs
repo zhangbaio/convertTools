@@ -15,6 +15,13 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        var result = Run(args);
+        if (result == 0) ClientWorkspace.CompleteExit();
+        return result;
+    }
+
+    private static int Run(string[] args)
+    {
         try
         {
             VelopackApp.Build().SetAutoApplyOnStartup(false).Run();

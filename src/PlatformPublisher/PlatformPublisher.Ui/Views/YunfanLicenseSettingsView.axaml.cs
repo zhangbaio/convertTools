@@ -1,3 +1,4 @@
+using TikTokPublisher.Core.Services;
 using PublisherShared.Licensing.Ui;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -40,6 +41,11 @@ public partial class YunfanLicenseSettingsView : UserControl
 
     private async void OnLoginClick(object? sender, RoutedEventArgs e)
     {
+        if (ClientWorkspace.Active)
+        {
+            await WorkspaceDialogs.ExitAsync(TopLevel.GetTopLevel(this) as Window, true);
+            return;
+        }
         var owner = TopLevel.GetTopLevel(this) as Window;
         var defaults = YunfanLicenseGate.GetLoginDefaults();
         var server = ServerUrlBox.Text?.Trim() ?? "";
@@ -59,6 +65,11 @@ public partial class YunfanLicenseSettingsView : UserControl
 
     private async void OnLogoutClick(object? sender, RoutedEventArgs e)
     {
+        if (ClientWorkspace.Active)
+        {
+            await WorkspaceDialogs.ExitAsync(TopLevel.GetTopLevel(this) as Window, false);
+            return;
+        }
         var owner = TopLevel.GetTopLevel(this) as Window;
         var confirmed = await ConfirmDialog.ShowAsync(owner, "确认清除", "确认清除本机云帆软件授权登录？");
         if (!confirmed)

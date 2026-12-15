@@ -18,7 +18,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
     VideoDedupTemplateCatalog templates,
     KuaishouCredentialStore credentials,
     IClientSettingsRepository? downloadSettings = null,
-    IClientSettingsRepository? workspaceSettings = null) : IKuaishouCloudConfigSection
+    IClientSettingsRepository? workspaceSettings = null) : IKuaishouCloudConfigSection, IWorkspaceAccountTransfer
 {
     private const int Version = 1;
     private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);
@@ -68,9 +68,13 @@ public sealed partial class KuaishouCloudConfigTransfer(
         nameof(Config.SettlementFullInfoSystemPrompt), nameof(Config.SettlementFullInfoBatchPrompt), nameof(Config.SettlementFullInfoRetryPrompt),
     ];
 
-    public KuaishouCloudConfigExport? Export()
+    public KuaishouCloudConfigExport? Export() => ExportCore(null, null, true);
+
+    private KuaishouCloudConfigExport? ExportCore(IReadOnlySet<string>? selection,
+        List<LocalEntry>? local, bool secrets)
     {
         var accounts = ReadAccounts()
+            .Where(account => selection == null || selection.Contains(account.Id))
             .Where(account => !account.KuaishouRemovedFromWorkspace && KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out _))
             .ToArray();
         if (accounts.Length == 0)
@@ -90,12 +94,12 @@ public sealed partial class KuaishouCloudConfigTransfer(
                 throw new InvalidOperationException("快手账号档案标识无效，请检查账号配置。");
             var config = ReadConfig(account);
             var edition = account.KuaishouAccountEdition.Trim().ToLowerInvariant();
-            var state = KuaishouCloudLoginState.Read(AuthStatePath(account, edition));
+            var state = secrets ? KuaishouCloudLoginState.Read(AuthStatePath(account, edition)) : null;
             KuaishouAccountEdition.TryGetPlatform(edition, out var platform);
             var saved = credentials.Load(account.Id, platform);
             if (string.IsNullOrWhiteSpace(saved.LoginPhone))
                 saved = credentials.Load(account.Id, KuaishouAccountEdition.Other(platform));
-            var hasCredentials = !string.IsNullOrWhiteSpace(saved.LoginPhone) && !string.IsNullOrEmpty(saved.LoginPassword)
+            var hasCredentials = secrets && !string.IsNullOrWhiteSpace(saved.LoginPhone) && !string.IsNullOrEmpty(saved.LoginPassword)
                 && (string.IsNullOrWhiteSpace(config.LoginPhone) ||
                     KuaishouPasswordLogin.NormalizePhone(config.LoginPhone) == KuaishouPasswordLogin.NormalizePhone(saved.LoginPhone));
             if (state is not null || hasCredentials)
@@ -120,6 +124,11 @@ public sealed partial class KuaishouCloudConfigTransfer(
                 ImageTemplate = ReadImageTemplate(config, edition, defaults?.TiktokProjectImageTemplateRoot),
             };
             privateData.Add(accountSecrets);
+            if (local != null)
+                local.Add(new LocalEntry(accountSecrets with
+                {
+                    Download = null, TextKeys = secrets ? ai.TextKeys : null, ImageKeys = secrets ? ai.ImageKeys : null
+                }, commitment == null ? null : File.ReadAllBytes(config.CommitmentPdfPath)));
             var missing = new List<string>();
             if (state is null && !hasCredentials) missing.Add("登录信息");
             if (commitment is null && template is null) missing.Add("承诺函");
@@ -160,8 +169,13 @@ public sealed partial class KuaishouCloudConfigTransfer(
         PrepareRestoreAsync(data, (_, _) => Task.FromException<byte[]>(new IOException("需要从云端下载承诺函 PDF。")), CancellationToken.None)
             .GetAwaiter().GetResult();
 
-    public async Task<KuaishouCloudConfigRestore> PrepareRestoreAsync(byte[] data,
-        Func<string, CancellationToken, Task<byte[]>> downloadPdf, CancellationToken ct)
+    public Task<KuaishouCloudConfigRestore> PrepareRestoreAsync(byte[] data,
+        Func<string, CancellationToken, Task<byte[]>> downloadPdf, CancellationToken ct) =>
+        PrepareCoreAsync(data, downloadPdf, ct, null);
+
+    private async Task<KuaishouCloudConfigRestore> PrepareCoreAsync(byte[] data,
+        Func<string, CancellationToken, Task<byte[]>> downloadPdf, CancellationToken ct,
+        Dictionary<string, KuaishouCloudLoginState.Snapshot>? localAssets)
     {
         var package = JsonSerializer.Deserialize<Package>(data, WireJson) ?? throw new JsonException("快手配置包为空。");
         if (package.Version is not (Version or 2) || package.Accounts is not { Length: > 0 } ||
@@ -189,7 +203,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
             Sessions = (backup?.SessionCount ?? backup?.Count ?? 0) > 0,
             Credentials = backup?.CredentialCount > 0,
         };
-        Dictionary<string, KuaishouCloudLoginState.Snapshot>? unlocked = null;
+        Dictionary<string, KuaishouCloudLoginState.Snapshot>? unlocked = localAssets;
         KuaishouDownloadBackup? download = null;
         string? AcceptSnapshots(KuaishouCloudLoginState.Snapshot[] snapshots, bool replace)
         {

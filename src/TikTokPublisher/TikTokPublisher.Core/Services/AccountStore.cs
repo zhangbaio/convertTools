@@ -81,7 +81,7 @@ public sealed class AccountStore
             // 忽略
         }
 
-        if (_accounts.Count == 0)
+        if (_accounts.Count == 0 && ClientWorkspace.Root == null)
         {
             // 账号数据被安装器重置后，工作目录里的旧队列仍会保留原账号 ID。
             // 固定复用 "default" 会让旧项目静默绑定到一个全新的空账号。
@@ -91,7 +91,7 @@ public sealed class AccountStore
 
         if (string.IsNullOrWhiteSpace(_activeAccountId)
             || _accounts.All(a => a.Id != _activeAccountId))
-            _activeAccountId = _accounts[0].Id;
+            _activeAccountId = _accounts.FirstOrDefault()?.Id ?? "";
 
         var migratedProofConfig = MigrateLegacyProofMaterialConfig(_accounts);
         var migratedArchiveConfig = MigrateLegacyArchiveRootConfig(_accounts);
@@ -99,6 +99,7 @@ public sealed class AccountStore
         {
             NormalizeProfileDefaults(account);
             EnsureProfileDirs(account);
+            ClientWorkspace.RegisterDirectories(account.TiktokUploadProfilePath, account.LastWorkspace, account.TiktokArchiveRootDir);
         }
 
         if ((!File.Exists(AppPaths.AccountsFile) || migratedProofConfig || migratedArchiveConfig) &&
@@ -121,11 +122,11 @@ public sealed class AccountStore
             _accounts.Add(account);
         }
 
-        if (_accounts.Count == 0)
+        if (_accounts.Count == 0 && ClientWorkspace.Root == null)
             _accounts.Add(CreateProfileSkeleton(CreateAccountId(), "默认账号"));
 
         if (string.IsNullOrWhiteSpace(selected) || _accounts.All(account => account.Id != selected))
-            _activeAccountId = _accounts[0].Id;
+            _activeAccountId = _accounts.FirstOrDefault()?.Id ?? "";
         else
             _activeAccountId = selected;
 

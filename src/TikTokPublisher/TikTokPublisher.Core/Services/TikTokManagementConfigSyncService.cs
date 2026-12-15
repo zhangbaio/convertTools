@@ -335,6 +335,7 @@ public sealed partial class TikTokManagementConfigSyncService
     private string CurrentScope()
     {
         var state = _stateProvider();
+        ClientWorkspace.CheckCurrent(state);
         return ResolveBaseUrl(_settingsProvider(), state) + "\n" +
             FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKey) + "\n" + state.MachineId;
     }
@@ -354,6 +355,7 @@ public sealed partial class TikTokManagementConfigSyncService
     {
         var settings = _settingsProvider();
         var state = _stateProvider();
+        ClientWorkspace.CheckCurrent(state);
         var baseUrl = ResolveBaseUrl(settings, state);
         var request = new HttpRequestMessage(method, $"{baseUrl}{path}");
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));

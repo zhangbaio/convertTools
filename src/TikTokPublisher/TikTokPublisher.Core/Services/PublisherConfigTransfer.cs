@@ -193,6 +193,23 @@ public static class PublisherConfigTransfer
             var manifest = ReadManifestFile(Path.Combine(tempRoot, "manifest.json"));
             var importedAccounts = ReadAccounts(Path.Combine(tempRoot, "accounts.json"));
             var current = ReadAccounts(AppPaths.AccountsFile);
+            if (ClientWorkspace.Active)
+            {
+                foreach (var profile in importedAccounts)
+                {
+                    if (string.IsNullOrWhiteSpace(profile.Id) || profile.Id is "." or ".." ||
+                        profile.Id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || profile.Id.Contains('/') || profile.Id.Contains('\\'))
+                        throw new InvalidDataException("配置包账号 ID 无效。");
+                    if (cloudDirectories == null)
+                    {
+                        ClientWorkspace.CheckDirectory(profile.LastWorkspace);
+                        ClientWorkspace.CheckDirectory(profile.TiktokUploadProfilePath);
+                        ClientWorkspace.CheckDirectory(profile.TiktokArchiveRootDir);
+                    }
+                    profile.TiktokProofSealPath = profile.TiktokProofTemplateDocxPath = "";
+                    profile.LastDownloadWorkspace = profile.TiktokExcelReportPath = "";
+                }
+            }
             if (cloudDirectories is not null)
             {
                 foreach (var account in importedAccounts)
@@ -341,7 +358,7 @@ public static class PublisherConfigTransfer
         var original = entry?.Seal ?? "";
         var parent = string.IsNullOrWhiteSpace(original) ? "" : Path.GetDirectoryName(original);
         string dest;
-        if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
+        if (!ClientWorkspace.Active && !string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
             dest = original;
         else
         {
@@ -365,7 +382,7 @@ public static class PublisherConfigTransfer
         var original = entry?.ProofTemplate ?? "";
         var parent = string.IsNullOrWhiteSpace(original) ? "" : Path.GetDirectoryName(original);
         string dest;
-        if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
+        if (!ClientWorkspace.Active && !string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
             dest = original;
         else
         {
@@ -393,7 +410,7 @@ public static class PublisherConfigTransfer
         var parent = string.IsNullOrWhiteSpace(original) ? "" : Path.GetDirectoryName(original);
         var workspace = ConfiguredWorkspace(account);
         string dest;
-        if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
+        if (!ClientWorkspace.Active && !string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent))
             dest = original;
         else if (!string.IsNullOrWhiteSpace(workspace) && Directory.Exists(workspace))
         {

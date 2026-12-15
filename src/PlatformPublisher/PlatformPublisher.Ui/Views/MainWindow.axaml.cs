@@ -141,6 +141,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            if (!_exitReady) TikTokPublisher.Core.Services.ClientWorkspace.CancelExit();
             _exitPending = false;
         }
     }

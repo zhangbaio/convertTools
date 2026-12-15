@@ -8,7 +8,8 @@ public sealed record KuaishouLegacyImportResult(int ImportedFields, int Imported
 
 public static class KuaishouLegacyConfigImporter
 {
-    public static string DefaultSettingsPath => Path.Combine(
+    public static string DefaultSettingsPath => AppContext.GetData("Yunfan.ClientWorkspace.Root") is string workspace
+        ? Path.Combine(workspace, "legacy", "settings.json") : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         ".weixin_channel_tool",
         "settings.json");

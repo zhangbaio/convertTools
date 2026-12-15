@@ -386,8 +386,8 @@ file static class KentuckyRegistrantStore
     private const string DefaultName = "HUGO MAGDIEL DOMINGUEZ";
 
     private static string FilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        ".registration_pdf",
+        TikTokPublisher.Core.Services.ClientWorkspace.Root is { } root ? Path.Combine(root, "company") :
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".registration_pdf"),
         "kentucky-registrant.json");
 
     public static string Load()
@@ -426,8 +426,8 @@ file static class RegistrantNameStore
     private const string DefaultName = "ANTHONY CLYDE CLUNIS";
 
     private static string FilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        ".registration_pdf",
+        TikTokPublisher.Core.Services.ClientWorkspace.Root is { } root ? Path.Combine(root, "company") :
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".registration_pdf"),
         "registrant.json");
 
     public static (string Name, string ShortName) Load()
@@ -476,8 +476,8 @@ file static class KentuckyRandomHistory
     private const int MaxEntries = 300;
 
     private static string FilePath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        ".registration_pdf",
+        TikTokPublisher.Core.Services.ClientWorkspace.Root is { } root ? Path.Combine(root, "company") :
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".registration_pdf"),
         "kentucky-random-history.json");
 
     public static List<KentuckyArticlesFields> Load()

@@ -33,8 +33,10 @@ internal static class LicenseGate
 
     public static LicenseLoginDefaults GetLoginDefaults()
     {
-        var settings = ClientSettingsStore.Load();
         var state = LicenseStore.Load();
+        if (!ClientWorkspace.Active)
+            return new(LicenseServerTrust.LoginAddress(state.ServerUrl, state), state.AccountUsername, "");
+        var settings = ClientSettingsStore.Load();
         var serverUrl = LicenseServerTrust.LoginAddress(settings.AuthServerUrl, state);
         var account = FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKey, settings.AuthAccount);
         return new LicenseLoginDefaults(serverUrl, account, LicenseSettingsBridge.ResolveSavedPassword(settings));

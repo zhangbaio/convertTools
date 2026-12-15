@@ -51,7 +51,7 @@ public static class MaterialClipSettingsStore
 
     private static readonly object Gate = new();
 
-    public static string LegacyPath => Path.Combine(
+    public static string LegacyPath => ClientWorkspace.Root is { } root ? Path.Combine(root, "legacy", "settings.json") : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".weixin_channel_tool", "settings.json");
 
     private static string SettingsPath => Path.Combine(AppPaths.DataRoot, "material-clip-settings.json");

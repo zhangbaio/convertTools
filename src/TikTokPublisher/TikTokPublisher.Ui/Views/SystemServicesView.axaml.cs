@@ -74,6 +74,11 @@ public partial class SystemServicesView : UserControl
 
     private async void OnLicenseLoginClick(object? sender, RoutedEventArgs e)
     {
+        if (ClientWorkspace.Active)
+        {
+            await WorkspaceDialogs.ExitAsync(TopLevel.GetTopLevel(this) as Window, true);
+            return;
+        }
         if (DataContext is not SystemServicesViewModel vm)
             return;
 
@@ -93,6 +98,11 @@ public partial class SystemServicesView : UserControl
 
     private async void OnLicenseLogoutClick(object? sender, RoutedEventArgs e)
     {
+        if (ClientWorkspace.Active)
+        {
+            await WorkspaceDialogs.ExitAsync(TopLevel.GetTopLevel(this) as Window, false);
+            return;
+        }
         if (DataContext is not SystemServicesViewModel vm)
             return;
 

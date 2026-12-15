@@ -23,21 +23,23 @@ internal static class YunfanLicenseGate
 
     public static Task<LicenseState?> VerifyAsync(bool forceVerify)
     {
-        var settings = LoadSettings();
+        var server = ClientWorkspace.Active ? LoadSettings().AuthServerUrl : LicenseStore.Load().ServerUrl;
         return Task.Run(() => LicenseAuthService.LoadUsableState(
-            settings.AuthServerUrl,
+            server,
             verifyIfDue: true,
             forceVerify: forceVerify));
     }
 
     public static async Task<bool> EnsureBeforeMainWindowAsync()
     {
+        ClientWorkspace.ReserveLegacyOwner(LicenseStore.Load());
         if (GetStartupAction() == LicenseStartupAction.PromptLogin)
             return await PromptLoginAsync("首次使用或本机尚未登录，请联网登录并获取授权后继续使用。");
 
         var state = await VerifyAsync(forceVerify: true);
         if (state is not null)
         {
+            if (!await ClientWorkspace.SelectAsync(state, WorkspaceDialogs.ConfirmMigrationAsync)) return false;
             SaveVerifiedState(state);
             return true;
         }
@@ -56,6 +58,7 @@ internal static class YunfanLicenseGate
         if (result is null)
             return false;
 
+        if (!await ClientWorkspace.SelectAsync(result.State, WorkspaceDialogs.ConfirmMigrationAsync)) return false;
         SaveLoginResult(result);
         return true;
     }
@@ -81,8 +84,10 @@ internal static class YunfanLicenseGate
 
     public static (string ServerUrl, string Account, string Password) GetLoginDefaults()
     {
-        var settings = LoadSettings();
         var state = LicenseStore.Load();
+        if (!ClientWorkspace.Active)
+            return (LicenseServerTrust.LoginAddress(state.ServerUrl, state), state.AccountUsername, "");
+        var settings = LoadSettings();
         var serverUrl = LicenseServerTrust.LoginAddress(settings.AuthServerUrl, state);
         var account = FirstNonEmpty(state.AccountUsername, state.Email, state.LicenseKey, settings.AuthAccount);
         return (serverUrl, account, LicenseSettingsBridge.ResolveSavedPassword(settings));

@@ -619,6 +619,7 @@ public sealed class WeixinAutomationConfigLoader : IWeixinAutomationConfigLoader
 
     private static IEnumerable<string> EnumerateDesktopGlobalConfigCandidates()
     {
+        if (AppContext.GetData("Yunfan.ClientWorkspace.Root") != null) yield break;
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (!string.IsNullOrWhiteSpace(localAppData))
         {
@@ -628,7 +629,7 @@ public sealed class WeixinAutomationConfigLoader : IWeixinAutomationConfigLoader
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrWhiteSpace(userProfile))
         {
-            yield return Path.Combine(userProfile, ".weixin_channel_tool", "settings.json");
+            yield return Path.Combine(WeixinRuntimePaths.UserDataRootDirectory, "settings.json");
         }
     }
 

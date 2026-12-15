@@ -213,7 +213,7 @@ internal static class CompanyNameCatalog
         return string.Empty;
     }
 
-    private static string UserDirectory => Path.Combine(
+    private static string UserDirectory => ClientWorkspace.Root is { } root ? Path.Combine(root, "company") : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         ".registration_pdf");
 

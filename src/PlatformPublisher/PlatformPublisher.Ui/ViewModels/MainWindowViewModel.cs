@@ -2178,10 +2178,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             }
         }
         var company = info.GetValueOrDefault("制作公司", string.Empty);
-        var legacyPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".weixin_channel_tool",
-            "settings.json");
+        var legacyPath = KuaishouLegacyConfigImporter.DefaultSettingsPath;
         if (File.Exists(legacyPath))
         {
             try

@@ -1,4 +1,4 @@
-﻿namespace TikTokPublisher.Core.Services;
+namespace TikTokPublisher.Core.Services;
 
 /// <summary>TikTok Publisher 独立应用数据目录（与旧 Python 客户端路径无关）。</summary>
 public static class AppPaths
@@ -11,7 +11,8 @@ public static class AppPaths
     internal static string? DataRootOverride { get; set; }
 
     public static string DataRoot =>
-        string.IsNullOrWhiteSpace(DataRootOverride) ? DefaultDataRoot : DataRootOverride;
+        !string.IsNullOrWhiteSpace(DataRootOverride) ? DataRootOverride :
+        ClientWorkspace.Root is { } root ? Path.Combine(root, "tiktok") : DefaultDataRoot;
 
     public static string AccountsFile => Path.Combine(DataRoot, "accounts.json");
     public static string AccountConfigSyncStateFile => Path.Combine(DataRoot, "account-config-sync.json");

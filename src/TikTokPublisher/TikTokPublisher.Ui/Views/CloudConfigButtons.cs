@@ -9,7 +9,7 @@ using TikTokPublisher.Ui.ViewModels;
 
 namespace TikTokPublisher.Ui.Views;
 
-public sealed class CloudConfigButtons : UserControl
+public sealed partial class CloudConfigButtons : UserControl
 {
     private readonly Button _upload;
     private readonly Button _download;
@@ -27,7 +27,17 @@ public sealed class CloudConfigButtons : UserControl
         _upload = CreateButton("M5,18 A4,4 0 0 1 5,10 A6,6 0 0 1 17,9 A4.5,4.5 0 0 1 19,18 M12,21 L12,10 M8,14 L12,10 L16,14");
         _download = CreateButton("M5,18 A4,4 0 0 1 5,10 A6,6 0 0 1 17,9 A4.5,4.5 0 0 1 19,18 M12,10 L12,22 M8,18 L12,22 L16,18");
         _downloadHost = new Border { Child = _download };
-        Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { _upload, _downloadHost } };
+        _localExport = CreateButton("M9,8 H3 V21 H21 V8 H15 M12,15 V2 M7,7 L12,2 L17,7");
+        _localImport = CreateButton("M9,8 H3 V21 H21 V8 H15 M12,2 V16 M7,11 L12,16 L17,11");
+        SetLabel(_localExport, "导出账号配置到本地文件");
+        SetLabel(_localImport, "从本地文件导入账号配置");
+        _localExport.Click += async (_, _) => await TransferAsync(importing: false);
+        _localImport.Click += async (_, _) => await TransferAsync(importing: true);
+        Content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 4,
+            Children = { _upload, _downloadHost, _localExport, _localImport }
+        };
         _upload.Click += async (_, _) => await RunAsync(true);
         _download.Click += async (_, _) => await RunAsync(false);
         Loaded += async (_, _) => await RefreshAsync();
@@ -36,11 +46,12 @@ public sealed class CloudConfigButtons : UserControl
         UpdateButtons();
     }
 
-    public void Configure(SystemServicesViewModel vm, Func<Task<IKuaishouCloudConfigSection>>? kuaishou = null)
+    public void Configure(SystemServicesViewModel vm, Func<Task<IKuaishouCloudConfigSection>>? kuaishou = null, Func<bool>? busy = null)
     {
         if (_vm is not null) _vm.PropertyChanged -= OnServicesChanged;
         _vm = vm;
         _kuaishou = kuaishou;
+        _tasksRunning = busy;
         _platform = kuaishou is null ? "TikTok" : "快手";
         vm.PropertyChanged += OnServicesChanged;
         SetLabel(_upload, $"上传{_platform}配置到云端");
@@ -108,6 +119,7 @@ public sealed class CloudConfigButtons : UserControl
     private void UpdateButtons(string? failure = null)
     {
         _upload.IsEnabled = !_busy && _vm?.CloudConfigSyncEnabled == true;
+        _localExport.IsEnabled = _localImport.IsEnabled = _upload.IsEnabled;
         _download.IsEnabled = _upload.IsEnabled && _hasBackup;
         ToolTip.SetTip(_downloadHost, _hasBackup ? $"从云端下载{_platform}配置" :
             failure ?? (_vm?.CloudConfigSyncEnabled == true ? "暂无云端备份" : "请先登录软件账号"));

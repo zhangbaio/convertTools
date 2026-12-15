@@ -153,8 +153,10 @@ public partial class MainWindow : Window
                 return new(tiktok.Records, tiktok.Issues.Append($"快手：读取记录失败，{ex.Message}").ToArray());
             }
         });
-        AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices);
-        KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync);
+        bool TransferringBlocked() => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
+            _viewModel.DramaDownload.IsDownloading || _accountLoginAttempts.Count > 0;
+        AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, busy: TransferringBlocked);
+        KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync, TransferringBlocked);
         _viewModel.SystemServices.ConfigImported += () =>
         {
             _viewModel.ReloadAccountsFromDisk();
@@ -429,6 +431,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            if (!_exitReady) ClientWorkspace.CancelExit();
             _exitPending = false;
         }
     }
@@ -519,7 +522,7 @@ public partial class MainWindow : Window
                 state = null;
             }
             var current = LicenseStore.Load();
-            if (state is not null)
+            if (state is not null && ClientWorkspace.Matches(state))
             {
                 if (current.Token != state.Token)
                     return "授权账号已变更，请重新刷新。";
@@ -528,7 +531,7 @@ public partial class MainWindow : Window
                 return "授权状态已刷新。";
             }
 
-            if (current.IsActivated() && current.Token != previousToken)
+            if (current.IsActivated() && ClientWorkspace.Matches(current) && current.Token != previousToken)
                 return "授权账号已变更，请重新刷新。";
             _licenseVerifyTimer?.Stop();
             _viewModel.StopXingeRemoteCommandService();
@@ -554,6 +557,13 @@ public partial class MainWindow : Window
         _iqiyiWorkspace.Cancel();
         HideForLicenseGate();
 
+        if (ClientWorkspace.Active)
+        {
+            _licenseRequiresClose = true;
+            ClientWorkspace.RequestExit(true);
+            Close();
+            return;
+        }
         var loggedIn = await ShowLicenseLoginDialogAsync(message, standalone: true);
         if (loggedIn)
         {

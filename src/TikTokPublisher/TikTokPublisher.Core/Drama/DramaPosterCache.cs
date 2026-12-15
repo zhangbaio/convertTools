@@ -21,7 +21,9 @@ public static class DramaPosterCache
     private static readonly SemaphoreSlim Gate = new(6, 6);
     private static readonly Lazy<HttpClient> SharedHttp = new(CreateHttpClient);
 
-    public static string DefaultCacheDirectory => Path.Combine(
+    public static string DefaultCacheDirectory => Services.ClientWorkspace.Active
+        ? Path.Combine(Services.AppPaths.DataRoot, "poster-cache")
+        : Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "TikTokPublisher",
         "poster-cache");

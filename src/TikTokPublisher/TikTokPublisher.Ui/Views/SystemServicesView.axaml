@@ -34,6 +34,7 @@
                 <StackPanel Spacing="12">
                     <TextBlock Text="当前账号" Classes="configurationHeading" />
                     <TextBlock Text="{Binding AuthorizationAccount}" FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock Text="账号、发布配置和队列保存在当前账号的本地工作区。更换账号将重启客户端。" TextWrapping="Wrap" Foreground="#64748B" />
                     <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
                         <Button Content="{Binding AuthorizationLoginLabel}" Click="OnLicenseLoginClick"
                                 Classes="primaryAction" IsEnabled="{Binding !IsBusy}" />
