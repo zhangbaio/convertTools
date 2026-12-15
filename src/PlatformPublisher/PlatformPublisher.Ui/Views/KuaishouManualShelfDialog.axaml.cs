@@ -152,9 +152,9 @@ public partial class KuaishouManualShelfDialog : Window
 
 public sealed partial class KuaishouManualShelfRow(KuaishouShelfTarget target) : ObservableObject
 {
-    [ObservableProperty] private bool _isSelected = true;
-    [ObservableProperty] private bool _canSelect = true;
-    [ObservableProperty] private string _result = "";
+    [ObservableProperty] private bool _isSelected = target.SkipReason.Length == 0;
+    [ObservableProperty] private bool _canSelect = target.SkipReason.Length == 0;
+    [ObservableProperty] private string _result = target.SkipReason;
 
     public KuaishouShelfTarget Target { get; } = target;
     public string Caption => $"{Target.Title}（{Target.SeriesId}）";

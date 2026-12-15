@@ -28,6 +28,11 @@ public static class PlatformDatabaseInitializer
               account_id TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT NULL,
               schema_version INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL,
               PRIMARY KEY(account_id,key));
+            CREATE TABLE IF NOT EXISTS kuaishou_shelf_skips(
+              account_id TEXT NOT NULL, scope TEXT NOT NULL, series_id TEXT NOT NULL,
+              title TEXT NOT NULL, version TEXT NOT NULL, error_code TEXT NOT NULL, reason TEXT NOT NULL,
+              first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+              PRIMARY KEY(account_id,scope,series_id));
             CREATE TABLE IF NOT EXISTS kuaishou_online_cache(
               account_id TEXT NOT NULL, scope TEXT NOT NULL, item TEXT NOT NULL,
               payload BLOB NOT NULL, saved_at INTEGER NOT NULL,

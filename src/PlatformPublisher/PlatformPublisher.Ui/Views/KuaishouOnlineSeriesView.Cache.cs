@@ -23,6 +23,8 @@ public partial class KuaishouOnlineSeriesView
         internal Vector Offset;
         internal string[] Selection = [];
         internal readonly List<string[]> Results = [];
+        internal KuaishouShelfReport? ShelfReport;
+        internal bool HasReport => Results.Count > 0 || ShelfReport?.Items.Count > 0;
 
         internal void Stop()
         {
@@ -113,7 +115,7 @@ public partial class KuaishouOnlineSeriesView
             Sale.SelectedItem = state.Sale;
             Audit.SelectedItem = state.Audit;
             _selected.UnionWith(state.Selection);
-            Report.IsVisible = state.Results.Count > 0;
+            Report.IsVisible = state.HasReport;
             RenderAt(state.Offset);
             Status.Text = state.Message;
             Busy(false);

@@ -38,6 +38,7 @@ public partial class KuaishouOnlineSeriesView : UserControl
     {
         var syncing = _state?.Sync != null;
         Stop.IsVisible = busy || syncing;
+        Report.IsEnabled = !busy;
         Reload.IsEnabled = !busy && !syncing && _service != null;
         Actions.IsEnabled = !busy && CanWrite;
         Rows.IsEnabled = !busy;
@@ -65,7 +66,7 @@ public partial class KuaishouOnlineSeriesView : UserControl
             {
                 _operation = null;
                 Busy(false);
-                Report.IsVisible = _state?.Results.Count > 0;
+                Report.IsVisible = _state?.HasReport == true;
                 if (_all.Count == 0) Empty.Text = _service == null ? "请检查账号和接口站点" : "暂无剧集";
             }
         }
@@ -80,7 +81,7 @@ public partial class KuaishouOnlineSeriesView : UserControl
             box.ItemsSource = options;
             box.SelectedIndex = Math.Max(0, Array.IndexOf(options, previous));
         }
-        Set(Sale, new[] { "已上架", "已下架", "待上架" }.Concat(_all.Select(x => x.Sale)));
+        Set(Sale, new[] { "已上架", "已下架", "上架中" }.Concat(_all.Select(x => x.Sale)));
         Set(Audit, new[] { "待提交", "审核中", "审核通过", "审核未通过" }.Concat(_all.Select(x => x.Audit)));
     }
 

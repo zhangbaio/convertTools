@@ -59,6 +59,8 @@ public sealed class KuaishouOnlineQueueProcessor
                             onlineCount++;
                             progress?.Report($"{platform.DisplayName()}：新版短剧《{item.Title}》已自动上架。");
                         }
+                        else if (item.LastError?.StartsWith("自动跳过", StringComparison.Ordinal) == true)
+                            progress?.Report($"《{item.Title}》{item.LastError}");
                         continue;
                     }
                     if (shelf is null)
@@ -146,14 +148,24 @@ public sealed class KuaishouOnlineQueueProcessor
         }
         else if (row.CanShelf)
         {
-            changed = await shelf.SetOnlineAsync(id, ct);
-            item.Status = "online";
-            item.LastError = "";
+            try
+            {
+                changed = await shelf.SetOnlineAsync(id, ct);
+                item.Status = "online";
+                item.LastError = "";
+            }
+            catch (ShelfBlockedException ex)
+            {
+                item.Status = "audit_passed";
+                item.LastError = ex.Message;
+                item.NextCheckAt = NextCheck(config);
+            }
         }
         else
         {
             item.Status = row.AuditStatus == KuaishouNativeShelfApiClient.Published ? "audit_passed" : "pending_audit";
-            item.LastError = row.Scheduled ? "已预约上架" :
+            item.LastError = row.ShelfStatus == KuaishouNativeShelfApiClient.GoingOnline ? "上架中，请等待平台生效" :
+                row.Remembered != null ? row.BlockReason : row.Scheduled ? "已预约上架" :
                 item.Status == "audit_passed" ? "平台当前未开放上架操作" : "";
             item.NextCheckAt = NextCheck(config);
         }

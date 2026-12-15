@@ -35,6 +35,11 @@ internal sealed class KuaishouOnlineCache(PlatformDatabase database)
             if (snapshot?.Rows == null || snapshot.Rows.Any(x => x is null || string.IsNullOrEmpty(x.Id)
                 || x.Title == null || x.Cover == null || x.Reason == null || x.Created == null ||
                 x.Audit == null || x.Sale == null || x.Category == null)) return null;
+            // Older snapshots displayed native status 3 as waiting for manual listing.
+            for (var i = 0; i < snapshot.Rows.Length; i++)
+                if (snapshot.Rows[i] is { ShelfStatus: 0, Sale: "待上架" } old)
+                    snapshot.Rows[i] = old with { ShelfStatus = KuaishouNativeShelfApiClient.GoingOnline,
+                        Sale = "上架中", CanShelf = false, ShelfBlock = "上架中" };
             return snapshot;
         }, ct);
     }

@@ -8,9 +8,8 @@ namespace PlatformPublisher.Desktop.Views;
 
 public partial class KuaishouShelfConfirmWindow : Window
 {
-    private readonly Dictionary<string, Task<Bitmap>> _covers = new();
-    private Func<Uri, CancellationToken, Task<Bitmap>>? _thumbnail;
-    private CancellationToken _token;
+    private ShelfDialogCovers? _covers;
+    internal SavedShelfSkip? ReleaseRequested { get; private set; }
 
     public KuaishouShelfConfirmWindow() => InitializeComponent();
 
@@ -18,8 +17,7 @@ public partial class KuaishouShelfConfirmWindow : Window
         Func<Uri, CancellationToken, Task<Bitmap>> thumbnail, CancellationToken ct)
     {
         using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        _token = life.Token;
-        _thumbnail = thumbnail;
+        _covers = new(thumbnail, life.Token);
         var edition = plan.Platform == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版";
         Account.Text = $"{plan.Identity.Nickname}（UID {plan.Identity.UserId}） · {edition} · 新平台";
         Scope.Text = plan.All ? "当前账号全部可上架剧集，忽略页面筛选和勾选" : "仅限本次选择的剧集";
@@ -28,8 +26,34 @@ public partial class KuaishouShelfConfirmWindow : Window
         Empty.IsVisible = plan.Targets.Length == 0;
         Confirm.IsEnabled = !Empty.IsVisible;
         Skipped.IsVisible = plan.Skipped.Length > 0;
-        Skipped.Header = $"跳过 {plan.Skipped.Length} 部 · 查看原因";
-        Reasons.Text = string.Join("\n", plan.Skipped.Select(x => $"《{x.Row.Title}》  ID {x.Row.Id}   ·   {x.Message}"));
+        Skipped.Header = $"自动跳过 {plan.Skipped.Length} 部 · 查看原因";
+        foreach (var item in plan.Skipped)
+        {
+            var line = new DockPanel();
+            if (item.Saved is { } entry)
+            {
+                var release = new Button
+                {
+                    Content = "解除跳过", Classes = { "secondaryAction", "compactAction", "onlineAction" },
+                    Margin = new Avalonia.Thickness(8, 0, 8, 0)
+                };
+                ToolTip.SetTip(release, "解除后重新核验，不会直接上架。下次定时检查也会恢复处理。");
+                release.Click += (_, _) =>
+                {
+                    ReleaseRequested = entry;
+                    Close(false);
+                };
+                DockPanel.SetDock(release, Dock.Right);
+                line.Children.Add(release);
+            }
+            line.Children.Add(new SelectableTextBlock
+            {
+                Text = $"《{item.Row.Title}》  ID {item.Row.Id}   ·   {item.Message}",
+                TextWrapping = Avalonia.Media.TextWrapping.Wrap, LineHeight = 22,
+                VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+            });
+            Reasons.Children.Add(line);
+        }
         Skipped.IsExpanded = Empty.IsVisible && Skipped.IsVisible;
         SizeChanged += (_, e) => ReasonsScroll.MaxHeight = Math.Clamp(e.NewSize.Height - 460, 64, 170);
         if (owner.Screens.ScreenFromWindow(owner) is { } screen)
@@ -41,33 +65,13 @@ public partial class KuaishouShelfConfirmWindow : Window
         finally
         {
             life.Cancel();
-            foreach (var task in _covers.Values) _ = ReleaseAsync(task);
+            _covers.Dispose();
         }
     }
 
-    private async void CoverChanged(object? sender, EventArgs e)
+    private void CoverChanged(object? sender, EventArgs e)
     {
-        if (sender is not Image image) return;
-        image.Source = null;
-        if (_thumbnail == null || _token.IsCancellationRequested || image.DataContext is not KuaishouOnlineSeries row ||
-            !Uri.TryCreate(row.Cover, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
-            uri.IsLoopback || uri.HostNameType != UriHostNameType.Dns) return;
-        if (!_covers.TryGetValue(row.Cover, out var task)) _covers[row.Cover] = task = _thumbnail(uri, _token);
-        try
-        {
-            var bitmap = await task;
-            if (!_token.IsCancellationRequested && ReferenceEquals(image.DataContext, row)) image.Source = bitmap;
-        }
-        catch (Exception) when (task.IsCanceled || task.IsFaulted)
-        {
-            if (!_token.IsCancellationRequested) ToolTip.SetTip(image, "封面加载失败");
-        }
-    }
-
-    private static async Task ReleaseAsync(Task<Bitmap> task)
-    {
-        try { (await task).Dispose(); }
-        catch when (!task.IsCompletedSuccessfully) { }
+        if (sender is Image image) _covers?.Load(image, image.DataContext as KuaishouOnlineSeries);
     }
 
     private void Cancel(object? sender, RoutedEventArgs e) => Close(false);

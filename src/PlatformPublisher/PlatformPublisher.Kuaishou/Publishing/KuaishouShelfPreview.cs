@@ -7,7 +7,7 @@ using Native = PlatformPublisher.Kuaishou.Publishing.KuaishouNativeShelfApiClien
 namespace PlatformPublisher.Kuaishou.Publishing;
 
 internal enum ShelfDecision { Online, Pending, Skipped, Failed }
-internal sealed record ShelfDetail(Row Row, ShelfDecision Decision, string Message);
+internal sealed record ShelfDetail(Row Row, ShelfDecision Decision, string Message, SavedShelfSkip? Saved = null);
 internal sealed record KuaishouShelfPreview(KuaishouOperatorIdentity Identity, PublishPlatform Platform,
     bool All, Row[] Targets, ShelfDetail[] Skipped);
 
@@ -29,17 +29,14 @@ public sealed partial class KuaishouOnlineSeriesService
         var skipped = new List<ShelfDetail>();
         if (selected == null)
         {
-            foreach (var status in new[] { Native.Offline, Native.PendingShelf })
-            {
-                var results = await ReadAsync(gateway, null, ct, request: (page, size) =>
-                    JsonSerializer.Serialize(new
-                    {
-                        seriesStatus = status, seriesAuditStatus = Native.Published,
-                        pageQueryParam = new { pageIndex = page, pageSize = size }
-                    }));
-                foreach (var row in results)
-                    if (row.Sale != "已上架") rows[row.Id] = row;
-            }
+            var results = await ReadAsync(gateway, null, ct, request: (page, size) =>
+                JsonSerializer.Serialize(new
+                {
+                    seriesStatus = Native.Offline, seriesAuditStatus = Native.Published,
+                    pageQueryParam = new { pageIndex = page, pageSize = size }
+                }));
+            foreach (var row in results)
+                if (row.ShelfStatus == Native.Offline) rows[row.Id] = row;
         }
         else
         {
@@ -60,12 +57,24 @@ public sealed partial class KuaishouOnlineSeriesService
         var targets = new List<Row>();
         foreach (var row in rows.Values)
         {
-            if (!row.CanShelf) skipped.Add(new(row, ShelfDecision.Skipped, row.ShelfBlock));
+            if (row.ShelfStatus is Native.Online or Native.GoingOnline) continue;
+            if (!row.CanShelf) skipped.Add(new(row, ShelfDecision.Skipped, row.ShelfBlock, row.Remembered));
             else if (Native.IsAwaitingConfirmation(identity.UserId, row.Id))
                 skipped.Add(new(row, ShelfDecision.Pending, "刚提交过上架请求，请刷新核对售卖状态"));
             else targets.Add(row);
         }
         return new(identity, edition, selected == null, targets.ToArray(), skipped.ToArray());
+    }
+
+    internal async Task ReleaseSkipAsync(KuaishouShelfPreview plan, SavedShelfSkip saved, CancellationToken ct)
+    {
+        var (session, identity) = await Shelf.OpenVerifiedAsync(ct);
+        using (session)
+        {
+            if (identity.UserId != plan.Identity.UserId || platform != plan.Platform || session.ShelfSkips == null)
+                throw new InvalidOperationException("无法核实原账号，请重新打开上架窗口。");
+            await session.ShelfSkips.ReleaseAsync(saved, ct);
+        }
     }
 
     internal async Task ExecuteShelfAsync(KuaishouShelfPreview plan, Action<ShelfDetail> report, CancellationToken ct)
@@ -115,7 +124,8 @@ internal sealed partial class KuaishouNativeShelfApiClient
             var current = await ReadAsync(id, ct);
             if (current is not { } row)
                 return new(target, ShelfDecision.Skipped, "未找到剧集");
-            if (!row.CanShelf) return new(target, ShelfDecision.Skipped, row.BlockReason);
+            if (row.ShelfStatus == GoingOnline) return new(target, ShelfDecision.Pending, "上架中，请等待平台生效");
+            if (!row.CanShelf) return new(target, ShelfDecision.Skipped, row.BlockReason, row.Remembered);
             if (row.Title != target.Title) return new(target, ShelfDecision.Skipped, "剧名已变化，请重新核对");
             if (IsAwaitingConfirmation(user, target.Id))
                 return new(target, ShelfDecision.Pending, "已提交过请求，请刷新核对");
@@ -124,7 +134,7 @@ internal sealed partial class KuaishouNativeShelfApiClient
             var accepted = false;
             try
             {
-                await SubmitAsync(id, ct);
+                await SubmitAsync(row, ct);
                 accepted = true;
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or TimeoutException or OperationCanceledException)
@@ -151,6 +161,10 @@ internal sealed partial class KuaishouNativeShelfApiClient
             return new(target, ShelfDecision.Pending, accepted
                 ? "平台已接受提交，上架可能延迟，请刷新售卖状态"
                 : "未收到明确提交结果，请刷新售卖状态，勿重复提交");
+        }
+        catch (ShelfBlockedException ex)
+        {
+            return new(target, ShelfDecision.Skipped, ex.Message, ex.Saved);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
         {

@@ -178,7 +178,7 @@ public sealed class KuaishouScheduledShelfService
                     progress?.Report($"正在上架：{row.Title}");
                     if (nativeClient is null)
                         await client.SetOnlineAsync(gateway, row.SeriesId, cancellationToken);
-                    else if (!await nativeClient.SetOnlineAsync(KuaishouNativeDraftUpload.ParseId(row.SeriesId), cancellationToken, onlyOffline: true))
+                    else if (!await nativeClient.SetOnlineAsync(KuaishouNativeDraftUpload.ParseId(row.SeriesId), cancellationToken))
                     {
                         skipped++;
                         progress?.Report($"短剧已上架，跳过：{row.Title}");
@@ -186,6 +186,11 @@ public sealed class KuaishouScheduledShelfService
                     }
                     shelved++;
                     progress?.Report($"已上架：{row.Title}");
+                }
+                catch (ShelfBlockedException ex)
+                {
+                    skipped++;
+                    progress?.Report($"{ex.Message} · {row.Title}");
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -215,10 +220,10 @@ public sealed class KuaishouScheduledShelfService
         KuaishouNativeShelfApiClient client, int page, CancellationToken ct)
     {
         var (rows, raw) = await client.ListOfflinePageAsync(page, KuaishouShelfApi.PageSize, ct);
-        return (rows.Select(row => new KuaishouShelfApi.Candidate(
+        return (rows.Where(row => row.ShelfStatus == KuaishouNativeShelfApiClient.Offline).Select(row => new KuaishouShelfApi.Candidate(
             row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), row.Title, row.AuditStatus, row.ShelfStatus,
-            row.CanShelf && row.ShelfStatus == KuaishouNativeShelfApiClient.Offline,
-            row.Scheduled ? "已预约上架" : "")).ToArray(), raw);
+            row.CanShelf,
+            row.BlockReason)).ToArray(), raw);
     }
 
     private static string ListUrl(int pageNum) =>

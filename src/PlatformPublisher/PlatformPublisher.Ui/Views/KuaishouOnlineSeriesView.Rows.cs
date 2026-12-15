@@ -33,7 +33,7 @@ public partial class KuaishouOnlineSeriesView
         {
             "已上架" or "审核通过" or "发布成功" => ("#087652", "#E5F8F0"),
             "审核未通过" => ("#C92C34", "#FFF0EF"),
-            "审核中" or "待上架" => ("#A4570A", "#FFF5DE"),
+            "审核中" or "上架中" => ("#A4570A", "#FFF5DE"),
             _ => ("#4B5E77", "#EDF2F8")
         };
         return new Border
@@ -92,7 +92,10 @@ public partial class KuaishouOnlineSeriesView
                         Children = { title, Label("ID  " + row.Id, "#63748B") } }
                 }
             });
-            Cell(2, Badge(row.Sale));
+            var sale = Badge(row.Sale);
+            if (row.ShelfBlock.StartsWith("自动跳过", StringComparison.Ordinal))
+                ToolTip.SetTip(sale, row.ShelfBlock);
+            Cell(2, sale);
             Cell(3, Badge(row.Audit));
             Cell(4, ReasonCell(row.DisplayReason, row.Reason));
 

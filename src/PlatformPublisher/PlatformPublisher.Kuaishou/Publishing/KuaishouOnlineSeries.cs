@@ -7,6 +7,8 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 public sealed record KuaishouOnlineSeries(string Id, string Title, string Cover, string Sale, string Audit,
     string Reason, string Category, string Created, bool CanShelf, bool Editable)
 {
+    public int ShelfStatus { get; init; }
+    internal SavedShelfSkip? Remembered { get; init; }
     public string ShelfBlock { get; init; } = "";
     public string Author { get; init; } = "";
     public string AuthorId { get; init; } = "";
@@ -71,9 +73,14 @@ public sealed partial class KuaishouOnlineSeriesService(KuaishouPersonalConfig c
             if (items.ValueKind != JsonValueKind.Array)
                 throw new InvalidOperationException("快手剧集列表响应不完整，请刷新。");
             var batch = new List<KuaishouOnlineSeries>(size);
+            var saved = gateway.ShelfSkips is { } skips
+                ? await skips.MatchAsync(items.EnumerateArray().Select(KuaishouNativeShelfApiClient.ParseRow)
+                    .DistinctBy(x => x.Id).Select(x => x.Observation), ct) : null;
             foreach (var item in items.EnumerateArray())
             {
                 var row = Parse(item);
+                if (row.ShelfStatus == KuaishouNativeShelfApiClient.Offline && saved != null && saved.TryGetValue(row.Id, out var entry))
+                    row = row with { CanShelf = false, ShelfBlock = $"自动跳过 · {entry.Reason}", Remembered = entry };
                 if (rows.TryAdd(row.Id, row)) batch.Add(row);
             }
             progress?.Report(rows.Count);
@@ -104,11 +111,15 @@ public sealed partial class KuaishouOnlineSeriesService(KuaishouPersonalConfig c
             2 => "审核中",
             _ => Text(item, "seriesAuditStatusDesc", "auditStatusDesc") is { Length: > 0 } desc ? desc : $"状态 {audit}"
         };
-        var selling = sale switch
-        {
-            1 => "已上架", 2 => "已下架", 3 => "待上架",
-            _ => Text(item, "seriesStatusDesc", "sellingStatusDesc") is { Length: > 0 } desc ? desc : $"状态 {sale}"
-        };
+        var selling = Text(item, "seriesStatusDesc", "sellingStatusDesc");
+        if (selling.Length == 0)
+            selling = sale switch
+            {
+                KuaishouNativeShelfApiClient.Online => "已上架",
+                KuaishouNativeShelfApiClient.Offline => "已下架",
+                KuaishouNativeShelfApiClient.GoingOnline => "上架中",
+                _ => $"状态 {sale}"
+            };
         var reasons = new List<string>
         {
             Text(item, "rejectReason", "auditFailReason", "seriesAuditReason", "auditReason", "failReason"),
@@ -131,6 +142,7 @@ public sealed partial class KuaishouOnlineSeriesService(KuaishouPersonalConfig c
             Text(item, "coverImgUrl", "coverUrl", "seriesCoverUrl", "courseCoverUrl", "coverImg", "posterImgUrl"),
             selling, status, string.Join("；", reasons.Where(x => x.Length > 0).Distinct()), category, created, shelf.CanShelf, audit == 5 && Field(item, "canEdit").ValueKind == JsonValueKind.True)
         {
+            ShelfStatus = sale,
             ShelfBlock = shelf.BlockReason,
             Author = Text(item, "creatorName"),
             AuthorId = Text(item, "creatorUid"),

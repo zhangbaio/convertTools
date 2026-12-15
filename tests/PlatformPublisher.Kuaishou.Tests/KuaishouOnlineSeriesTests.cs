@@ -7,6 +7,20 @@ namespace PlatformPublisher.Kuaishou.Tests;
 
 public sealed class KuaishouOnlineSeriesTests
 {
+    [Theory]
+    [InlineData("", "上架中")]
+    [InlineData("平台处理中", "平台处理中")]
+    public void Uses_native_status_description_with_fallback(string description, string expected)
+    {
+        var row = KuaishouOnlineSeriesService.Parse(JsonSerializer.SerializeToElement(new
+        {
+            seriesId = 77, seriesStatus = 3, seriesStatusDesc = description, seriesAuditStatus = 4, canOnlineOffline = true
+        }));
+        Assert.Equal(expected, row.Sale);
+        Assert.False(row.CanShelf);
+        Assert.Equal("上架中", row.ShelfBlock);
+    }
+
     [Fact]
     public void LegacyIsRejectedBeforeOpeningASession()
     {
@@ -50,7 +64,7 @@ public sealed class KuaishouOnlineSeriesTests
 
     [Theory]
     [InlineData(4, 2, true, 0, true)]
-    [InlineData(4, 3, true, 0, true)]
+    [InlineData(4, 3, true, 0, false)]
     [InlineData(4, 1, true, 0, false)]
     [InlineData(4, 2, false, 0, false)]
     [InlineData(4, 2, true, 100, false)]

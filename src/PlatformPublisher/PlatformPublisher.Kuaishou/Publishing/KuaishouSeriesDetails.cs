@@ -31,7 +31,12 @@ public sealed partial class KuaishouOnlineSeriesService
         }), ct);
         var item = Field(data, "data").EnumerateArray().SingleOrDefault(x => Text(x, "seriesId") == id);
         if (item.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("未找到当前账号的剧集。");
-        return Parse(item);
+        var series = Parse(item);
+        if (gateway.ShelfSkips is not { } store) return series;
+        var matches = await store.MatchAsync([KuaishouNativeShelfApiClient.ParseRow(item).Observation], ct);
+        return series.ShelfStatus == KuaishouNativeShelfApiClient.Offline && matches.TryGetValue(series.Id, out var entry)
+            ? series with { CanShelf = false, ShelfBlock = $"自动跳过 · {entry.Reason}", Remembered = entry }
+            : series;
     }
 
     internal static async Task<KuaishouSeriesInfo> ReadInfoAsync(IKuaishouKdjGateway gateway, string id, CancellationToken ct)

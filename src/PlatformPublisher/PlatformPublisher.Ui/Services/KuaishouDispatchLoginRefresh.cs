@@ -12,9 +12,9 @@ internal sealed class KuaishouDispatchLoginRefresh(
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
     private readonly object _gate = new();
     private readonly Dictionary<(string Account, string Edition), Target> _targets = new();
-    private DateTimeOffset _nextStart;
+    private const int MaxConcurrentProbes = 3;
     private DateTimeOffset _firstCycle;
-    private Target? _running;
+    private readonly HashSet<string> _running = new(StringComparer.OrdinalIgnoreCase);
     private Task? _loop;
 
     private sealed class Target(Snapshot snapshot, DateTimeOffset due)
@@ -30,7 +30,8 @@ internal sealed class KuaishouDispatchLoginRefresh(
     public void Start(CancellationToken stop)
     {
         lock (_gate)
-            _loop ??= Task.Run(() => RunAsync(stop), stop);
+            _loop ??= Task.Run(() => Task.WhenAll(Enumerable.Range(0, MaxConcurrentProbes)
+                .Select(_ => RunAsync(stop))), stop);
     }
 
     private async Task RunAsync(CancellationToken stop)
@@ -38,12 +39,14 @@ internal sealed class KuaishouDispatchLoginRefresh(
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
         {
-            do
+            while (!stop.IsCancellationRequested)
             {
                 var pending = Tick(DateTimeOffset.UtcNow, stop);
-                if (pending is not null)
+                if (pending != null)
                     await pending.ConfigureAwait(false);
-            } while (await timer.WaitForNextTickAsync(stop).ConfigureAwait(false));
+                else if (!await timer.WaitForNextTickAsync(stop).ConfigureAwait(false))
+                    break;
+            }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
@@ -109,7 +112,7 @@ internal sealed class KuaishouDispatchLoginRefresh(
     {
         lock (_gate)
         {
-            if (_running is not null || now < _nextStart || stop.IsCancellationRequested) return null;
+            if (_running.Count >= MaxConcurrentProbes || stop.IsCancellationRequested) return null;
             Target? next = null;
             var idle = 0;
             var index = 0;
@@ -118,7 +121,8 @@ internal sealed class KuaishouDispatchLoginRefresh(
                 if (target.Busy || target.Due <= now)
                     CheckQueue(target);
                 if (target.Busy) continue;
-                if (target.Due <= now && (next is null || target.Due < next.Due))
+                if (target.Due <= now && !_running.Contains(target.Snapshot.Key.Account) &&
+                    (next is null || target.Due < next.Due))
                 {
                     next = target;
                     index = idle;
@@ -131,8 +135,7 @@ internal sealed class KuaishouDispatchLoginRefresh(
             var first = next.Snapshot.CheckedAt is null && next.Due != DateTimeOffset.MinValue;
             var slot = _firstCycle + Interval * index / idle;
             next.Due = first && slot > now ? slot : now + Interval;
-            _nextStart = now.AddSeconds(first ? 2 : 1);
-            _running = next;
+            _running.Add(next.Snapshot.Key.Account);
             next.Request = CancellationTokenSource.CreateLinkedTokenSource(stop);
             return Task.Run(() => ProbeAsync(next, next.Request.Token));
         }
@@ -178,7 +181,7 @@ internal sealed class KuaishouDispatchLoginRefresh(
             {
                 target.Request?.Dispose();
                 target.Request = null;
-                _running = null;
+                _running.Remove(key.Account);
             }
         }
     }

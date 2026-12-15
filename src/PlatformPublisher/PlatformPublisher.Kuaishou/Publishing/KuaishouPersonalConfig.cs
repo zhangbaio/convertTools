@@ -223,8 +223,11 @@ public sealed class KuaishouPersonalConfig
     [JsonIgnore] public string StorageAccountId { get; private set; } = string.Empty;
     [JsonIgnore] public PublishPlatform StoragePlatform { get; private set; } = PublishPlatform.KuaishouPersonalRevenue;
 
-    public static void ConfigureDatabase(AccountJsonSettingStore store, KuaishouCredentialStore credentialStore)
+    internal static PlatformDatabase? ShelfDatabase { get; private set; }
+
+    public static void ConfigureDatabase(AccountJsonSettingStore store, KuaishouCredentialStore credentialStore, PlatformDatabase? database = null)
     {
+        ShelfDatabase = database;
         DatabaseStore = store;
         CredentialStore = credentialStore;
     }

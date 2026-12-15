@@ -11,6 +11,7 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 
 public interface IKuaishouKdjGateway
 {
+    internal KuaishouShelfSkipStore? ShelfSkips => null;
     Task<string> PostJsonAsync(string url, string body, CancellationToken cancellationToken);
 
     Task<string> PostJsonResponseAsync(string url, string body, CancellationToken cancellationToken) =>
@@ -359,6 +360,8 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
     private readonly string _authStatePath;
     private readonly RefreshGate _refreshGate;
     private int _loadedGeneration;
+    internal KuaishouShelfSkipStore? ShelfSkips { get; set; }
+    KuaishouShelfSkipStore? IKuaishouKdjGateway.ShelfSkips => ShelfSkips;
     internal KuaishouQueueSessionManager? QueueSession { get; set; }
 
     private KuaishouApiSession(HttpClient http, CookieContainer cookies, string authStatePath, RefreshGate refreshGate, int generation)

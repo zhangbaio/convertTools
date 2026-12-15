@@ -1,0 +1,64 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PlatformPublisher.Desktop.Views.KuaishouShelfResultWindow"
+        Title="上架结果" Background="White" Width="780" Height="620" MinWidth="620" MinHeight="470"
+        WindowStartupLocation="CenterOwner">
+    <Window.Styles>
+        <StyleInclude Source="avares://PlatformPublisher.Ui/Views/KuaishouActionStyles.axaml" />
+        <Style Selector="TextBlock.muted">
+            <Setter Property="Foreground" Value="#64748B" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="ListBoxItem">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+        <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#EDF6FF" />
+        </Style>
+    </Window.Styles>
+    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*,Auto" RowSpacing="12" Margin="22,18">
+        <DockPanel>
+            <Border Background="#DCEBFF" CornerRadius="12" Width="46" Height="46" Margin="0,0,12,0">
+                <PathIcon Data="M12 2L2 12H8V22H16V12H22Z" Foreground="#0B67C2" Width="18" Height="18" />
+            </Border>
+            <StackPanel Spacing="4">
+                <TextBlock Text="上架结果" FontWeight="Bold" FontSize="21" />
+                <TextBlock x:Name="Subtitle" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+        </DockPanel>
+        <Border Grid.Row="1" Background="#F6F9FD" BorderBrush="#DCE5EF" BorderThickness="1" CornerRadius="8" Padding="14,10">
+            <Grid ColumnDefinitions="86,*" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+                <TextBlock Text="发布账号" Classes="muted" />
+                <SelectableTextBlock x:Name="Account" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <TextBlock Text="上架范围" Grid.Row="1" Classes="muted" />
+                <TextBlock x:Name="Scope" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" />
+                <TextBlock Text="执行时间" Grid.Row="2" Classes="muted" />
+                <TextBlock x:Name="Executed" Grid.Row="2" Grid.Column="1" />
+            </Grid>
+        </Border>
+        <UniformGrid x:Name="Filters" Grid.Row="2" Columns="4" Margin="-4,0" />
+        <DockPanel Grid.Row="3">
+            <TextBlock x:Name="Count" Classes="muted" DockPanel.Dock="Right" />
+            <TextBlock Text="上架明细" FontSize="16" FontWeight="Bold" />
+        </DockPanel>
+        <Border Grid.Row="4" BorderBrush="#DCE5EF" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+            <Grid RowDefinitions="36,*">
+                <Grid x:Name="Headings" Background="#F0F5FB">
+                    <TextBlock Text="海报 / 剧名" Margin="12,0" Classes="muted" />
+                    <TextBlock Text="执行结果" Grid.Column="1" HorizontalAlignment="Center" Classes="muted" />
+                    <TextBlock Text="结果说明" Grid.Column="2" Margin="10,0" Classes="muted" />
+                    <TextBlock Text="操作" x:Name="ActionHeading" Grid.Column="3" HorizontalAlignment="Center" Classes="muted" />
+                </Grid>
+                <ListBox x:Name="Details" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+                <TextBlock x:Name="Empty" Grid.Row="1" Classes="muted" HorizontalAlignment="Center" Text="暂无该状态的剧集" />
+            </Grid>
+        </Border>
+        <DockPanel Grid.Row="5">
+            <Button DockPanel.Dock="Right" Content="关闭" Classes="primaryAction compactAction onlineAction" MinWidth="96" IsCancel="True" Click="CloseClick" />
+            <TextBlock x:Name="Hint" Classes="muted" Text="点击状态筛选，再次点击查看全部" TextWrapping="Wrap" MaxLines="2" />
+        </DockPanel>
+    </Grid>
+</Window>

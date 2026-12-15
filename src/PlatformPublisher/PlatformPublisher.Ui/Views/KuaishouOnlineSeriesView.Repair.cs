@@ -36,6 +36,7 @@ public partial class KuaishouOnlineSeriesView
         if (!await ShowResultsAsync("快手过审修复", message, plan, count > 0)) return;
         ct.ThrowIfCancellationRequested();
         InvalidateCurrent();
+        _state!.ShelfReport = null;
         _results.Clear();
         Status.Text = "正在核对线上资料…";
         await service.RepairAsync(targets, (row, result) =>
@@ -51,8 +52,13 @@ public partial class KuaishouOnlineSeriesView
         await ShowResultsAsync("修复结果", Status.Text, completed, false);
     }
 
-    private async void ShowReport(object? sender, RoutedEventArgs e) =>
-        await ShowResultsAsync("操作结果", $"共 {_results.Count} 条记录", _results.ToArray(), false);
+    private async void ShowReport(object? sender, RoutedEventArgs e)
+    {
+        if (_state?.ShelfReport is { } report)
+            await RunAsync(ct => ShowShelfReportAsync(report, ct));
+        else if (_state != null)
+            await ShowResultsAsync("操作结果", $"共 {_results.Count} 条记录", _results.ToArray(), false);
+    }
 
     private async Task<bool> ShowResultsAsync(string title, string message, string[][] lines, bool confirm)
     {

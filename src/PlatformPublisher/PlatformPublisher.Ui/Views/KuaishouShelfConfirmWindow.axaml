@@ -75,7 +75,7 @@
         </Border>
         <Expander x:Name="Skipped" Grid.Row="4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="8,4">
             <ScrollViewer x:Name="ReasonsScroll" MaxHeight="120">
-                <SelectableTextBlock x:Name="Reasons" TextWrapping="Wrap" LineHeight="22" />
+                <StackPanel x:Name="Reasons" Spacing="7" />
             </ScrollViewer>
         </Expander>
         <DockPanel Grid.Row="5">

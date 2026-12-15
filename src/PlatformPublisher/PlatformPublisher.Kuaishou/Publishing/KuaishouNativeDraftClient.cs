@@ -39,6 +39,9 @@ internal sealed class KuaishouNativeDraftClient(IKuaishouKdjGateway gateway,
             var configured = expectedSettleType == 1 ? "企业版" : "个人版";
             throw new InvalidOperationException($"快手新版账号核验失败：平台识别为{remote}，发布配置为{configured}。");
         }
+        if (gateway is KuaishouApiSession session && KuaishouPersonalConfig.ShelfDatabase is { } database &&
+            config.StorageAccountId.Length > 0 && profile.UserId.Length > 0)
+            session.ShelfSkips = new(database, new(config.StorageAccountId, platform, profile.UserId));
         return profile;
     }
 

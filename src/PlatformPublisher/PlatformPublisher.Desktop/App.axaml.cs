@@ -84,7 +84,7 @@ public partial class App : Application
                 PlatformPublisherPaths.LegacyAnalyticsDatabasePath);
             KuaishouPersonalConfig.ConfigureDatabase(
                 _services.GetRequiredService<AccountJsonSettingStore>(),
-                _services.GetRequiredService<KuaishouCredentialStore>());
+                _services.GetRequiredService<KuaishouCredentialStore>(), _services.GetRequiredService<PlatformDatabase>());
             var importedLegacyAccounts = Task.Run(() =>
                     _services.GetRequiredService<LegacyAccountSessionImportService>().ImportAllLegacyProfilesAsync())
                 .GetAwaiter().GetResult();

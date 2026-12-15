@@ -89,7 +89,8 @@ public partial class KuaishouSeriesDetailWindow : Window
         Badges.Children.Clear();
         Badges.Children.Add(KuaishouOnlineSeriesView.Badge(Series.Sale));
         Badges.Children.Add(KuaishouOnlineSeriesView.Badge(Series.Audit));
-        Shelf.IsEnabled = _canWrite && _verified && Series.CanShelf;
+        Shelf.Content = Series.Remembered == null ? "上架" : "查看跳过原因";
+        Shelf.IsEnabled = _canWrite && _verified && (Series.CanShelf || Series.Remembered != null);
         Repair.IsEnabled = _canWrite && _verified && Series.Rejected && Series.Reason.Length > 0;
         Video.IsVisible = _canWrite && Series.Editable && Series.Rejected;
         Video.IsEnabled = _verified && Selection != null && Series.Reason.Length > 0;

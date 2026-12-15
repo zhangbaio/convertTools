@@ -131,40 +131,36 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
     }
 
     [Fact]
-    public async Task SlowLoginRefreshRemainsSerialAndIdleAccountsAreStaggered()
+    public async Task ThreeProbesRunTogetherAndIdleAccountsRemainStaggered()
     {
         var accounts = Enumerable.Range(0, 4).Select(index => _cache.Capture(
             $"account-{index}", "personal", SaveState($"account-{index}"))).ToArray();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var calls = new List<string?>();
+        var firstThree = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = new System.Collections.Concurrent.ConcurrentQueue<string?>();
         var worker = new KuaishouDispatchLoginRefresh(_cache, async (path, token) =>
         {
-            calls.Add(path);
-            started.TrySetResult();
+            calls.Enqueue(path);
+            if (calls.Count == 3) firstThree.TrySetResult();
             await release.Task.WaitAsync(token);
             return KuaishouDispatchLoginState.Verified;
         });
         var now = DateTimeOffset.UtcNow;
         worker.UpdateAccounts(accounts, now);
-        var pending = worker.Tick(now, stop.Token);
-        Assert.NotNull(pending);
+        var pending = Enumerable.Range(0, 3).Select(_ => worker.Tick(now, stop.Token)!).ToArray();
         try
         {
-            await started.Task.WaitAsync(stop.Token);
+            await firstThree.Task.WaitAsync(stop.Token);
             Assert.Null(worker.Tick(now.AddSeconds(3), stop.Token));
-            Assert.Single(calls);
-            Assert.Equal(KuaishouDispatchLoginState.Unknown, _cache.Read("account-0", "personal", accounts[0].File.Path));
+            Assert.Equal(3, calls.Distinct().Count());
         }
         finally
         {
             release.TrySetResult();
-            await pending.WaitAsync(stop.Token);
+            await Task.WhenAll(pending).WaitAsync(stop.Token);
         }
-        Assert.Null(worker.Tick(now.AddSeconds(1), stop.Token));
-        foreach (var second in new[] { 2, 4, 6 })
-            await worker.Tick(now.AddSeconds(second), stop.Token)!;
+        await worker.Tick(now.AddSeconds(4), stop.Token)!;
         worker.UpdateAccounts(accounts, now.AddSeconds(10));
         Assert.Null(worker.Tick(now.AddSeconds(299), stop.Token));
         foreach (var second in new[] { 300, 375, 450, 525, 600 })
@@ -172,7 +168,40 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
             await worker.Tick(now.AddSeconds(second), stop.Token)!;
             Assert.Null(worker.Tick(now.AddSeconds(second + 5), stop.Token));
         }
-        Assert.Equal(Enumerable.Range(0, 9).Select(i => accounts[i % 4].File.Path), calls);
+        Assert.Equal(Enumerable.Range(3, 6).Select(i => accounts[i % 4].File.Path), calls.Skip(3));
+    }
+
+    [Fact]
+    public async Task DefaultWorkerFillsReleasedSlotWithoutWaitingForSlowAccounts()
+    {
+        var accounts = Enumerable.Range(0, 4).Select(i => _cache.Capture(
+            $"account-{i}", "personal", SaveState($"account-{i}"))).ToArray();
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var started = System.Threading.Channels.Channel.CreateUnbounded<string>();
+        var releaseOne = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = new KuaishouDispatchLoginRefresh(_cache, async (path, token) =>
+        {
+            started.Writer.TryWrite(path!);
+            if (path == accounts[0].File.Path) await releaseOne.Task.WaitAsync(token);
+            else await Task.Delay(Timeout.Infinite, token);
+            return KuaishouDispatchLoginState.Verified;
+        });
+        worker.UpdateAccounts(accounts, DateTimeOffset.UtcNow);
+        worker.Start(stop.Token);
+        try
+        {
+            var paths = new HashSet<string>();
+            for (int i = 0; i < 3; i++) paths.Add(await started.Reader.ReadAsync(stop.Token));
+            Assert.True(paths.SetEquals(accounts.Take(3).Select(a => a.File.Path!)));
+            Assert.False(started.Reader.TryRead(out _));
+            releaseOne.TrySetResult();
+            Assert.Equal(accounts[3].File.Path, await started.Reader.ReadAsync(stop.Token));
+        }
+        finally
+        {
+            stop.Cancel();
+            releaseOne.TrySetResult();
+        }
     }
 
     [Fact]

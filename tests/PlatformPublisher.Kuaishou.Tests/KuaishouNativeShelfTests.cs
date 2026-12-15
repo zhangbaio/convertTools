@@ -57,7 +57,7 @@ public sealed class KuaishouNativeShelfTests
 
         var result = await KuaishouScheduledShelfService.RunApiRoundAsync(gateway, true, 5, null, CancellationToken.None);
 
-        Assert.Equal(new KuaishouScheduledShelfResult(1, 0, 4, 5), result);
+        Assert.Equal(new KuaishouScheduledShelfResult(1, 0, 3, 4), result);
         Assert.Equal(new long[] { 42 }, gateway.Writes);
         Assert.Equal(1, gateway.Rows[42].Status);
         Assert.All(gateway.ListFilters, filter =>
@@ -82,8 +82,9 @@ public sealed class KuaishouNativeShelfTests
 
         var targets = await KuaishouManualShelfService.ListAsync(gateway, KuaishouOperatorPortal.Native, CancellationToken.None);
 
-        Assert.Equal(Enumerable.Range(1, 26).Select(id => id.ToString()), targets.Select(row => row.SeriesId));
-        Assert.Equal(3, gateway.ListFilters.Count);
+        Assert.Equal(Enumerable.Range(1, 25).Select(id => id.ToString()), targets.Select(row => row.SeriesId));
+        Assert.Equal(2, gateway.ListFilters.Count);
+        Assert.All(gateway.ListFilters, filter => Assert.Equal(2, filter.GetProperty("seriesStatus").GetInt32()));
         Assert.Empty(gateway.Writes);
     }
 
@@ -120,7 +121,7 @@ public sealed class KuaishouNativeShelfTests
     }
 
     [Theory]
-    [InlineData(4, 3, true, 0, "online", true)]
+    [InlineData(4, 3, true, 0, "audit_passed", false)]
     [InlineData(4, 1, true, 0, "online", false)]
     [InlineData(4, 2, true, 123456, "audit_passed", false)]
     [InlineData(4, 2, false, 0, "audit_passed", false)]
@@ -177,11 +178,12 @@ public sealed class KuaishouNativeShelfTests
         gateway.Rows[29] = new(4, 1);
         var plan = await PreviewAsync(gateway);
         Assert.True(plan.All);
-        Assert.Equal(26, plan.Targets.Length);
+        Assert.Equal(25, plan.Targets.Length);
         Assert.Equal(2, plan.Skipped.Length);
         Assert.Contains(plan.Skipped, x => x.Message.Contains("预约"));
         Assert.Contains(plan.Skipped, x => x.Message.Contains("权限"));
-        Assert.Equal(3, gateway.ListFilters.Count);
+        Assert.Equal(2, gateway.ListFilters.Count);
+        Assert.All(gateway.ListFilters, filter => Assert.Equal(2, filter.GetProperty("seriesStatus").GetInt32()));
         Assert.Empty(gateway.Writes);
     }
 
@@ -256,6 +258,110 @@ public sealed class KuaishouNativeShelfTests
         KuaishouOnlineSeriesService.PreviewShelfAsync(gateway, new("1", "测试账号"),
             PublishPlatform.KuaishouPersonalRevenue, selected, default);
 
+    [Fact]
+    public async Task Explicit_refusal_survives_restart_and_is_shared_by_all_native_shelf_entries()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var db = new PlatformDatabase(Path.Combine(root.FullName, "app.db"));
+            PlatformDatabaseInitializer.EnsureMainDatabase(db);
+            var scope = new KuaishouOnlineScope("local", PublishPlatform.KuaishouPersonalRevenue, "1");
+            var gateway = new ShelfGateway { Store = new(db, scope), RefusedId = 50378859,
+                FilterAndPaginate = true, Error = "短剧状态不可上架" };
+            gateway.Rows[50378859] = new(4, 2);
+            var initial = Assert.Single((await PreviewAsync(gateway)).Targets);
+            var client = new KuaishouNativeShelfApiClient(gateway);
+            var first = await client.SubmitConfirmedAsync("1", initial, default);
+            Assert.Equal(ShelfDecision.Skipped, first.Decision);
+            Assert.Contains("自动跳过", first.Message);
+            Assert.Equal(initial.Id, first.Saved?.Id);
+
+            gateway.Store = new(new PlatformDatabase(db.Path), scope);
+            var preview = await PreviewAsync(gateway);
+            Assert.Empty(preview.Targets);
+            var entry = Assert.Single(preview.Skipped).Saved;
+            Assert.NotNull(entry);
+            Assert.Equal("短剧状态不可上架", entry.Reason);
+            Assert.Empty((await PreviewAsync(gateway, [initial])).Targets);
+            Assert.Contains("自动跳过", Assert.Single(await KuaishouManualShelfService.ListAsync(
+                gateway, KuaishouOperatorPortal.Native, default)).SkipReason);
+            var scheduled = await KuaishouScheduledShelfService.RunApiRoundAsync(gateway, true, 10, null, default);
+            Assert.Equal(1, scheduled.Skipped);
+            Assert.Equal(0, scheduled.Failed);
+            var item = new KuaishouOnlineQueueItem { MiniSeriesId = initial.Id };
+            Assert.False(await KuaishouOnlineQueueProcessor.ProcessNativeAsync(item, new(), client, default));
+            Assert.Contains("自动跳过", item.LastError);
+            Assert.Single(gateway.Writes);
+
+            foreach (var other in new[] { scope with { AccountId = "other" }, scope with { UserId = "2" },
+                         scope with { Platform = PublishPlatform.KuaishouEnterpriseRevenue } })
+            {
+                gateway.Store = new(db, other);
+                Assert.Single((await PreviewAsync(gateway)).Targets);
+            }
+            gateway.Store = new(db, scope);
+            await gateway.Store.ReleaseAsync(entry, default);
+            Assert.Single((await PreviewAsync(gateway)).Targets);
+            Assert.Single(gateway.Writes);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(4, 2, 101)]
+    [InlineData(4, 1, 100)]
+    [InlineData(2, 2, 100)]
+    public async Task Changed_version_online_or_new_review_releases_skip(int audit, int sale, int version)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var db = new PlatformDatabase(Path.Combine(root.FullName, "app.db"));
+            PlatformDatabaseInitializer.EnsureMainDatabase(db);
+            var gateway = new ShelfGateway { Store = new(db, new("local", PublishPlatform.KuaishouPersonalRevenue, "1")),
+                RefusedId = 42, FilterAndPaginate = true, Error = "平台不允许上架" };
+            gateway.Rows[42] = new(4, 2);
+            var scheduled = await KuaishouScheduledShelfService.RunApiRoundAsync(gateway, true, 5, null, default);
+            Assert.Equal(1, scheduled.Skipped);
+            Assert.Empty((await PreviewAsync(gateway)).Targets);
+            gateway.Rows[42] = new(audit, sale);
+            gateway.UpdateTime = version;
+            await new KuaishouNativeShelfApiClient(gateway).ReadAsync(42, default);
+            gateway.Rows[42] = new(4, 2);
+            Assert.Single((await PreviewAsync(gateway)).Targets);
+            Assert.Single(gateway.Writes);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("上架失败，请稍后重试")]
+    [InlineData("登录失效")]
+    [InlineData("网络超时")]
+    [InlineData("本次不可上架，请稍后重试")]
+    public void Temporary_errors_do_not_create_persistent_skips(string message) =>
+        Assert.False(KuaishouShelfSkipStore.ExplicitRefusal(message));
+
+    [Fact]
+    public async Task In_progress_rows_are_neither_targets_nor_skips_even_when_platform_allows_changes()
+    {
+        var gateway = new ShelfGateway();
+        for (var id = 1; id <= 8; id++) gateway.Rows[id] = new(4, 2, Allowed: false);
+        gateway.Rows[48762532] = new(4, 3, Allowed: false);
+        gateway.Rows[48252470] = new(4, 3, Allowed: true);
+        var plan = await PreviewAsync(gateway);
+        Assert.Empty(plan.Targets);
+        Assert.Equal(8, plan.Skipped.Length);
+        var selected = plan.Skipped[0].Row with { Id = "48252470" };
+        var batch = await PreviewAsync(gateway, [selected]);
+        Assert.Empty(batch.Skipped);
+        Assert.Empty(batch.Targets);
+        var result = await new KuaishouNativeShelfApiClient(gateway).SubmitConfirmedAsync("123", selected, default);
+        Assert.Equal(ShelfDecision.Pending, result.Decision);
+        Assert.Empty(gateway.Writes);
+    }
+
     private sealed record ShelfRow(int Audit, int Status, bool Allowed = true, long ScheduledAt = 0);
 
     private sealed class ShelfGateway : IKuaishouKdjGateway
@@ -267,6 +373,10 @@ public sealed class KuaishouNativeShelfTests
         internal bool LeaveOffline { get; init; }
         internal bool FilterAndPaginate { get; init; }
         internal long RefusedId { get; init; }
+        internal string Error { get; set; } = "上架失败，请稍后重试";
+        internal KuaishouShelfSkipStore? Store { get; set; }
+        KuaishouShelfSkipStore? IKuaishouKdjGateway.ShelfSkips => Store;
+        internal long UpdateTime { get; set; } = 100;
 
         public Task<string> PostJsonAsync(string url, string body, CancellationToken ct)
         {
@@ -312,7 +422,7 @@ public sealed class KuaishouNativeShelfTests
                     {
                         seriesId = pair.Key, seriesName = $"短剧 {pair.Key}", seriesAuditStatus = pair.Value.Audit,
                         seriesStatus = pair.Value.Status, canOnlineOffline = pair.Value.Allowed,
-                        scheduleOnlineTime = pair.Value.ScheduledAt,
+                        scheduleOnlineTime = pair.Value.ScheduledAt, updateTime = UpdateTime,
                     }) },
                 }));
             }
@@ -322,7 +432,7 @@ public sealed class KuaishouNativeShelfTests
             var id = payload.GetProperty(url == KuaishouShelfApi.OnlineOfflineUrl ? "miniSeriesId" : "seriesId").GetInt64();
             Writes.Add(id);
             if (id == RefusedId)
-                return Task.FromResult("""{"result":0,"message":"平台不允许上架"}""");
+                return Task.FromResult(JsonSerializer.Serialize(new { result = 0, message = Error }));
             if (!LeaveOffline)
                 Rows[id] = Rows[id] with { Status = 1 };
             if (LoseWriteResponse)

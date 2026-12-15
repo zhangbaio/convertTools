@@ -197,7 +197,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                 return;
             KuaishouPersonalConfig.ConfigureDatabase(
                 services.GetRequiredService<AccountJsonSettingStore>(),
-                services.GetRequiredService<KuaishouCredentialStore>());
+                services.GetRequiredService<KuaishouCredentialStore>(), services.GetRequiredService<PlatformDatabase>());
             var accounts = services.GetRequiredService<AccountStore>();
             var settings = services.GetRequiredService<IJsonSettingStore>();
             accounts.Load();

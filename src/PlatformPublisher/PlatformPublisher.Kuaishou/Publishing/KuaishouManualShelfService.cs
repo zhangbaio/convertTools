@@ -3,7 +3,7 @@ using PlatformPublisher.Common.Models;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
-public sealed record KuaishouShelfTarget(string SeriesId, string Title);
+public sealed record KuaishouShelfTarget(string SeriesId, string Title, string SkipReason = "");
 
 public enum KuaishouShelfOutcome { Online, Skipped, Failed }
 
@@ -61,15 +61,13 @@ public sealed class KuaishouManualShelfService(KuaishouPersonalConfig config, Pu
         if (portal == KuaishouOperatorPortal.Native)
         {
             var client = new KuaishouNativeShelfApiClient(gateway);
-            foreach (var status in new[] { KuaishouNativeShelfApiClient.Offline, KuaishouNativeShelfApiClient.PendingShelf })
+            await ReadPagesAsync(async page =>
             {
-                await ReadPagesAsync(async page =>
-                {
-                    var (rows, raw) = await client.ListPublishedPageAsync(status, page, pageSize, ct);
-                    return (rows.Select(row => (new KuaishouShelfTarget(row.Id.ToString(CultureInfo.InvariantCulture), row.Title),
-                        row.CanShelf && row.ShelfStatus == status)), raw);
-                });
-            }
+                var (rows, raw) = await client.ListOfflinePageAsync(page, pageSize, ct);
+                return (rows.Select(row => (new KuaishouShelfTarget(row.Id.ToString(CultureInfo.InvariantCulture), row.Title,
+                    row.Remembered == null ? "" : row.BlockReason),
+                    (row.CanShelf || row.Remembered != null) && row.ShelfStatus == KuaishouNativeShelfApiClient.Offline)), raw);
+            });
         }
         else
         {
@@ -140,6 +138,10 @@ public sealed class KuaishouManualShelfService(KuaishouPersonalConfig config, Pu
                     false => new(target, KuaishouShelfOutcome.Skipped, "已上架，跳过"),
                     null => new(target, KuaishouShelfOutcome.Skipped, "平台当前不允许上架，已跳过"),
                 });
+            }
+            catch (ShelfBlockedException ex)
+            {
+                results.Add(new(target, KuaishouShelfOutcome.Skipped, ex.Message));
             }
             catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
             {
