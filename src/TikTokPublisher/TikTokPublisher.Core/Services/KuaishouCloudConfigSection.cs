@@ -9,7 +9,18 @@ public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
 {
     public IReadOnlyList<KuaishouCloudConfigPdf> PDFs { get; init; } = [];
     public int LoginStateCount { get; init; }
+    public int CredentialCount { get; init; }
+    public int PersonalCount { get; init; }
+    public string Summary => $"快手账号 {AccountCount} 个（个人版 {PersonalCount} 个，企业版 {AccountCount - PersonalCount} 个），登录状态 {LoginStateCount} 份，登录账号及密码 {CredentialCount} 份。";
     public Func<string, byte[]>? ProtectLoginStates { get; init; }
+}
+
+public sealed class KuaishouRestoreOptions
+{
+    public bool PublishSettings { get; set; } = true;
+    public bool Credentials { get; set; } = true;
+    public bool Sessions { get; set; } = true;
+    public bool NeedsPassphrase => Credentials || Sessions;
 }
 
 public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> Apply)
@@ -17,6 +28,7 @@ public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> App
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
     public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
     public Func<CancellationToken, Task>? PrepareSelectedPDFs { get; init; }
+    public KuaishouRestoreOptions Options { get; init; } = new();
     public Func<string, bool, string?>? UnlockLoginStates { get; init; }
 }
 
@@ -28,6 +40,7 @@ public sealed record CloudCommitmentChoice(string AccountId, string Account, str
 public sealed class CloudDirectoryConflict(string accountId, string account, string local, string cloud,
     bool isKuaishou = false, string? localAccountId = null)
 {
+    public bool IsArchive { get; init; }
     public string AccountId { get; } = accountId;
     public string Account { get; } = account;
     public string Local { get; } = local;
@@ -43,7 +56,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
 
     public void ApplySelection(CloudDirectoryConflict edited)
     {
-        if (edited.AccountId != AccountId || edited.Local != Local || edited.Cloud != Cloud)
+        if (edited.IsArchive != IsArchive || edited.AccountId != AccountId || edited.Local != Local || edited.Cloud != Cloud)
             throw new InvalidOperationException("目录选项与账号不匹配。");
         Selected = edited.Selected;
         KeepLocal = edited.KeepLocal;
@@ -74,6 +87,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
         var id = System.Text.Encoding.UTF8.GetBytes(localAccountId ?? AccountId);
         var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(id))[..20].ToLowerInvariant();
         Selected = Path.Combine(root, isKuaishou ? "Kuaishou" : "TikTok", key);
+        if (IsArchive) Selected = Path.Combine(Selected, "archive");
         _sharedRoot = root;
         KeepLocal = false;
     }
@@ -116,5 +130,6 @@ public sealed record CloudConfigRestorePreparation(
 {
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
     public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
+    public KuaishouRestoreOptions? KuaishouOptions { get; init; }
     public Func<string, bool, string?>? UnlockKuaishouLoginStates { get; init; }
 }

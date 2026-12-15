@@ -89,14 +89,15 @@ public sealed partial class TikTokManagementConfigSyncService
                 async () =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (!loginsUnlocked)
+                    if (!loginsUnlocked && ksPlan?.Options.NeedsPassphrase == true)
                         return new(false, "请先输入快手登录状态的备份口令。");
-                    if (ksPlan?.PrepareSelectedPDFs is { } prepare)
+                    if (ksPlan?.Options.PublishSettings == true && ksPlan.PrepareSelectedPDFs is { } prepare)
                         await prepare(ct).ConfigureAwait(false);
                     return await Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct).ConfigureAwait(false);
                 })
             {
                 Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])],
+                KuaishouOptions = ksPlan?.Options,
                 Commitments = ksPlan?.Commitments ?? [],
                 UnlockKuaishouLoginStates = unlockLogins is null ? null : (passphrase, replace) =>
                 {

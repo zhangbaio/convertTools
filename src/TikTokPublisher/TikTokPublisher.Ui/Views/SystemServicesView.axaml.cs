@@ -248,6 +248,24 @@ public partial class SystemServicesView : UserControl
         }
     }
 
+    private static Control? RestoreOptions(KuaishouRestoreOptions? options)
+    {
+        if (options is null) return null;
+        var panel = new StackPanel { Spacing = 4 };
+        void AddOption(string label, Action<bool> select)
+        {
+            var check = new CheckBox { Content = label, IsChecked = true };
+            check.IsCheckedChanged += (_, _) => select(check.IsChecked == true);
+            panel.Children.Add(check);
+        }
+        AddOption("恢复快手发布配置、AI 预设和视频去重设置", value => options.PublishSettings = value);
+        if (options.Credentials)
+            AddOption("恢复快手登录手机号和密码（替换对应账号的本机账密）", value => options.Credentials = value);
+        if (options.Sessions)
+            AddOption("恢复快手登录状态", value => options.Sessions = value);
+        return panel;
+    }
+
     internal static async Task DownloadCloudConfigAsync(Window? owner, SystemServicesViewModel vm, TikTokManagementConfigSyncService service, bool kuaishou)
     {
         if (vm.IsBusy)
@@ -277,7 +295,7 @@ public partial class SystemServicesView : UserControl
                 if (directories.Length == 0) return summary;
                 var kept = directories.Count(d => d.KeepLocal);
                 var needsFolder = directories.Count(d => d.KeepLocal && !Directory.Exists(d.Local));
-                return summary + $"\n\n上传工作目录将保留本机 {kept} 项，更新 {directories.Length - kept} 项。" +
+                return summary + $"\n\n目录将保留本机 {kept} 项，更新 {directories.Length - kept} 项。" +
                     (needsFolder > 0 ? $"\n其中 {needsFolder} 项本机目录为空或不可用，可在「目录差异」中选择。" : "");
             }
 
@@ -286,7 +304,8 @@ public partial class SystemServicesView : UserControl
                 kuaishou ? "从云端下载快手配置" : "从云端下载 TikTok 配置",
                 Summary(),
                 640,
-                460,
+                preparation.KuaishouOptions is null ? 460 : 540,
+                options: RestoreOptions(preparation.KuaishouOptions),
                 editDetails: directories.Length == 0 ? null : async dialog =>
                 {
                     await ConfirmCloudDirectoriesAsync(dialog, directories);
@@ -300,8 +319,16 @@ public partial class SystemServicesView : UserControl
             if (!confirmed)
                 return;
 
-            if (preparation.UnlockKuaishouLoginStates is { } unlock &&
-                !await CloudLoginPassphraseDialog.ShowAsync(owner, uploading: false, unlock))
+            if (kuaishou && preparation.KuaishouOptions is { PublishSettings: false, NeedsPassphrase: false }
+                && directories.All(item => item.KeepLocal))
+            {
+                await InfoDialog.ShowAsync(owner, "请选择至少一项恢复内容或目录。", "未选择恢复内容", 420, 160);
+                return;
+            }
+            if (preparation.KuaishouOptions?.NeedsPassphrase == true &&
+                preparation.UnlockKuaishouLoginStates is { } unlock &&
+                !await CloudLoginPassphraseDialog.ShowAsync(owner, uploading: false, unlock,
+                    preparation.KuaishouOptions.Sessions))
                 return;
 
             var result = await apply();
@@ -357,7 +384,7 @@ public partial class SystemServicesView : UserControl
         Action? refreshRows = null;
         var dialog = new Window
         {
-            Title = "上传工作目录差异",
+            Title = "工作目录与归档目录差异",
             Width = 760,
             Height = 480,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
@@ -395,7 +422,7 @@ public partial class SystemServicesView : UserControl
         {
             try
             {
-                var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "选择上传工作目录的统一根目录", AllowMultiple = false });
+                var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "选择统一根目录", AllowMultiple = false });
                 if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
                 foreach (var item in items) item.SelectSharedRoot(path);
                 selection.Text = $"统一根目录：{path}\n示例：{items[0].Account} → {items[0].Selected}";
@@ -414,7 +441,7 @@ public partial class SystemServicesView : UserControl
         }
         var detail = new StackPanel { Spacing = 6, Children =
         {
-            new TextBlock { Text = $"上传工作目录 · {items.Count} 个账号", FontWeight = FontWeight.SemiBold },
+            new TextBlock { Text = $"目录差异 · {items.Count} 项", FontWeight = FontWeight.SemiBold },
             actions, selection
         } };
         body.Children.Add(new Border { Padding = new Thickness(10), BorderThickness = new Thickness(1),
@@ -443,7 +470,7 @@ public partial class SystemServicesView : UserControl
             {
                 try
                 {
-                    var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "选择上传工作目录", AllowMultiple = false });
+                    var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = item.IsArchive ? "选择归档目录" : "选择上传工作目录", AllowMultiple = false });
                     if (folders.Count == 0 || folders[0].TryGetLocalPath() is not { } path) return;
                     item.Select(path);
                     RefreshIndividualChoice();

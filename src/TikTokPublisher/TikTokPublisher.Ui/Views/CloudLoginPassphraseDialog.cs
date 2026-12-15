@@ -8,9 +8,9 @@ namespace TikTokPublisher.Ui.Views;
 
 internal sealed class CloudLoginPassphraseDialog : Window
 {
-    private CloudLoginPassphraseDialog(bool uploading, Func<string, bool, string?> submit)
+    private CloudLoginPassphraseDialog(bool uploading, Func<string, bool, string?> submit, bool restoreSessions)
     {
-        Title = uploading ? "设置快手备份口令" : "恢复快手登录状态";
+        Title = uploading ? "设置快手备份口令" : "恢复快手登录信息";
         Width = 520;
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -18,7 +18,7 @@ internal sealed class CloudLoginPassphraseDialog : Window
         var explanation = new TextBlock
         {
             Text = uploading
-                ? "口令用于加密本次备份的快手登录状态。在另一台电脑恢复时需要输入同一口令。"
+                ? "用至少 12 个字符的口令加密快手登录信息（含已保存的手机号、密码和登录状态）。恢复时需要此口令。"
                 : "请输入上传这份快手备份时设置的口令。",
             TextWrapping = TextWrapping.Wrap,
         };
@@ -31,7 +31,7 @@ internal sealed class CloudLoginPassphraseDialog : Window
             confirmation = PasswordBox("再次输入备份口令");
             fields.Children.Add(confirmation);
         }
-        else
+        else if (restoreSessions)
         {
             fields.Children.Add(replace);
         }
@@ -89,9 +89,9 @@ internal sealed class CloudLoginPassphraseDialog : Window
         Opened += (_, _) => password.Focus();
     }
 
-    public static async Task<bool> ShowAsync(Window? owner, bool uploading, Func<string, bool, string?> submit)
+    public static async Task<bool> ShowAsync(Window? owner, bool uploading, Func<string, bool, string?> submit, bool restoreSessions = true)
     {
-        var dialog = new CloudLoginPassphraseDialog(uploading, submit);
+        var dialog = new CloudLoginPassphraseDialog(uploading, submit, restoreSessions);
         return await dialog.ShowDialog<bool>(owner ?? new Window());
     }
 

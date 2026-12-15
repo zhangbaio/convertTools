@@ -61,6 +61,18 @@ public sealed class KuaishouCredentialStore
         _blobStore.Save(key, accountId, encrypted, _protector.EncryptionKind);
     }
 
+    public void SaveInTransaction(Microsoft.Data.Sqlite.SqliteTransaction transaction, string accountId,
+        PublishPlatform platform, KuaishouCredentials credentials)
+    {
+        var data = JsonSerializer.SerializeToUtf8Bytes(credentials);
+        try
+        {
+            SecureBlobStore.SaveInTransaction(transaction, Key(accountId, platform), accountId,
+                _protector.Protect(data), _protector.EncryptionKind);
+        }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(data); }
+    }
+
     private static string Key(string accountId, PublishPlatform platform) =>
         $"kuaishou.credentials.{(int)platform}.{accountId}";
 }

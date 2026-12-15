@@ -103,7 +103,7 @@ public sealed class KuaishouCloudConfigTransferTests
     }
 
     [Fact]
-    public void RestoreOffersOnlyTheWorkspaceAndPreservesTheLocalArchive()
+    public void RestoreOffersSeparateWorkspaceAndArchiveChoices()
     {
         var root = Directory.CreateTempSubdirectory("ks-cloud-dirs-");
         try
@@ -119,13 +119,19 @@ public sealed class KuaishouCloudConfigTransferTests
             target.Add(new PublishAccount { Id = "acct", Name = "账号", KuaishouAccountEdition = "enterprise",
                 KuaishouEnterpriseWorkRootDirectory = localWork, KuaishouEnterpriseArchiveRootDirectory = localArchive }, new());
             var plan = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
-            var choice = Assert.Single(plan.Directories);
+            var choice = Assert.Single(plan.Directories, item => !item.IsArchive);
+            var archive = Assert.Single(plan.Directories, item => item.IsArchive);
+            Assert.Equal(localArchive, archive.Selected);
             Assert.Equal(localWork, choice.Selected);
             choice.Select(cloudWork);
             plan.Apply();
             var account = Assert.Single(target.ReadAccounts());
             Assert.Equal(cloudWork, account.KuaishouEnterpriseWorkRootDirectory);
             Assert.Equal(localArchive, account.KuaishouEnterpriseArchiveRootDirectory);
+            var next = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
+            next.Directories.Single(item => item.IsArchive).Select(cloudArchive);
+            next.Apply();
+            Assert.Equal(cloudArchive, Assert.Single(target.ReadAccounts()).KuaishouEnterpriseArchiveRootDirectory);
         }
         finally { root.Delete(recursive: true); }
     }
@@ -274,6 +280,14 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Equal(2, export.LoginStateCount);
             var protectedPackage = export.ProtectLoginStates!(passphrase);
             var cloudJson = Encoding.UTF8.GetString(protectedPackage);
+            // Older backups carried only the total snapshot count.
+            var legacyPackage = System.Text.Json.Nodes.JsonNode.Parse(cloudJson)!.AsObject();
+            var legacyMetadata = legacyPackage["loginStates"]!.AsObject();
+            legacyMetadata.Remove("sessionCount");
+            legacyMetadata.Remove("credentialCount");
+            protectedPackage = Encoding.UTF8.GetBytes(legacyPackage.ToJsonString());
+            target.Credentials.Save("target-personal", PublishPlatform.KuaishouPersonalRevenue,
+                new KuaishouCredentials("", "", "", "") { LoginPhone = "13200000001", LoginPassword = "keep-local" });
             Assert.DoesNotContain("personal-cookie", cloudJson);
             Assert.DoesNotContain("enterprise-cookie", cloudJson);
             Assert.DoesNotContain(passphrase, cloudJson);
@@ -304,6 +318,7 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Contains("恢复 1 份，沿用本机 1 份", restore.Apply());
             var restoredPersonal = KuaishouPersonalConfig.ReadAuthStatePath(personalJob, target.Settings);
             Assert.Contains("personal-cookie", File.ReadAllText(restoredPersonal));
+            Assert.Equal("keep-local", target.Credentials.Load("target-personal", PublishPlatform.KuaishouPersonalRevenue).LoginPassword);
             Assert.Contains("existing-cookie", File.ReadAllText(targetPath));
             Assert.Equal(targetPath, KuaishouPersonalConfig.ReadAuthStatePath(
                 new PublishJob { AccountId = personalJob.AccountId, Platform = PublishPlatform.KuaishouEnterpriseRevenue },
@@ -313,6 +328,115 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Null(legacy.UnlockLoginStates);
             legacy.Apply();
             Assert.Equal(restoredPersonal, KuaishouPersonalConfig.ReadAuthStatePath(personalJob, target.Settings));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("personal", PublishPlatform.KuaishouPersonalRevenue)]
+    [InlineData("enterprise", PublishPlatform.KuaishouEnterpriseRevenue)]
+    public void CredentialsTravelOnlyInEncryptedBackupAndRestoreByPlatformId(string edition, PublishPlatform platform)
+    {
+        const string phrase = "fixture-only-backup";
+        const string phone = "13200000000";
+        const string password = "fixture-login-secret";
+        var root = Directory.CreateTempSubdirectory("ks-cloud-credentials-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            source.Add(new PublishAccount { Id = "origin", Name = "原账号", KuaishouAccountEdition = edition },
+                new KuaishouPersonalConfig { KuaishouId = "101", LoginPhone = phone, EpisodePrice = "0.35" });
+            source.Credentials.Save("origin", platform, new KuaishouCredentials("private-key", "", "", "")
+                { LoginPhone = phone, LoginPassword = password });
+            target.Add(new PublishAccount { Id = "local", Name = "本机", KuaishouAccountEdition = edition },
+                new KuaishouPersonalConfig { KuaishouId = "101", LoginPhone = "13200000001", EpisodePrice = "0.12" });
+            target.Credentials.Save("local", platform, new KuaishouCredentials("local-key", "", "local-token", "")
+                { LoginPhone = "13200000001", LoginPassword = "previous" });
+
+            var export = source.Transfer.Export()!;
+            Assert.Equal(1, export.CredentialCount);
+            Assert.Equal(0, export.LoginStateCount);
+            var data = export.ProtectLoginStates!(phrase);
+            foreach (var bytes in new[] { export.Data, data })
+            {
+                var json = Encoding.UTF8.GetString(bytes);
+                Assert.DoesNotContain(phone, json);
+                Assert.DoesNotContain(password, json);
+                Assert.DoesNotContain("private-key", json);
+                Assert.DoesNotContain(phrase, json);
+            }
+
+            var restore = target.Transfer.PrepareRestore(data);
+            Assert.False(restore.Options.Sessions);
+            Assert.True(restore.Options.Credentials);
+            Assert.NotNull(restore.UnlockLoginStates!("wrong", true));
+            Assert.Throws<InvalidOperationException>(() => restore.Apply());
+            Assert.Equal("previous", target.Credentials.Load("local", platform).LoginPassword);
+            restore.Options.PublishSettings = false;
+            Assert.Null(restore.UnlockLoginStates(phrase, false));
+            restore.Apply();
+            Assert.Equal("local", Assert.Single(target.ReadAccounts()).Id);
+            var config = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "local", platform)!;
+            Assert.Equal("0.12", config.EpisodePrice);
+            Assert.Empty(config.LoginPhone);
+            var saved = target.Credentials.Load("local", platform);
+            Assert.Equal(phone, saved.LoginPhone);
+            Assert.Equal(password, saved.LoginPassword);
+            Assert.Equal("local-key", saved.AppSecret);
+            Assert.Equal("local-token", saved.AccessToken);
+            Assert.Equal(1, target.Transfer.Export()!.CredentialCount);
+
+            var skip = target.Transfer.PrepareRestore(data);
+            skip.Options.Credentials = false;
+            target.Credentials.Save("local", platform, saved with { LoginPassword = "changed" });
+            skip.Apply();
+            Assert.Equal("changed", target.Credentials.Load("local", platform).LoginPassword);
+            Assert.Equal("0.35", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "local", platform)!.EpisodePrice);
+            target.Transfer.PrepareRestore(export.Data).Apply();
+            Assert.Equal("changed", target.Credentials.Load("local", platform).LoginPassword);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void MixedBackupRestoresSessionsIndependentlyAndRollsBackCredentialsOnFailure()
+    {
+        const string phrase = "fixture-mixed-passphrase";
+        var root = Directory.CreateTempSubdirectory("ks-mixed-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var destination = root.CreateSubdirectory("target").FullName;
+            var target = new Fixture(destination);
+            var state = Path.Combine(root.FullName, "source-state.json");
+            File.WriteAllText(state, FixtureState("new-session"));
+            var edition = PublishPlatform.KuaishouPersonalRevenue;
+            source.Add(new PublishAccount { Id = "source", Name = "源", KuaishouAccountEdition = "personal" },
+                new KuaishouPersonalConfig { KuaishouId = "321", AuthStatePath = state });
+            target.Add(new PublishAccount { Id = "local", Name = "本机", KuaishouAccountEdition = "personal" },
+                new KuaishouPersonalConfig { KuaishouId = "321" });
+            source.Credentials.Save("source", edition, new KuaishouCredentials("", "", "", "")
+                { LoginPhone = "13200000002", LoginPassword = "new-password" });
+            target.Credentials.Save("local", edition, new KuaishouCredentials("", "", "", "")
+                { LoginPhone = "13200000001", LoginPassword = "previous-password" });
+            var export = source.Transfer.Export()!;
+            Assert.Equal(1, export.LoginStateCount);
+            Assert.Equal(1, export.CredentialCount);
+            var plan = target.Transfer.PrepareRestore(export.ProtectLoginStates!(phrase));
+            Assert.Null(plan.UnlockLoginStates!(phrase, true));
+            var blocker = Path.Combine(destination, "cloud-login-states");
+            File.WriteAllText(blocker, "blocked");
+            Assert.ThrowsAny<IOException>(() => plan.Apply());
+            Assert.Equal("previous-password", target.Credentials.Load("local", edition).LoginPassword);
+            File.Delete(blocker);
+            plan.Options.Credentials = false;
+            plan.Options.PublishSettings = false;
+            Assert.Contains("登录状态恢复 1 份", plan.Apply());
+            Assert.Equal("previous-password", target.Credentials.Load("local", edition).LoginPassword);
+            var job = new PublishJob { AccountId = "local", Platform = edition };
+            var restored = KuaishouPersonalConfig.ReadAuthStatePath(job, target.Settings);
+            Assert.Contains("new-session", File.ReadAllText(restored));
         }
         finally { root.Delete(recursive: true); }
     }
@@ -352,6 +476,7 @@ public sealed class KuaishouCloudConfigTransferTests
         public AccountJsonSettingStore Settings { get; }
         public KuaishouAccountAiStore Ai { get; }
         public VideoDedupTemplateCatalog Templates { get; }
+        public KuaishouCredentialStore Credentials { get; }
         public KuaishouCloudConfigTransfer Transfer { get; }
 
         public Fixture(string root)
@@ -361,7 +486,8 @@ public sealed class KuaishouCloudConfigTransferTests
             Settings = new AccountJsonSettingStore(_db);
             Ai = new KuaishouAccountAiStore(new SecureBlobStore(_db), new FixtureProtector());
             Templates = new VideoDedupTemplateCatalog(root);
-            Transfer = new KuaishouCloudConfigTransfer(_db, Ai, Templates);
+            Credentials = new KuaishouCredentialStore(new SecureBlobStore(_db), new FixtureProtector());
+            Transfer = new KuaishouCloudConfigTransfer(_db, Ai, Templates, Credentials);
         }
 
         public IReadOnlyList<PublishAccount> ReadAccounts()

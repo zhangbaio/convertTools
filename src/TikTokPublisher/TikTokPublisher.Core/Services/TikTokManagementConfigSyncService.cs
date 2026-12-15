@@ -148,7 +148,7 @@ public sealed partial class TikTokManagementConfigSyncService
             {
                 var ks = _kuaishou?.Export();
                 if (ks is null) return new(false, "", "本机没有可上传的快手账号配置。", null);
-                return new(true, $"快手账号 {ks.AccountCount} 个，承诺函 PDF {ks.PDFs.Count} 份，登录状态 {ks.LoginStateCount} 份。", "", null, ks.Data)
+                return new(true, $"{ks.Summary}承诺函 PDF {ks.PDFs.Count} 份。", "", null, ks.Data)
                 {
                     KuaishouPDFs = ks.PDFs,
                     ProtectKuaishouLogins = ks.ProtectLoginStates
@@ -159,7 +159,7 @@ public sealed partial class TikTokManagementConfigSyncService
             var kuaishou = _kuaishou?.Export();
             var summary = info.Summary;
             if (kuaishou is not null)
-                summary += Environment.NewLine + $"快手账号 {kuaishou.AccountCount} 个，登录状态 {kuaishou.LoginStateCount} 份。恢复时可确认目录差异。";
+                summary += Environment.NewLine + kuaishou.Summary + "恢复时可确认目录差异。";
             else if (_kuaishou is not null)
                 summary += Environment.NewLine + "本机没有已配置快手分账版本的账号，云端快手备份继续保留。";
             summary += Environment.NewLine + "本次上传会更新包含在配置包内的平台备份。";

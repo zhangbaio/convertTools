@@ -660,7 +660,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         return new KuaishouCloudConfigTransfer(
             services.GetRequiredService<PlatformDatabase>(),
             services.GetRequiredService<KuaishouAccountAiStore>(),
-            TikTokPublisher.Core.Services.VideoDedup.VideoDedupTemplateCatalog.OpenDefault());
+            TikTokPublisher.Core.Services.VideoDedup.VideoDedupTemplateCatalog.OpenDefault(),
+            services.GetRequiredService<KuaishouCredentialStore>());
     }
 
     public void RefreshCloudConfig()
@@ -669,6 +670,9 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             return;
         var selectedId = _selectedAccount?.Id;
         _accounts.Load();
+        foreach (var account in WorkspaceAccounts)
+            if (KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform))
+                _viewModel.KsSettleLogins.Invalidate(account.Id, WorkspaceViewModel.KsSettleEdition(platform));
         SelectAccount(WorkspaceAccounts.FirstOrDefault(account => account.Id == selectedId) ??
             WorkspaceAccounts.FirstOrDefault());
     }

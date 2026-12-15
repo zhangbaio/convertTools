@@ -11,8 +11,13 @@ internal static class KuaishouCloudLoginState
     private const int Iterations = 600_000;
     private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);
 
-    internal sealed record Snapshot(string AccountId, string Edition, string? PlatformId, byte[] State);
-    internal sealed record ProtectedBackup(int Count, byte[] Salt, byte[] Nonce, byte[] Tag, byte[] Ciphertext);
+    internal sealed record Snapshot(string AccountId, string Edition, string? PlatformId, byte[] State,
+        string? Phone = null, string? Password = null)
+    {
+        public override string ToString() => $"快手账号 {AccountId}（{Edition}）";
+    }
+    internal sealed record ProtectedBackup(int Count, byte[] Salt, byte[] Nonce, byte[] Tag, byte[] Ciphertext,
+        int? SessionCount = null, int CredentialCount = 0);
 
     public static byte[]? Read(string path)
     {
@@ -81,7 +86,8 @@ internal static class KuaishouCloudLoginState
             var ciphertext = new byte[plaintext.Length];
             using var cipher = new AesGcm(key, tag.Length);
             cipher.Encrypt(nonce, plaintext, ciphertext, tag, Context(snapshots.Count));
-            return new ProtectedBackup(snapshots.Count, salt, nonce, tag, ciphertext);
+            return new ProtectedBackup(snapshots.Count, salt, nonce, tag, ciphertext,
+                snapshots.Count(item => item.State.Length > 0), snapshots.Count(item => item.Phone is not null));
         }
         finally
         {
@@ -93,6 +99,8 @@ internal static class KuaishouCloudLoginState
     public static void Validate(ProtectedBackup backup, int accountCount)
     {
         if (backup.Count < 1 || backup.Count > accountCount ||
+            backup.SessionCount is < 0 || backup.SessionCount > backup.Count ||
+            backup.CredentialCount < 0 || backup.CredentialCount > backup.Count ||
             backup.Salt is not { Length: 16 } || backup.Nonce is not { Length: 12 } ||
             backup.Tag is not { Length: 16 } || backup.Ciphertext is not { Length: > 0 and <= MaxBackupBytes })
             throw new InvalidDataException("快手登录状态备份格式不正确。");
