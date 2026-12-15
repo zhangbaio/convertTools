@@ -518,7 +518,7 @@ public sealed class YunfanXingeDispatchService
         var accounts = roster.Accounts;
         var loginSnapshots = accounts.Select(account =>
             _viewModel.KsSettleLogins.Capture(account.Id, account.Edition, account.AuthStatePath)).ToArray();
-        _ = _viewModel.KsSettleLoginRefresh.Schedule(loginSnapshots, DateTimeOffset.UtcNow, _cts.Token);
+        _viewModel.TrackKuaishouLogins(loginSnapshots, roster.Complete);
         var body = new
         {
             client_id = config.ClientId,

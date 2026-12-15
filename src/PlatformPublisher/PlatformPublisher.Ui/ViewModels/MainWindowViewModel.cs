@@ -2384,7 +2384,17 @@ public sealed partial class MainWindowViewModel : ObservableObject
     }
 
     private void NotifyKuaishouAccountRunChanged(string accountId) =>
-        PostUi(() => KuaishouAccountRunChanged?.Invoke(accountId));
+        PostUi(() =>
+        {
+            KsSettleLoginRefresh.QueueChanged(accountId);
+            KuaishouAccountRunChanged?.Invoke(accountId);
+        });
+
+    internal void TrackKuaishouLogins(KuaishouDispatchLoginCache.Snapshot[] accounts, bool fullRoster = true)
+    {
+        KsSettleLoginRefresh.UpdateAccounts(accounts, DateTimeOffset.UtcNow, fullRoster);
+        KsSettleLoginRefresh.Start(_managementBrowserLifetime.Token);
+    }
 
     private static string KuaishouRunKey(string accountId, PublishPlatform platform) =>
         accountId + "|" + (int)platform;

@@ -76,11 +76,14 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
         var worker = new KuaishouDispatchLoginRefresh(_cache,
             (_, _) => Task.FromResult(KuaishouDispatchLoginState.Verified),
             queueRunning: (account, edition) => active && (account, edition) == personal.Key);
-        await worker.Schedule([personal, enterprise], DateTimeOffset.UtcNow, default)!;
+        var now = DateTimeOffset.UtcNow;
+        worker.UpdateAccounts([personal, enterprise], now);
+        await worker.Tick(now, default)!;
         Assert.Equal(KuaishouDispatchLoginState.Unknown, _cache.Read("account", "personal", personal.File.Path));
         Assert.Equal(KuaishouDispatchLoginState.Verified, _cache.Read("account", "enterprise", enterprise.File.Path));
         active = false;
-        await worker.Schedule([personal], DateTimeOffset.UtcNow, default)!;
+        worker.QueueChanged("account");
+        await worker.Tick(now.AddSeconds(2), default)!;
         Assert.Equal(KuaishouDispatchLoginState.Verified, _cache.Read("account", "personal", personal.File.Path));
     }
 
@@ -104,9 +107,13 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
             _cache.Capture("missing", "personal", missing),
         ];
 
-        var initial = worker.Schedule(Capture(), DateTimeOffset.UtcNow, stop.Token);
+        var now = DateTimeOffset.UtcNow;
+        worker.UpdateAccounts(Capture(), now);
+        var initial = worker.Tick(now, stop.Token);
         Assert.NotNull(initial);
         await initial.WaitAsync(stop.Token);
+        await worker.Tick(now.AddSeconds(2), stop.Token)!;
+        await worker.Tick(now.AddSeconds(4), stop.Token)!;
         Assert.Equal(2, observed.Count);
         Assert.DoesNotContain(missing, observed);
 
@@ -114,7 +121,8 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
         _cache.Invalidated += (account, edition) => invalidated.Add((account, edition));
         _cache.Invalidate("account", "personal");
         Assert.Equal(("account", "personal"), Assert.Single(invalidated));
-        var refresh = worker.Schedule(Capture(), DateTimeOffset.UtcNow, stop.Token);
+        worker.UpdateAccounts(Capture(), now.AddSeconds(5));
+        var refresh = worker.Tick(now.AddSeconds(6), stop.Token);
         Assert.NotNull(refresh);
         await refresh.WaitAsync(stop.Token);
         Assert.Equal(personal, observed.Last());
@@ -123,31 +131,30 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
     }
 
     [Fact]
-    public async Task SlowLoginRefreshLeavesCachedResultsReadableAndCapsConcurrentProbes()
+    public async Task SlowLoginRefreshRemainsSerialAndIdleAccountsAreStaggered()
     {
-        var accounts = Enumerable.Range(0, 6).Select(index => _cache.Capture(
+        var accounts = Enumerable.Range(0, 4).Select(index => _cache.Capture(
             $"account-{index}", "personal", SaveState($"account-{index}"))).ToArray();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var fourStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var started = 0;
-        var worker = new KuaishouDispatchLoginRefresh(_cache, async (_, token) =>
+        var calls = new List<string?>();
+        var worker = new KuaishouDispatchLoginRefresh(_cache, async (path, token) =>
         {
-            if (Interlocked.Increment(ref started) == 4)
-                fourStarted.TrySetResult();
+            calls.Add(path);
+            started.TrySetResult();
             await release.Task.WaitAsync(token);
             return KuaishouDispatchLoginState.Verified;
         });
         var now = DateTimeOffset.UtcNow;
-        var pending = worker.Schedule(accounts, now, stop.Token);
+        worker.UpdateAccounts(accounts, now);
+        var pending = worker.Tick(now, stop.Token);
         Assert.NotNull(pending);
-
         try
         {
-            await fourStarted.Task.WaitAsync(stop.Token);
-            Assert.Equal(4, Volatile.Read(ref started));
-            Assert.False(pending.IsCompleted);
-            Assert.Null(worker.Schedule(accounts, now.AddMinutes(1), stop.Token));
+            await started.Task.WaitAsync(stop.Token);
+            Assert.Null(worker.Tick(now.AddSeconds(3), stop.Token));
+            Assert.Single(calls);
             Assert.Equal(KuaishouDispatchLoginState.Unknown, _cache.Read("account-0", "personal", accounts[0].File.Path));
         }
         finally
@@ -155,10 +162,60 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
             release.TrySetResult();
             await pending.WaitAsync(stop.Token);
         }
+        Assert.Null(worker.Tick(now.AddSeconds(1), stop.Token));
+        foreach (var second in new[] { 2, 4, 6 })
+            await worker.Tick(now.AddSeconds(second), stop.Token)!;
+        worker.UpdateAccounts(accounts, now.AddSeconds(10));
+        Assert.Null(worker.Tick(now.AddSeconds(299), stop.Token));
+        foreach (var second in new[] { 300, 375, 450, 525, 600 })
+        {
+            await worker.Tick(now.AddSeconds(second), stop.Token)!;
+            Assert.Null(worker.Tick(now.AddSeconds(second + 5), stop.Token));
+        }
+        Assert.Equal(Enumerable.Range(0, 9).Select(i => accounts[i % 4].File.Path), calls);
+    }
 
-        Assert.Equal(6, started);
-        Assert.Null(worker.Schedule(accounts, now.AddSeconds(5), stop.Token));
-        Assert.Equal(KuaishouDispatchLoginState.Verified, _cache.Read("account-5", "personal", accounts[5].File.Path));
+    [Fact]
+    public async Task QueueStartCancelsProbeAndFinishPrioritizesRecheck()
+    {
+        var account = _cache.Capture("test", "enterprise", SaveState("enterprise"));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var busy = false;
+        var worker = new KuaishouDispatchLoginRefresh(_cache, async (_, token) =>
+        {
+            if (started.TrySetResult()) await Task.Delay(Timeout.Infinite, token);
+            return KuaishouDispatchLoginState.Verified;
+        }, queueRunning: (_, _) => busy);
+        var now = DateTimeOffset.UtcNow;
+        worker.UpdateAccounts([account], now);
+        var pending = worker.Tick(now, stop.Token)!;
+        await started.Task.WaitAsync(stop.Token);
+        busy = true;
+        worker.QueueChanged("test");
+        await pending.WaitAsync(stop.Token);
+        Assert.Null(worker.Tick(now.AddSeconds(3), stop.Token));
+        busy = false;
+        worker.QueueChanged("test");
+        await worker.Tick(now.AddSeconds(4), stop.Token)!;
+        Assert.Equal(KuaishouDispatchLoginState.Verified, _cache.Read("test", "enterprise", account.File.Path));
+    }
+
+    [Fact]
+    public void ThreeUncertainAttemptsPreserveLastConfirmedResultUntilRecovery()
+    {
+        var path = SaveState("unstable");
+        var account = _cache.Capture("test", "personal", path);
+        _cache.Observe(account, KuaishouDispatchLoginState.Verified);
+        for (var i = 1; i <= 3; i++)
+        {
+            _cache.Observe(account, KuaishouDispatchLoginState.Unknown);
+            var result = _cache.Capture("test", "personal", path);
+            Assert.Equal(i, result.Failures);
+            Assert.Equal(KuaishouDispatchLoginState.Verified, result.State);
+        }
+        _cache.Observe(account, KuaishouDispatchLoginState.Expired);
+        Assert.Equal(0, _cache.Capture("test", "personal", path).Failures);
     }
 
     [Fact]
