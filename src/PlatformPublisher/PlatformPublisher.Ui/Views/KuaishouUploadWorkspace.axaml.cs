@@ -49,7 +49,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     public event Action? SettingsRequested;
     public event Action? RuntimeChanged;
-    public bool HasActiveUploads => WorkspaceAccounts.Any(IsRunning);
+    public bool HasActiveUploads => _viewModel?.HasRunningWork() == true || WorkspaceAccounts.Any(IsRunning);
 
     private IEnumerable<Account> WorkspaceAccounts =>
         _accounts?.Accounts.Where(account => !account.KuaishouRemovedFromWorkspace) ?? [];
@@ -770,9 +770,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     public async Task StopForExitAsync()
     {
         _disposed = true;
-        _dispatch?.Stop();
-        if (_viewModel is not null)
-            await _viewModel.ShutdownAsync();
+        await Task.WhenAll(_dispatch?.StopAsync() ?? Task.CompletedTask,
+            _viewModel?.ShutdownAsync() ?? Task.CompletedTask);
         if (_initialization is not null)
             await _initialization;
     }

@@ -10,8 +10,22 @@ public sealed class YunfanClientSettingsRepository : IClientSettingsRepository
 {
     private readonly JsonSettingStore _documents;
 
-    public static YunfanClientSettingsRepository Shared { get; } =
-        new(new PlatformDatabase(PlatformPublisherPaths.SettingsDatabasePath));
+    private static readonly object SharedGate = new();
+    private static YunfanClientSettingsRepository? _shared;
+
+    public static YunfanClientSettingsRepository Shared
+    {
+        get
+        {
+            lock (SharedGate)
+            {
+                var path = Path.GetFullPath(PlatformPublisherPaths.SettingsDatabasePath);
+                if (_shared?.DatabasePath != path)
+                    _shared = new(new PlatformDatabase(path));
+                return _shared;
+            }
+        }
+    }
 
     public YunfanClientSettingsRepository(PlatformDatabase database)
     {

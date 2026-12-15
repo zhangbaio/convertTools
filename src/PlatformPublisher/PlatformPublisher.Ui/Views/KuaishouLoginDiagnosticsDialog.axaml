@@ -6,7 +6,7 @@
     <Grid Margin="22,18" RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="12">
         <StackPanel Spacing="5">
             <TextBlock Text="快手登录态诊断" FontSize="21" FontWeight="Bold" Foreground="#132641" />
-            <TextBlock Text="本地检查只读取当前工作区。联网验证会访问快手账号接口，并在临时浏览器中打开新平台，不回写登录文件。"
+            <TextBlock Text="本地检查读取当前工作区，并对照更新前的目录。联网验证会访问快手账号接口，并在临时浏览器中打开新平台，不回写登录文件。"
                        Foreground="#61738C" TextWrapping="Wrap" />
         </StackPanel>
         <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">

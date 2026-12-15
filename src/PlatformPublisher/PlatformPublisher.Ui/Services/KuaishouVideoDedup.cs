@@ -16,8 +16,21 @@ internal static class KuaishouVideoDedup
     internal const string DispatchStep = "video_dedup";
     internal const string Label = "视频去重";
     internal const string MissingDraftBatchMessage = KuaishouSettlementEpisodeVideoService.MissingDraftBatchMessage;
-    private static readonly PlatformDatabase Database = new(PlatformPublisherPaths.MainDatabasePath);
-    private static readonly AccountJsonSettingStore Accounts = new(Database);
+    private static readonly object StoreGate = new();
+    private static (string Path, AccountJsonSettingStore Store)? _accounts;
+    private static AccountJsonSettingStore Accounts
+    {
+        get
+        {
+            lock (StoreGate)
+            {
+                var path = PlatformPublisherPaths.MainDatabasePath;
+                if (_accounts?.Path != path)
+                    _accounts = (path, new AccountJsonSettingStore(new PlatformDatabase(path)));
+                return _accounts.Value.Store;
+            }
+        }
+    }
     private static readonly KuaishouPersonalUploadStateStore UploadStates = new(new ProjectStateDocumentStore());
     internal const string EnabledKey = "kuaishou.video-dedup.enabled";
     private const string ManifestName = ".validated.json";

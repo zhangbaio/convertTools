@@ -3,7 +3,7 @@ namespace TikTokPublisher.Core.Services;
 /// <summary>TikTok Publisher 独立应用数据目录（与旧 Python 客户端路径无关）。</summary>
 public static class AppPaths
 {
-    private static readonly string DefaultDataRoot = Path.Combine(
+    internal static readonly string DefaultDataRoot = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         ".tiktok_publisher");
 

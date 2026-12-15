@@ -449,8 +449,17 @@ public sealed partial class MainViewModel : ViewModelBase
     public async Task StopQueuesForExitAsync()
     {
         _exiting = true;
+        _accountSearchTimer?.Stop();
+        XingeAutoPublishProgressReporter.Shared.Log -= AppendLog;
+        XingeUploadTaskReporter.Shared.Log -= AppendLog;
+        var worker = _xingeRemoteCommandService.Worker;
         StopXingeRemoteCommandService();
-        await _queueExecution.StopForExitAsync();
+        await Task.WhenAll(_queueExecution.StopForExitAsync(), TikTokManagementUploadRecordSyncService.StopPendingRetriesAsync());
+        if (worker != null)
+        {
+            try { await worker; }
+            catch (OperationCanceledException) { }
+        }
         await _queueStatePersist.FlushForExitAsync();
     }
 

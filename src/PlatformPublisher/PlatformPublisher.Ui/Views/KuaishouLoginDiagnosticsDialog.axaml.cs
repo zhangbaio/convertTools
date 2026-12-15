@@ -39,7 +39,10 @@ public partial class KuaishouLoginDiagnosticsDialog : Window
         if (_jobs.Count == 0)
         {
             Local.IsEnabled = Online.IsEnabled = false;
-            Status.Text = "当前工作区没有快手账号。";
+            Status.Text = KuaishouLoginDiagnostics.DescribeEmptyWorkspace();
+            _report.Clear();
+            _report.AppendLine(KuaishouLoginDiagnostics.EnvironmentReport()).AppendLine(Status.Text);
+            Copy.IsEnabled = !_closed;
             return;
         }
         using var operation = new CancellationTokenSource();

@@ -15,6 +15,7 @@ using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Desktop.Views;
 using TikTokPublisher.Core.Drama;
 using TikTokPublisher.Ui.ViewModels;
+using TikTokPublisher.Ui.Views;
 using PlatformPublisher.Adx.Automation;
 using PlatformPublisher.Adx.Storage;
 using PlatformPublisher.Analytics.Storage;
@@ -45,6 +46,12 @@ public partial class App : Application
                         return;
                     }
 
+                    desktop.ShutdownRequested += (_, args) =>
+                    {
+                        if (desktop.MainWindow is not MainWindow current || current.IsExitReady) return;
+                        args.Cancel = true;
+                        current.RequestExit();
+                    };
                     StartMainWindow(desktop);
                 }
                 catch (Exception ex)
@@ -71,10 +78,12 @@ public partial class App : Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    private void StartMainWindow(IClassicDesktopStyleApplicationLifetime desktop)
+    private void StartMainWindow(IClassicDesktopStyleApplicationLifetime desktop, bool switching = false)
     {
-            var workspaceLease = KuaishouWorkspaceLease.Acquire();
-            desktop.Exit += (_, _) => workspaceLease.Dispose();
+        var workspaceLease = KuaishouWorkspaceLease.Acquire();
+        try
+        {
+            if (switching) YunfanLicenseGate.SaveVerifiedState(PublisherShared.Licensing.LicenseStore.Load());
             ShortDramaDramaServices.UseSettingsRepository(YunfanClientSettingsRepository.Shared);
             PlatformAiDefaultsStore.ConfigureForDesktop();
             _services = PlatformPublisherServices.Build();
@@ -125,23 +134,33 @@ public partial class App : Application
             var highlightScheduler = _services.GetRequiredService<WeixinHighlightScheduleService>();
             if (YunfanFeatures.WeixinAssistantEnabled)
                 highlightScheduler.Start();
+            WorkspaceSwitchService.Bind(mainWindow, () => mainWindow.HasWorkspaceTasks,
+                mainWindow.StopForSwitchAsync, () =>
+                {
+                    StartMainWindow(desktop, true);
+                    return Task.CompletedTask;
+                });
             desktop.MainWindow = mainWindow;
-            desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
-            desktop.ShutdownRequested += (_, args) =>
-            {
-                if (mainWindow.IsExitReady)
-                    return;
-                args.Cancel = true;
-                mainWindow.RequestExit();
-            };
-            desktop.Exit += (_, _) =>
+            if (!switching) desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            mainWindow.Closed += (_, _) =>
             {
                 mainWindow.StopYunfanLicenseVerifyTimer();
                 highlightScheduler.Dispose();
                 kuaishouOnlineWorker.Dispose();
                 viewModel.Shutdown();
+                workspaceLease.Dispose();
+                _services?.Dispose();
+                _services = null;
             };
             mainWindow.Show();
             mainWindow.StartYunfanLicenseVerifyTimer();
+        }
+        catch
+        {
+            workspaceLease.Dispose();
+            _services?.Dispose();
+            _services = null;
+            throw;
+        }
     }
 }

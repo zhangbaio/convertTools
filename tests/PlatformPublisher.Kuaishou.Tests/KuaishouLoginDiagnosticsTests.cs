@@ -63,4 +63,108 @@ public sealed class KuaishouLoginDiagnosticsTests
         }
         finally { root.Delete(true); }
     }
+
+    [Fact]
+    public async Task MissingCurrentFilePointsAtThePreUpdateDirectory()
+    {
+        var workspace = Directory.CreateTempSubdirectory("workspace-");
+        var previous = Directory.CreateTempSubdirectory("previous-");
+        var accountId = "studio-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            AppContext.SetData("Yunfan.ClientWorkspace.Root", workspace.FullName);
+            KuaishouLoginDiagnostics.HistoricalRootOverride = previous.FullName;
+            var kept = Path.Combine(previous.FullName, "kuaishou-personal", "accounts", accountId, "kuaishou_personal_kdj_auth_state.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
+            await File.WriteAllTextAsync(kept, """{"cookies":[{"domain":".kuaishou.com","expires":-1,"name":"k","value":"kept-secret"}]}""");
+            var job = new PublishJob
+            {
+                AccountId = accountId,
+                AccountName = "kept-name",
+                Platform = PublishPlatform.KuaishouPersonalRevenue,
+                ConfigPath = Path.Combine(workspace.FullName, "config.json")
+            };
+            await File.WriteAllTextAsync(job.ConfigPath, JsonSerializer.Serialize(new KuaishouPersonalConfig { LegacyImportCompleted = true }));
+            await using var service = new KuaishouLoginDiagnostics();
+            var result = await service.CheckAsync(job, false, default);
+            Assert.Contains("备份并沿用旧数据", result.Advice);
+            Assert.Contains("当前目录：未找到", result.File);
+            Assert.Contains("更新前目录：平台 Cookie 1 个", result.File);
+            Assert.DoesNotContain("kept-secret", result.ToString());
+            Assert.DoesNotContain(previous.FullName, result.ToString());
+            Assert.DoesNotContain(accountId, result.ToString());
+        }
+        finally
+        {
+            AppContext.SetData("Yunfan.ClientWorkspace.Root", null);
+            KuaishouLoginDiagnostics.HistoricalRootOverride = null;
+            workspace.Delete(true);
+            previous.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task ExpiredCookiesStayWithTheCurrentFile()
+    {
+        var root = Directory.CreateTempSubdirectory("expired-");
+        var previous = Directory.CreateTempSubdirectory("previous-empty-");
+        try
+        {
+            KuaishouLoginDiagnostics.HistoricalRootOverride = previous.FullName;
+            var file = Path.Combine(root.FullName, "login.json");
+            var job = new PublishJob
+            {
+                AccountId = root.Name,
+                Platform = PublishPlatform.KuaishouPersonalRevenue,
+                ConfigPath = Path.Combine(root.FullName, "config.json")
+            };
+            await File.WriteAllTextAsync(job.ConfigPath, JsonSerializer.Serialize(new KuaishouPersonalConfig
+                { AuthStatePath = file, LegacyImportCompleted = true }));
+            await File.WriteAllTextAsync(file, """{"cookies":[{"domain":".kuaishou.com","expires":1,"name":"k","value":"secret-cookie"}]}""");
+            await using var service = new KuaishouLoginDiagnostics();
+            var result = await service.CheckAsync(job, false, default);
+            Assert.Contains("Cookie 已过期", result.Advice);
+            Assert.DoesNotContain("secret-cookie", result.ToString());
+            Assert.DoesNotContain(root.Name, result.ToString());
+        }
+        finally
+        {
+            KuaishouLoginDiagnostics.HistoricalRootOverride = null;
+            root.Delete(true);
+            previous.Delete(true);
+        }
+    }
+
+    [Fact]
+    public void EmptyWorkspaceNamesThePreUpdateDirectoryWithoutPaths()
+    {
+        var workspace = Directory.CreateTempSubdirectory("workspace-");
+        var previous = Directory.CreateTempSubdirectory("previous-");
+        try
+        {
+            AppContext.SetData("Yunfan.ClientWorkspace.Root", workspace.FullName);
+            KuaishouLoginDiagnostics.HistoricalRootOverride = previous.FullName;
+            Assert.Contains("更新前的目录也没有", KuaishouLoginDiagnostics.DescribeEmptyWorkspace());
+
+            var kept = Path.Combine(previous.FullName, "kuaishou-enterprise", "accounts", "studio", "kuaishou_enterprise_kdj_auth_state.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
+            File.WriteAllText(kept, """{"cookies":[]}""");
+            var note = KuaishouLoginDiagnostics.DescribeEmptyWorkspace();
+            Assert.Contains("账号和登录态还在更新前的目录", note);
+            Assert.Contains("备份并沿用旧数据", note);
+            Assert.DoesNotContain(previous.FullName, note);
+
+            File.Delete(kept);
+            Directory.Delete(Path.GetDirectoryName(kept)!, true);
+            File.WriteAllText(Path.Combine(previous.FullName, "publish-accounts.json"), """[{"name":"studio"}]""");
+            Assert.Contains("还有账号清单", KuaishouLoginDiagnostics.DescribeEmptyWorkspace());
+        }
+        finally
+        {
+            AppContext.SetData("Yunfan.ClientWorkspace.Root", null);
+            KuaishouLoginDiagnostics.HistoricalRootOverride = null;
+            workspace.Delete(true);
+            previous.Delete(true);
+        }
+    }
 }

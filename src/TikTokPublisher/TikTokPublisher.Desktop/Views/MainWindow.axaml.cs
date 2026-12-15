@@ -134,9 +134,7 @@ public partial class MainWindow : Window
         SettingsView.Bind(_viewModel.SystemSettings);
         _viewModel.SystemServices.VerifyAuthorizationAsync = VerifyLicenseOnlineAsync;
         ClientUpdateCoordinator.Bind(
-            () => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
-                  WeixinWorkspace.HasActiveUploads || _iqiyiWorkspace.IsBusy || MaterialClipPage.IsRunning ||
-                  _viewModel.DramaDownload.IsDownloading,
+            () => _exitPending || HasWorkspaceTasks,
             _viewModel.FlushActiveAccountSelection);
         SettingsView.BindServices(_viewModel.SystemServices);
         _viewModel.SystemServices.BindManagementSeriesSync(async ct =>
@@ -392,11 +390,27 @@ public partial class MainWindow : Window
         Dispatcher.UIThread.Post(async () => await PrepareToExitAsync());
     }
 
-    private async Task PrepareToExitAsync()
+    internal bool HasWorkspaceTasks => _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
+        WeixinWorkspace.HasActiveUploads || _iqiyiWorkspace.IsBusy || MaterialClipPage.IsRunning ||
+        _viewModel.DramaDownload.IsDownloading || _accountLoginAttempts.Count > 0;
+
+    internal async Task<bool> StopForSwitchAsync()
+    {
+        if (_exitPending || _exitReady || _licenseVerifyRunning || _viewModel.SystemServices.IsBusy)
+        {
+            await InfoDialog.ShowAsync(this, "正在处理授权或系统设置，请稍后再切换。", "切换账号");
+            return false;
+        }
+        _exitPending = true;
+        await PrepareToExitAsync(switching: true);
+        return _exitReady;
+    }
+
+    private async Task PrepareToExitAsync(bool switching = false)
     {
         try
         {
-            if (!_licenseRequiresClose && WeixinWorkspace.HasActiveUploads &&
+            if (!switching && !_licenseRequiresClose && WeixinWorkspace.HasActiveUploads &&
                 !await ConfirmDialog.ShowAsync(this, "关闭短剧助手", "微信视频号还有任务在运行。停止任务并保存进度后退出？"))
                 return;
 
@@ -405,6 +419,7 @@ public partial class MainWindow : Window
             _featurePermissionTimer.Stop();
             _viewModel.StatusMessage = "正在停止任务、保存进度并等待转码进程退出…";
 
+            foreach (var attempt in _accountLoginAttempts.Values.ToArray()) attempt.Cancel();
             MaterialClipPage.Stop();
             WeixinWorkspace.StopUploads();
             await Task.WhenAll(
@@ -438,7 +453,7 @@ public partial class MainWindow : Window
 
     private async Task WaitForOtherWorkToStopAsync()
     {
-        while (WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning)
+        while (WeixinWorkspace.HasActiveUploads || MaterialClipPage.IsRunning || _accountLoginAttempts.Count > 0)
             await Task.Delay(50);
     }
 

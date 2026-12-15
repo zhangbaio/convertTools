@@ -4838,7 +4838,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         await PersistAsync();
     }
 
-    private bool HasRunningWork()
+    internal bool HasRunningWork()
     {
         lock (_kuaishouRunGate)
             return IsBusy || _kuaishouAccountRuns.Count > 0;

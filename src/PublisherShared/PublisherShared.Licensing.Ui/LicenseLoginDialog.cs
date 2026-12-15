@@ -28,6 +28,7 @@ public sealed class LicenseLoginDialog : Window
     private readonly Button _revealPasswordButton;
     private readonly Dictionary<TextBox, TextBlock> _fieldErrors = new();
     private bool _busy;
+    private Func<LicenseState, bool>? _saveImmediately;
     private LicenseLoginDialogResult? _result;
 
     private LicenseLoginDialog(
@@ -149,6 +150,7 @@ public sealed class LicenseLoginDialog : Window
             },
         };
 
+        Closing += (_, args) => { if (_saveImmediately != null && _busy && _result is null) args.Cancel = true; };
         Opened += (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(_accountBox.Text))
@@ -168,12 +170,14 @@ public sealed class LicenseLoginDialog : Window
         string account,
         string password,
         string message = "",
-        bool showServerSettings = true)
+        bool showServerSettings = true,
+        Func<LicenseState, bool>? saveImmediately = null)
     {
+        if (owner is null && saveImmediately != null) throw new ArgumentNullException(nameof(owner));
         if (owner is null)
             return ShowStandaloneAsync(serverUrl, account, password, message, showServerSettings: showServerSettings);
 
-        var dialog = new LicenseLoginDialog(serverUrl, account, password, message, showServerSettings: showServerSettings) { Icon = owner.Icon };
+        var dialog = new LicenseLoginDialog(serverUrl, account, password, message, showServerSettings: showServerSettings) { Icon = owner.Icon, _saveImmediately = saveImmediately };
         return dialog.ShowDialog<LicenseLoginDialogResult?>(owner);
     }
 
@@ -234,7 +238,7 @@ public sealed class LicenseLoginDialog : Window
         try
         {
             var state = _licenseCodeBox is null
-                ? await LicenseAuthService.LoginAtSelectedServerAsync(serverUrl, account, password)
+                ? await LicenseAuthService.LoginAtSelectedServerAsync(serverUrl, account, password, saveImmediately: _saveImmediately)
                 : await LicenseAuthService.LoginWithLicenseCodeAsync(serverUrl, account, password, licenseCode);
             _result = new LicenseLoginDialogResult(serverUrl, account, password, state, licenseCode);
             Close(_result);

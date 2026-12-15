@@ -50,18 +50,25 @@ public partial class App : Application
             return;
         }
 
-        PlatformAiDefaultsStore.ConfigureForDesktop();
-        await Task.Run(TikTokUnifiedPublishPromptMigration.ApplyOnce);
-        var mainWindow = new MainWindow();
-        desktop.MainWindow = mainWindow;
-        desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
         desktop.ShutdownRequested += (_, args) =>
         {
-            if (mainWindow.IsExitReady)
-                return;
+            if (desktop.MainWindow is not MainWindow mainWindow || mainWindow.IsExitReady) return;
             args.Cancel = true;
             mainWindow.RequestExit();
         };
+        await OpenWorkspaceAsync(desktop);
+    }
+
+    private static async Task OpenWorkspaceAsync(IClassicDesktopStyleApplicationLifetime desktop, bool switching = false)
+    {
+        PlatformAiDefaultsStore.ConfigureForDesktop();
+        if (switching) LicenseGate.SaveVerifiedState(LicenseStore.Load());
+        await Task.Run(TikTokUnifiedPublishPromptMigration.ApplyOnce);
+        var mainWindow = new MainWindow();
+        WorkspaceSwitchService.Bind(mainWindow, () => mainWindow.HasWorkspaceTasks,
+            mainWindow.StopForSwitchAsync, () => OpenWorkspaceAsync(desktop, true));
+        desktop.MainWindow = mainWindow;
+        if (!switching) desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
         mainWindow.Show();
         if (Program.LedgerOpenRequests is { } requests)
         {
@@ -70,7 +77,7 @@ public partial class App : Application
             _ = HandleLedgerOpenRequestsAsync(mainWindow, requests, stop);
         }
         mainWindow.StartLicenseVerifyTimer();
-        _ = mainWindow.CheckClientUpdateOnStartupAsync();
+        if (!switching) _ = mainWindow.CheckClientUpdateOnStartupAsync();
     }
 
     private static async Task HandleLedgerOpenRequestsAsync(MainWindow window,

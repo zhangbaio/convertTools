@@ -11,6 +11,72 @@ public sealed class ClientWorkspaceTests : IDisposable
     private static LicenseState User(string name) => new()
         { AccountUsername = name, ServerUrl = "https://test.example", MachineId = "test", Token = "fake" };
 
+    [Theory]
+    [InlineData("A", "https://test.example/", true)]
+    [InlineData("B", "https://test.example", false)]
+    [InlineData("A", "https://other.example", false)]
+    public async Task VerifiedLoginOnlyRefreshesTheRunningWorkspace(string account, string server, bool same)
+    {
+        var current = User("A");
+        var verified = User(account);
+        verified.ServerUrl = server;
+        var stored = current;
+        await LicenseAuthService.ApplyVerifiedLoginAsync(current, verified,
+            candidate => ClientWorkspace.Key(candidate) == ClientWorkspace.Key(current),
+            (_, _) => throw new InvalidOperationException("不得注销当前工作区"),
+            state => stored = state, default);
+        Assert.Same(same ? verified : current, stored);
+    }
+
+    [Fact]
+    public async Task CancelledSwitchDoesNotChangeTheActiveSessionOrOpenAnotherWorkspace()
+    {
+        Assert.False(await ClientWorkspace.ReplaceAsync(() => Task.FromResult(false),
+            () => throw new Exception(), () => throw new Exception(), () => throw new Exception()));
+    }
+
+    [Fact]
+    public async Task SwitchDrainsOldWorkspaceBeforeOpeningNewOneAndCanReturn()
+    {
+        var a = _temp.CreateSubdirectory("first").FullName;
+        var b = _temp.CreateSubdirectory("second").FullName;
+        AppPaths.DataRootOverride = a;
+        var original = new AccountStore().Add("first");
+        var drained = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var switching = ClientWorkspace.ReplaceAsync(() => drained.Task,
+            () => AppPaths.DataRootOverride = b, () => AppPaths.DataRootOverride = a, () =>
+            {
+                Assert.False(File.Exists(AppPaths.AccountsFile));
+                new AccountStore().Add("second");
+                return Task.CompletedTask;
+            });
+        Assert.Equal(a, AppPaths.DataRoot);
+        drained.SetResult(true);
+        Assert.True(await switching);
+        Assert.Equal(b, AppPaths.DataRoot);
+        Assert.True(await ClientWorkspace.ReplaceAsync(() => Task.FromResult(true),
+            () => AppPaths.DataRootOverride = a, () => AppPaths.DataRootOverride = b, () => Task.CompletedTask));
+        var store = new AccountStore();
+        store.Load();
+        Assert.Equal(original.Id, Assert.Single(store.Accounts).Id);
+    }
+
+    [Fact]
+    public async Task FailedSwitchRestoresPreviousSessionBeforeReopening()
+    {
+        var active = "A";
+        var opened = new List<string>();
+        await Assert.ThrowsAsync<IOException>(() => ClientWorkspace.ReplaceAsync(() => Task.FromResult(true),
+            () => active = "B", () => active = "A", () =>
+            {
+                opened.Add(active);
+                if (active == "B") throw new IOException("fixture");
+                return Task.CompletedTask;
+            }));
+        Assert.Equal(new[] { "B", "A" }, opened);
+        Assert.Equal("A", active);
+    }
+
     [Fact]
     public async Task LoggedOutUpgradeUsesPreviousIdentityAndBacksUpDatabaseBeforeAdoption()
     {
@@ -114,6 +180,64 @@ public sealed class ClientWorkspaceTests : IDisposable
         Assert.Equal("test-config", restored.TiktokContractId);
         Assert.True(Directory.Exists(restored.TiktokArchiveRootDir));
         Assert.StartsWith(AppPaths.DataRoot, restored.ProfileDir);
+    }
+
+    [Fact]
+    public async Task ClosingThePromptKeepsTheOriginalLoginDirectoryAvailable()
+    {
+        var legacy = _temp.CreateSubdirectory("legacy").FullName;
+        var account = Directory.CreateDirectory(Path.Combine(legacy, "kuaishou-personal", "accounts", "studio")).FullName;
+        File.WriteAllText(Path.Combine(account, "kuaishou_enterprise_kdj_auth_state.json"), """{"cookies":[]}""");
+        var index = _temp.CreateSubdirectory("index").FullName;
+        var user = User("A");
+        ClientWorkspace.ReserveLegacyOwner(index, user);
+        var asks = 0;
+        Assert.Null(await ClientWorkspace.SelectRootAsync(index, [legacy], user, _ =>
+        {
+            asks++;
+            return Task.FromResult<bool?>(null);
+        }));
+        Assert.False(File.Exists(Path.Combine(index, ClientWorkspace.Key(user), "local-mode")));
+        Assert.Equal("", await ClientWorkspace.SelectRootAsync(index, [legacy], user, _ =>
+        {
+            asks++;
+            return Task.FromResult<bool?>(true);
+        }));
+        Assert.Equal(2, asks);
+    }
+
+    [Fact]
+    public async Task AnIsolatedOwnerCanReturnToTheOriginalLoginDirectory()
+    {
+        var legacy = _temp.CreateSubdirectory("legacy").FullName;
+        File.WriteAllText(Path.Combine(legacy, "accounts.json"), "[]");
+        var profile = Directory.CreateDirectory(Path.Combine(legacy, "profiles", "account")).FullName;
+        File.WriteAllText(Path.Combine(profile, "tiktok_auth_state.json"), "{}");
+        var index = _temp.CreateSubdirectory("index").FullName;
+        var user = User("A");
+        ClientWorkspace.ReserveLegacyOwner(index, user);
+        var workspace = Path.Combine(index, ClientWorkspace.Key(user));
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, "local-mode"), "isolated");
+
+        Assert.Equal("", await ClientWorkspace.SelectRootAsync(index, [legacy], user, _ => Task.FromResult<bool?>(true)));
+        Assert.Equal("legacy", File.ReadAllText(Path.Combine(workspace, "local-mode")));
+        Assert.Equal("", await ClientWorkspace.SelectRootAsync(index, [legacy], user, _ => throw new Exception()));
+    }
+
+    [Fact]
+    public async Task AnotherAccountIsNotOfferedTheOriginalLoginDirectory()
+    {
+        var legacy = _temp.CreateSubdirectory("legacy").FullName;
+        File.WriteAllText(Path.Combine(legacy, "accounts.json"), "[]");
+        var index = _temp.CreateSubdirectory("index").FullName;
+        ClientWorkspace.ReserveLegacyOwner(index, User("A"));
+        var other = User("B");
+        var workspace = Path.Combine(index, ClientWorkspace.Key(other));
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, "local-mode"), "isolated");
+
+        Assert.Equal(workspace, await ClientWorkspace.SelectRootAsync(index, [legacy], other, _ => throw new Exception()));
     }
 
     [Fact]

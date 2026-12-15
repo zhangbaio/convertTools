@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Playwright;
 using PlatformPublisher.Common.Models;
+using PlatformPublisher.Common.Services;
 using ShortDrama.Infrastructure.Automation.Weixin;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
@@ -40,13 +41,18 @@ internal sealed class KuaishouLoginDiagnostics : IAsyncDisposable
         return string.Join(Environment.NewLine, lines);
     }
 
-    internal static (string Summary, bool CanProbe) Inspect(string state, long now)
+    internal static string? HistoricalRootOverride { get; set; }
+
+    internal static string HistoricalRoot =>
+        string.IsNullOrWhiteSpace(HistoricalRootOverride) ? PlatformPublisherPaths.HistoricalDataRoot : HistoricalRootOverride;
+
+    internal static (string Summary, bool CanProbe, int Count, int Expired) Inspect(string state, long now)
     {
         using var json = JsonDocument.Parse(state);
         var root = json.RootElement;
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("cookies", out var cookies) ||
             cookies.ValueKind != JsonValueKind.Array)
-            return ("缺少 Cookie 列表", false);
+            return ("缺少 Cookie 列表", false, 0, 0);
         int count = 0, expired = 0;
         foreach (var cookie in cookies.EnumerateArray())
         {
@@ -54,7 +60,7 @@ internal sealed class KuaishouLoginDiagnostics : IAsyncDisposable
                 !cookie.TryGetProperty("domain", out var domain) || domain.ValueKind != JsonValueKind.String ||
                 !cookie.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String ||
                 !cookie.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.String)
-                return ("Cookie 格式异常", false);
+                return ("Cookie 格式异常", false, 0, 0);
             var host = domain.GetString()!.TrimStart('.');
             if (!(host.Equals("kuaishou.com", StringComparison.OrdinalIgnoreCase) ||
                   host.Equals("kdj.kuaishou.com", StringComparison.OrdinalIgnoreCase)) ||
@@ -63,7 +69,19 @@ internal sealed class KuaishouLoginDiagnostics : IAsyncDisposable
             if (cookie.TryGetProperty("expires", out var expiry) && expiry.ValueKind == JsonValueKind.Number &&
                 expiry.TryGetDouble(out var seconds) && seconds > 0 && seconds <= now) expired++;
         }
-        return ($"平台 Cookie {count} 个，已过期 {expired} 个", count > expired);
+        return ($"平台 Cookie {count} 个，已过期 {expired} 个", count > expired, count, expired);
+    }
+
+    internal static string DescribeEmptyWorkspace()
+    {
+        if (AppContext.GetData("Yunfan.ClientWorkspace.Root") is not string)
+            return "当前工作区没有快手账号。";
+        return HistoricalPresenceOf() switch
+        {
+            HistoricalKind.Login => "当前是独立空工作区，没有快手账号。账号和登录态还在更新前的目录。重新启动后选择「备份并沿用旧数据」。",
+            HistoricalKind.Accounts => "当前是独立空工作区，没有快手账号。更新前的目录还有账号清单，没有登录文件。",
+            _ => "当前工作区没有快手账号，更新前的目录也没有。"
+        };
     }
 
     internal async Task<Result> CheckAsync(PublishJob job, bool online, CancellationToken ct)
@@ -81,6 +99,15 @@ internal sealed class KuaishouLoginDiagnostics : IAsyncDisposable
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
             file = (useDefault ? "默认路径" : File.Exists(standard) ? "配置路径，另有默认文件" : "配置路径")
                 + (expected.UserId.Length == 0 ? " · 未绑定 UID" : " · 已绑定 UID");
+            var previous = FindHistorical(job, path);
+            if (!info.Exists)
+            {
+                file += " · 当前目录：未找到";
+                file += previous is null ? " · 更新前目录：未找到" : " · " + DescribeSnapshot(previous);
+                return new(file, "—", "—", previous is null
+                    ? "未找到文件。当前目录和更新前目录都没有登录文件，需要重新扫码或用账号密码登录。"
+                    : LeftoverAdvice());
+            }
             var size = info.Length;
             var stamp = info.LastWriteTimeUtc;
             file += $" · {size} B · {info.LastWriteTime:yyyy-MM-dd HH:mm:ss}";
@@ -88,8 +115,13 @@ internal sealed class KuaishouLoginDiagnostics : IAsyncDisposable
                 return new(file, "—", "—", size == 0 ? "文件为空" : "文件超过 16 MB，已跳过");
             var state = await File.ReadAllTextAsync(path, ct);
             var check = Inspect(state, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-            file += " · " + check.Summary;
-            if (!check.CanProbe) return new(file, "—", "—", "没有可用的平台 Cookie，请核对登录文件");
+            file += " · 当前目录：" + check.Summary;
+            if (previous is not null)
+                file += " · " + DescribeSnapshot(previous);
+            if (!check.CanProbe)
+                return new(file, "—", "—", check.Count > 0 && check.Expired >= check.Count
+                    ? "登录文件还在，Cookie 已过期。"
+                    : "没有可用的平台 Cookie，请核对登录文件");
             if (!online) return new(file, "未验证", "未验证", "本地检查完成，联网后可确认登录状态");
 
             var api = await ProbeApiAsync(state, expected, ct);
@@ -121,7 +153,7 @@ internal sealed class KuaishouLoginDiagnostics : IAsyncDisposable
         if (browser == "未载入 Cookie") return "浏览器未载入适用于新平台入口的 Cookie";
         if (browser == "加载失败") return "浏览器无法加载快照，请核对文件格式和浏览器版本";
         if (api == "在线" && browser == "在线") return "接口和新平台均可用";
-        if (api == "未登录" && browser == "登录页") return "两端均未登录，请核对账号后扫码";
+        if (api == "未登录" && browser == "登录页") return "两端均未登录，快手已拒绝这份登录态，请重新扫码或用账号密码登录。";
         if (browser == "在线") return "网页可用，请检查接口请求及网络代理";
         if (api == "在线") return "接口可用，请检查新平台页面和浏览器环境";
         return "未能确认，请检查网络、代理和浏览器环境";
@@ -188,6 +220,71 @@ internal sealed class KuaishouLoginDiagnostics : IAsyncDisposable
         await page.GotoAsync(KuaishouNativeDraftClient.EntryUrl,
             new() { WaitUntil = WaitUntilState.Commit, Timeout = 10000 }).WaitAsync(ct);
         return await confirmation.Result.WaitAsync(TimeSpan.FromSeconds(12), ct) ? "在线" : "登录页";
+    }
+
+    private static string? FindHistorical(PublishJob job, string currentPath)
+    {
+        var current = Path.GetFullPath(currentPath);
+        foreach (var candidate in KuaishouPersonalConfig.HistoricalAuthStatePaths(job, HistoricalRoot))
+        {
+            var full = Path.GetFullPath(candidate);
+            if (string.Equals(full, current, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                continue;
+            if (File.Exists(full)) return full;
+        }
+        return null;
+    }
+
+    private static string DescribeSnapshot(string path)
+    {
+        try
+        {
+            var check = Inspect(File.ReadAllText(path), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            return $"更新前目录：{check.Summary} · {File.GetLastWriteTime(path):yyyy-MM-dd HH:mm:ss}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return "更新前目录：无法读取";
+        }
+    }
+
+    private static string LeftoverAdvice() =>
+        AppContext.GetData("Yunfan.ClientWorkspace.Root") is string
+            ? "登录态留在更新前的目录，当前工作区没有载入。重新启动后选择「备份并沿用旧数据」。"
+            : "当前目录没有登录文件，更新前的目录里还有。";
+
+    private enum HistoricalKind { None, Accounts, Login }
+
+    private static HistoricalKind HistoricalPresenceOf()
+    {
+        if (HasHistoricalLoginFile()) return HistoricalKind.Login;
+        var accounts = Path.Combine(HistoricalRoot, "publish-accounts.json");
+        if (!File.Exists(accounts)) return HistoricalKind.None;
+        try
+        {
+            var text = File.ReadAllText(accounts).Trim();
+            return text is "" or "[]" or "{}" ? HistoricalKind.None : HistoricalKind.Accounts;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return HistoricalKind.None;
+        }
+    }
+
+    private static bool HasHistoricalLoginFile()
+    {
+        foreach (var edition in new[] { "kuaishou-personal", "kuaishou-enterprise" })
+        {
+            var folder = Path.Combine(HistoricalRoot, edition, "accounts");
+            if (!Directory.Exists(folder)) continue;
+            try
+            {
+                foreach (var account in Directory.EnumerateDirectories(folder))
+                    if (Directory.EnumerateFiles(account, "*auth_state.json").Any()) return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return false;
     }
 
     public async ValueTask DisposeAsync()

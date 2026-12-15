@@ -108,13 +108,29 @@ public partial class MainWindow : Window
         Dispatcher.UIThread.Post(async () => await PrepareToExitAsync());
     }
 
+    public bool HasWorkspaceTasks => ViewModel?.HasRunningWork() == true ||
+        WeixinPublisherView.HasActivePublish || _weixinSeriesUpload?.IsRunning == true ||
+        _weixinDownloadSettingsTarget?.IsDownloading == true || IqiyiPage.DataContext is IqiyiWorkspaceViewModel { IsBusy: true };
+
+    public async Task<bool> StopForSwitchAsync()
+    {
+        if (_exitPending || _exitReady || _licenseVerifyRunning)
+        {
+            await TikTokPublisher.Ui.Views.InfoDialog.ShowAsync(this, "正在处理授权或退出请求，请稍后再切换。", "切换账号");
+            return false;
+        }
+        _exitPending = true;
+        await PrepareToExitAsync();
+        return _exitReady;
+    }
+
     private async Task PrepareToExitAsync()
     {
         try
         {
             IsEnabled = false;
             StopYunfanLicenseVerifyTimer();
-            _xingeDispatch?.Stop();
+            var dispatch = _xingeDispatch?.StopAsync() ?? Task.CompletedTask;
             WeixinPublisherView.StopWorkspace();
             _weixinSeriesUpload?.Stop();
             var iqiyiStopping = IqiyiPage.DataContext is IqiyiWorkspaceViewModel iqiyi
@@ -128,7 +144,8 @@ public partial class MainWindow : Window
                 stopping = viewModel.ShutdownAsync();
             }
 
-            await Task.WhenAll(stopping, iqiyiStopping, MediaProcessGroup.Shared.StopAsync());
+            await Task.WhenAll(stopping, iqiyiStopping, dispatch, MediaProcessGroup.Shared.StopAsync(),
+                _weixinDownloadSettingsTarget?.StopForExitAsync() ?? Task.CompletedTask);
             while (WeixinPublisherView.HasActivePublish || _weixinSeriesUpload?.IsRunning == true)
                 await Task.Delay(50);
             await WeixinPublisherView.DisposeWorkspaceAsync();

@@ -95,7 +95,7 @@ public static partial class ClientWorkspace
     private static void AtomicWrite(string file, string data)
     {
         var tmp = file + "." + Guid.NewGuid().ToString("N");
-        try { File.WriteAllText(tmp, data); File.Move(tmp, file); }
+        try { File.WriteAllText(tmp, data); File.Move(tmp, file, overwrite: true); }
         finally { File.Delete(tmp); }
     }
 
@@ -104,18 +104,91 @@ public static partial class ClientWorkspace
         var key = Key(state);
         if (Active) return Id == key;
         if (Key(LicenseStore.Load()) != key) throw new InvalidOperationException("登录身份发生变化，请重新启动。");
-        var legacy = new[] { AppPaths.DataRoot,
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
-                Environment.SpecialFolderOption.DoNotVerify), "YunfanPlatformPublisher") };
-        var path = await SelectRootAsync(BaseDirectory, legacy, state, confirm);
+        var path = await ResolveRootAsync(state, confirm);
         if (Key(LicenseStore.Load()) != key) throw new InvalidOperationException("登录账号已变化，已终止工作区加载。");
         if (path == null) return false;
-        if (path.Length > 0) AppContext.SetData(RootKey, path);
+        Bind(state, path);
+        return true;
+    }
+
+    private static Task<string?> ResolveRootAsync(LicenseState state, Func<string, Task<bool?>> confirm) =>
+        SelectRootAsync(BaseDirectory, LegacyRoots(), state, confirm);
+
+    private static string[] LegacyRoots()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return
+        [
+            AppPaths.DataRootOverride ?? AppPaths.DefaultDataRoot,
+            Path.Combine(local, "YunfanPlatformPublisher"),
+            Path.Combine(local, "ChannelsPublisher"),
+            Path.Combine(profile, ".weixin_channel_tool"),
+        ];
+    }
+
+    private static void Bind(LicenseState state, string path)
+    {
+        // Legacy accounts use the original directories, even after an isolated session.
+        var key = Key(state);
+        AppContext.SetData(RootKey, path.Length == 0 ? null : path);
         Id = key;
         User = string.IsNullOrWhiteSpace(state.AccountUsername) && string.IsNullOrWhiteSpace(state.Email)
             ? LicenseStore.MaskLicenseKey(state.LicenseKey) : Account(state);
-        return true;
     }
+
+    public static async Task<bool> SwitchAsync(LicenseState next, Func<string, Task<bool?>> confirmMigration,
+        Func<Task<bool>> stop, Func<Task> open)
+    {
+        if (!Active || ExitRequested || Matches(next)) return false;
+        CheckCurrent();
+        var path = await ResolveRootAsync(next, confirmMigration);
+        if (path == null || ExitRequested) return false;
+        var previousPath = Root ?? "";
+        var previous = LicenseStore.Load();
+        CheckCurrent(previous);
+        async Task<bool> DrainAsync()
+        {
+            if (!await stop()) return false;
+            // Never overwrite an external login change during shutdown.
+            previous = LicenseStore.Load();
+            CheckCurrent(previous);
+            return true;
+        }
+
+        var switched = await ReplaceAsync(DrainAsync, () =>
+        {
+            Bind(next, path);
+            LicenseStore.Save(next);
+        }, () =>
+        {
+            Bind(previous, previousPath);
+            LicenseStore.Save(previous);
+        }, open);
+        if (switched) _ = RevokeUnusedAsync(previous);
+        return switched;
+    }
+
+    internal static async Task<bool> ReplaceAsync(Func<Task<bool>> stop, Action activate, Action restore, Func<Task> open)
+    {
+        if (!await stop()) return false;
+        try
+        {
+            activate();
+            await open();
+            return true;
+        }
+        catch
+        {
+            restore();
+            await open();
+            throw;
+        }
+    }
+
+    private const string LegacyMode = "legacy";
+    private const string IsolatedMode = "isolated";
+    private const string IsolatedChoice = "isolated-explicit";
 
     internal static async Task<string?> SelectRootAsync(string directory, string[] legacy, LicenseState state,
         Func<string, Task<bool?>> confirm)
@@ -126,26 +199,77 @@ public static partial class ClientWorkspace
         var marker = Path.Combine(path, "local-mode");
         using var gate = new FileStream(Path.Combine(directory, "claim.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
         var eligible = File.ReadAllText(Path.Combine(directory, "legacy-owner")) == key;
-        if (!File.Exists(marker))
+        var mode = File.Exists(marker) ? File.ReadAllText(marker) : null;
+        var retained = eligible && HasLegacyData(legacy);
+        // An older build wrote "isolated" both for an explicit blank workspace and for a silent switch.
+        // Ask the original owner once more while the old login files are still present.
+        if (mode is null || (mode == IsolatedMode && retained && !ContainsLoginSnapshot(path)))
         {
-            var adopt = false;
-            if (eligible && legacy.Any(root => File.Exists(Path.Combine(root, "accounts.json")) ||
-                                               File.Exists(Path.Combine(root, "app.db"))))
+            if (retained)
             {
                 var choice = await confirm(Account(state));
                 if (choice == null) return null;
-                adopt = choice.Value;
-                if (adopt) await Task.Run(() => Backup(path, legacy));
+                if (choice.Value) await Task.Run(() => Backup(path, legacy));
+                mode = choice.Value ? LegacyMode : IsolatedChoice;
+                AtomicWrite(marker, mode);
             }
-            AtomicWrite(marker, adopt ? "legacy" : "isolated");
+            else if (mode is null)
+            {
+                mode = IsolatedMode;
+                AtomicWrite(marker, mode);
+            }
         }
-        return File.ReadAllText(marker) switch
+
+        return mode switch
         {
-            "legacy" when eligible => "",
-            "isolated" => path,
+            LegacyMode when eligible => "",
+            IsolatedMode or IsolatedChoice => path,
             _ => throw new InvalidOperationException("本地工作区归属校验失败，请检查工作区索引。")
         };
     }
+
+    private static bool HasLegacyData(IEnumerable<string> roots) => roots.Any(root =>
+        Directory.Exists(root) && (File.Exists(Path.Combine(root, "accounts.json")) ||
+                                   File.Exists(Path.Combine(root, "app.db")) ||
+                                   ContainsLoginSnapshot(root)));
+
+    private static bool ContainsLoginSnapshot(string root)
+    {
+        if (!Directory.Exists(root)) return false;
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            string[] entries;
+            try { entries = Directory.GetFileSystemEntries(pending.Pop()); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+            foreach (var entry in entries)
+            {
+                FileAttributes attributes;
+                try { attributes = File.GetAttributes(entry); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+                if (attributes.HasFlag(FileAttributes.Directory))
+                {
+                    if (!SkipDirectory(Path.GetFileName(entry))) pending.Push(entry);
+                    continue;
+                }
+                if (IsLoginSnapshot(Path.GetFileName(entry))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool SkipDirectory(string name) =>
+        name.Equals("browser-profile", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("chromium-profile", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("ms-playwright", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith("before-migration-", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsLoginSnapshot(string name) =>
+        name.Contains("auth_state", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("auth-state", StringComparison.OrdinalIgnoreCase) ||
+        name.EndsWith("storage-state.json", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("weixin-auth.json", StringComparison.OrdinalIgnoreCase);
 
     private static void Backup(string path, string[] legacy)
     {
@@ -178,6 +302,13 @@ public static partial class ClientWorkspace
     }
 
     public static void CancelExit() => ExitRequested = _restart = false;
+
+    public static async Task RevokeUnusedAsync(LicenseState state)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        try { await LicenseAuthService.RevokeInactiveSessionAsync(state, timeout.Token).ConfigureAwait(false); }
+        catch (Exception ex) { Trace.TraceWarning("未能注销非当前会话：{0}", ex.GetType().Name); }
+    }
 
     public static void CompleteExit()
     {

@@ -6,7 +6,19 @@ namespace PublisherShared.Scheduling;
 /// <summary>Tracks media tools owned by this client until their processes have exited.</summary>
 public sealed class MediaProcessGroup
 {
-    public static MediaProcessGroup Shared { get; } = new();
+    public static MediaProcessGroup Shared { get; private set; } = new();
+
+    public static void BeginWorkspace()
+    {
+        var previous = Shared;
+        lock (previous._gate)
+        {
+            if (previous._running.Count != 0)
+                throw new InvalidOperationException("仍有媒体任务运行，无法切换工作区。");
+            previous._stopping = true;
+            Shared = new();
+        }
+    }
 
     private readonly object _gate = new();
     private readonly HashSet<Run> _running = [];

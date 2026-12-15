@@ -161,6 +161,8 @@ public sealed class XingeRemoteCommandService
         }
     }
 
+    internal Task? Worker { get { lock (_sync) return _worker; } }
+
     public void Stop()
     {
         CancellationTokenSource? cts;

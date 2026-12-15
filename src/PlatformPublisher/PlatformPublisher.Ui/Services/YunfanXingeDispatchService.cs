@@ -69,7 +69,17 @@ public sealed class YunfanXingeDispatchService
     {
         if (_followSoftwareLogin)
             LicenseStore.StateChanged += OnSoftwareLoginChanged;
-        _ = Task.Run(() => LoopAsync(_cts.Token));
+        _loop = Task.Run(() => LoopAsync(_cts.Token));
+    }
+
+    private Task? _loop;
+
+    public async Task StopAsync()
+    {
+        Stop();
+        if (_loop == null) return;
+        try { await _loop; }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
     }
 
     public void Stop()

@@ -108,7 +108,8 @@ public static class LicenseAuthService
         string serverUrl,
         string account,
         string password,
-        CancellationToken ct = default) =>
+        CancellationToken ct = default,
+        Func<LicenseState, bool>? saveImmediately = null) =>
         RunSessionOperationAsync(async () =>
     {
         var previousState = LicenseStore.Load();
@@ -118,11 +119,20 @@ public static class LicenseAuthService
         using var client = LicenseServerTrust.CreateLoginClient(baseUrl);
         var state = await LoginCoreAsync(baseUrl, account, password, machineId, ct, client);
         state.CustomServerConfirmed = !LicenseServerTrust.IsTrustedOrigin(baseUrl);
-        if (previousState.IsActivated() && !IsSameLoginScope(previousState, state))
-            await LogoutStateAsync(previousState, ct);
-        LicenseStore.Save(state);
+        await ApplyVerifiedLoginAsync(previousState, state, saveImmediately, LogoutStateAsync, LicenseStore.Save, ct);
         return state;
     }, ct);
+
+    internal static async Task ApplyVerifiedLoginAsync(LicenseState previous, LicenseState verified,
+        Func<LicenseState, bool>? saveImmediately, Func<LicenseState, CancellationToken, Task> revoke,
+        Action<LicenseState> save, CancellationToken ct)
+    {
+        // A different workspace must not replace the running session until shutdown succeeds.
+        if (saveImmediately != null && !saveImmediately(verified)) return;
+        if (previous.IsActivated() && !IsSameLoginScope(previous, verified))
+            await revoke(previous, ct);
+        save(verified);
+    }
 
     public static Task<LicenseState> LoginWithLicenseCodeAsync(
         string serverUrl,
@@ -228,6 +238,13 @@ public static class LicenseAuthService
         await SessionOperations.WaitAsync(ct).ConfigureAwait(false);
         try { return await operation().ConfigureAwait(false); }
         finally { SessionOperations.Release(); }
+    }
+
+    public static async Task RevokeInactiveSessionAsync(LicenseState state, CancellationToken ct)
+    {
+        var active = LicenseStore.Load();
+        if (state.IsActivated() && (!active.IsActivated() || !IsSameLoginScope(active, state)))
+            await LogoutStateAsync(state, ct).ConfigureAwait(false);
     }
 
     private static async Task LogoutStateAsync(LicenseState state, CancellationToken ct)

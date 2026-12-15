@@ -74,22 +74,19 @@ public partial class SystemServicesView : UserControl
 
     private async void OnLicenseLoginClick(object? sender, RoutedEventArgs e)
     {
-        if (ClientWorkspace.Active)
-        {
-            await WorkspaceDialogs.ExitAsync(TopLevel.GetTopLevel(this) as Window, true);
-            return;
-        }
         if (DataContext is not SystemServicesViewModel vm)
             return;
 
         var owner = TopLevel.GetTopLevel(this) as Window;
-        var result = await LicenseLoginDialog.ShowAsync(
-            owner,
-            vm.AuthServerUrl,
-            vm.LoginAccount,
-            vm.LoginPassword,
-            "登录后将在本机保存授权状态。",
-            showServerSettings: true);
+        var result = ClientWorkspace.Active
+            ? await WorkspaceDialogs.SwitchAsync(owner, vm.AuthServerUrl, vm.LoginAccount)
+            : await LicenseLoginDialog.ShowAsync(
+                owner,
+                vm.AuthServerUrl,
+                vm.LoginAccount,
+                vm.LoginPassword,
+                "登录后将在本机保存授权状态。",
+                showServerSettings: true);
         if (result is null)
             return;
 
@@ -100,7 +97,7 @@ public partial class SystemServicesView : UserControl
     {
         if (ClientWorkspace.Active)
         {
-            await WorkspaceDialogs.ExitAsync(TopLevel.GetTopLevel(this) as Window, false);
+            await WorkspaceDialogs.LogoutAsync(TopLevel.GetTopLevel(this) as Window);
             return;
         }
         if (DataContext is not SystemServicesViewModel vm)

@@ -25,7 +25,8 @@ public static partial class TikTokManagementUploadRecordSyncService
     private const string MissingLoginUsernameMessage = "缺少 TikTok 登录用户名，请在该账号的「发布配置」中填写登录邮箱或用户名";
     private static readonly object PendingFileLock = new();
     private static readonly SemaphoreSlim PendingSyncGate = new(1, 1);
-    private static int _retryStarted;
+    private static CancellationTokenSource? _retryStop;
+    private static Task? _retryWorker;
     private static readonly HttpClient Http = LicenseServerTrust.CreateHttpClient(TimeSpan.FromSeconds(20));
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -79,11 +80,33 @@ public static partial class TikTokManagementUploadRecordSyncService
 
     public static void StartPendingRetries(Action<string> log)
     {
-        if (Interlocked.Exchange(ref _retryStarted, 1) == 0)
-            _ = Task.Run(() => RetryPendingUploadsAsync(log));
+        lock (PendingFileLock)
+        {
+            if (_retryWorker != null) return;
+            var stop = _retryStop = new CancellationTokenSource();
+            _retryWorker = Task.Run(() => RetryPendingUploadsAsync(log, stop.Token));
+        }
     }
 
-    private static async Task RetryPendingUploadsAsync(Action<string> log)
+    public static async Task StopPendingRetriesAsync()
+    {
+        CancellationTokenSource? stop;
+        Task? worker;
+        lock (PendingFileLock)
+        {
+            stop = _retryStop;
+            worker = _retryWorker;
+            _retryStop = null;
+            _retryWorker = null;
+        }
+        if (stop == null || worker == null) return;
+        stop.Cancel();
+        try { await worker.ConfigureAwait(false); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        finally { stop.Dispose(); }
+    }
+
+    private static async Task RetryPendingUploadsAsync(Action<string> log, CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
         do
@@ -103,7 +126,7 @@ public static partial class TikTokManagementUploadRecordSyncService
                     foreach (var path in Directory.EnumerateFiles(directory, "*.json")
                                  .OrderBy(File.GetLastWriteTimeUtc).Take(10))
                     {
-                        var result = await SendPendingAsync(target, path, CancellationToken.None).ConfigureAwait(false);
+                        var result = await SendPendingAsync(target, path, ct).ConfigureAwait(false);
                         if (!result.Ok)
                             break;
                         log($"管理系统待同步记录已补传：{result.Message}");
@@ -114,11 +137,12 @@ public static partial class TikTokManagementUploadRecordSyncService
                     PendingSyncGate.Release();
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex)
             {
                 log($"补传管理系统记录失败：{ex.Message}");
             }
-        } while (await timer.WaitForNextTickAsync().ConfigureAwait(false));
+        } while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
     }
 
     private sealed record UploadSyncTarget(string BaseUrl, string Account, string MachineId, string Token)

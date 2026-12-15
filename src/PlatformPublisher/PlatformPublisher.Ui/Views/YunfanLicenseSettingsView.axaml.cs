@@ -41,20 +41,17 @@ public partial class YunfanLicenseSettingsView : UserControl
 
     private async void OnLoginClick(object? sender, RoutedEventArgs e)
     {
-        if (ClientWorkspace.Active)
-        {
-            await WorkspaceDialogs.ExitAsync(TopLevel.GetTopLevel(this) as Window, true);
-            return;
-        }
         var owner = TopLevel.GetTopLevel(this) as Window;
         var defaults = YunfanLicenseGate.GetLoginDefaults();
         var server = ServerUrlBox.Text?.Trim() ?? "";
-        var result = await LicenseLoginDialog.ShowAsync(
-            owner,
-            server,
-            defaults.Account,
-            string.Equals(server, defaults.ServerUrl, StringComparison.OrdinalIgnoreCase) ? defaults.Password : "",
-            "请输入云帆授权账号。登录成功后保存在本机，并用于启动和定时联网校验。");
+        var result = ClientWorkspace.Active
+            ? await WorkspaceDialogs.SwitchAsync(owner, server, defaults.Account)
+            : await LicenseLoginDialog.ShowAsync(
+                owner,
+                server,
+                defaults.Account,
+                string.Equals(server, defaults.ServerUrl, StringComparison.OrdinalIgnoreCase) ? defaults.Password : "",
+                "请输入云帆授权账号。登录成功后保存在本机，并用于启动和定时联网校验。");
         if (result is null)
             return;
 
@@ -67,7 +64,7 @@ public partial class YunfanLicenseSettingsView : UserControl
     {
         if (ClientWorkspace.Active)
         {
-            await WorkspaceDialogs.ExitAsync(TopLevel.GetTopLevel(this) as Window, false);
+            await WorkspaceDialogs.LogoutAsync(TopLevel.GetTopLevel(this) as Window);
             return;
         }
         var owner = TopLevel.GetTopLevel(this) as Window;

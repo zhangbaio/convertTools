@@ -322,6 +322,16 @@ public sealed class KuaishouPersonalConfig
     internal static string DefaultStatePath(PublishJob job) =>
         ResolveAuthStatePath(new KuaishouPersonalConfig(), AccountRoot(job.AccountId), job.Platform);
 
+    internal static IEnumerable<string> HistoricalAuthStatePaths(PublishJob job, string dataRoot)
+    {
+        var account = string.IsNullOrWhiteSpace(job.AccountId) ? "default" : Safe(job.AccountId);
+        var file = job.Platform == PublishPlatform.KuaishouEnterpriseRevenue
+            ? "kuaishou_enterprise_kdj_auth_state.json"
+            : "kuaishou_personal_kdj_auth_state.json";
+        foreach (var edition in new[] { "kuaishou-personal", "kuaishou-enterprise" })
+            yield return Path.Combine(dataRoot, edition, "accounts", account, file);
+    }
+
     private static string ResolveAuthStatePath(KuaishouPersonalConfig config, string accountRoot, PublishPlatform platform) =>
         Resolve(config.AuthStatePath, accountRoot, platform == PublishPlatform.KuaishouEnterpriseRevenue
             ? "kuaishou_enterprise_kdj_auth_state.json"
