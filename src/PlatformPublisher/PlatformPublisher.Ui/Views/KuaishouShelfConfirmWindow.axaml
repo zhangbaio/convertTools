@@ -1,0 +1,89 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PlatformPublisher.Desktop.Views.KuaishouShelfConfirmWindow"
+        Title="确认上架" Background="White" Width="780" Height="620" MinWidth="570" MinHeight="470"
+        WindowStartupLocation="CenterOwner">
+    <Window.Styles>
+        <StyleInclude Source="avares://PlatformPublisher.Ui/Views/KuaishouActionStyles.axaml" />
+        <Style Selector="TextBlock.muted">
+            <Setter Property="Foreground" Value="#64748B" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </Window.Styles>
+    <Grid RowDefinitions="Auto,Auto,Auto,*,Auto,Auto" RowSpacing="12" Margin="22,18">
+        <DockPanel>
+            <Border Background="#DCEBFF" CornerRadius="12" Width="46" Height="46" Margin="0,0,12,0">
+                <PathIcon Data="M12 2L2 12H8V22H16V12H22Z" Foreground="#0B67C2" Width="18" Height="18" />
+            </Border>
+            <StackPanel Spacing="4">
+                <TextBlock Text="确认立即上架" FontWeight="Bold" FontSize="21" />
+                <TextBlock Text="请核对发布账号和剧集名单。提交后，上架可能延迟生效。" Classes="muted" />
+            </StackPanel>
+        </DockPanel>
+        <Border Grid.Row="1" Background="#F6F9FD" BorderBrush="#DCE5EF" BorderThickness="1" CornerRadius="8" Padding="14,10">
+            <Grid ColumnDefinitions="86,*" RowDefinitions="Auto,Auto" RowSpacing="6">
+                <TextBlock Text="发布账号" Classes="muted" />
+                <SelectableTextBlock x:Name="Account" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
+                <TextBlock Text="上架范围" Grid.Row="1" Classes="muted" />
+                <TextBlock x:Name="Scope" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" />
+            </Grid>
+        </Border>
+        <DockPanel Grid.Row="2">
+            <Border DockPanel.Dock="Right" Background="#EAF3FF" CornerRadius="5" Padding="10,4">
+                <TextBlock x:Name="Count" Foreground="#0B5CAD" FontWeight="SemiBold" />
+            </Border>
+            <TextBlock Text="上架剧集" VerticalAlignment="Center" FontSize="16" FontWeight="Bold" />
+        </DockPanel>
+        <Border Grid.Row="3" BorderBrush="#DCE5EF" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+            <Grid RowDefinitions="36,*">
+                <Grid Background="#F0F5FB" ColumnDefinitions="*,94,134">
+                    <TextBlock Text="海报 / 剧名" Margin="16,0" Classes="muted" />
+                    <TextBlock Grid.Column="1" Text="内容类型" HorizontalAlignment="Center" Classes="muted" />
+                    <TextBlock Grid.Column="2" Text="创建时间" HorizontalAlignment="Center" Classes="muted" />
+                </Grid>
+                <ListBox Grid.Row="1" x:Name="Targets" Background="Transparent" BorderThickness="0" Padding="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.Styles>
+                        <Style Selector="ListBoxItem">
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="Margin" Value="0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        </Style>
+                    </ListBox.Styles>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderBrush="#E3EAF3" BorderThickness="0,0,0,1">
+                                <Grid ColumnDefinitions="*,94,134" Height="76">
+                                    <DockPanel Margin="12,0,6,0" VerticalAlignment="Center">
+                                        <Border Background="#EDF2F8" CornerRadius="6" Width="88" Height="50" ClipToBounds="True" Margin="0,0,12,0">
+                                            <Image Stretch="UniformToFill" DataContextChanged="CoverChanged" />
+                                        </Border>
+                                        <StackPanel VerticalAlignment="Center" Spacing="5">
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" />
+                                            <TextBlock Text="{Binding Id, StringFormat='ID  {0}'}" Classes="muted" />
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <TextBlock Grid.Column="1" Text="{Binding Category}" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Created}" TextAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="12,0" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock Grid.Row="1" x:Name="Empty" Text="当前没有可上架的剧集" Classes="muted" HorizontalAlignment="Center" />
+            </Grid>
+        </Border>
+        <Expander x:Name="Skipped" Grid.Row="4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="8,4">
+            <ScrollViewer x:Name="ReasonsScroll" MaxHeight="120">
+                <SelectableTextBlock x:Name="Reasons" TextWrapping="Wrap" LineHeight="22" />
+            </ScrollViewer>
+        </Expander>
+        <DockPanel Grid.Row="5">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="10">
+                <Button Content="取消" Classes="neutralAction compactAction onlineAction" MinWidth="90" Click="Cancel" IsCancel="True" />
+                <Button x:Name="Confirm" Content="确认上架" Classes="primaryAction compactAction onlineAction" MinWidth="120" Click="Accept" />
+            </StackPanel>
+            <TextBlock Text="仅提交上方名单中的剧集" Classes="muted" />
+        </DockPanel>
+    </Grid>
+</Window>

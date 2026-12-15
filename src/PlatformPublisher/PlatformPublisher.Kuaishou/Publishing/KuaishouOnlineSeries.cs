@@ -7,6 +7,7 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 public sealed record KuaishouOnlineSeries(string Id, string Title, string Cover, string Sale, string Audit,
     string Reason, string Category, string Created, bool CanShelf, bool Editable)
 {
+    public string ShelfBlock { get; init; } = "";
     public string Author { get; init; } = "";
     public string AuthorId { get; init; } = "";
     public string UploadFailure { get; init; } = "";
@@ -55,7 +56,8 @@ public sealed partial class KuaishouOnlineSeriesService(KuaishouPersonalConfig c
     }
 
     internal static async Task<IReadOnlyList<KuaishouOnlineSeries>> ReadAsync(IKuaishouKdjGateway gateway,
-        IProgress<int>? progress, CancellationToken ct, Action<KuaishouOnlineSeries[], int>? onPage = null)
+        IProgress<int>? progress, CancellationToken ct, Action<KuaishouOnlineSeries[], int>? onPage = null,
+        Func<int, int, string>? request = null)
     {
         var rows = new Dictionary<string, KuaishouOnlineSeries>();
         const int size = 20;
@@ -64,7 +66,7 @@ public sealed partial class KuaishouOnlineSeriesService(KuaishouPersonalConfig c
         {
             ct.ThrowIfCancellationRequested();
             var data = await PostAsync(gateway, KuaishouApiSession.Origin + KuaishouNativeDraftClient.ListPath,
-                JsonSerializer.Serialize(new { pageQueryParam = new { pageIndex = page, pageSize = size } }), ct);
+                request?.Invoke(page, size) ?? JsonSerializer.Serialize(new { pageQueryParam = new { pageIndex = page, pageSize = size } }), ct);
             var items = Field(data, "data");
             if (items.ValueKind != JsonValueKind.Array)
                 throw new InvalidOperationException("快手剧集列表响应不完整，请刷新。");
@@ -124,11 +126,12 @@ public sealed partial class KuaishouOnlineSeriesService(KuaishouPersonalConfig c
         if (long.TryParse(created, out var stamp) && stamp is > 0 and < 253402300800000)
             created = (stamp > 9999999999 ? DateTimeOffset.FromUnixTimeMilliseconds(stamp)
                 : DateTimeOffset.FromUnixTimeSeconds(stamp)).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
-        var canShelf = KuaishouNativeShelfApiClient.ParseRow(item).CanShelf;
+        var shelf = KuaishouNativeShelfApiClient.ParseRow(item);
         return new(id, Text(item, "seriesName", "courseName", "miniSeriesTitle"),
             Text(item, "coverImgUrl", "coverUrl", "seriesCoverUrl", "courseCoverUrl", "coverImg", "posterImgUrl"),
-            selling, status, string.Join("；", reasons.Where(x => x.Length > 0).Distinct()), category, created, canShelf, audit == 5 && Field(item, "canEdit").ValueKind == JsonValueKind.True)
+            selling, status, string.Join("；", reasons.Where(x => x.Length > 0).Distinct()), category, created, shelf.CanShelf, audit == 5 && Field(item, "canEdit").ValueKind == JsonValueKind.True)
         {
+            ShelfBlock = shelf.BlockReason,
             Author = Text(item, "creatorName"),
             AuthorId = Text(item, "creatorUid"),
             UploadFailure = Text(Field(item, "failReasonSummary"), "uploadReason"),

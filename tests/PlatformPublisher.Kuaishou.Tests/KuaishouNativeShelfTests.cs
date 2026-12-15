@@ -166,6 +166,96 @@ public sealed class KuaishouNativeShelfTests
         Assert.Single(gateway.Writes);
     }
 
+    [Fact]
+    public async Task Preview_uses_fresh_pages_excludes_online_and_explains_skips_without_writing()
+    {
+        var gateway = new ShelfGateway { FilterAndPaginate = true };
+        for (var id = 1; id <= 25; id++) gateway.Rows[id] = new(4, 2);
+        gateway.Rows[26] = new(4, 3);
+        gateway.Rows[27] = new(4, 2, ScheduledAt: 100);
+        gateway.Rows[28] = new(4, 2, Allowed: false);
+        gateway.Rows[29] = new(4, 1);
+        var plan = await PreviewAsync(gateway);
+        Assert.True(plan.All);
+        Assert.Equal(26, plan.Targets.Length);
+        Assert.Equal(2, plan.Skipped.Length);
+        Assert.Contains(plan.Skipped, x => x.Message.Contains("预约"));
+        Assert.Contains(plan.Skipped, x => x.Message.Contains("权限"));
+        Assert.Equal(3, gateway.ListFilters.Count);
+        Assert.Empty(gateway.Writes);
+    }
+
+    [Fact]
+    public async Task Selection_handles_missing_and_duplicate_ids_and_rechecks_after_confirmation()
+    {
+        var gateway = new ShelfGateway { FilterAndPaginate = true };
+        gateway.Rows[1] = new(4, 2);
+        gateway.Rows[2] = new(4, 2);
+        gateway.Rows[3] = new(4, 2);
+        var original = (await PreviewAsync(gateway)).Targets;
+        gateway.Rows.Remove(2);
+        var plan = await PreviewAsync(gateway, [original[0], original[1], original[0]]);
+        Assert.False(plan.All);
+        var target = Assert.Single(plan.Targets);
+        Assert.Equal("1", target.Id);
+        Assert.Equal("2", Assert.Single(plan.Skipped).Row.Id);
+        gateway.Rows[1] = new(4, 2, ScheduledAt: 120);
+        var client = new KuaishouNativeShelfApiClient(gateway);
+        var skipped = await client.SubmitConfirmedAsync("1", target, default);
+        Assert.Equal(ShelfDecision.Skipped, skipped.Decision);
+        Assert.Empty(gateway.Writes);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, "Pending")]
+    [InlineData(true, true, false, "Pending")]
+    [InlineData(false, true, false, "Online")]
+    [InlineData(false, false, true, "Failed")]
+    public async Task Manual_result_distinguishes_delayed_rejected_and_reconciled_writes(
+        bool offline, bool lost, bool refused, string expected)
+    {
+        var gateway = new ShelfGateway { FilterAndPaginate = true, LeaveOffline = offline,
+            LoseWriteResponse = lost, RefusedId = refused ? 77 : 0 };
+        gateway.Rows[77] = new(4, 2);
+        var target = Assert.Single((await PreviewAsync(gateway)).Targets);
+        var user = Guid.NewGuid().ToString("N");
+        var client = new KuaishouNativeShelfApiClient(gateway);
+        var result = await client.SubmitConfirmedAsync(user, target, default);
+        Assert.Equal(expected, result.Decision.ToString());
+        if (result.Decision == ShelfDecision.Pending)
+        {
+            Assert.False(KuaishouNativeShelfApiClient.IsAwaitingConfirmation("other", "77"));
+            Assert.Equal(ShelfDecision.Pending, (await client.SubmitConfirmedAsync(user, target, default)).Decision);
+        }
+        Assert.Single(gateway.Writes);
+    }
+
+    [Fact]
+    public async Task Account_change_aborts_and_cancellation_preserves_confirmed_results()
+    {
+        var gateway = new ShelfGateway { FilterAndPaginate = true };
+        gateway.Rows[81] = new(4, 2);
+        gateway.Rows[82] = new(4, 2);
+        var plan = await PreviewAsync(gateway);
+        var results = new List<ShelfDetail>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => KuaishouOnlineSeriesService.ExecuteVerifiedAsync(
+            gateway, new("2", "其他账号"), plan.Platform, plan, results.Add, default));
+        Assert.Empty(gateway.Writes);
+        using var stop = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => KuaishouOnlineSeriesService.ExecuteVerifiedAsync(
+            gateway, plan.Identity, plan.Platform, plan, result =>
+            {
+                results.Add(result);
+                stop.Cancel();
+            }, stop.Token));
+        Assert.Equal(ShelfDecision.Online, Assert.Single(results).Decision);
+        Assert.Equal(81, Assert.Single(gateway.Writes));
+    }
+
+    private static Task<KuaishouShelfPreview> PreviewAsync(ShelfGateway gateway, KuaishouOnlineSeries[]? selected = null) =>
+        KuaishouOnlineSeriesService.PreviewShelfAsync(gateway, new("1", "测试账号"),
+            PublishPlatform.KuaishouPersonalRevenue, selected, default);
+
     private sealed record ShelfRow(int Audit, int Status, bool Allowed = true, long ScheduledAt = 0);
 
     private sealed class ShelfGateway : IKuaishouKdjGateway
@@ -200,7 +290,7 @@ public sealed class KuaishouNativeShelfTests
             {
                 var rows = Rows.AsEnumerable();
                 if (payload.TryGetProperty("seriesIdList", out var ids))
-                    rows = rows.Where(pair => pair.Key == ids[0].GetInt64());
+                    rows = rows.Where(pair => ids.EnumerateArray().Any(id => id.GetInt64() == pair.Key));
                 else
                 {
                     ListFilters.Add(payload.Clone());

@@ -26,22 +26,25 @@ public sealed class KuaishouManualShelfService(KuaishouPersonalConfig config, Pu
         return await SetOnlineAsync(gateway, Portal, targets, progress, ct);
     }
 
-    internal async Task<KuaishouApiSession> OpenAsync(CancellationToken ct)
+    internal async Task<KuaishouApiSession> OpenAsync(CancellationToken ct) =>
+        (await OpenVerifiedAsync(ct)).Session;
+
+    internal async Task<(KuaishouApiSession Session, KuaishouOperatorIdentity Identity)> OpenVerifiedAsync(CancellationToken ct)
     {
         var native = Portal == KuaishouOperatorPortal.Native;
         var gateway = KuaishouApiSession.Open(config.SessionAuthStatePath, native ? KuaishouNativeDraftClient.EntryUrl : null);
         try
         {
             if (native)
-                await new KuaishouNativeDraftClient(gateway).CheckAccountAsync(config, platform, ct);
+                return (gateway, await new KuaishouNativeDraftClient(gateway).CheckAccountAsync(config, platform, ct));
             else
             {
                 var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId, config.KuaishouNickname);
                 var current = KuaishouOperatorIdentity.Parse(await gateway.GetAsync(KuaishouApiSession.OperatorIdentityUrl, ct));
                 if (current is null || !current.Matches(expected))
                     throw new InvalidOperationException("无法核实快手旧平台登录账号，请核对快手昵称并重新登录。");
+                return (gateway, current);
             }
-            return gateway;
         }
         catch
         {

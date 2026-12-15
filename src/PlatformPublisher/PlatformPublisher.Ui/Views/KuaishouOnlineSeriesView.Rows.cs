@@ -255,7 +255,7 @@ public partial class KuaishouOnlineSeriesView
             Refresh(null, new RoutedEventArgs());
             Status.Text = $"《{row.Title}》分集 {episode.Id} 已保存并核对，请在新平台提审。";
         }
-        if (action == "shelf") await ShelfAsync([row], false, ct);
+        if (action == "shelf") await ShelfAsync([row], ct);
         if (action == "repair") await RepairAsync([row], false, ct);
     }
 }

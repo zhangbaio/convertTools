@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
-internal sealed class KuaishouNativeShelfApiClient(IKuaishouKdjGateway gateway)
+internal sealed partial class KuaishouNativeShelfApiClient(IKuaishouKdjGateway gateway)
 {
     internal const string ChangeStatusPath = "/content/manage/changeStatus";
     internal const int Published = 4;
@@ -15,7 +15,12 @@ internal sealed class KuaishouNativeShelfApiClient(IKuaishouKdjGateway gateway)
 
     internal readonly record struct Series(long Id, string Title, int AuditStatus, int ShelfStatus, bool CanChangeStatus, bool Scheduled)
     {
-        public bool CanShelf => AuditStatus == Published && ShelfStatus is Offline or PendingShelf && CanChangeStatus && !Scheduled;
+        public bool CanShelf => BlockReason.Length == 0;
+        public string BlockReason => ShelfStatus == Online ? "已上架" :
+            AuditStatus != Published ? "尚未审核通过" :
+            Scheduled ? "已预约上架，请先在平台取消预约" :
+            ShelfStatus is not (Offline or PendingShelf) ? "当前售卖状态不支持上架" :
+            !CanChangeStatus ? "平台未开放上架权限" : "";
     }
 
     internal Task<(Series[] Rows, int Raw)> ListOfflinePageAsync(int page, int pageSize, CancellationToken ct) =>
@@ -46,10 +51,7 @@ internal sealed class KuaishouNativeShelfApiClient(IKuaishouKdjGateway gateway)
                 return false;
             if (before is not { CanShelf: true } || (onlyOffline && before.Value.ShelfStatus != Offline))
                 return null;
-            var response = await gateway.PostJsonAsync(KuaishouNativeDraftClient.ApiRoot + ChangeStatusPath,
-                JsonSerializer.Serialize(new { seriesId = id, online = true }), ct);
-            using var body = JsonDocument.Parse(response);
-            KuaishouSeriesDraft.EnsureSuccess(body.RootElement);
+            await SubmitAsync(id, ct);
             if ((await ReadAsync(id, ct))?.ShelfStatus != Online)
                 throw new InvalidOperationException($"快手新版尚未确认短剧 {id} 已上架，下次先核对状态。");
             return true;
@@ -58,6 +60,14 @@ internal sealed class KuaishouNativeShelfApiClient(IKuaishouKdjGateway gateway)
         {
             gate.Release();
         }
+    }
+
+    private async Task SubmitAsync(long id, CancellationToken ct)
+    {
+        var response = await gateway.PostJsonAsync(KuaishouNativeDraftClient.ApiRoot + ChangeStatusPath,
+            JsonSerializer.Serialize(new { seriesId = id, online = true }), ct);
+        using var body = JsonDocument.Parse(response);
+        KuaishouSeriesDraft.EnsureSuccess(body.RootElement);
     }
 
     private async Task<(Series[] Rows, int Raw)> ListAsync(object filter, CancellationToken ct)

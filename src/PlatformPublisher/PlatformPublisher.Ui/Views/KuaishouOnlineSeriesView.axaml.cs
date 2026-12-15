@@ -3,7 +3,6 @@ using Avalonia.Input;
 using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Interactivity;
 using PlatformPublisher.Kuaishou.Publishing;
-using TikTokPublisher.Ui.Views;
 using Row = PlatformPublisher.Kuaishou.Publishing.KuaishouOnlineSeries;
 
 namespace PlatformPublisher.Desktop.Views;
@@ -154,39 +153,9 @@ public partial class KuaishouOnlineSeriesView : UserControl
         int shelf = selected.Count(x => x.CanShelf);
         int repair = selected.Count(x => x.Rejected);
         Summary.Text = $"已选 {selected.Length} 部，可上架 {shelf} 部，可修复 {selected.Count(x => x.CanRepair)} 部";
-        BatchShelf.IsEnabled = shelf > 0;
+        BatchShelf.IsEnabled = selected.Length > 0;
         BatchFix.IsEnabled = repair > 0;
-        AllShelf.IsEnabled = _all.Any(x => x.CanShelf);
+        AllShelf.IsEnabled = true;
         AllFix.IsEnabled = _all.Any(x => x.Rejected);
-    }
-
-    private async void Shelf(object? sender, RoutedEventArgs e) =>
-        await RunAsync(ct => ShelfAsync(sender == AllShelf ? _all : _all.Where(x => _selected.Contains(x.Id)), sender == AllShelf, ct));
-
-    private async Task ShelfAsync(IEnumerable<Row> source, bool all, CancellationToken ct)
-    {
-        var service = _service!;
-        var list = source.ToArray();
-        var targets = list.Where(x => x.CanShelf).Select(x => new KuaishouShelfTarget(x.Id, x.Title)).ToArray();
-        if (targets.Length == 0 || TopLevel.GetTopLevel(this) is not Window owner ||
-            !await ConfirmDialog.ShowAsync(owner, "确认上架", $"账号「{service.Account}」 · 新平台\n" +
-                (all ? "全部上架将忽略页面筛选。\n" : "仅处理所选剧集。\n") +
-                $"共 {list.Length} 部，将上架 {targets.Length} 部，跳过 {list.Length - targets.Length} 部。")) return;
-        ct.ThrowIfCancellationRequested();
-        InvalidateCurrent();
-        _results.Clear();
-        Status.Text = "正在核对上架状态…";
-        var outcomes = await service.Shelf.SetOnlineAsync(targets, new Progress<int>(i =>
-        {
-            if (_operation?.Token == ct) Status.Text = $"正在上架 {i}/{targets.Length}";
-        }), ct);
-        ct.ThrowIfCancellationRequested();
-        foreach (var result in outcomes)
-            _results.Add([service.Account, result.Target.SeriesId, result.Target.Title, result.Message]);
-        var online = outcomes.Where(x => x.Outcome == KuaishouShelfOutcome.Online).Select(x => x.Target.SeriesId).ToHashSet();
-        _all = _all.Select(x => online.Contains(x.Id) ? x with { Sale = "已上架", CanShelf = false } : x).ToArray();
-        SaveChanges();
-        Refresh(null, new RoutedEventArgs());
-        Status.Text = $"已上架 {outcomes.Count(x => x.Outcome == KuaishouShelfOutcome.Online)} 部，失败 {outcomes.Count(x => x.Outcome == KuaishouShelfOutcome.Failed)} 部。";
     }
 }
