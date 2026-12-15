@@ -13,6 +13,8 @@ public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
     public int PersonalCount { get; init; }
     public string Summary => $"快手账号 {AccountCount} 个（个人版 {PersonalCount} 个，企业版 {AccountCount - PersonalCount} 个），登录状态 {LoginStateCount} 份，登录账号及密码 {CredentialCount} 份。";
     public Func<string, byte[]>? ProtectLoginStates { get; init; }
+    public Func<byte[], byte[], byte[]>? ProtectForAccount { get; init; }
+    public string Readiness { get; init; } = "";
 }
 
 public sealed class KuaishouRestoreOptions
@@ -20,7 +22,14 @@ public sealed class KuaishouRestoreOptions
     public bool PublishSettings { get; set; } = true;
     public bool Credentials { get; set; } = true;
     public bool Sessions { get; set; } = true;
-    public bool NeedsPassphrase => Credentials || Sessions;
+    public bool HasLoginSelection => Credentials || Sessions;
+    public bool ReplaceLocalSessions { get; set; }
+    public bool RestoreDownload { get; set; }
+    public string? DownloadDeviceLabel { get; set; }
+    public string DownloadDeviceId { get; set; } = "";
+    public bool HasDownload { get; set; }
+    public bool HasAiKeys { get; set; }
+    public bool RestoreAiKeys { get; set; } = true;
 }
 
 public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> Apply)
@@ -30,6 +39,9 @@ public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> App
     public Func<CancellationToken, Task>? PrepareSelectedPDFs { get; init; }
     public KuaishouRestoreOptions Options { get; init; } = new();
     public Func<string, bool, string?>? UnlockLoginStates { get; init; }
+    public byte[]? WrappedKey { get; init; }
+    public Action<byte[]>? UnlockForAccount { get; init; }
+    public Func<CancellationToken, Task<string>>? CheckRestored { get; init; }
 }
 
 public sealed record CloudCommitmentChoice(string AccountId, string Account, string LocalPath, string CloudFile)
@@ -41,6 +53,11 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
     bool isKuaishou = false, string? localAccountId = null)
 {
     public bool IsArchive { get; init; }
+    public bool IsKuaishou => isKuaishou;
+    public string? Nickname { get; init; }
+    public string? KuaishouId { get; init; }
+    public string? LocalWorkspace { get; init; }
+    public bool UsesSharedRoot => _sharedRoot is not null;
     public string AccountId { get; } = accountId;
     public string Account { get; } = account;
     public string Local { get; } = local;
@@ -81,15 +98,75 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
 
     public void SelectSharedRoot(string root)
     {
+        if (isKuaishou)
+        {
+            SelectKuaishouRoot([this], root);
+            return;
+        }
         if (!Path.IsPathFullyQualified(root) || !Directory.Exists(root))
             throw new InvalidOperationException("所选根目录在本机不可用。");
         // Cloud account IDs are not necessarily safe or unique as case-insensitive directory names.
         var id = System.Text.Encoding.UTF8.GetBytes(localAccountId ?? AccountId);
         var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(id))[..20].ToLowerInvariant();
-        Selected = Path.Combine(root, isKuaishou ? "Kuaishou" : "TikTok", key);
+        Selected = Path.Combine(root, "TikTok", key);
         if (IsArchive) Selected = Path.Combine(Selected, "archive");
         _sharedRoot = root;
         KeepLocal = false;
+    }
+
+    public static void SelectKuaishouRoot(IEnumerable<CloudDirectoryConflict> choices, string root, bool missingOnly = false)
+    {
+        if (!Path.IsPathFullyQualified(root) || !Directory.Exists(root))
+            throw new InvalidOperationException("所选根目录在本机不可用。");
+        root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var used = Directory.EnumerateFileSystemEntries(root).Select(Path.GetFileName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in choices.Where(c => c.IsKuaishou).GroupBy(c => c.AccountId, StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var work = group.FirstOrDefault(c => !c.IsArchive) ?? group.First();
+            var local = work.LocalWorkspace ?? work.Local;
+            if (missingOnly && Directory.Exists(local)) continue;
+            var name = FolderName(work.Nickname, work.Account, work.KuaishouId, group.Key);
+            var suffix = FolderName(work.KuaishouId, group.Key);
+            if (suffix.Length > 6) suffix = suffix[^6..];
+            var folder = name;
+            if (Directory.Exists(local) && PathsMatch(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(local)) ?? "", root)
+                && claimed.Add(Path.GetFileName(Path.TrimEndingDirectorySeparator(local))))
+                folder = Path.GetFileName(Path.TrimEndingDirectorySeparator(local));
+            else if (!used.Add(folder))
+            {
+                folder = $"{name}-{suffix}";
+                for (var index = 2; !used.Add(folder); index++)
+                    folder = $"{name}-{suffix}-{index}";
+            }
+            var workspace = Path.Combine(root, folder);
+            foreach (var item in group)
+            {
+                item.Selected = item.IsArchive ? Path.Combine(workspace, "archive") : workspace;
+                item._sharedRoot = root;
+                item.KeepLocal = false;
+            }
+        }
+    }
+
+    private static string FolderName(params string?[] candidates)
+    {
+        foreach (var candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            var name = new string(candidate.Trim().Normalize().Select(ch =>
+                char.IsControl(ch) || "<>:\"/\\|?*".Contains(ch) ? '_' : ch).ToArray());
+            if (name.Length > 80) name = name[..(char.IsHighSurrogate(name[79]) ? 79 : 80)];
+            name = name.TrimEnd(' ', '.');
+            if (name.Length == 0) continue;
+            if (System.Text.RegularExpressions.Regex.IsMatch(name, @"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]) *(\.|$)",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                name = "_" + name;
+            return name;
+        }
+        return "快手账号";
     }
 
     public void PrepareSelectedDirectory()
@@ -102,6 +179,22 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
         }
         if (!Directory.Exists(_sharedRoot))
             throw new InvalidOperationException("所选根目录在本机不可用。");
+        if (isKuaishou)
+        {
+            var work = IsArchive ? Path.GetDirectoryName(Selected)! : Selected;
+            if (!PathsMatch(Path.GetDirectoryName(Path.GetFullPath(work)) ?? "", _sharedRoot))
+                throw new InvalidOperationException("工作目录必须在选择的根目录下。");
+            foreach (var path in new[] { work, Path.Combine(work, "archive") })
+            {
+                if (new DirectoryInfo(path).LinkTarget is not null ||
+                    Directory.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidOperationException($"账号目录包含链接，请重新选择根目录：{path}");
+                Directory.CreateDirectory(path);
+                using var probe = new FileStream(Path.Combine(path, $".write-{Guid.NewGuid():N}"),
+                    FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+            }
+            return;
+        }
         Directory.CreateDirectory(Selected);
     }
 

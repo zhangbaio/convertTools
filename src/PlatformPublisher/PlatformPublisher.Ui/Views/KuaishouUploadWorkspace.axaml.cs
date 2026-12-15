@@ -647,11 +647,15 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     {
         if (!await EnsureInitializedAsync() || _services is not { } services)
             throw new InvalidOperationException("快手账号存储尚未就绪。");
+        if (Owner is { } owner && !await TryLeaveAsync(owner))
+            throw new OperationCanceledException();
         return new KuaishouCloudConfigTransfer(
             services.GetRequiredService<PlatformDatabase>(),
             services.GetRequiredService<KuaishouAccountAiStore>(),
             TikTokPublisher.Core.Services.VideoDedup.VideoDedupTemplateCatalog.OpenDefault(),
-            services.GetRequiredService<KuaishouCredentialStore>());
+            services.GetRequiredService<KuaishouCredentialStore>(),
+            new TikTokPublisher.Core.Services.TikTokClientSettingsRepository(),
+            YunfanClientSettingsRepository.Shared);
     }
 
     public void RefreshCloudConfig()

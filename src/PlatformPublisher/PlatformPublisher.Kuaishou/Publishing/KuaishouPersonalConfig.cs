@@ -154,6 +154,7 @@ public sealed class KuaishouPersonalConfig
     public string UploadProjectImageTemplateId { get; set; } = "image-template-project-image-10";
     public string PersonalProjectImageTemplateId { get; set; } = "image-template-project-image-10";
     public string EnterpriseProjectImageTemplateId { get; set; } = "image-template-project-image-10";
+    public string RestoredProjectImageRoot { get; set; } = "";
     public string DistributionAllowOnlineTimeText { get; set; } = "0";
     public bool PrepareDownload { get; set; }
     public bool PrepareRewriteInfo { get; set; }

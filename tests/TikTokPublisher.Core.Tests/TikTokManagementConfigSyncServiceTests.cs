@@ -104,14 +104,22 @@ public sealed class TikTokManagementConfigSyncServiceTests
         var config = new KuaishouCloudConfigExport("{}"u8.ToArray(), 1)
         {
             LoginStateCount = 1,
-            ProtectLoginStates = passphrase =>
+            ProtectForAccount = (key, wrapped) =>
             {
-                passphrase.Should().Be("fixture-backup-passphrase");
+                key.Should().Equal(Enumerable.Repeat((byte)42, 32));
+                wrapped.Should().Equal(Enumerable.Repeat((byte)7, 60));
                 return """{"encrypted":"fixture"}"""u8.ToArray();
             }
         };
         using var http = new HttpClient(new StubHandler(async request =>
         {
+            if (request.Method == HttpMethod.Post)
+            {
+                request.RequestUri!.AbsolutePath.Should().Be("/client-api/config-backup/kuaishou-key");
+                var key = new ByteArrayContent([.. Enumerable.Repeat((byte)42, 32), .. Enumerable.Repeat((byte)7, 60)]);
+                key.Headers.ContentType = new("application/octet-stream");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = key };
+            }
             request.RequestUri!.AbsolutePath.Should().Be("/client-api/config-backup");
             using var archive = new ZipArchive(new MemoryStream(await request.Content!.ReadAsByteArrayAsync()), ZipArchiveMode.Read);
             archive.Entries.Select(entry => entry.FullName).Should().Equal("kuaishou.json");
@@ -122,10 +130,6 @@ public sealed class TikTokManagementConfigSyncServiceTests
         var service = CreateService(http, kuaishou: new TestKuaishouSection { Exported = config });
         using var package = service.PrepareUpload(kuaishouOnly: true);
         package.Ok.Should().BeTrue(package.Message);
-        package.NeedsKuaishouBackupPassphrase.Should().BeTrue();
-        (await service.UploadAsync(package)).Ok.Should().BeFalse();
-        package.SetKuaishouBackupPassphrase("fixture-backup-passphrase");
-        package.NeedsKuaishouBackupPassphrase.Should().BeFalse();
         var result = await service.UploadAsync(package);
         result.Ok.Should().BeTrue(result.Message);
     }
@@ -177,7 +181,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
             Directory.EnumerateFileSystemEntries(root.FullName).Should().BeEmpty();
             work.Selected.Should().StartWith(Path.Combine(root.FullName, "TikTok") + Path.DirectorySeparatorChar);
             other.Selected.Should().NotBe(work.Selected);
-            ks.Selected.Should().StartWith(Path.Combine(root.FullName, "Kuaishou") + Path.DirectorySeparatorChar);
+            ks.Selected.Should().Be(Path.Combine(root.FullName, "同名"));
             work.PrepareSelectedDirectory();
             Directory.Exists(work.Selected).Should().BeTrue();
             var unused = other.Selected;
@@ -233,13 +237,18 @@ public sealed class TikTokManagementConfigSyncServiceTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task CombinedDownloadPreviewsBeforeApplyingAndChecksTheSectionHash(bool validHash)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task CombinedDownloadPreviewsBeforeApplyingAndChecksTheSectionHash(bool validHash, bool accountKey)
     {
+        var unlocked = false;
         var section = new TestKuaishouSection
         {
-            UnlockLoginStates = (passphrase, replace) =>
+            WrappedKey = accountKey ? new byte[60] : null,
+            UnlockForAccount = key => unlocked = key.SequenceEqual(Enumerable.Repeat((byte)17, 32)),
+            UnlockLoginStates = accountKey ? null : (passphrase, replace) =>
                 passphrase == "fixture-backup-passphrase" && replace ? null : "无法解密"
         };
         var bytes = Encoding.UTF8.GetBytes("kuaishou test configuration");
@@ -250,6 +259,15 @@ public sealed class TikTokManagementConfigSyncServiceTests
             entry.Write(bytes);
         using var http = new HttpClient(new StubHandler(request =>
         {
+            if (request.Method == HttpMethod.Post)
+            {
+                accountKey.Should().BeTrue();
+                request.RequestUri!.AbsolutePath.Should().Be("/client-api/config-backup/kuaishou-key");
+                request.Content!.Headers.ContentLength.Should().Be(60);
+                var key = new ByteArrayContent(Enumerable.Repeat((byte)17, 32).ToArray());
+                key.Headers.ContentType = new("application/octet-stream");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = key });
+            }
             if (request.RequestUri!.AbsolutePath.EndsWith("/meta", StringComparison.Ordinal))
             {
                 return Task.FromResult(Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
@@ -276,6 +294,14 @@ public sealed class TikTokManagementConfigSyncServiceTests
         prepared.Ok.Should().BeTrue(prepared.Message);
         prepared.Summary.Should().Contain("快手配置 · 云端版本 2");
         section.Read.Should().Equal(bytes);
+        if (accountKey)
+        {
+            prepared.UnlockKuaishouLoginStates.Should().BeNull();
+            unlocked.Should().BeTrue();
+            (await prepared.Apply!()).Ok.Should().BeTrue();
+            section.Applied.Should().BeTrue();
+            return;
+        }
         (await prepared.Apply!()).Ok.Should().BeFalse();
         prepared.UnlockKuaishouLoginStates!("wrong-passphrase", true).Should().Be("无法解密");
         (await prepared.Apply!()).Ok.Should().BeFalse();
@@ -292,13 +318,17 @@ public sealed class TikTokManagementConfigSyncServiceTests
         public bool Applied { get; private set; }
         public KuaishouCloudConfigExport? Exported { get; init; }
         public Func<string, bool, string?>? UnlockLoginStates { get; init; }
+        public byte[]? WrappedKey { get; init; }
+        public Action<byte[]>? UnlockForAccount { get; init; }
         public KuaishouCloudConfigExport? Export() => Exported;
         public KuaishouCloudConfigRestore PrepareRestore(byte[] data)
         {
             Read = data;
             return new("快手恢复预览", () => { Applied = true; return "快手已恢复"; })
             {
-                UnlockLoginStates = UnlockLoginStates
+                UnlockLoginStates = UnlockLoginStates,
+                WrappedKey = WrappedKey,
+                UnlockForAccount = UnlockForAccount
             };
         }
     }

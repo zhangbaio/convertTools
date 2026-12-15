@@ -166,6 +166,7 @@ public partial class MainWindow : Window
         {
             if (kuaishou)
             {
+                _viewModel.SystemSettings.Load();
                 KuaishouWorkspace.RefreshCloudConfig();
             }
             else

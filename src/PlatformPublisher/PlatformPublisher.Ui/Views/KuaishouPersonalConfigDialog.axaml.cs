@@ -175,9 +175,9 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         FillChoice(SubmitPreCheckBox, KuaishouFormChoices.SubmitPreWaits, _config.SubmitPreCheckWaitSeconds.ToString(), "0");
 
         FillTemplate(PersonalTemplateBox, FirstNonEmpty(
-            _config.PersonalProjectImageTemplateId,
-            _config.EnterpriseProjectImageTemplateId,
-            _config.ProjectImageTemplateId));
+            _platform == PublishPlatform.KuaishouEnterpriseRevenue
+                ? _config.EnterpriseProjectImageTemplateId : _config.PersonalProjectImageTemplateId,
+            _config.ProjectImageTemplateId), _config.RestoredProjectImageRoot);
 
         ScheduledShelfBox.IsChecked = _config.ScheduledShelfEnabled;
         FillChoice(ScheduledShelfModeBox, KuaishouFormChoices.ScheduledShelfModes, _config.ScheduledShelfMode, "interval");
@@ -620,12 +620,13 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             ? choice.Value
             : fallback;
 
-    private static void FillTemplate(ComboBox box, string? templateId)
+    private static void FillTemplate(ComboBox box, string? templateId, string? restoredRoot)
     {
-        var options = TikTokProjectImageTemplateCatalog.BuiltInOptions
+        var options = TikTokProjectImageTemplateCatalog.ListOptions(restoredRoot)
             .Select(option => new KuaishouFormChoice(option.SelectionLabel, option.Id))
             .ToList();
-        var value = TikTokProjectImageTemplateCatalog.NormalizeId(templateId);
+        var value = options.Any(option => option.Value == templateId)
+            ? templateId : TikTokProjectImageTemplateCatalog.NormalizeId(templateId);
         box.ItemsSource = options;
         box.SelectedItem = options.First(option => string.Equals(option.Value, value, StringComparison.OrdinalIgnoreCase));
     }

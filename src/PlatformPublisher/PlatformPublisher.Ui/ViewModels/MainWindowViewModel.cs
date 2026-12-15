@@ -3627,6 +3627,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
             templateId = config.ProjectImageTemplateId;
         if (!string.IsNullOrWhiteSpace(templateId))
             settings.TiktokProjectImageTemplateId = templateId.Trim();
+        if (Directory.Exists(config.RestoredProjectImageRoot))
+            settings.TiktokProjectImageTemplateRoot = config.RestoredProjectImageRoot;
 
         await TikTokProjectImageService.GenerateAsync(
             new QueueProjectItem

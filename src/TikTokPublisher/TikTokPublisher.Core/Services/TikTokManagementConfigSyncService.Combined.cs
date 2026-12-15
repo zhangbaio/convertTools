@@ -13,6 +13,33 @@ public sealed partial class TikTokManagementConfigSyncService
     private const int KuaishouSectionLimit = 8 << 20;
     private const int CombinedLimit = TikTokSectionLimit + KuaishouSectionLimit + (1 << 20);
 
+    private async Task<byte[]> KuaishouKeyAsync(byte[]? envelope, CancellationToken ct)
+    {
+        using var request = CreateRequest(HttpMethod.Post, CombinedConfigRoute + "/kuaishou-key");
+        request.Content = new ByteArrayContent(envelope ?? []);
+        request.Content.Headers.ContentType = new("application/octet-stream");
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+            throw new InvalidDataException("当前管理系统尚未支持快手免口令备份，请先升级 XINGE 服务端。");
+        if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType != "application/octet-stream")
+            throw new InvalidDataException("当前软件账号无法获取快手备份密钥，请核对登录账号和服务端版本。");
+        var size = envelope is null ? 92 : 32;
+        var bytes = new byte[size];
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await stream.ReadExactlyAsync(bytes, ct).ConfigureAwait(false);
+            if (await stream.ReadAsync(new byte[1], ct).ConfigureAwait(false) != 0)
+                throw new InvalidDataException("快手备份密钥响应长度异常。");
+            return bytes;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            throw;
+        }
+    }
+
     public async Task<TikTokConfigMetaResult> FetchPlatformMetaAsync(bool kuaishou, CancellationToken ct = default)
     {
         if (!kuaishou) return await FetchMetaAsync(ct).ConfigureAwait(false);
@@ -42,6 +69,7 @@ public sealed partial class TikTokManagementConfigSyncService
             return new(false, authError, "");
         try
         {
+            var scope = CurrentScope();
             var query = kuaishouOnly ? "?platform=kuaishou" : "";
             using var metaRequest = CreateRequest(HttpMethod.Get, CombinedConfigRoute + "/meta" + query);
             using var metaResponse = await _http.SendAsync(metaRequest, ct).ConfigureAwait(false);
@@ -74,6 +102,14 @@ public sealed partial class TikTokManagementConfigSyncService
             var ksPlan = parts.Kuaishou is null ? null :
                 await _kuaishou.PrepareRestoreAsync(parts.Kuaishou, DownloadKuaishouPDFAsync, ct).ConfigureAwait(false);
             var unlockLogins = ksPlan?.UnlockLoginStates;
+            if (ksPlan?.WrappedKey is { } wrapped)
+            {
+                if (wrapped.Length != 60 || ksPlan.UnlockForAccount is null)
+                    throw new InvalidDataException("快手备份密钥信息不完整。");
+                var key = await KuaishouKeyAsync(wrapped, ct).ConfigureAwait(false);
+                try { ksPlan.UnlockForAccount(key); }
+                finally { CryptographicOperations.ZeroMemory(key); }
+            }
             var loginsUnlocked = unlockLogins is null;
             var ttDirectories = parts.TikTok is null ? [] : PublisherConfigTransfer.CompareCloudDirectories(parts.TikTok, tiktok?.SourceDeviceName ?? "");
             foreach (var directory in ksPlan?.Directories ?? [])
@@ -89,11 +125,20 @@ public sealed partial class TikTokManagementConfigSyncService
                 async () =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (!loginsUnlocked && ksPlan?.Options.NeedsPassphrase == true)
+                    if (scope != CurrentScope())
+                        return new(false, "软件登录账号已切换，请重新下载配置。");
+                    if (!loginsUnlocked && ksPlan?.Options.HasLoginSelection == true)
                         return new(false, "请先输入快手登录状态的备份口令。");
                     if (ksPlan?.Options.PublishSettings == true && ksPlan.PrepareSelectedPDFs is { } prepare)
                         await prepare(ct).ConfigureAwait(false);
-                    return await Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct).ConfigureAwait(false);
+                    if (scope != CurrentScope()) return new(false, "软件登录账号已切换，请重新下载配置。");
+                    var result = await Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct).ConfigureAwait(false);
+                    if (result.Ok && ksPlan?.CheckRestored is { } check)
+                    {
+                        try { result = result with { Message = result.Message + Environment.NewLine + await check(ct).ConfigureAwait(false) }; }
+                        catch (Exception) { result = result with { Message = result.Message + " 恢复已完成，上传条件检查未完成。" }; }
+                    }
+                    return result;
                 })
             {
                 Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])],
