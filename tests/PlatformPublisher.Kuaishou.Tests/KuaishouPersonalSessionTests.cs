@@ -455,6 +455,35 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
             Assert.False(File.Exists(StatePath));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InteractiveScanFinishesAfterWindowClosesWithoutWritingToSource(bool redirect)
+    {
+        await File.WriteAllTextAsync(StatePath, OldState);
+        var browser = new LoginBrowser();
+        browser.OnOpen = () => browser.Reply(KuaishouShelfApi.ListUrl, 200, SuccessfulList);
+        var attempts = 0;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var saved = await KuaishouPersonalSessionService.OpenLoginInContextAsync(
+            browser.Page, browser.Context, EntryUrl, StatePath, 5000, timeout.Token,
+            (state, _) =>
+            {
+                browser.Close();
+                Assert.Equal(NewState, state);
+                return Task.FromResult<KuaishouOperatorLoginStatus?>(++attempts == 1
+                    ? KuaishouOperatorLoginStatus.AccountUnverified : null);
+            }, persist: (state, stamp, valid, ct) =>
+            {
+                Assert.True(valid());
+                Assert.Equal(NewState, state);
+                return Task.FromResult<(DateTime?, bool)>((redirect ? DateTime.UtcNow : null, redirect));
+            });
+        Assert.Equal(redirect, saved);
+        Assert.Equal(2, attempts);
+        Assert.Equal(OldState, await File.ReadAllTextAsync(StatePath));
+    }
+
     public void Dispose() => _directory.Delete(recursive: true);
 
     private sealed class LoginBrowser

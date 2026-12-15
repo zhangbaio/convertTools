@@ -14,6 +14,22 @@ public sealed class CookieImportWorkspaceCollection { }
 [Collection("Cookie import workspace")]
 public sealed class KuaishouCookieProfileTests
 {
+    [Fact]
+    public void ManualScanOffersAllSameUidProfilesInTheCorrectEditionOnly()
+    {
+        const PublishPlatform personal = PublishPlatform.KuaishouPersonalRevenue;
+        var current = new MainWindowViewModel.ScanTarget("a", "快手账号12", "备注", "5720698539",
+            personal, "first", DateTime.UtcNow);
+        var duplicate = current with { Id = "b", Name = "真实昵称", Path = "second" };
+        var accounts = new[]
+        {
+            current, duplicate, current with { Id = "c", Uid = "42" },
+            current with { Id = "d", Platform = PublishPlatform.KuaishouEnterpriseRevenue }
+        };
+        Assert.Equal(new[] { current, duplicate }, MainWindowViewModel.ScanMatches(accounts, personal, "5720698539"));
+        Assert.Empty(MainWindowViewModel.ScanMatches(accounts, personal, "100"));
+    }
+
     [Theory]
     [InlineData(PublishPlatform.KuaishouPersonalRevenue)]
     [InlineData(PublishPlatform.KuaishouEnterpriseRevenue)]

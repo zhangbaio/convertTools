@@ -4651,8 +4651,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             AppendActivityLog(line);
         }
 
-        var confirmed = new Progress<KuaishouLoginResult>(result =>
-            KsSettleLogins.ConfirmLogin(job.AccountId, KsSettleEdition(job.Platform), result));
+        var lifetime = _managementBrowserLifetime.Token;
         KuaishouOperatorLoginStatus? logoutStatus = null;
         var progress = new Progress<KuaishouOperatorLoginStatus>(status =>
         {
@@ -4661,8 +4660,15 @@ public sealed partial class MainWindowViewModel : ObservableObject
             if (status is KuaishouOperatorLoginStatus.NewerStateKept
                 or KuaishouOperatorLoginStatus.LoggedOut or KuaishouOperatorLoginStatus.LogoutNewerStateKept)
                 KsSettleLogins.Invalidate(job.AccountId, KsSettleEdition(job.Platform));
+            if (status is KuaishouOperatorLoginStatus.Verifying or KuaishouOperatorLoginStatus.RetryingVerification)
+                ScanStatus[job.AccountId] = "验证中";
+            else ScanStatus.Remove(job.AccountId);
+            ScanChanged?.Invoke(job.AccountId);
             Report(status switch
             {
+                KuaishouOperatorLoginStatus.Verifying => "正在核验扫码账号…",
+                KuaishouOperatorLoginStatus.SavedElsewhere => "登录态已保存到所选档案，原档案未替换。",
+                KuaishouOperatorLoginStatus.Cancelled => "已取消本次保存。",
                 KuaishouOperatorLoginStatus.StateMissing => "当前工作区未找到该账号的登录态文件，请扫码登录。",
                 KuaishouOperatorLoginStatus.StateUnreadable => "无法加载本地登录态，已保留原文件，请扫码登录。",
                 KuaishouOperatorLoginStatus.ScanRequired => "快手要求登录，请在窗口内扫码。",
@@ -4690,8 +4696,20 @@ public sealed partial class MainWindowViewModel : ObservableObject
             {
                 try
                 {
-                    var saved = await _kuaishouSessionService.OpenLoginAsync(job, _managementBrowserLifetime.Token,
-                        selectedPortal, progress, nickname, onSaved: confirmed);
+                    if (!await Dispatcher.UIThread.InvokeAsync(() => AllowScanAsync(accountName, lifetime)))
+                    {
+                        await Dispatcher.UIThread.InvokeAsync(() => Report("已取消打开。"));
+                        return;
+                    }
+                    string? approvedUid = null;
+                    var saved = await _kuaishouSessionService.OpenInteractiveAsync(job, selectedPortal, progress,
+                        async (scan, stamp, ct) =>
+                        {
+                            var result = await Dispatcher.UIThread.InvokeAsync(() =>
+                                ChooseScanAsync(job, scan, stamp, ct, approvedUid));
+                            if (result?.AccountId == job.AccountId) approvedUid = scan.Identity.UserId;
+                            return result;
+                        }, lifetime);
                     await Dispatcher.UIThread.InvokeAsync(() => Report(saved
                         ? "窗口已关闭，登录态已保存。"
                         : logoutStatus switch
@@ -4701,13 +4719,22 @@ public sealed partial class MainWindowViewModel : ObservableObject
                             _ => "窗口已关闭，登录态未更新。",
                         }));
                 }
-                catch (OperationCanceledException) when (_managementBrowserLifetime.IsCancellationRequested) { }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+                catch (OperationCanceledException)
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() => Report("确认已超时，未保存本次扫码。"));
+                }
                 catch (Exception ex)
                 {
                     await Dispatcher.UIThread.InvokeAsync(() => Report($"打开失败：{ex.Message}"));
                 }
                 finally
                 {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        ScanStatus.Remove(job.AccountId);
+                        ScanChanged?.Invoke(job.AccountId);
+                    });
                     lock (_managementBrowserGate)
                         _managementBrowsers.Remove(key);
                 }
@@ -4721,7 +4748,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         var account = job.AccountId?.Trim() ?? string.Empty;
         if (account.Length == 0)
             account = string.IsNullOrWhiteSpace(job.ConfigPath) ? job.ProjectName?.Trim() ?? string.Empty : job.ConfigPath.Trim();
-        return account + "|" + job.Platform + "|" + portal;
+        return account + "|" + job.Platform;
     }
 
     private async Task RemoveSelectedAsync()
@@ -4833,6 +4860,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
         await Initialization;
         await dispatchStopping;
         _scheduleTimer.Stop();
+        Task[] browsers;
+        lock (_managementBrowserGate) browsers = _managementBrowsers.Values.ToArray();
+        await Task.WhenAll(browsers);
         while (HasRunningWork())
             await Task.Delay(50);
         await PersistAsync();

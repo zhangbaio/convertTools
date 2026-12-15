@@ -139,6 +139,25 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         UpdateLoginStatus();
     }
 
+    internal void RefreshScanIdentity()
+    {
+        if (_account == null || _saving || _importing) return;
+        var stored = LoadStoredConfig();
+        var clean = !HasUnsavedChanges();
+        if (clean || NicknameBox.Text == _config.KuaishouNickname)
+            NicknameBox.Text = stored.KuaishouNickname;
+        if (!string.IsNullOrWhiteSpace(_config.KuaishouId) && stored.KuaishouId != _config.KuaishouId)
+        {
+            LoginPhoneBox.Text = stored.LoginPhone;
+            LoginPasswordBox.Text = "";
+            AccessTokenBox.Text = stored.AccessToken;
+        }
+        _config = stored;
+        UpdatePasswordHint();
+        UpdateLoginStatus();
+        if (clean) CaptureClean();
+    }
+
     private void LoadValues()
     {
         _directoryPlatform = null;

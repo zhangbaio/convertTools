@@ -406,7 +406,7 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
 
     internal static async Task<DateTime?> SaveBrowserStateAsync(
         string path, string state, DateTime expectedWriteTime, CancellationToken cancellationToken,
-        Func<CancellationToken, Task>? bindIdentity = null)
+        Func<CancellationToken, Task>? bindIdentity = null, bool protectPrevious = false)
     {
         var gate = GetRefreshGate(path);
         await gate.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -417,10 +417,18 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
                 return null;
             await File.WriteAllTextAsync(pending, state, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            if (bindIdentity is not null)
-                await bindIdentity(cancellationToken).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            File.Move(pending, path, overwrite: true);
+            if (protectPrevious)
+            {
+                if (File.GetLastWriteTimeUtc(path) != expectedWriteTime) return null;
+                await KuaishouScan.CommitAsync(path, pending, state, bindIdentity, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                if (bindIdentity is not null)
+                    await bindIdentity(cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                File.Move(pending, path, overwrite: true);
+            }
             Interlocked.Increment(ref gate.Generation);
             return File.GetLastWriteTimeUtc(path);
         }
@@ -447,6 +455,7 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
                 return null;
 
             File.Delete(path);
+            File.Delete(path + ".previous.enc");
             Interlocked.Increment(ref gate.Generation);
             return File.GetLastWriteTimeUtc(path);
         }
@@ -461,7 +470,8 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
     }
 
     internal static async Task<KuaishouOperatorIdentity?> ReadOperatorIdentityAsync(
-        string state, string entryUrl, CancellationToken cancellationToken, PublishPlatform? requiredEdition = null)
+        string state, string entryUrl, CancellationToken cancellationToken, PublishPlatform? requiredEdition = null,
+        Action<PublishPlatform>? onEdition = null)
     {
         var cookies = new CookieContainer();
         if (KuaishouAuthCookies.AddFromState(cookies, state) == 0)
@@ -477,10 +487,11 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         if (!response.IsSuccessStatusCode)
             return null;
         var profile = KuaishouOperatorIdentity.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
-        if (profile is null || requiredEdition is null)
+        if (profile is null || requiredEdition is null && onEdition is null)
             return profile;
         var edition = await KuaishouCookieImport.ReadEditionAsync(http, cancellationToken).ConfigureAwait(false);
-        return edition == requiredEdition ? profile : null;
+        onEdition?.Invoke(edition);
+        return requiredEdition is null || edition == requiredEdition ? profile : null;
     }
 
     public static async Task<KuaishouDispatchLoginState> ProbeDispatchLoginAsync(string? path, CancellationToken cancellationToken)

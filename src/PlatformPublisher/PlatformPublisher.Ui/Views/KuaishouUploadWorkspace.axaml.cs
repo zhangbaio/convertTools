@@ -220,6 +220,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             _viewModel = viewModel;
             _viewModel.KsSettleLoginRefresh.Updated += OnSidebarProbeCompleted;
             _viewModel.KsSettleLogins.Invalidated += OnSidebarLoginInvalidated;
+            _viewModel.ScanChanged += OnScanChanged;
+            _viewModel.ScanSaved += OnScanSaved;
             _viewModel.KuaishouTodayUploadCountsChanged += RefreshSidebarUploadCounts;
             OnlineSeries.UseCache(services.GetRequiredService<PlatformDatabase>());
             _viewModel.KuaishouOnlineChanged += OnlineSeries.Invalidate;
@@ -397,7 +399,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                         var id = row.UserId.Length > 0 ? row.UserId : row.Account.Id;
                         var suffix = id.Length > 4 ? id[^4..] : id;
                         if (group.Any(other => other != row && other.UserId.EndsWith(suffix, StringComparison.Ordinal)))
-                            suffix = id;
+                            suffix = group.Any(other => other != row && other.UserId == id)
+                                ? $"{id} · {row.Account.Id[^Math.Min(4, row.Account.Id.Length)..]}" : id;
                         row.UpdateAccount(row.Account, row.Name, $"{AccountSummary(row.Account)} · {suffix}");
                     }
                 }
@@ -460,6 +463,18 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         if (_active) RefreshSidebarLoginStatuses(accountId);
     }
 
+    private void OnScanSaved(string accountId)
+    {
+        if (_disposed || _viewModel == null) return;
+        if (_selectedAccount?.Id == accountId) Configuration.RefreshScanIdentity();
+    }
+
+    private void OnScanChanged(string accountId)
+    {
+        if (_disposed || _viewModel == null) return;
+        RefreshSidebar();
+    }
+
     private void OnSidebarLoginInvalidated(string accountId, string edition) =>
         Dispatcher.UIThread.Post(() => RefreshSidebarLoginStatuses(accountId, edition));
 
@@ -501,7 +516,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                 var path = WorkspaceViewModel.ReadKsSettleAuthPath(account, platform, configStore);
                 var snapshot = viewModel.KsSettleLogins.Capture(account.Id, accountEdition, path);
                 snapshots.Add(snapshot);
-                row.UpdateLoginStatus(snapshot, nextCheck: viewModel.KsSettleLoginRefresh.NextCheck(snapshot));
+                row.UpdateLoginStatus(snapshot, viewModel.ScanStatus.GetValueOrDefault(account.Id),
+                    viewModel.KsSettleLoginRefresh.NextCheck(snapshot));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
                                       InvalidOperationException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
@@ -795,6 +811,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         if (_viewModel is not null)
         {
             _viewModel.KsSettleLogins.Invalidated -= OnSidebarLoginInvalidated;
+            _viewModel.ScanChanged -= OnScanChanged;
+            _viewModel.ScanSaved -= OnScanSaved;
             _viewModel.KsSettleLoginRefresh.Updated -= OnSidebarProbeCompleted;
             _viewModel.KuaishouDailyUploadLimitReached -= OnDailyLimitReached;
             _viewModel.KuaishouTodayUploadCountsChanged -= RefreshSidebarUploadCounts;
@@ -833,9 +851,11 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         {
             var (brush, text) = snapshot?.State switch
             {
+                _ when detail == "验证中" => (Brush.Parse("#1479DE"), "正在核验扫码账号"),
+                _ when detail == "待确认" => (UncertainLogin, "等待选择登录态保存位置"),
                 _ when snapshot is { Failures: >= 3 } => (UncertainLogin, "连续核验失败，登录状态待确认"),
                 KuaishouDispatchLoginState.Verified => (ValidLogin, "快手登录态有效"),
-                KuaishouDispatchLoginState.Expired when snapshot.Value.File.Exists == false => (InvalidLogin, "未保存快手登录态"),
+                KuaishouDispatchLoginState.Expired when snapshot.Value.File.Exists == false => (UnknownLogin, "未保存快手登录态"),
                 KuaishouDispatchLoginState.Expired => (InvalidLogin, "快手登录态已失效"),
                 _ => (UnknownLogin, detail ?? "快手登录态尚未核验"),
             };

@@ -427,7 +427,8 @@ public sealed class KuaishouPersonalConfig
     }
 
     internal static async Task BindIdentityAsync(PublishJob job, KuaishouOperatorIdentity verified, CancellationToken ct,
-        string? nicknameAtLogin = null, string? enteredNickname = null, bool refreshNickname = false)
+        string? nicknameAtLogin = null, string? enteredNickname = null, bool refreshNickname = false,
+        string? replaceUid = null, string? expectedUid = null)
     {
         var id = KuaishouOperatorIdentity.FromConfiguration(verified.UserId, null).UserId;
         if (id.Length == 0 || string.IsNullOrWhiteSpace(job.AccountId))
@@ -437,7 +438,16 @@ public sealed class KuaishouPersonalConfig
         try
         {
             var config = LoadSharedConfig(job);
-            // An explicit login may verify an edited nickname. Reject concurrent edits and always honor an existing ID.
+            if (expectedUid is not null && (config.KuaishouId ?? "") != expectedUid)
+                throw new KuaishouLoginValidationException("确认期间快手 UID 已改变，未替换原档案。");
+            // Only the confirmed manual flow can replace a binding, and only the one shown to the user.
+            if (replaceUid is not null)
+            {
+                if (replaceUid != config.KuaishouId || replaceUid.Length == 0)
+                    throw new KuaishouLoginValidationException("账号绑定已变化，请重新核对。");
+                config.KuaishouId = config.AdvertiserId = "";
+                config.LoginPhone = config.LoginPassword = "";
+            }
             if (nicknameAtLogin is not null && config.KuaishouNickname != nicknameAtLogin)
                 throw new KuaishouLoginValidationException("登录期间账号昵称已变更，请重新登录。");
             var nickname = string.IsNullOrWhiteSpace(enteredNickname) ? config.KuaishouNickname : enteredNickname;
@@ -451,14 +461,58 @@ public sealed class KuaishouPersonalConfig
                 && !string.IsNullOrWhiteSpace(config.KuaishouNickname)
                 && (!refreshNickname || config.KuaishouNickname == verified.Nickname))
                 return;
+
             if (string.IsNullOrWhiteSpace(config.KuaishouId)) config.KuaishouId = id;
             if (string.IsNullOrWhiteSpace(config.AdvertiserId)) config.AdvertiserId = id;
             if (refreshNickname || string.IsNullOrWhiteSpace(config.KuaishouNickname)) config.KuaishouNickname = verified.Nickname;
             var path = SharedConfigFiles(job).FirstOrDefault(File.Exists);
             path ??= string.IsNullOrWhiteSpace(job.ConfigPath) ? DefaultConfigPath(job.AccountId, job.Platform) : job.ConfigPath;
-            await config.WriteConfigAsync(Path.GetFullPath(path), job.AccountId, ct).ConfigureAwait(false);
+            if (replaceUid != null && CredentialStore != null && ShelfDatabase == null)
+                throw new InvalidOperationException("无法安全更新旧登录凭据，请保存为新账号。");
+            if (refreshNickname && ShelfDatabase is { } database)
+                await config.WriteScanConfigAsync(Path.GetFullPath(path), job.AccountId, database, replaceUid != null, ct).ConfigureAwait(false);
+            else
+                await config.WriteConfigAsync(Path.GetFullPath(path), job.AccountId, ct).ConfigureAwait(false);
         }
         finally { ConfigWrites.Release(); }
+    }
+
+    private async Task WriteScanConfigAsync(string path, string accountId, PlatformDatabase database, bool replace, CancellationToken ct)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var pending = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var rollback = pending + ".original";
+        await database.WriteGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await File.WriteAllTextAsync(pending, JsonSerializer.Serialize(this, JsonOptions), ct).ConfigureAwait(false);
+            using var connection = database.Open();
+            using var transaction = connection.BeginTransaction();
+            SaveSyncedConfig(transaction, accountId, this, this);
+            if (replace && CredentialStore is { } store)
+            {
+                var empty = new KuaishouCredentials("", "", "", "");
+                store.SaveInTransaction(transaction, accountId, PublishPlatform.KuaishouPersonalRevenue, empty);
+                store.SaveInTransaction(transaction, accountId, PublishPlatform.KuaishouEnterpriseRevenue, empty);
+            }
+            ct.ThrowIfCancellationRequested();
+            var existed = File.Exists(path);
+            if (existed) File.Replace(pending, path, rollback);
+            else File.Move(pending, path);
+            try { transaction.Commit(); }
+            catch
+            {
+                if (existed) File.Move(rollback, path, true);
+                else File.Delete(path);
+                throw;
+            }
+            try { File.Delete(rollback); } catch (IOException) { }
+        }
+        finally
+        {
+            database.WriteGate.Release();
+            File.Delete(pending);
+        }
     }
 
     private const string PersonalDatabaseKey = "kuaishou.personal.config";

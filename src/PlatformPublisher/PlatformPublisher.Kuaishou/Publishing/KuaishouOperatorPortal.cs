@@ -19,4 +19,7 @@ public enum KuaishouOperatorLoginStatus
     RetryingVerification,
     StateMissing,
     StateUnreadable,
+    Verifying,
+    Cancelled,
+    SavedElsewhere,
 }

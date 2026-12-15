@@ -28,6 +28,37 @@ public sealed class KuaishouPersonalSessionService
         return saved;
     }
 
+    internal async Task<bool> OpenInteractiveAsync(PublishJob job, KuaishouOperatorPortal portal,
+        IProgress<KuaishouOperatorLoginStatus> progress,
+        Func<KuaishouScan, DateTime, CancellationToken, Task<ScanReceipt?>> choose, CancellationToken ct)
+    {
+        var config = KuaishouPersonalConfig.Load(job);
+        var entry = portal == KuaishouOperatorPortal.Native ? KuaishouNativeDraftClient.EntryUrl : config.EntryUrl;
+        var saved = false;
+        await RunBrowserAsync(config, false, async (page, context, stamp, token) =>
+        {
+            KuaishouOperatorIdentity? profile = null;
+            PublishPlatform? edition = null;
+            saved = await OpenLoginInContextAsync(page, context, entry, config.SessionAuthStatePath,
+                Math.Clamp(config.LoginTimeoutSeconds, 30, 900) * 1000, token, async (state, cancellation) =>
+                {
+                    edition = null;
+                    profile = await ReadLoginIdentityAsync(context, state, entry, cancellation, null, value => edition = value);
+                    return profile == null || edition == null || string.IsNullOrWhiteSpace(profile.Nickname) ||
+                        KuaishouOperatorIdentity.FromConfiguration(profile.UserId, null).UserId.Length == 0 ||
+                        !KuaishouScan.HasPlatformCookies(state) ? KuaishouOperatorLoginStatus.AccountUnverified : null;
+                }, progress, stamp, persist: async (state, expected, valid, cancellation) =>
+                {
+                    using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+                    lifetime.CancelAfter(TimeSpan.FromMinutes(3));
+                    using var scan = new KuaishouScan(profile!, edition!.Value, state, valid);
+                    var receipt = await choose(scan, expected, lifetime.Token);
+                    return (receipt?.Stamp, receipt != null && receipt.AccountId != job.AccountId);
+                });
+        }, ct, allowInvalidStateFallback: true, saveStorageState: false, loginProgress: progress);
+        return saved;
+    }
+
     internal static Task<bool> VerifyAndSaveLoginAsync(PublishJob job, KuaishouPersonalConfig config,
         IPage page, IBrowserContext context, string entryUrl, int timeout, DateTime writeTime, CancellationToken ct,
         IProgress<KuaishouOperatorLoginStatus>? progress = null, string? nickname = null,
@@ -72,7 +103,8 @@ public sealed class KuaishouPersonalSessionService
     }
 
     internal static async Task<KuaishouOperatorIdentity?> ReadLoginIdentityAsync(
-        IBrowserContext context, string state, string entryUrl, CancellationToken token, PublishPlatform? requiredEdition)
+        IBrowserContext context, string state, string entryUrl, CancellationToken token, PublishPlatform? requiredEdition,
+        Action<PublishPlatform>? onEdition = null)
     {
         // Use the portal's own network session while it is available. A closing tab can
         // still be verified independently using the captured snapshot below.
@@ -93,10 +125,12 @@ public sealed class KuaishouPersonalSessionService
                 var profile = KuaishouOperatorIdentity.Parse(await ReadAsync(KuaishouApiSession.OperatorIdentityUrl));
                 if (profile is not null)
                 {
-                    if (requiredEdition is not null)
+                    if (requiredEdition is not null || onEdition != null)
                     {
                         var body = await ReadAsync(KuaishouNativeDraftClient.ApiRoot + "/account/identity");
-                        if (KuaishouCookieImport.ParseEdition(KuaishouCookieImport.ParseData(body)) != requiredEdition)
+                        var actual = KuaishouCookieImport.ParseEdition(KuaishouCookieImport.ParseData(body));
+                        onEdition?.Invoke(actual);
+                        if (requiredEdition is not null && actual != requiredEdition)
                             return null;
                     }
                     // Never associate a live tab's identity with another set of cookies.
@@ -116,7 +150,7 @@ public sealed class KuaishouPersonalSessionService
         }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        return await KuaishouApiSession.ReadOperatorIdentityAsync(state, entryUrl, timeout.Token, requiredEdition);
+        return await KuaishouApiSession.ReadOperatorIdentityAsync(state, entryUrl, timeout.Token, requiredEdition, onEdition);
     }
 
     internal static async Task<bool> OpenLoginInContextAsync(
@@ -124,14 +158,24 @@ public sealed class KuaishouPersonalSessionService
         CancellationToken cancellationToken,
         Func<string, CancellationToken, Task<KuaishouOperatorLoginStatus?>>? verifySnapshot = null,
         IProgress<KuaishouOperatorLoginStatus>? progress = null, DateTime? initialWriteTime = null,
-        Func<CancellationToken, Task>? bindIdentity = null, bool stopAfterSave = false, Action<DateTime>? onSaved = null)
+        Func<CancellationToken, Task>? bindIdentity = null, bool stopAfterSave = false, Action<DateTime>? onSaved = null,
+        Func<string, DateTime, Func<bool>, CancellationToken, Task<(DateTime? Stamp, bool Redirected)>>? persist = null)
     {
         var expectedListPath = entryUrl == KuaishouNativeDraftClient.EntryUrl
             ? KuaishouNativeDraftClient.ListPath : new Uri(KuaishouShelfApi.ListUrl).AbsolutePath;
-        var lists = Channel.CreateBounded<(bool MatchesPortal, int LogoutVersion)>(
+        var lists = Channel.CreateBounded<(bool MatchesPortal, int LogoutVersion, Task<string?>? Capture)>(
             new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
+        async Task<string?> CaptureAsync()
+        {
+            try { return await context.StorageStateAsync(); }
+            catch (PlaywrightException) { return null; }
+        }
         using var confirmation = new ContentListConfirmation(page, managementContext: context,
-            onListReady: (uri, version) => lists.Writer.TryWrite((uri.AbsolutePath == expectedListPath, version)));
+            onListReady: (uri, version) =>
+            {
+                var matches = uri.AbsolutePath == expectedListPath;
+                lists.Writer.TryWrite((matches, version, persist != null && matches ? CaptureAsync() : null));
+            });
         var writeTime = initialWriteTime ?? File.GetLastWriteTimeUtc(authStatePath);
         var browserStateWriteTime = writeTime;
         Task<bool>? waitingForList = null;
@@ -140,6 +184,8 @@ public sealed class KuaishouPersonalSessionService
         var wasOnLoginPage = false;
         DateTime? retryAt = null;
         var retries = 0;
+        KuaishouScan.ProtectedSnapshot? retrySnapshot = null;
+        var finish = false;
         string? lastSnapshot = null;
         KuaishouOperatorLoginStatus? lastStatus = null;
 
@@ -178,6 +224,8 @@ public sealed class KuaishouPersonalSessionService
                     saved = false;
                     lastSnapshot = null;
                     handledLogoutVersion = logoutVersion;
+                    retrySnapshot?.Dispose();
+                    retrySnapshot = null;
                     retryAt = null;
                     try
                     {
@@ -195,11 +243,14 @@ public sealed class KuaishouPersonalSessionService
                     continue;
                 }
 
-                if (!hasPages) break;
+                if (!hasPages && (persist == null || !lists.Reader.TryPeek(out _) &&
+                    (retrySnapshot == null || retryAt == null))) break;
                 var onLoginPage = context.Pages.Any(tab => IsLoginPage(tab.Url));
                 if (onLoginPage && !wasOnLoginPage)
                 {
                     retryAt = null;
+                    retrySnapshot?.Dispose();
+                    retrySnapshot = null;
                     // The open browser still owns the snapshot it originally loaded.
                     lastSnapshot = null;
                     if (lastStatus is not (KuaishouOperatorLoginStatus.LoggedOut or KuaishouOperatorLoginStatus.LogoutNewerStateKept))
@@ -216,7 +267,7 @@ public sealed class KuaishouPersonalSessionService
                 else if (retryAt <= DateTime.UtcNow && !onLoginPage)
                 {
                     retryAt = null;
-                    list = (true, handledLogoutVersion);
+                    list = (true, handledLogoutVersion, null);
                     ready = true;
                 }
 
@@ -231,8 +282,15 @@ public sealed class KuaishouPersonalSessionService
                         string? candidate = null;
                         await TrySaveManagementLoginAsync(async () =>
                         {
-                            var state = await context.StorageStateAsync();
+                            var state = list.Capture != null ? await list.Capture : null;
+                            if (state == null && hasPages)
+                                state = persist == null ? await context.StorageStateAsync() : await CaptureAsync();
+                            state ??= retrySnapshot?.Read();
+                            if (state == null) return false;
+                            retrySnapshot?.Dispose();
+                            retrySnapshot = null;
                             if (state == lastSnapshot) return false;
+                            if (persist != null) Report(KuaishouOperatorLoginStatus.Verifying);
                             var rejected = verifySnapshot is null
                                 ? null : await TryVerifyOperatorAsync(verifySnapshot, state, cancellationToken);
                             if (list.LogoutVersion != confirmation.LogoutVersion) return false;
@@ -242,6 +300,7 @@ public sealed class KuaishouPersonalSessionService
                                     lastSnapshot = state;
                                 if (reason == KuaishouOperatorLoginStatus.AccountUnverified && retries < 3)
                                 {
+                                    if (persist != null) retrySnapshot = new(state);
                                     retryAt = DateTime.UtcNow.AddMilliseconds(500 << retries++);
                                     Report(KuaishouOperatorLoginStatus.RetryingVerification);
                                 }
@@ -253,8 +312,23 @@ public sealed class KuaishouPersonalSessionService
                             return true;
                         }, async () =>
                         {
-                            var written = await KuaishouApiSession.SaveBrowserStateAsync(
-                                authStatePath, candidate!, writeTime, cancellationToken, bindIdentity);
+                            DateTime? written;
+                            if (persist != null)
+                            {
+                                var decision = await persist(candidate!, writeTime,
+                                    () => list.LogoutVersion == confirmation.LogoutVersion, cancellationToken);
+                                if (decision.Redirected || decision.Stamp == null)
+                                {
+                                    finish = true;
+                                    saved = decision.Redirected;
+                                    Report(saved ? KuaishouOperatorLoginStatus.SavedElsewhere : KuaishouOperatorLoginStatus.Cancelled);
+                                    return;
+                                }
+                                written = decision.Stamp;
+                            }
+                            else
+                                written = await KuaishouApiSession.SaveBrowserStateAsync(
+                                    authStatePath, candidate!, writeTime, cancellationToken, bindIdentity);
                             lastSnapshot = candidate;
                             if (written is { } stamp)
                             {
@@ -268,7 +342,7 @@ public sealed class KuaishouPersonalSessionService
                                 Report(KuaishouOperatorLoginStatus.NewerStateKept);
                             }
                         }, () => context.Pages.Count == 0);
-                        if (stopAfterSave && saved) return true;
+                        if (finish || stopAfterSave && saved) return saved;
                     }
                 }
 
@@ -282,6 +356,8 @@ public sealed class KuaishouPersonalSessionService
         {
             // 关窗时，导航或获取会话快照可能仍在等待浏览器响应。
         }
+
+        finally { retrySnapshot?.Dispose(); }
 
         cancellationToken.ThrowIfCancellationRequested();
         return saved;

@@ -1,0 +1,25 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PlatformPublisher.Desktop.Views.KuaishouScanDialog" Title="快手登录确认"
+        Width="600" SizeToContent="Height" WindowStartupLocation="CenterOwner" Background="White" CanResize="False">
+    <Grid Margin="24" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="16">
+        <TextBlock x:Name="Heading" FontWeight="Bold" FontSize="21" Foreground="#142640" TextWrapping="Wrap"/>
+        <Border Grid.Row="1" CornerRadius="8" Padding="14" Background="#F2F7FF" BorderThickness="1" BorderBrush="#D4E3F6">
+            <TextBlock x:Name="Details" TextWrapping="Wrap" LineHeight="24" Foreground="#183858"/>
+        </Border>
+        <StackPanel Grid.Row="2" Spacing="6" x:Name="Targets">
+            <TextBlock Text="选择要更新的本地档案" FontWeight="SemiBold"/>
+            <ComboBox x:Name="Accounts" HorizontalAlignment="Stretch" MaxDropDownHeight="200"/>
+        </StackPanel>
+        <StackPanel Grid.Row="3" Spacing="10">
+            <Border Background="#FFF6E6" Padding="14,10" CornerRadius="8">
+                <TextBlock x:Name="Warning" Foreground="#934609" TextWrapping="Wrap" LineHeight="22"/>
+            </Border>
+            <CheckBox x:Name="Remember" Content="本次使用期间不再提醒"/>
+        </StackPanel>
+        <WrapPanel Grid.Row="4" HorizontalAlignment="Right" ItemSpacing="8" LineSpacing="8">
+            <Button Content="取消" Click="OnCancel"/>
+            <Button x:Name="Replace" Content="更换当前绑定" Click="OnReplace" Foreground="#B44016"/>
+            <Button x:Name="Accept" Click="OnAccept" Classes="primaryAction"/>
+        </WrapPanel>
+    </Grid>
+</Window>
