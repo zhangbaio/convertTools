@@ -76,5 +76,21 @@ public sealed class KuaishouScanTests : IDisposable
         Assert.Empty(_dir.GetFiles("*.tmp"));
     }
 
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("42", "备注")]
+    public async Task MissingNicknameDoesNotBlockLoginOrEraseExistingName(string uid, string expected)
+    {
+        if (uid.Length > 0) Setup(uid);
+        else await File.WriteAllTextAsync(_job.ConfigPath, JsonSerializer.Serialize(new KuaishouPersonalConfig
+            { AuthStatePath = _path, LegacyImportCompleted = true }));
+        using var scan = new KuaishouScan(new("42", ""), _job.Platform, State, () => true);
+        await scan.SaveAsync(_job, _path, File.GetLastWriteTimeUtc(_path), uid, expected, false, default);
+        var config = KuaishouPersonalConfig.ReadPortableConfigSource(_job);
+        Assert.Equal(expected, config.KuaishouNickname);
+        Assert.Equal("42", config.KuaishouId);
+        Assert.Equal(State, await File.ReadAllTextAsync(_path));
+    }
+
     public void Dispose() => _dir.Delete(true);
 }

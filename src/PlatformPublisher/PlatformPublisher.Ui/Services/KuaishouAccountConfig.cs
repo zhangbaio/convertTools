@@ -21,8 +21,10 @@ internal static class KuaishouAccountConfig
                 AccountId = account.Id,
                 ConfigPath = ResolvePath(account),
             }, store);
-            return (string.IsNullOrWhiteSpace(config.KuaishouNickname) ? account.Name : config.KuaishouNickname.Trim(),
-                config.KuaishouId?.Trim() ?? "");
+            var uid = config.KuaishouId?.Trim() ?? "";
+            var display = KuaishouOperatorIdentity.UsableName(config.KuaishouNickname, uid)
+                ? config.KuaishouNickname.Trim() : account.Name;
+            return (display == uid && uid.Length > 0 ? "昵称待同步" : display, uid);
         }
         catch (Exception ex) when (ex is DbException or ArgumentException or IOException or
             InvalidOperationException or NotSupportedException or UnauthorizedAccessException)

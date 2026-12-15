@@ -11,6 +11,32 @@ public sealed class KuaishouPersonalSessionService
     private readonly WeixinBrowserRuntimeService _runtimeService;
     public KuaishouPersonalSessionService(WeixinBrowserRuntimeService runtimeService) => _runtimeService = runtimeService;
 
+    private readonly SemaphoreSlim _nicknameBrowser = new(1, 1);
+    private readonly HashSet<(string Path, DateTime Stamp)> _nicknameAttempts = new();
+
+    internal async Task<KuaishouOperatorIdentity?> ReadMissingNicknameAsync(string path, DateTime stamp, CancellationToken ct)
+    {
+        await _nicknameBrowser.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (File.GetLastWriteTimeUtc(path) != stamp || !_nicknameAttempts.Add((path, stamp))) return null;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            KuaishouOperatorIdentity? result = null;
+            var entry = KuaishouNativeDraftClient.EntryUrl;
+            await RunBrowserAsync(new KuaishouPersonalConfig { AuthStatePath = path }, true,
+                async (page, context, opened, token) =>
+                {
+                    if (opened != stamp) return;
+                    await RequireLoginAsync(page, entry, 10000, "快手", token);
+                    var snapshot = await context.StorageStateAsync().WaitAsync(token);
+                    result = await ReadLoginIdentityAsync(context, snapshot, entry, token, null);
+                }, timeout.Token, saveStorageState: false);
+            return result;
+        }
+        finally { _nicknameBrowser.Release(); }
+    }
+
     public async Task<bool> OpenLoginAsync(PublishJob job, CancellationToken cancellationToken,
         KuaishouOperatorPortal? portal = null, IProgress<KuaishouOperatorLoginStatus>? progress = null,
         string? nickname = null, bool stopAfterSave = false, IProgress<KuaishouLoginResult>? onSaved = null)
@@ -44,7 +70,7 @@ public sealed class KuaishouPersonalSessionService
                 {
                     edition = null;
                     profile = await ReadLoginIdentityAsync(context, state, entry, cancellation, null, value => edition = value);
-                    return profile == null || edition == null || string.IsNullOrWhiteSpace(profile.Nickname) ||
+                    return profile == null || edition == null ||
                         KuaishouOperatorIdentity.FromConfiguration(profile.UserId, null).UserId.Length == 0 ||
                         !KuaishouScan.HasPlatformCookies(state) ? KuaishouOperatorLoginStatus.AccountUnverified : null;
                 }, progress, stamp, persist: async (state, expected, valid, cancellation) =>
@@ -133,6 +159,7 @@ public sealed class KuaishouPersonalSessionService
                         if (requiredEdition is not null && actual != requiredEdition)
                             return null;
                     }
+                    profile = await profile.CompleteNameAsync(tab, token);
                     // Never associate a live tab's identity with another set of cookies.
                     using var before = JsonDocument.Parse(state);
                     using var after = JsonDocument.Parse(await context.StorageStateAsync().WaitAsync(token));

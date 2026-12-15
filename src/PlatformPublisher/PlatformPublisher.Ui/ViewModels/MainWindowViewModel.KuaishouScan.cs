@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Threading;
+using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Desktop.Views;
 using PlatformPublisher.Kuaishou.Publishing;
@@ -9,6 +11,51 @@ namespace PlatformPublisher.Desktop.ViewModels;
 
 public sealed partial class MainWindowViewModel
 {
+    private async Task<KuaishouDispatchLoginState> ProbeAndRepairNicknameAsync(
+        KuaishouDispatchLoginCache.Snapshot snapshot, CancellationToken ct)
+    {
+        var file = snapshot.File;
+        KuaishouOperatorIdentity? profile = null;
+        var state = await KuaishouApiSession.ProbeDispatchLoginAsync(file.Path, ct, value => profile = value);
+        if (profile == null || file.Path == null || string.IsNullOrWhiteSpace(profile.UserId) ||
+            !KuaishouAccountEdition.TryGetPlatform(snapshot.Key.Edition, out var platform)) return state;
+
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            var job = await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var account = _globalAccountStore.Accounts.FirstOrDefault(a => !a.KuaishouRemovedFromWorkspace &&
+                    string.Equals(a.Id, snapshot.Key.Account, StringComparison.OrdinalIgnoreCase) &&
+                    KuaishouAccountEdition.TryGetPlatform(a.KuaishouAccountEdition, out var edition) && edition == platform);
+                return account == null || IsKuaishouPublishRunning(account.Id, platform) ? null : CookieImportJob(account, platform);
+            });
+            if (job == null || ct.IsCancellationRequested) return state;
+            if (profile.Nickname.Length == 0)
+            {
+                var stored = KuaishouPersonalConfig.ReadPortableConfigSource(job);
+                if (stored.KuaishouId?.Trim() != profile.UserId ||
+                    KuaishouOperatorIdentity.UsableName(stored.KuaishouNickname, profile.UserId) ||
+                    KuaishouPersonalConfig.ReadAuthStatePath(job) != file.Path) return state;
+                var browser = await _kuaishouSessionService.ReadMissingNicknameAsync(file.Path, file.LastWriteUtc, ct);
+                if (browser == null || browser.UserId != profile.UserId) return state;
+                profile = browser;
+            }
+            if (await KuaishouPersonalConfig.RepairNicknameAsync(job, profile, file.Path, file.LastWriteUtc, ct))
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ct.IsCancellationRequested || _shuttingDown) return;
+                    ScanSaved?.Invoke(job.AccountId);
+                    ScanChanged?.Invoke(job.AccountId);
+                });
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            LogKsSettleDispatch($"快手昵称自动更新失败（{ex.GetType().Name}），下次核验时重试。");
+        }
+        return state;
+    }
+
     private bool _skipLoginReminder;
     private readonly SemaphoreSlim _scanGate = new(1, 1);
     internal event Action<string>? ScanChanged;
@@ -76,7 +123,7 @@ public sealed partial class MainWindowViewModel
                 ScanStatus[current.Id] = "待确认";
                 ScanChanged?.Invoke(current.Id);
                 var edition = scan.Platform == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版";
-                var details = $"当前档案  {current.Label} · 档案 {current.Id[^Math.Min(6, current.Id.Length)..]}\n扫码账号  {scan.Identity.Nickname} · {edition} · UID {uid}";
+                var details = $"当前档案  {current.Label} · 档案 {current.Id[^Math.Min(6, current.Id.Length)..]}\n扫码账号  {(scan.Identity.Nickname.Length == 0 ? "昵称待同步" : scan.Identity.Nickname)} · {edition} · UID {uid}";
                 var existing = matches.Length > 0;
                 var title = existing ? "该快手账号已存在" : !sameEdition ? "扫码账号类型不同" :
                     unboundOld ? "旧档案尚未绑定 UID" : "扫码账号与当前绑定不同";
@@ -129,7 +176,8 @@ public sealed partial class MainWindowViewModel
 
     private async Task<ScanReceipt> CreateScanAccountAsync(KuaishouScan scan, CancellationToken ct)
     {
-        var account = _globalAccountStore.Add(scan.Identity.Nickname);
+        var account = _globalAccountStore.Add(string.IsNullOrWhiteSpace(scan.Identity.Nickname)
+            ? $"快手账号{_globalAccountStore.Accounts.Count + 1}" : scan.Identity.Nickname);
         try
         {
             account.KuaishouAccountEdition = KsSettleEdition(scan.Platform);

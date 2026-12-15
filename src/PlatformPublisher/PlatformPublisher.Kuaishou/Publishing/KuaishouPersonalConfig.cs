@@ -453,8 +453,9 @@ public sealed class KuaishouPersonalConfig
             var nickname = string.IsNullOrWhiteSpace(enteredNickname) ? config.KuaishouNickname : enteredNickname;
             var expected = KuaishouOperatorIdentity.FromConfiguration(config.KuaishouId,
                 string.IsNullOrWhiteSpace(nickname) ? job.AccountName : nickname);
-            if (!verified.Matches(expected) ||
-                (!string.IsNullOrWhiteSpace(config.KuaishouId) && expected.UserId.Length == 0))
+            var manualBinding = expectedUid is not null && string.IsNullOrWhiteSpace(config.KuaishouId);
+            if (!manualBinding && (!verified.Matches(expected) ||
+                (!string.IsNullOrWhiteSpace(config.KuaishouId) && expected.UserId.Length == 0)))
                 throw new InvalidOperationException("快手身份与当前档案不匹配，请核对登录账号。");
 
             if (!string.IsNullOrWhiteSpace(config.KuaishouId) && !string.IsNullOrWhiteSpace(config.AdvertiserId)
@@ -464,7 +465,11 @@ public sealed class KuaishouPersonalConfig
 
             if (string.IsNullOrWhiteSpace(config.KuaishouId)) config.KuaishouId = id;
             if (string.IsNullOrWhiteSpace(config.AdvertiserId)) config.AdvertiserId = id;
-            if (refreshNickname || string.IsNullOrWhiteSpace(config.KuaishouNickname)) config.KuaishouNickname = verified.Nickname;
+            if (KuaishouOperatorIdentity.UsableName(verified.Nickname, id) &&
+                (refreshNickname || string.IsNullOrWhiteSpace(config.KuaishouNickname)))
+                config.KuaishouNickname = verified.Nickname;
+            else if (replaceUid != null || !KuaishouOperatorIdentity.UsableName(config.KuaishouNickname, id))
+                config.KuaishouNickname = "";
             var path = SharedConfigFiles(job).FirstOrDefault(File.Exists);
             path ??= string.IsNullOrWhiteSpace(job.ConfigPath) ? DefaultConfigPath(job.AccountId, job.Platform) : job.ConfigPath;
             if (replaceUid != null && CredentialStore != null && ShelfDatabase == null)
@@ -473,6 +478,31 @@ public sealed class KuaishouPersonalConfig
                 await config.WriteScanConfigAsync(Path.GetFullPath(path), job.AccountId, database, replaceUid != null, ct).ConfigureAwait(false);
             else
                 await config.WriteConfigAsync(Path.GetFullPath(path), job.AccountId, ct).ConfigureAwait(false);
+        }
+        finally { ConfigWrites.Release(); }
+    }
+
+    internal static async Task<bool> RepairNicknameAsync(PublishJob job, KuaishouOperatorIdentity profile,
+        string statePath, DateTime stamp, CancellationToken ct)
+    {
+        if (!KuaishouOperatorIdentity.UsableName(profile.Nickname, profile.UserId) ||
+            KuaishouOperatorIdentity.FromConfiguration(profile.UserId, null).UserId.Length == 0) return false;
+        await ConfigWrites.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var config = LoadSharedConfig(job);
+            if (config.KuaishouId?.Trim() != profile.UserId ||
+                KuaishouOperatorIdentity.UsableName(config.KuaishouNickname, profile.UserId) ||
+                ReadAuthStatePath(job) != statePath || !File.Exists(statePath) || File.GetLastWriteTimeUtc(statePath) != stamp)
+                return false;
+            config.KuaishouNickname = profile.Nickname.Trim();
+            var path = SharedConfigFiles(job).FirstOrDefault(File.Exists) ??
+                (string.IsNullOrWhiteSpace(job.ConfigPath) ? DefaultConfigPath(job.AccountId, job.Platform) : job.ConfigPath);
+            if (ShelfDatabase is { } database)
+                await config.WriteScanConfigAsync(Path.GetFullPath(path), job.AccountId, database, false, ct).ConfigureAwait(false);
+            else
+                await config.WriteConfigAsync(Path.GetFullPath(path), job.AccountId, ct).ConfigureAwait(false);
+            return true;
         }
         finally { ConfigWrites.Release(); }
     }

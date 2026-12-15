@@ -7,7 +7,8 @@ internal sealed class KuaishouDispatchLoginRefresh(
     KuaishouDispatchLoginCache cache,
     Func<string?, CancellationToken, Task<KuaishouDispatchLoginState>> probe,
     Action<Exception>? onFailure = null,
-    Func<string, string, bool>? queueRunning = null)
+    Func<string, string, bool>? queueRunning = null,
+    Func<Snapshot, CancellationToken, Task<KuaishouDispatchLoginState>>? probeAccount = null)
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
     private readonly object _gate = new();
@@ -157,7 +158,11 @@ internal sealed class KuaishouDispatchLoginRefresh(
             else if (queueRunning?.Invoke(key.Account, key.Edition) != true)
             {
                 KuaishouDispatchLoginState state;
-                try { state = await probe(snapshot.File.Path, token).ConfigureAwait(false); }
+                try
+                {
+                    state = await (probeAccount != null ? probeAccount(snapshot, token) :
+                        probe(snapshot.File.Path, token)).ConfigureAwait(false);
+                }
                 catch (Exception ex) when (!token.IsCancellationRequested)
                 {
                     state = KuaishouDispatchLoginState.Unknown;

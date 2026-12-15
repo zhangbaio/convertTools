@@ -491,10 +491,15 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             return profile;
         var edition = await KuaishouCookieImport.ReadEditionAsync(http, cancellationToken).ConfigureAwait(false);
         onEdition?.Invoke(edition);
-        return requiredEdition is null || edition == requiredEdition ? profile : null;
+        if (requiredEdition is not null && edition != requiredEdition) return null;
+        return await profile.CompleteNameAsync(http, cancellationToken).ConfigureAwait(false);
     }
 
-    public static async Task<KuaishouDispatchLoginState> ProbeDispatchLoginAsync(string? path, CancellationToken cancellationToken)
+    public static Task<KuaishouDispatchLoginState> ProbeDispatchLoginAsync(string? path, CancellationToken cancellationToken) =>
+        ProbeDispatchLoginAsync(path, cancellationToken, null);
+
+    internal static async Task<KuaishouDispatchLoginState> ProbeDispatchLoginAsync(string? path, CancellationToken cancellationToken,
+        Action<KuaishouOperatorIdentity>? onIdentity)
     {
         if (string.IsNullOrWhiteSpace(path))
             return KuaishouDispatchLoginState.Expired;
@@ -512,7 +517,15 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             var text = response.IsSuccessStatusCode
                 ? await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false)
                 : "";
-            return AssessDispatchLoginResponse(response.StatusCode, response.Headers.Location, text);
+            var result = AssessDispatchLoginResponse(response.StatusCode, response.Headers.Location, text);
+            if (onIdentity != null && result == KuaishouDispatchLoginState.Verified &&
+                KuaishouOperatorIdentity.Parse(text) is { } identity)
+            {
+                // A nickname lookup must not turn an already verified login into a timeout.
+                try { onIdentity(await identity.CompleteNameAsync(http, timeout.Token).ConfigureAwait(false)); }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { onIdentity(identity); }
+            }
+            return result;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

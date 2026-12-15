@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text;
+using Microsoft.Playwright;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
@@ -17,6 +19,76 @@ internal sealed record KuaishouOperatorIdentity(string UserId, string Nickname)
         return new(id, nickname?.Trim() ?? "");
     }
 
+    internal static bool UsableName(string? value, string? uid) =>
+        !string.IsNullOrWhiteSpace(value) && value.Trim() != uid?.Trim();
+
+    internal static string ReadName(JsonElement data, string uid)
+    {
+        foreach (var field in new[] { "nickName", "nickname", "userNickName", "name" })
+            if (data.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String &&
+                UsableName(value.GetString(), uid)) return value.GetString()!.Trim();
+        return "";
+    }
+
+    internal string CreatorName(string json)
+    {
+        if (UserId.Length == 0) return "";
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("result", out _) ||
+            !KuaishouSeriesDraft.IsSuccess(root) || !root.TryGetProperty("data", out var data) ||
+            data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("data", out var rows) ||
+            rows.ValueKind != JsonValueKind.Array) return "";
+        foreach (var row in rows.EnumerateArray())
+            if (row.ValueKind == JsonValueKind.Object && row.TryGetProperty("creatorUid", out var uid) &&
+                uid.ToString().Trim() == UserId && row.TryGetProperty("creatorName", out var name) &&
+                name.ValueKind == JsonValueKind.String && UsableName(name.GetString(), UserId))
+                return name.GetString()!.Trim();
+        return "";
+    }
+
+    private const string ListQuery = """{"pageQueryParam":{"pageIndex":1,"pageSize":20}}""";
+    private const string ListUrl = KuaishouApiSession.Origin + KuaishouNativeDraftClient.ListPath;
+
+    internal async Task<KuaishouOperatorIdentity> CompleteNameAsync(HttpClient http, CancellationToken ct)
+    {
+        if (Nickname.Length > 0 || UserId.Length == 0) return this;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            using var content = new StringContent(ListQuery, Encoding.UTF8, "application/json");
+            using var response = await http.PostAsync(ListUrl, content, limit.Token).ConfigureAwait(false);
+            if (response.IsSuccessStatusCode)
+                return this with { Nickname = CreatorName(await response.Content.ReadAsStringAsync(limit.Token).ConfigureAwait(false)) };
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or JsonException or OperationCanceledException) { }
+        return this;
+    }
+
+    internal async Task<KuaishouOperatorIdentity> CompleteNameAsync(IPage tab, CancellationToken ct)
+    {
+        if (Nickname.Length > 0 || UserId.Length == 0) return this;
+        try
+        {
+            var result = await tab.EvaluateAsync<string[]>("""
+                async ([url, query, uid]) => {
+                    if (location.origin !== new URL(url).origin) return ['', ''];
+                    const names = document.querySelectorAll('[class*="rightContent"] span[class*="username"]');
+                    const name = names.length === 1 ? names[0].innerText.trim() : '';
+                    if (name && name !== uid) return [name, ''];
+                    const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'},
+                        body:query, credentials:'same-origin', redirect:'error', signal:AbortSignal.timeout(2500)});
+                    return ['', res.ok ? await res.text() : ''];
+                }
+                """, new[] { ListUrl, ListQuery, UserId }).WaitAsync(TimeSpan.FromSeconds(3), ct);
+            if (UsableName(result[0], UserId)) return this with { Nickname = result[0].Trim() };
+            if (result[1].Length > 0) return this with { Nickname = CreatorName(result[1]) };
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException or JsonException) { }
+        return this;
+    }
+
     public static KuaishouOperatorIdentity? Parse(string json)
     {
         try
@@ -29,8 +101,7 @@ internal sealed record KuaishouOperatorIdentity(string UserId, string Nickname)
                 return null;
 
             var id = data.TryGetProperty("userId", out var userId) ? userId.ToString().Trim() : "";
-            var name = data.TryGetProperty("name", out var nickname) && nickname.ValueKind == JsonValueKind.String
-                ? nickname.GetString()?.Trim() ?? "" : "";
+            var name = ReadName(data, id);
             return id.Length > 0 || name.Length > 0 ? new(id, name) : null;
         }
         catch (JsonException)
