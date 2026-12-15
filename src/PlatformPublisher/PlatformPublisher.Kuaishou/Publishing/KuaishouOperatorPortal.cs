@@ -16,4 +16,7 @@ public enum KuaishouOperatorLoginStatus
     OtherPortalOpened,
     LoggedOut,
     LogoutNewerStateKept,
+    RetryingVerification,
+    StateMissing,
+    StateUnreadable,
 }

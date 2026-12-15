@@ -319,6 +319,9 @@ public sealed class KuaishouPersonalConfig
         PlatformPublisherPaths.DataRoot, "kuaishou-personal", "accounts",
         string.IsNullOrWhiteSpace(accountId) ? "default" : Safe(accountId));
 
+    internal static string DefaultStatePath(PublishJob job) =>
+        ResolveAuthStatePath(new KuaishouPersonalConfig(), AccountRoot(job.AccountId), job.Platform);
+
     private static string ResolveAuthStatePath(KuaishouPersonalConfig config, string accountRoot, PublishPlatform platform) =>
         Resolve(config.AuthStatePath, accountRoot, platform == PublishPlatform.KuaishouEnterpriseRevenue
             ? "kuaishou_enterprise_kdj_auth_state.json"

@@ -286,6 +286,7 @@
                                         Classes="repairAction compactAction" />
                                 <Button Content="查看日志" Click="OnViewKuaishouLogsClick" Classes="logAction compactAction" />
                             </StackPanel>
+                            <Button Content="快手登录态诊断" Click="OnLoginDiagnosticsClick" Classes="browserAction compactAction" Margin="6,0,0,0" />
                         </WrapPanel>
                     </Border>
                     <StackPanel Grid.Row="2" Orientation="Horizontal" IsVisible="False">

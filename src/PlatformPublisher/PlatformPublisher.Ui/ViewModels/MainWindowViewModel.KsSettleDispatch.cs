@@ -106,6 +106,22 @@ public sealed partial class MainWindowViewModel
         return accounts;
     }
 
+    internal List<PublishJob> LoginDiagnosticAccounts()
+    {
+        var jobs = new List<PublishJob>();
+        foreach (var account in _globalAccounts.OrderByDescending(a => a.Id == _activeGlobalAccount?.Id))
+        {
+            if (account.KuaishouRemovedFromWorkspace ||
+                !KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform)) continue;
+            jobs.Add(new PublishJob
+            {
+                AccountId = account.Id, Platform = platform, AccountName = KuaishouAccountConfig.DisplayName(account),
+                ConfigPath = ResolveGlobalConfigPath(account, platform),
+            });
+        }
+        return jobs;
+    }
+
     internal static string KsSettleEdition(PublishPlatform platform) =>
         platform == PublishPlatform.KuaishouEnterpriseRevenue ? "enterprise" : "personal";
 

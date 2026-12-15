@@ -363,6 +363,98 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
             browser.Page, browser.Context, EntryUrl, StatePath, 5000, timeout.Token);
     }
 
+    [Fact]
+    public async Task NativeLoginRetriesWithFreshSnapshotWithoutAnotherListResponse()
+    {
+        var browser = new LoginBrowser { Snapshot = OldState };
+        browser.OnOpen = () => browser.Reply(KuaishouApiSession.Origin + KuaishouNativeDraftClient.ListPath, 200, SuccessfulList);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var attempts = 0;
+        var statuses = new List<KuaishouOperatorLoginStatus>();
+        var saved = await KuaishouPersonalSessionService.OpenLoginInContextAsync(
+            browser.Page, browser.Context, KuaishouNativeDraftClient.EntryUrl, StatePath, 5000, timeout.Token,
+            (state, _) =>
+            {
+                if (++attempts == 1)
+                {
+                    Assert.Equal(OldState, state);
+                    browser.Snapshot = NewState;
+                    throw new HttpRequestException();
+                }
+                Assert.Equal(NewState, state);
+                return Task.FromResult<KuaishouOperatorLoginStatus?>(null);
+            }, new InlineProgress<KuaishouOperatorLoginStatus>(status =>
+            {
+                statuses.Add(status);
+                if (status == KuaishouOperatorLoginStatus.Saved) browser.Close();
+            }));
+
+        Assert.True(saved);
+        Assert.Equal(2, attempts);
+        Assert.Equal(new[] { KuaishouOperatorLoginStatus.RetryingVerification, KuaishouOperatorLoginStatus.Saved }, statuses);
+        Assert.Equal(NewState, await File.ReadAllTextAsync(StatePath));
+    }
+
+    [Theory]
+    [InlineData(false, "2", "42")]
+    [InlineData(true, "2", null)]
+    [InlineData(false, "1", null)]
+    public async Task BrowserVerificationRequiresStableCookiesAndMatchingEdition(bool changed, string edition, string? expected)
+    {
+        const string state = """{"cookies":[{"name":"test","value":"abc","domain":".kuaishou.com"}],"origins":[]}""";
+        var browser = new LoginBrowser { Snapshot = changed ? OldState : state };
+        browser.Evaluate = url => url == KuaishouApiSession.OperatorIdentityUrl
+            ? """{"result":1,"data":{"userId":42,"name":"剧场"}}"""
+            : $$"""{"result":1,"data":{"settleType":"{{edition}}" } }""";
+        var identity = await KuaishouPersonalSessionService.ReadLoginIdentityAsync(browser.Context, state,
+            KuaishouNativeDraftClient.EntryUrl, CancellationToken.None, PublishPlatform.KuaishouPersonalRevenue);
+        Assert.Equal(expected, identity?.UserId);
+    }
+
+    [Theory]
+    [InlineData("", "", false, false, true)]
+    [InlineData("手填备注", "", false, false, true)]
+    [InlineData("旧昵称", "42", false, false, true)]
+    [InlineData("真实昵称", "43", false, false, false)]
+    [InlineData("手填备注", "", true, false, false)]
+    [InlineData("手填备注", "", false, true, false)]
+    public async Task OnlyManualFirstScanCanBindWithoutMatchingNickname(string nickname, string uid,
+        bool queue, bool existingSession, bool shouldSave)
+    {
+        var job = new PublishJob
+        {
+            AccountId = _directory.Name, Platform = PublishPlatform.KuaishouPersonalRevenue,
+            AccountName = "快手账号12", ConfigPath = Path.Combine(_directory.FullName, "config.json"),
+        };
+        var config = new KuaishouPersonalConfig { AuthStatePath = StatePath, KuaishouNickname = nickname, KuaishouId = uid };
+        await File.WriteAllTextAsync(job.ConfigPath, System.Text.Json.JsonSerializer.Serialize(config));
+        if (existingSession) await File.WriteAllTextAsync(StatePath, OldState);
+        var browser = new LoginBrowser
+        {
+            Snapshot = """{"cookies":[{"name":"demo","value":"abc","domain":".kuaishou.com"}],"origins":[]}""",
+            Evaluate = url => url == KuaishouApiSession.OperatorIdentityUrl
+                ? """{"result":1,"data":{"userId":42,"name":"真实昵称"}}"""
+                : """{"result":1,"data":{"settleType":2}}""",
+        };
+        browser.OnOpen = () => browser.Reply(KuaishouApiSession.Origin + KuaishouNativeDraftClient.ListPath, 200, SuccessfulList);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var statuses = new List<KuaishouOperatorLoginStatus>();
+        var saved = await KuaishouPersonalSessionService.VerifyAndSaveLoginAsync(job, config, browser.Page,
+            browser.Context, KuaishouNativeDraftClient.EntryUrl, 5000, File.GetLastWriteTimeUtc(StatePath), timeout.Token,
+            new InlineProgress<KuaishouOperatorLoginStatus>(status => { statuses.Add(status); browser.Close(); }),
+            stopAfterSave: queue);
+        Assert.Equal(shouldSave, saved);
+        Assert.Equal(shouldSave ? KuaishouOperatorLoginStatus.Saved : KuaishouOperatorLoginStatus.AccountMismatch,
+            Assert.Single(statuses));
+        var stored = KuaishouPersonalConfig.ReadPortableConfigSource(job);
+        Assert.Equal(shouldSave ? "42" : uid, stored.KuaishouId);
+        Assert.Equal(shouldSave && uid == "" ? "真实昵称" : nickname, stored.KuaishouNickname);
+        if (shouldSave || existingSession)
+            Assert.Equal(shouldSave ? browser.Snapshot : OldState, await File.ReadAllTextAsync(StatePath));
+        else
+            Assert.False(File.Exists(StatePath));
+    }
+
     public void Dispose() => _directory.Delete(recursive: true);
 
     private sealed class LoginBrowser
@@ -375,6 +467,7 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
 
         public IPage Page { get; }
         public IBrowserContext Context { get; }
+        public Func<string, string>? Evaluate { get; set; }
         public Action? OnOpen { get; set; }
         public string? OpenedUrl { get; private set; }
         public string Snapshot { get; set; } = NewState;
@@ -443,6 +536,8 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
                     return _url;
                 case "get_IsClosed":
                     return _closed;
+                case nameof(IPage.EvaluateAsync):
+                    return Task.FromResult(Evaluate!((string)args[1]!));
                 case nameof(IPage.GotoAsync):
                     OpenedUrl = (string?)args[0];
                     OnOpen?.Invoke();

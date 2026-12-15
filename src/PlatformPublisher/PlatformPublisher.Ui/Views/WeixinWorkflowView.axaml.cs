@@ -540,6 +540,12 @@ public partial class WeixinWorkflowView : UserControl
     private void OnViewKuaishouLogsClick(object? sender, RoutedEventArgs e) =>
         ViewLogsRequested?.Invoke(this, EventArgs.Empty);
 
+    private async void OnLoginDiagnosticsClick(object? sender, RoutedEventArgs e)
+    {
+        if (TopLevel.GetTopLevel(this) is Window owner && ViewModel is { } model)
+            await new KuaishouLoginDiagnosticsDialog(model.LoginDiagnosticAccounts()).ShowDialog(owner);
+    }
+
     private async void OnKuaishouCookieImportClick(object? sender, RoutedEventArgs e)
     {
         if (TopLevel.GetTopLevel(this) is Window owner && ViewModel is { } viewModel &&

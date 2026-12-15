@@ -74,6 +74,11 @@ public static class KuaishouCookieImport
     internal static async Task<PublishPlatform> ReadEditionAsync(HttpClient http, CancellationToken ct)
     {
         var identity = await ReadDataAsync(http, KuaishouNativeDraftClient.ApiRoot + "/account/identity", ct);
+        return ParseEdition(identity);
+    }
+
+    internal static PublishPlatform ParseEdition(JsonElement identity)
+    {
         return Text(identity, "settleType") switch
         {
             "1" => PublishPlatform.KuaishouEnterpriseRevenue,
@@ -89,7 +94,12 @@ public static class KuaishouCookieImport
             (int)response.StatusCode is >= 300 and < 400)
             throw new InvalidOperationException("Cookie 无效或快手拒绝访问，请重新登录后重试。");
         response.EnsureSuccessStatusCode();
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        return ParseData(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+    }
+
+    internal static JsonElement ParseData(string json)
+    {
+        using var body = JsonDocument.Parse(json);
         if (Text(body.RootElement, "result") != "1" ||
             !body.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
             throw new InvalidOperationException("快手未确认登录状态，请重新登录后重试。");

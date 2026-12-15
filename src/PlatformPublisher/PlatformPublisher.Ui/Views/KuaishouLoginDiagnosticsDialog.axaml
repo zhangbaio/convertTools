@@ -1,0 +1,42 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PlatformPublisher.Desktop.Views.KuaishouLoginDiagnosticsDialog"
+        Title="快手登录态诊断" Width="980" Height="660" MinWidth="760" MinHeight="460"
+        WindowStartupLocation="CenterOwner" Background="White">
+    <Grid Margin="22,18" RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="12">
+        <StackPanel Spacing="5">
+            <TextBlock Text="快手登录态诊断" FontSize="21" FontWeight="Bold" Foreground="#132641" />
+            <TextBlock Text="本地检查只读取当前工作区。联网验证会访问快手账号接口，并在临时浏览器中打开新平台，不回写登录文件。"
+                       Foreground="#61738C" TextWrapping="Wrap" />
+        </StackPanel>
+        <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+            <ComboBox x:Name="Scope" HorizontalAlignment="Stretch" MaxDropDownHeight="300" />
+            <Button Grid.Column="1" x:Name="Local" Content="本地检查" Click="OnLocal" />
+            <Button Grid.Column="2" x:Name="Online" Content="联网验证" Classes="primaryAction" Click="OnOnline" />
+            <Button Grid.Column="3" x:Name="Stop" Content="停止" Click="OnStop" IsEnabled="False" />
+        </Grid>
+        <StackPanel Grid.Row="2" Spacing="8">
+            <TextBlock x:Name="Status" Foreground="#345574" TextWrapping="Wrap" />
+            <ProgressBar x:Name="Progress" Height="4" Minimum="0" Maximum="1" />
+        </StackPanel>
+        <Border Grid.Row="3" BorderBrush="#D7E3F2" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+            <Grid RowDefinitions="Auto,*">
+                <Border Background="#EFF5FC" Padding="14,10">
+                    <Grid ColumnDefinitions="2*,1.6*,1.5*,3*" ColumnSpacing="10">
+                        <TextBlock Text="账号 / 类型" /><TextBlock Grid.Column="1" Text="账号接口" />
+                        <TextBlock Grid.Column="2" Text="新平台浏览器" /><TextBlock Grid.Column="3" Text="诊断建议" />
+                    </Grid>
+                </Border>
+                <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="Rows" />
+                </ScrollViewer>
+            </Grid>
+        </Border>
+        <Grid Grid.Row="4" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <TextBlock VerticalAlignment="Center" Foreground="#657891" TextWrapping="Wrap"
+                       Text="报告含组件版本和文件哈希。账号用序号代替，省略路径、UID 和 Cookie 值。" />
+            <Button Grid.Column="1" x:Name="Copy" Content="复制脱敏报告" Click="OnCopy" IsEnabled="False" />
+            <Button Grid.Column="2" Content="关闭" Click="OnClose" />
+        </Grid>
+    </Grid>
+</Window>

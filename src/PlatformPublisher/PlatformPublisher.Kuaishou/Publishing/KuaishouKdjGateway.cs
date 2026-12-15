@@ -530,7 +530,7 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
 
     internal const string OperatorIdentityUrl = Origin + "/rest/ad/miniSeries/pc/teacher/info?withToken=false";
 
-    private static HttpClient CreateClient(HttpMessageHandler handler, string? entryUrl = null)
+    internal static HttpClient CreateClient(HttpMessageHandler handler, string? entryUrl = null)
     {
         var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
         http.DefaultRequestHeaders.TryAddWithoutValidation("Origin", Origin);
