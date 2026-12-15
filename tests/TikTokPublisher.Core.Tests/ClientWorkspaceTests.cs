@@ -122,6 +122,7 @@ public sealed class ClientWorkspaceTests : IDisposable
         var path = Path.Combine(_temp.FullName, "test.yfconfig");
         new WorkspacePackage("快手", [new("1", "测试", [1,2,3])]).Save(path, "password-fixture");
         Assert.True(WorkspacePackage.IsEncrypted(path));
+        Assert.True(WorkspacePackage.RequiresPassword(path));
         Assert.Throws<InvalidDataException>(() => WorkspacePackage.Load(path, "快手", "wrong-key"));
         Assert.Equal("1", WorkspacePackage.Load(path, "快手", "password-fixture").Accounts.Single().Id);
     }

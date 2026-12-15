@@ -564,6 +564,51 @@ public sealed class TikTokManagementConfigSyncServiceTests
         ReadAccounts(Path.Combine(root, "accounts.json")).Single().Name.Should().Be("保持不变");
     }
 
+    [Theory]
+    [InlineData("快手")]
+    [InlineData("TikTok")]
+    public async Task LocalPackageUsesAccountKeyWithoutSendingFileContents(string platform)
+    {
+        var root = CreateRoot();
+        var path = Path.Combine(root, "sample.yfconfig");
+        var key = RandomNumberGenerator.GetBytes(32);
+        var envelope = RandomNumberGenerator.GetBytes(60);
+        var calls = 0;
+        using var http = new HttpClient(new StubHandler(async request =>
+        {
+            calls++;
+            Assert.Equal("/client-api/config-backup/kuaishou-key", request.RequestUri!.AbsolutePath);
+            var body = await request.Content!.ReadAsByteArrayAsync();
+            if (calls == 1) Assert.Empty(body);
+            else Assert.Equal(envelope, body);
+            var response = new ByteArrayContent(body.Length == 0 ? [.. key, .. envelope] : key);
+            response.Headers.ContentType = new("application/octet-stream");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = response };
+        }));
+        try
+        {
+            var service = CreateService(http);
+            var package = new WorkspacePackage(platform, [new("sample", "测试账号", "test-data"u8.ToArray())]);
+            await package.SaveForAccountAsync(path, service, default);
+            Assert.False(WorkspacePackage.IsEncrypted(path));
+            Assert.False((await WorkspacePackage.LoadForAccountAsync(path, platform, service, default)).ContainsSecrets);
+            Assert.Equal(0, calls);
+            var sensitive = package with { ContainsSecrets = true };
+            await sensitive.SaveForAccountAsync(path, service, default);
+            Assert.True(WorkspacePackage.IsEncrypted(path));
+            Assert.False(WorkspacePackage.RequiresPassword(path));
+            var bytes = File.ReadAllBytes(path);
+            Assert.Equal(-1, bytes.AsSpan().IndexOf(key));
+            var restored = await WorkspacePackage.LoadForAccountAsync(path, platform, service, default);
+            Assert.True(restored.ContainsSecrets);
+            Assert.Equal(package.Accounts[0].Data, Assert.Single(restored.Accounts).Data);
+            key = RandomNumberGenerator.GetBytes(32);
+            await Assert.ThrowsAsync<InvalidDataException>(() => WorkspacePackage.LoadForAccountAsync(path, platform, service, default));
+            Assert.Equal(3, calls);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static TikTokManagementConfigSyncService CreateService(HttpClient http, bool loggedIn = true,
         IKuaishouCloudConfigSection? kuaishou = null) =>
         new(

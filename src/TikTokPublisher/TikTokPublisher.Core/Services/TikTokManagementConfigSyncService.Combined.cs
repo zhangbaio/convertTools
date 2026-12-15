@@ -13,6 +13,23 @@ public sealed partial class TikTokManagementConfigSyncService
     private const int KuaishouSectionLimit = 8 << 20;
     private const int CombinedLimit = TikTokSectionLimit + KuaishouSectionLimit + (1 << 20);
 
+    internal async Task<byte[]> WorkspaceKeyAsync(byte[]? envelope, CancellationToken ct)
+    {
+        if (DescribeAuthError() is { } error) throw new InvalidOperationException(error);
+        var scope = CurrentScope();
+        var key = await KuaishouKeyAsync(envelope, ct).ConfigureAwait(false);
+        try
+        {
+            if (scope != CurrentScope()) throw new InvalidOperationException("软件账号已切换，请重新操作。");
+            return key;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(key);
+            throw;
+        }
+    }
+
     private async Task<byte[]> KuaishouKeyAsync(byte[]? envelope, CancellationToken ct)
     {
         using var request = CreateRequest(HttpMethod.Post, CombinedConfigRoute + "/kuaishou-key");
@@ -20,9 +37,9 @@ public sealed partial class TikTokManagementConfigSyncService
         request.Content.Headers.ContentType = new("application/octet-stream");
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
-            throw new InvalidDataException("当前管理系统尚未支持快手免口令备份，请先升级 XINGE 服务端。");
+            throw new InvalidDataException("当前管理系统尚未支持账号免口令备份，请先升级 XINGE 服务端。");
         if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType != "application/octet-stream")
-            throw new InvalidDataException("当前软件账号无法获取快手备份密钥，请核对登录账号和服务端版本。");
+            throw new InvalidDataException("当前软件账号无法获取账号备份密钥，请核对登录账号和服务端版本。");
         var size = envelope is null ? 92 : 32;
         var bytes = new byte[size];
         try

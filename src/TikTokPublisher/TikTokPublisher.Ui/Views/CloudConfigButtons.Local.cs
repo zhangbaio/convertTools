@@ -27,22 +27,22 @@ public sealed partial class CloudConfigButtons
             IWorkspaceAccountTransfer transfer = _kuaishou == null ? new TikTokWorkspaceTransfer() :
                 await _kuaishou() as IWorkspaceAccountTransfer ?? throw new InvalidOperationException("当前版本没有快手本地导入导出服务。");
             WorkspacePackage? package = null;
-            string? password = null;
-            var encrypted = false;
+            var service = new TikTokManagementConfigSyncService();
             if (importing)
             {
                 var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
                     { Title = $"导入{_platform}账号", FileTypeFilter = [PackageType], AllowMultiple = false });
                 if (files.SingleOrDefault()?.TryGetLocalPath() is not { } file) return;
-                if (WorkspacePackage.IsEncrypted(file))
+                if (WorkspacePackage.RequiresPassword(file))
                 {
                     var input = new TextBox { PasswordChar = '●', Watermark = "文件密码" };
                     if (!await ConfirmDialog.ShowAsync(owner, "解密账号配置包", "请输入导出时设置的文件密码。", 450, 220,
                         options: input)) return;
-                    password = input.Text;
-                    encrypted = true;
+                    var password = input.Text ?? "";
+                    package = await Task.Run(() => WorkspacePackage.Load(file, _platform, password));
                 }
-                package = await Task.Run(() => WorkspacePackage.Load(file, _platform, password));
+                else
+                    package = await Task.Run(() => WorkspacePackage.LoadForAccountAsync(file, _platform, service, default));
             }
             var choices = await Task.Run(() => package == null ? transfer.ListLocal() : transfer.Preview(package));
             if (choices.Length == 0) throw new InvalidOperationException("当前工作区暂无可导出的账号。");
@@ -59,21 +59,18 @@ public sealed partial class CloudConfigButtons
             var include = new CheckBox
             {
                 Content = importing ? "同时恢复包中的登录凭据、登录状态及模型密钥" : "包含登录凭据、登录状态及模型密钥（加密导出）",
-                IsVisible = !importing || encrypted
+                IsVisible = !importing || package?.ContainsSecrets == true
             };
-            var secret = new TextBox { PasswordChar = '●', Watermark = "设置文件密码，至少 8 位", IsVisible = false };
-            include.IsCheckedChanged += (_, _) => secret.IsVisible = !importing && include.IsChecked == true;
             var options = new StackPanel { Spacing = 6, Children =
             {
                 new TextBlock { Text = $"当前工作区  {ClientWorkspace.User}    ·    {_platform}", FontWeight = FontWeight.SemiBold },
-                all, new ScrollViewer { MaxHeight = 195, Content = list }, overwrite, include, secret
+                all, new ScrollViewer { MaxHeight = 195, Content = list }, overwrite, include
             } };
             var title = importing ? "导入账号配置" : "导出账号配置";
             var note = importing ? "仅导入到当前工作区。已有账号默认跳过。下一步选择工作根目录。" :
-                "包含发布配置、提示词和证明材料。普通文件不含密码、登录状态和模型密钥。请妥善保管文件。";
+                "包含发布配置、提示词和证明材料。勾选登录信息后将自动加密，导入时需联网登录同一软件账号。";
             if (!await ConfirmDialog.ShowAsync(owner, title, note, 560, 520, importing ? "下一步" : "导出", options: options,
-                validate: () => !rows.Any(x => x.IsChecked == true) ? "请选择账号。" :
-                    secret.IsVisible && (secret.Text?.Length ?? 0) < 8 ? "文件密码至少 8 位。" : null)) return;
+                validate: () => !rows.Any(x => x.IsChecked == true) ? "请选择账号。" : null)) return;
             var ids = rows.Where(x => x.IsChecked == true).Select(x => (string)x.Tag!).ToHashSet();
             var secrets = include.IsChecked == true && include.IsVisible;
             var update = overwrite.IsChecked == true;
@@ -86,8 +83,7 @@ public sealed partial class CloudConfigButtons
                     DefaultExtension = "yfconfig", FileTypeChoices = [PackageType]
                 });
                 if (file?.TryGetLocalPath() is not { } path) return;
-                password = secrets ? secret.Text ?? "" : null;
-                await Task.Run(() => transfer.ExportSelected(ids, secrets).Save(path, password));
+                await Task.Run(() => transfer.ExportSelected(ids, secrets).SaveForAccountAsync(path, service, default));
                 message = $"已导出 {ids.Count} 个账号。";
             }
             else
