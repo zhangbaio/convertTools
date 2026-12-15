@@ -1,0 +1,79 @@
+<Styles xmlns="https://github.com/avaloniaui">
+    <Style Selector="Button.contentAction">
+        <Setter Property="Background" Value="#EAF4FF" />
+        <Setter Property="Foreground" Value="#0F63C7" />
+        <Setter Property="BorderBrush" Value="#9CCBFF" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.contentAction:pointerover">
+        <Setter Property="Background" Value="#DCEBFF" />
+    </Style>
+    <Style Selector="Button.repairAction">
+        <Setter Property="Background" Value="#FFF7E6" />
+        <Setter Property="Foreground" Value="#B45309" />
+        <Setter Property="BorderBrush" Value="#FBBF24" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.repairAction:pointerover">
+        <Setter Property="Background" Value="#FFEFC2" />
+    </Style>
+    <Style Selector="Button.fileAction">
+        <Setter Property="Background" Value="#EAF8F0" />
+        <Setter Property="Foreground" Value="#047857" />
+        <Setter Property="BorderBrush" Value="#86D9A8" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.fileAction:pointerover">
+        <Setter Property="Background" Value="#DDFBEA" />
+    </Style>
+    <Style Selector="Button.browserAction">
+        <Setter Property="Background" Value="#EEF6FF" />
+        <Setter Property="Foreground" Value="#0B5CAD" />
+        <Setter Property="BorderBrush" Value="#B8D8FF" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.browserAction:pointerover">
+        <Setter Property="Background" Value="#DCEBFF" />
+    </Style>
+    <Style Selector="Button.neutralAction">
+        <Setter Property="Background" Value="#F8FAFC" />
+        <Setter Property="Foreground" Value="#334155" />
+        <Setter Property="BorderBrush" Value="#CBD5E1" />
+    </Style>
+    <Style Selector="Button.neutralAction:pointerover">
+        <Setter Property="Background" Value="#EEF2F6" />
+    </Style>
+    <Style Selector="Button.dangerSoftAction">
+        <Setter Property="Background" Value="#FFE3E3" />
+        <Setter Property="Foreground" Value="#B42318" />
+        <Setter Property="BorderBrush" Value="#F97066" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.dangerSoftAction:pointerover">
+        <Setter Property="Background" Value="#FFD4D4" />
+    </Style>
+    <Style Selector="Button.onlineAction">
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Padding" Value="9,4" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.onlineAction.neutralAction">
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.onlineAction:pointerover /template/ ContentPresenter#PART_ContentPresenter, Button.onlineAction:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{Binding Background, RelativeSource={RelativeSource TemplatedParent}}" />
+        <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}" />
+        <Setter Property="BorderBrush" Value="{Binding BorderBrush, RelativeSource={RelativeSource TemplatedParent}}" />
+    </Style>
+    <Style Selector="Button.onlineAction:pressed">
+        <Setter Property="Opacity" Value="0.8" />
+    </Style>
+    <Style Selector="Button.onlineAction:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="#EEF2F6" />
+        <Setter Property="Foreground" Value="#64748B" />
+        <Setter Property="BorderBrush" Value="#D6DEE8" />
+    </Style>
+</Styles>

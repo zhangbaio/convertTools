@@ -26,7 +26,7 @@ public sealed class KuaishouManualShelfService(KuaishouPersonalConfig config, Pu
         return await SetOnlineAsync(gateway, Portal, targets, progress, ct);
     }
 
-    private async Task<KuaishouApiSession> OpenAsync(CancellationToken ct)
+    internal async Task<KuaishouApiSession> OpenAsync(CancellationToken ct)
     {
         var native = Portal == KuaishouOperatorPortal.Native;
         var gateway = KuaishouApiSession.Open(config.SessionAuthStatePath, native ? KuaishouNativeDraftClient.EntryUrl : null);

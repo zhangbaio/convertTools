@@ -38,7 +38,7 @@ internal static class KuaishouNativeCovers
         }
     }
 
-    private static async Task CreateSquarePosterAsync(string sourcePath, string outputPath, CancellationToken cancellationToken)
+    internal static async Task CreateSquarePosterAsync(string sourcePath, string outputPath, CancellationToken cancellationToken)
     {
         var size = new Size(672, 672);
         using var source = await Image.LoadAsync(sourcePath, cancellationToken);

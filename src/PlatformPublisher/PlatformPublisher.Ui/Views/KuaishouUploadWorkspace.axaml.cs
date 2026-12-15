@@ -213,6 +213,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             _viewModel.KsSettleLoginRefresh.Updated += OnSidebarProbeCompleted;
             _viewModel.KsSettleLogins.Invalidated += OnSidebarLoginInvalidated;
             _viewModel.KuaishouTodayUploadCountsChanged += RefreshSidebarUploadCounts;
+            OnlineSeries.UseCache(services.GetRequiredService<PlatformDatabase>());
+            _viewModel.KuaishouOnlineChanged += OnlineSeries.Invalidate;
             _viewModel.KuaishouAccountRunChanged += OnSidebarQueueChanged;
             lease = null;
             services = null;
@@ -298,6 +300,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         Unavailable.IsVisible = !ready;
         SubNavigation.IsEnabled = ready;
         Sidebar.IsEnabled = ready;
+        OnlineSeries.IsVisible = ready && _page == "online";
+        BindOnlineSeries();
         QueueFooter.IsVisible = _page != "online";
         Workflow.IsVisible = ready && _page == "queue";
         Configuration.IsVisible = ready && IsConfigurationPage(_page);
@@ -503,6 +507,12 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         }
     }
 
+    private void BindOnlineSeries()
+    {
+        var id = _selectedAccount?.Id ?? "";
+        OnlineSeries.Bind(OnlineSeries.IsVisible && _viewModel != null ? () => _viewModel.OnlineSeriesFor(id) : null);
+    }
+
     private void SelectAccount(Account? account)
     {
         _selectedAccount = account;
@@ -512,6 +522,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         Configuration.LoadAccount(account, _viewModel.SelectedPlatform.Value);
         if (_page == "dedup")
             LoadDedupAccount();
+        BindOnlineSeries();
         _settings!.Save(SelectedAccountKey, account?.Id ?? "");
         RefreshSidebar();
         RefreshHistory();
@@ -558,6 +569,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             account.KuaishouRemovedFromWorkspace = true;
             _accounts.Update(account);
             SelectAccount(WorkspaceAccounts.FirstOrDefault());
+            await OnlineSeries.RemoveAsync(account.Id);
         }
         finally
         {
@@ -749,6 +761,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     private void ReleaseRuntime()
     {
         _queueStatusTimer.Stop();
+        OnlineSeries.ReleaseCache();
         Configuration.LoginHost = null;
         if (_dispatch is not null)
         {
@@ -761,6 +774,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             _viewModel.KsSettleLoginRefresh.Updated -= OnSidebarProbeCompleted;
             _viewModel.KuaishouDailyUploadLimitReached -= OnDailyLimitReached;
             _viewModel.KuaishouTodayUploadCountsChanged -= RefreshSidebarUploadCounts;
+            _viewModel.KuaishouOnlineChanged -= OnlineSeries.Invalidate;
             _viewModel.KuaishouAccountRunChanged -= OnSidebarQueueChanged;
             _viewModel.Shutdown();
             _viewModel = null;

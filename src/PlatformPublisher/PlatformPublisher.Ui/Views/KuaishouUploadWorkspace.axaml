@@ -16,6 +16,7 @@
                 <Button Content="视频去重" Tag="dedup" Classes="topNavItem" Click="SubPage_Click" />
                 <Button Content="剧集上架" Tag="shelf" Classes="topNavItem" Click="SubPage_Click" />
                 <Button Content="运行日志" Tag="logs" Classes="topNavItem" Click="SubPage_Click" />
+                <Button Content="线上剧集" Tag="online" Classes="topNavItem" Click="SubPage_Click" />
                 <Button Content="已归档项目" Tag="archived" Classes="topNavItem" Click="SubPage_Click" />
             </StackPanel>
         </ScrollViewer>
@@ -69,6 +70,7 @@
             <CheckBox x:Name="AllHistoryAccounts" Content="全部账号" Margin="12,4" IsVisible="False"
                       IsCheckedChanged="OnHistoryScopeChanged" />
             <Panel Grid.Row="1">
+                <views:KuaishouOnlineSeriesView x:Name="OnlineSeries" IsVisible="False" />
                 <views:WeixinWorkflowView x:Name="Workflow" Background="{StaticResource PythonPageBgBrush}" IsKuaishouMode="True" IsVisible="False" />
                 <views:KuaishouPersonalConfigDialog x:Name="Configuration" IsVisible="False" />
                 <views:KuaishouVideoDedupView x:Name="DedupConfiguration" IsVisible="False" />

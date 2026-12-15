@@ -551,7 +551,7 @@ internal sealed partial class KuaishouNativeDraftUpload(
     private static string DescribeEpisodes(int[] numbers) =>
         numbers.Length == 0 ? "0 集" : $"{numbers.Length} 集（集号 {string.Join("、", numbers)}）";
 
-    private static async Task<IReadOnlyList<KuaishouNativeEpisode>> SaveAndConfirmEpisodesAsync(
+    internal static async Task<IReadOnlyList<KuaishouNativeEpisode>> SaveAndConfirmEpisodesAsync(
         KuaishouNativeDraftClient client, long id, IReadOnlyList<KuaishouNativeEpisode> layout, bool update,
         IProgress<string>? progress, CancellationToken ct, bool verifyTitles = false)
     {

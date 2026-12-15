@@ -34,6 +34,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public event Action? ActiveAccountWorkRootDirectoryChanged;
     public event Action<string, string>? KuaishouDailyUploadLimitReached;
     internal event Action<string>? KuaishouAccountRunChanged;
+    internal event Action<string>? KuaishouOnlineChanged;
     internal event Action? KuaishouQueueRowsRefreshed;
     internal event Action? WorkflowSettingsSaved;
     internal KuaishouAccountAiStore AccountAiStore { get; }
@@ -3426,6 +3427,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                     trackedJob.UseOriginalUploadVideos = false;
                 }
                 var uploadState = LoadKuaishouUploadState(projectDirectory, request.Platform);
+                PostUi(() => KuaishouOnlineChanged?.Invoke(request.AccountId));
                 var nativeDraftReady = uploadState.HasNativeDraftReadyForReview();
                 trackedJob.Status = nativeDraftReady ? PublishJobStatus.Blocked : PublishJobStatus.Succeeded;
                 trackedJob.StatusMessage = nativeDraftReady ? "新版草稿已保存，待提审" : "发布流程执行完成";

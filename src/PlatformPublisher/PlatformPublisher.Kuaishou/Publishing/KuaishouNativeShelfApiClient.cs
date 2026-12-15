@@ -68,12 +68,14 @@ internal sealed class KuaishouNativeShelfApiClient(IKuaishouKdjGateway gateway)
         KuaishouSeriesDraft.EnsureSuccess(body.RootElement);
         if (Property(Property(body.RootElement, "data"), "data") is not { ValueKind: JsonValueKind.Array } list)
             throw new InvalidOperationException("快手新版短剧列表响应缺少数据。");
-        var rows = list.EnumerateArray().Select(row => new Series(
-            Number(row, "seriesId"), Property(row, "seriesName").ToString(), (int)Number(row, "seriesAuditStatus"),
-            (int)Number(row, "seriesStatus"), Property(row, "canOnlineOffline").ValueKind == JsonValueKind.True,
-            Property(row, "scheduleOnlineTime").ToString().Trim() is not ("" or "0"))).Where(row => row.Id > 0).ToArray();
+        var rows = list.EnumerateArray().Select(ParseRow).Where(row => row.Id > 0).ToArray();
         return (rows, list.GetArrayLength());
     }
+
+    internal static Series ParseRow(JsonElement row) => new Series(
+            Number(row, "seriesId"), Property(row, "seriesName").ToString(), (int)Number(row, "seriesAuditStatus"),
+            (int)Number(row, "seriesStatus"), Property(row, "canOnlineOffline").ValueKind == JsonValueKind.True,
+            Property(row, "scheduleOnlineTime").ToString().Trim() is not ("" or "0"));
 
     private static JsonElement Property(JsonElement row, string key) =>
         row.ValueKind == JsonValueKind.Object && row.TryGetProperty(key, out var value) ? value : default;

@@ -6,6 +6,7 @@
              x:DataType="vm:MainWindowViewModel"
              Background="#F3F6FA">
     <UserControl.Styles>
+        <StyleInclude Source="avares://PlatformPublisher.Ui/Views/KuaishouActionStyles.axaml" />
         <Style Selector="Button.weixinStepsToggle">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
@@ -40,15 +41,6 @@
             <Setter Property="Background" Value="#F3FBF6" />
             <Setter Property="BorderBrush" Value="#C6E8D4" />
         </Style>
-        <Style Selector="Button.contentAction">
-            <Setter Property="Background" Value="#EAF4FF" />
-            <Setter Property="Foreground" Value="#0F63C7" />
-            <Setter Property="BorderBrush" Value="#9CCBFF" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-        </Style>
-        <Style Selector="Button.contentAction:pointerover">
-            <Setter Property="Background" Value="#DCEBFF" />
-        </Style>
         <Style Selector="Button.selectionAction">
             <Setter Property="Background" Value="#F2F5FF" />
             <Setter Property="Foreground" Value="#3730A3" />
@@ -56,33 +48,6 @@
         </Style>
         <Style Selector="Button.selectionAction:pointerover">
             <Setter Property="Background" Value="#E7ECFF" />
-        </Style>
-        <Style Selector="Button.repairAction">
-            <Setter Property="Background" Value="#FFF7E6" />
-            <Setter Property="Foreground" Value="#B45309" />
-            <Setter Property="BorderBrush" Value="#FBBF24" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-        </Style>
-        <Style Selector="Button.repairAction:pointerover">
-            <Setter Property="Background" Value="#FFEFC2" />
-        </Style>
-        <Style Selector="Button.fileAction">
-            <Setter Property="Background" Value="#EAF8F0" />
-            <Setter Property="Foreground" Value="#047857" />
-            <Setter Property="BorderBrush" Value="#86D9A8" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-        </Style>
-        <Style Selector="Button.fileAction:pointerover">
-            <Setter Property="Background" Value="#DDFBEA" />
-        </Style>
-        <Style Selector="Button.browserAction">
-            <Setter Property="Background" Value="#EEF6FF" />
-            <Setter Property="Foreground" Value="#0B5CAD" />
-            <Setter Property="BorderBrush" Value="#B8D8FF" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-        </Style>
-        <Style Selector="Button.browserAction:pointerover">
-            <Setter Property="Background" Value="#DCEBFF" />
         </Style>
         <Style Selector="Button.toolAction">
             <Setter Property="Background" Value="#F1F5F9" />
@@ -100,23 +65,6 @@
         </Style>
         <Style Selector="Button.logAction:pointerover">
             <Setter Property="Background" Value="#EEF2F6" />
-        </Style>
-        <Style Selector="Button.neutralAction">
-            <Setter Property="Background" Value="#F8FAFC" />
-            <Setter Property="Foreground" Value="#334155" />
-            <Setter Property="BorderBrush" Value="#CBD5E1" />
-        </Style>
-        <Style Selector="Button.neutralAction:pointerover">
-            <Setter Property="Background" Value="#EEF2F6" />
-        </Style>
-        <Style Selector="Button.dangerSoftAction">
-            <Setter Property="Background" Value="#FFE3E3" />
-            <Setter Property="Foreground" Value="#B42318" />
-            <Setter Property="BorderBrush" Value="#F97066" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-        </Style>
-        <Style Selector="Button.dangerSoftAction:pointerover">
-            <Setter Property="Background" Value="#FFD4D4" />
         </Style>
         <Style Selector="Button.stopAction">
             <Setter Property="Background" Value="#DC2626" />
