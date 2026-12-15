@@ -79,7 +79,7 @@
                     <Button Content="重试" Click="Retry_Click" HorizontalAlignment="Left" />
                 </StackPanel>
             </Panel>
-            <Grid Grid.Row="2" Classes="uploadQueueFooter" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+            <Grid x:Name="QueueFooter" Grid.Row="2" Classes="uploadQueueFooter" ColumnDefinitions="*,Auto" ColumnSpacing="10">
                 <TextBlock Text="{Binding StatusMessage}" Classes="pageSummary" TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Column="1" Text="{Binding KuaishouTodayUploadText}" Classes="pageSummary" />
             </Grid>

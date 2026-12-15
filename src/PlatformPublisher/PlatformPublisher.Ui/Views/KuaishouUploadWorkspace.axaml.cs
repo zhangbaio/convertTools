@@ -298,6 +298,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         Unavailable.IsVisible = !ready;
         SubNavigation.IsEnabled = ready;
         Sidebar.IsEnabled = ready;
+        QueueFooter.IsVisible = _page != "online";
         Workflow.IsVisible = ready && _page == "queue";
         Configuration.IsVisible = ready && IsConfigurationPage(_page);
         DedupConfiguration.IsVisible = ready && _page == "dedup";
