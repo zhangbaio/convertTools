@@ -22,16 +22,37 @@
         </ScrollViewer>
         <Border x:Name="Sidebar" Grid.RowSpan="2" Classes="accountSidebarFrame" Padding="8,10" IsEnabled="False">
             <DockPanel>
-                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10" Spacing="7">
+                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8" Spacing="8">
+                    <StackPanel.Styles>
+                        <Style Selector="Button">
+                            <Setter Property="HorizontalAlignment" Value="Stretch" />
+                            <Setter Property="HorizontalContentAlignment" Value="Center" />
+                            <Setter Property="VerticalContentAlignment" Value="Center" />
+                            <Setter Property="MinHeight" Value="32" />
+                            <Setter Property="Height" Value="32" />
+                            <Setter Property="Padding" Value="4,2" />
+                        </Style>
+                    </StackPanel.Styles>
                     <TextBlock Text="账号" Classes="pageSummary accountSidebarHeading" />
-                    <Grid ColumnDefinitions="Auto,*,Auto">
-                        <Button Content="添加账号" Click="AddAccount_Click" />
-                        <Button Grid.Column="2" Content="删除" Classes="dangerAction" Click="RemoveAccount_Click" />
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                        <Button Classes="secondaryAction" Click="AddAccount_Click" AutomationProperties.Name="添加账号">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Path Data="M2,8 H14 M8,2 V14" Stroke="{Binding $parent[Button].Foreground}"
+                                      StrokeThickness="1.8" StrokeLineCap="Round" Width="16" Height="16" VerticalAlignment="Center" />
+                                <TextBlock Text="添加账号" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Grid.Column="1" Classes="dangerAction" Click="RemoveAccount_Click" AutomationProperties.Name="删除">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Path Data="M1.5,4 H14.5 M5.5,4 V1.5 H10.5 V4 M3.5,4 L4.2,14.5 H11.8 L12.5,4 M6.5,7 V11.5 M9.5,7 V11.5"
+                                      Stroke="{Binding $parent[Button].Foreground}" StrokeThickness="1.5" StrokeLineCap="Round"
+                                      StrokeJoin="Round" Width="16" Height="16" VerticalAlignment="Center" />
+                                <TextBlock Text="删除" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                     </Grid>
-                    <tt:CloudConfigButtons x:Name="CloudSync" HorizontalAlignment="Left" />
+                    <tt:CloudConfigButtons x:Name="CloudSync" ButtonSpacing="8" HorizontalAlignment="Stretch" />
                     <TextBox x:Name="AccountSearch" Watermark="昵称 / ID" TextChanged="AccountSearch_TextChanged" />
-                    <TextBlock Text="今日已上传" FontSize="12" Classes="pageSummary"
-                               HorizontalAlignment="Right" Margin="0,0,10,0" />
                 </StackPanel>
                 <ListBox x:Name="AccountList" Classes="uploadAccountList" SelectionChanged="AccountList_SelectionChanged"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled">

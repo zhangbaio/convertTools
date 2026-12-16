@@ -24,6 +24,14 @@ public sealed partial class CloudConfigButtons : UserControl
     private DateTimeOffset _lastCheck;
     private string _platform = "TikTok";
 
+    private readonly Grid _buttons = new() { ColumnDefinitions = new("*,*,*,*"), ColumnSpacing = 4 };
+
+    public double ButtonSpacing
+    {
+        get => _buttons.ColumnSpacing;
+        set => _buttons.ColumnSpacing = value;
+    }
+
     public CloudConfigButtons()
     {
         _upload = CreateButton("M5,18 A4,4 0 0 1 5,10 A6,6 0 0 1 17,9 A4.5,4.5 0 0 1 19,18 M12,21 L12,10 M8,14 L12,10 L16,14");
@@ -35,11 +43,12 @@ public sealed partial class CloudConfigButtons : UserControl
         SetLabel(_localImport, "从本地文件导入账号配置");
         _localExport.Click += async (_, _) => await TransferAsync(importing: false);
         _localImport.Click += async (_, _) => await TransferAsync(importing: true);
-        Content = new StackPanel
+        foreach (var item in new Control[] { _upload, _downloadHost, _localExport, _localImport })
         {
-            Orientation = Orientation.Horizontal, Spacing = 4,
-            Children = { _upload, _downloadHost, _localExport, _localImport }
-        };
+            Grid.SetColumn(item, _buttons.Children.Count);
+            _buttons.Children.Add(item);
+        }
+        Content = _buttons;
         _upload.Click += async (_, _) => await RunAsync(true);
         _download.Click += async (_, _) => await RunAsync(false);
         Loaded += async (_, _) => await RefreshAsync();
@@ -132,7 +141,8 @@ public sealed partial class CloudConfigButtons : UserControl
 
     private static Button CreateButton(string icon) => new()
     {
-        Width = 34, Height = 32, Padding = new Thickness(4),
+        MinWidth = 34, Height = 32, Padding = new Thickness(4), HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
         Content = new Avalonia.Controls.Shapes.Path { Data = Geometry.Parse(icon), Stretch = Stretch.Uniform, Width = 16, Height = 16,
             Stroke = Brushes.DodgerBlue, StrokeThickness = 1.8, StrokeLineCap = PenLineCap.Round }
     };
