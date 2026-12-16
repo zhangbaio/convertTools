@@ -395,16 +395,22 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                 _sidebarAccounts.Remove(id);
             if (refreshNames)
             {
-                foreach (var group in _sidebarAccounts.Values.GroupBy(row => row.Name).Where(g => g.Count() > 1))
+                // Group before filtering so a search cannot change the badge or its color.
+                foreach (var group in _sidebarAccounts.Values.GroupBy(row => row.Name))
                 {
+                    var badges = KuaishouUidBadge.ForNamesakes(group.Select(row => row.UserId));
+                    var sameId = group.ToLookup(row => row.UserId);
                     foreach (var row in group)
                     {
-                        var id = row.UserId.Length > 0 ? row.UserId : row.Account.Id;
-                        var suffix = id.Length > 4 ? id[^4..] : id;
-                        if (group.Any(other => other != row && other.UserId.EndsWith(suffix, StringComparison.Ordinal)))
-                            suffix = group.Any(other => other != row && other.UserId == id)
-                                ? $"{id} · {row.Account.Id[^Math.Min(4, row.Account.Id.Length)..]}" : id;
-                        row.UpdateAccount(row.Account, row.Name, $"{AccountSummary(row.Account)} · {suffix}");
+                        row.UidBadge = badges.GetValueOrDefault(row.UserId, KuaishouUidBadge.Empty);
+                        if (group.Count() == 1) continue;
+                        var local = row.Account.Id;
+                        var profile = local[^Math.Min(4, local.Length)..];
+                        var suffix = row.UserId.Length == 0 ? profile :
+                            sameId[row.UserId].Count() > 1 ? $"{row.UserId} · {profile}" :
+                            row.UidBadge.ShowFullId ? row.UserId : "";
+                        if (suffix.Length > 0)
+                            row.UpdateAccount(row.Account, row.Name, $"{AccountSummary(row.Account)} · {suffix}");
                     }
                 }
             }
@@ -883,6 +889,12 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         }
         public string Name => _name;
         public string UserId { get; set; } = "";
+        private KuaishouUidBadge _uidBadge = KuaishouUidBadge.Empty;
+        public KuaishouUidBadge UidBadge
+        {
+            get => _uidBadge;
+            set => SetProperty(ref _uidBadge, value);
+        }
         public string Summary => _summary;
         public IBrush LoginStatusBrush => _loginStatusBrush;
         public string LoginStatusText => _loginStatusText;
