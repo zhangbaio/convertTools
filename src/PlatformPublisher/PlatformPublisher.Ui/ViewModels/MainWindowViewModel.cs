@@ -4613,10 +4613,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
             StatusMessage = "请先选择账号后再打开经营者管理平台。";
             return Task.CompletedTask;
         }
-        return OpenKuaishouManagementPlatformAsync(job, portal);
+        return OpenKuaishouManagementPlatformAsync(job, portal, showLoginReminder: portal != KuaishouOperatorPortal.Native);
     }
 
-    internal Task OpenKuaishouManagementPlatformAsync(PublishJob job, KuaishouOperatorPortal? portal, string? nickname = null)
+    internal Task OpenKuaishouManagementPlatformAsync(PublishJob job, KuaishouOperatorPortal? portal, string? nickname = null, bool showLoginReminder = true)
     {
         KuaishouOperatorPortal selectedPortal;
         try
@@ -4696,7 +4696,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             {
                 try
                 {
-                    if (!await Dispatcher.UIThread.InvokeAsync(() => AllowScanAsync(accountName, lifetime)))
+                    if (showLoginReminder && !await Dispatcher.UIThread.InvokeAsync(() => AllowScanAsync(accountName, lifetime)))
                     {
                         await Dispatcher.UIThread.InvokeAsync(() => Report("已取消打开。"));
                         return;
