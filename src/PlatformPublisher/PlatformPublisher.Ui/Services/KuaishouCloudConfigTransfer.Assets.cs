@@ -10,18 +10,31 @@ namespace PlatformPublisher.Desktop.Services;
 public sealed partial class KuaishouCloudConfigTransfer
 {
     private static Dictionary<string, string> CaptureKeys(Dictionary<string, string> accountKeys,
-        IEnumerable<string> endpoints, PlatformAiKeyConfiguration? platform, PlatformAiModelPreset? selected)
+        Dictionary<string, string>? backup, IEnumerable<string> endpoints, string? activeEndpoint,
+        PlatformAiKeyConfiguration? platform, PlatformAiModelPreset? selected)
     {
         var keys = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var endpoint in endpoints)
         {
             var id = KuaishouAccountAiOptions.EndpointKey(endpoint);
-            var key = accountKeys.GetValueOrDefault(id);
-            if (string.IsNullOrWhiteSpace(key) && selected?.Endpoint == endpoint)
-                key = platform?.Resolve(endpoint, selected);
+            var key = KuaishouAccountAiSettings.ResolveKey(accountKeys, backup, endpoint,
+                id == KuaishouAccountAiOptions.EndpointKey(activeEndpoint) ? platform : null, selected);
             if (id.Length > 0 && !string.IsNullOrWhiteSpace(key)) keys[id] = key;
         }
         return keys;
+    }
+
+    internal static Dictionary<string, string>? RestoreBackupKeys(Dictionary<string, string> overrides,
+        Dictionary<string, string>? previous, Dictionary<string, string>? incoming, IEnumerable<string> endpoints,
+        PlatformAiKeyConfiguration? platform)
+    {
+        if (incoming == null) return previous;
+        var keys = MergeKeys(previous ?? new(), incoming, endpoints);
+        foreach (var endpoint in keys.Keys.ToArray())
+            if (!string.IsNullOrWhiteSpace(overrides.GetValueOrDefault(endpoint)) ||
+                !string.IsNullOrWhiteSpace(platform?.Resolve(endpoint)))
+                keys.Remove(endpoint);
+        return keys.Count == 0 ? null : keys;
     }
 
     private static Dictionary<string, string> MergeKeys(Dictionary<string, string> local,

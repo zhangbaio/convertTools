@@ -540,7 +540,9 @@ public sealed partial class KuaishouCloudConfigTransfer(
             // Read local settings before starting the write transaction so existing per-machine fields and keys survive.
             if (!verifyCloudIdentity && options.PublishSettings && files.Any(file => ReadPdfHash(file.Value) != file.Key))
                 throw new InvalidOperationException("本机承诺函 PDF 已变更，请重新下载配置。");
-            var updates = selected.Select(item => PrepareUpdate(item, files, directories, useCloudPDF, options,
+            var platformAi = options.PublishSettings && options.RestoreAiKeys && logins != null
+                ? PlatformAiDefaults.Load(PlatformAiTarget.Kuaishou) : null;
+            var updates = selected.Select(item => PrepareUpdate(item, files, directories, useCloudPDF, options, platformAi,
                 logins?.GetValueOrDefault(item.Source.Id))).ToArray();
             var keptLogins = 0;
             var expiredLogins = 0;
@@ -649,7 +651,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
 
     private PendingUpdate PrepareUpdate(ChangePlan item, IReadOnlyDictionary<string, string> files,
         IReadOnlyList<CloudDirectoryConflict> directories, IReadOnlyCollection<string> useCloudPDF,
-        KuaishouRestoreOptions options, KuaishouCloudLoginState.Snapshot? snapshot)
+        KuaishouRestoreOptions options, PlatformAiKeyConfiguration? platformAi, KuaishouCloudLoginState.Snapshot? snapshot)
     {
         var publishSettings = options.PublishSettings;
         var source = item.Source;
@@ -750,10 +752,12 @@ public sealed partial class KuaishouCloudConfigTransfer(
             var restored = MergeAi(RestoreAi(source.Ai), localAi)!;
             ai = restored with
             {
-                TextKeys = MergeKeys(localAi.TextKeys, options.RestoreAiKeys ? snapshot?.TextKeys : null,
-                    restored.TextPresets.Select(p => p.Endpoint)),
-                ImageKeys = MergeKeys(localAi.ImageKeys, options.RestoreAiKeys ? snapshot?.ImageKeys : null,
-                    restored.ImagePresets.Select(p => p.Endpoint))
+                TextKeys = localAi.TextKeys,
+                ImageKeys = localAi.ImageKeys,
+                BackupTextKeys = RestoreBackupKeys(localAi.TextKeys, localAi.BackupTextKeys,
+                    options.RestoreAiKeys ? snapshot?.TextKeys : null, restored.TextPresets.Select(p => p.Endpoint), platformAi),
+                BackupImageKeys = RestoreBackupKeys(localAi.ImageKeys, localAi.BackupImageKeys,
+                    options.RestoreAiKeys ? snapshot?.ImageKeys : null, restored.ImagePresets.Select(p => p.Endpoint), platformAi)
             };
         }
         return new PendingUpdate(source, account, personal, enterprise, ai);
@@ -967,7 +971,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
             TextPresetId = text.Any(preset => preset.Id == config.TextPresetId) ? config.TextPresetId : "",
             ImagePresetId = image.Any(preset => preset.Id == config.ImagePresetId) ? config.ImagePresetId : "",
             TextKeys = new(StringComparer.Ordinal),
-            ImageKeys = new(StringComparer.Ordinal)
+            ImageKeys = new(StringComparer.Ordinal),
+            BackupTextKeys = null, BackupImageKeys = null
         };
     }
 
@@ -994,8 +999,10 @@ public sealed partial class KuaishouCloudConfigTransfer(
         }
         return portable with
         {
-            TextKeys = CaptureKeys(config.TextKeys, portable.TextPresets.Select(p => p.Endpoint), platform, text),
-            ImageKeys = CaptureKeys(config.ImageKeys, portable.ImagePresets.Select(p => p.Endpoint), platform, image),
+            TextKeys = CaptureKeys(config.TextKeys, config.BackupTextKeys, portable.TextPresets.Select(p => p.Endpoint),
+                portable.TextPresets.FirstOrDefault(p => p.Id == portable.TextPresetId)?.Endpoint, platform, text),
+            ImageKeys = CaptureKeys(config.ImageKeys, config.BackupImageKeys, portable.ImagePresets.Select(p => p.Endpoint),
+                portable.ImagePresets.FirstOrDefault(p => p.Id == portable.ImagePresetId)?.Endpoint, platform, image),
         };
     }
 

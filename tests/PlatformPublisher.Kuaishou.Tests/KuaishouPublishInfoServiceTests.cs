@@ -168,6 +168,8 @@ public sealed class KuaishouPublishInfoServiceTests
     [InlineData("format", 3, "JSON 对象")]
     [InlineData("invalid-fields", 3, "字段校验")]
     [InlineData("auth", 1, "鉴权失败")]
+    [InlineData("forbidden", 1, "鉴权失败")]
+    [InlineData("overdue", 1, "豆包 API 账号欠费，请充值后重试")]
     [InlineData("refusal", 1, "明确拒绝")]
     public async Task Terminal_or_exhausted_failures_preserve_source_and_never_log_response_text(
         string scenario, int attempts, string expected)
@@ -176,6 +178,8 @@ public sealed class KuaishouPublishInfoServiceTests
         {
             "format" => Completion("raw-sensitive-text"),
             "invalid-fields" => Completion("""{"title":"raw-sensitive-text"}"""),
+            "forbidden" => (HttpStatusCode.Forbidden, """{"error":{"code":"AccessDenied","message":"raw-sensitive-text"}}"""),
+            "overdue" => (HttpStatusCode.Forbidden, """{"error":{"code":"AccountOverdueError","message":"raw-sensitive-text"}}"""),
             "auth" => (HttpStatusCode.Unauthorized, """{"error":{"message":"raw-sensitive-text"}}"""),
             _ => Completion("raw-sensitive-text", "content_filter"),
         };

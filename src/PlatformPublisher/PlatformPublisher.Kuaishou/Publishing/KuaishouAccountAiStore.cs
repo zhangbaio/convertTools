@@ -18,6 +18,11 @@ public sealed record KuaishouAccountAiOptions
     public KuaishouImagePreset[] ImagePresets { get; init; } = [];
     public Dictionary<string, string> TextKeys { get; init; } = new(StringComparer.Ordinal);
     public Dictionary<string, string> ImageKeys { get; init; } = new(StringComparer.Ordinal);
+    // Keep imported keys separate from explicit overrides. Omit nulls to preserve signed backup headers.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? BackupTextKeys { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string>? BackupImageKeys { get; init; }
     public string PublishPrompt { get; init; } = "";
     public string PosterMode { get; init; } = "";
     public string VerticalDirectPrompt { get; init; } = "";

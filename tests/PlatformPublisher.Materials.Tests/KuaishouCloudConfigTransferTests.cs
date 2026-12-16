@@ -16,6 +16,23 @@ namespace PlatformPublisher.Materials.Tests;
 
 public sealed class KuaishouCloudConfigTransferTests
 {
+    [Fact]
+    public void RestoringOldKeysSkipsExistingSharedAndDedicatedKeys()
+    {
+        const string shared = "https://shared.example/api/v3";
+        const string own = "https://own.example/v1";
+        const string missing = "https://other.example/v1";
+        var platform = new TikTokPublisher.Core.Services.PlatformAiKeyConfiguration
+        {
+            SharedServiceKeys = [new("https://shared.example", "new-key")]
+        };
+        var overrides = new Dictionary<string, string> { [own] = "user-key" };
+        var backup = KuaishouCloudConfigTransfer.RestoreBackupKeys(overrides, null,
+            new() { [shared] = "old", [own] = "old", [missing] = "fallback" }, [shared, own, missing], platform);
+        Assert.Equal(missing, Assert.Single(backup!).Key);
+        Assert.Equal("user-key", overrides[own]);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -131,8 +148,23 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Equal(("测试制片", "女"), restored.NativeProducerCredit);
             Assert.True(restored.RevenueShareHeadless && restored.KeepBrowserOpenOnFailure);
             Assert.Equal(5, restored.SubmitPreCheckWaitSeconds);
-            Assert.Equal("fixture-ai-key", target.Ai.Load(item.Id).TextKeys["https://test.example/v1"]);
-            Assert.Equal("fixture-image-key", target.Ai.Load(item.Id).ImageKeys["https://test.example/img"]);
+            var imported = target.Ai.Load(item.Id);
+            Assert.Empty(imported.TextKeys);
+            Assert.Empty(imported.ImageKeys);
+            var fallback = KuaishouAccountAiSettings.Apply(new(), imported, null);
+            Assert.Equal("fixture-ai-key", fallback.AiTextApiKey);
+            Assert.Equal("fixture-image-key", fallback.ImageModelApiKey);
+            var platformKeys = new TikTokPublisher.Core.Services.PlatformAiKeyConfiguration
+            {
+                SharedServiceKeys = [new("https://test.example", "new-shared-key")]
+            };
+            var shared = KuaishouAccountAiSettings.Apply(new(), imported, platformKeys);
+            Assert.Equal("new-shared-key", shared.AiTextApiKey);
+            Assert.Equal("new-shared-key", shared.ImageModelApiKey);
+            var reexport = target.Transfer.ExportSelected(ids, false);
+            var plain = Encoding.UTF8.GetString(Assert.Single(reexport.Accounts).Data);
+            Assert.DoesNotContain("fixture-ai-key", plain);
+            Assert.DoesNotContain("fixture-image-key", plain);
             Assert.Equal(preset.Fingerprint(), target.Templates.Load().DefaultFor(binding).Preset.Fingerprint());
             Assert.Equal("fixture-password", target.Credentials.Load(item.Id, platform).LoginPassword);
             Assert.Contains("fixture-cookie", await File.ReadAllTextAsync(KuaishouPersonalConfig.ReadAuthStatePath(job, target.Settings)));

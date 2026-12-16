@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using ShortDrama.Core.Services;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
@@ -134,6 +135,8 @@ internal sealed class KuaishouPublishInfoClient(HttpClient http)
         int status, string raw, string model, KuaishouTextRequestOptions options)
     {
         var diagnostic = Diagnostic(model, status);
+        if (AiApiErrorMessage.IsDoubaoOverdue(raw))
+            return new(KuaishouTextFailure.Terminal, AiApiErrorMessage.DoubaoOverdueMessage, diagnostic);
         if (status is 401 or 403)
             return new(KuaishouTextFailure.Terminal, "快手文本模型鉴权失败，请核对当前账号的 API Key 和模型权限。", diagnostic);
 

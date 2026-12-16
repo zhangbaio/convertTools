@@ -17,11 +17,19 @@ public sealed class AiApiErrorMessageTests
         var message = AiApiErrorMessage.Create("AI 海报标题检测接口", HttpStatusCode.Forbidden, "Forbidden", body);
 
         message.Should().Contain("AI 海报标题检测接口失败");
-        message.Should().Contain("AI 账号余额不足或已欠费");
-        message.Should().Contain("充值/续费");
+        message.Should().Contain("豆包 API 账号欠费，请充值后重试");
         message.Should().Contain("req-123");
         message.Should().Contain("HTTP 403 Forbidden");
         message.Should().NotContain("AccountOverdueError");
+    }
+
+    [Fact]
+    public void OtherQuotaErrorsKeepProviderNeutralMessage()
+    {
+        var message = AiApiErrorMessage.Create("AI 改写接口", HttpStatusCode.Forbidden, "Forbidden",
+            """{"error":{"code":"quota","message":"insufficient balance"}}""");
+        message.Should().Contain("AI 账号余额不足或已欠费");
+        message.Should().NotContain("豆包");
     }
 
     [Fact]

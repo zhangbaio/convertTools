@@ -47,7 +47,8 @@ internal static class KuaishouAccountAiSettings
         return settings;
     }
 
-    private static string ResolveKey(IReadOnlyDictionary<string, string> keys, string endpoint,
+    internal static string ResolveKey(IReadOnlyDictionary<string, string> keys,
+        IReadOnlyDictionary<string, string>? backup, string endpoint,
         PlatformAiKeyConfiguration? platformKeys, PlatformAiModelPreset? preset)
     {
         var address = KuaishouAccountAiOptions.EndpointKey(endpoint);
@@ -55,7 +56,8 @@ internal static class KuaishouAccountAiSettings
             return "";
         if (keys.TryGetValue(address, out var key) && !string.IsNullOrWhiteSpace(key))
             return key.Trim();
-        return platformKeys?.Resolve(endpoint, preset) ?? "";
+        var shared = platformKeys?.Resolve(endpoint, preset);
+        return !string.IsNullOrWhiteSpace(shared) ? shared : backup?.GetValueOrDefault(address)?.Trim() ?? "";
     }
 
     private static SharedAiPreset? ResolveSharedPreset(IReadOnlyList<SharedAiPreset> presets, string id, SharedAiPresetKind kind)
@@ -95,7 +97,7 @@ internal static class KuaishouAccountAiSettings
         settings.AiTextEndpoint = text.Endpoint;
         settings.AiTextModel = text.Model;
         settings.AiTextTimeoutSeconds = text.Timeout;
-        settings.AiTextApiKey = ResolveKey(options.TextKeys, text.Endpoint, platformKeys, platformText);
+        settings.AiTextApiKey = ResolveKey(options.TextKeys, options.BackupTextKeys, text.Endpoint, platformKeys, platformText);
 
         var sharedImage = platformImage is null ? ResolveSharedPreset(shared, imageId, SharedAiPresetKind.Image) : null;
         var image = sharedImage is not null
@@ -107,7 +109,7 @@ internal static class KuaishouAccountAiSettings
         settings.ImageModelId = image.Model;
         settings.DoubaoImageRatio = image.Size;
         settings.DoubaoImageResolution = image.Quality;
-        settings.ImageModelApiKey = ResolveKey(options.ImageKeys, image.Endpoint, platformKeys, platformImage);
+        settings.ImageModelApiKey = ResolveKey(options.ImageKeys, options.BackupImageKeys, image.Endpoint, platformKeys, platformImage);
 
         if (options.PublishPrompt.Length > 0) settings.KuaishouPublishInfoPrompt = options.PublishPrompt;
         if (options.PosterMode.Length > 0) settings.PosterMode = options.PosterMode;
