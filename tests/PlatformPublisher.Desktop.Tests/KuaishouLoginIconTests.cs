@@ -31,4 +31,15 @@ public sealed class KuaishouLoginIconTests
         Assert.Same(KuaishouLoginIcon.Warning, KuaishouLoginIcon.Resolve(KuaishouDispatchLoginState.Verified, true, 3, null).Icon);
         Assert.Same(KuaishouLoginIcon.Warning, KuaishouLoginIcon.Resolve(null, null, 0, "读取失败").Icon);
     }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(10, true)]
+    public void NonzeroUploadCountsUseTheOnlineIconColor(int count, bool limited)
+    {
+        var badge = KuaishouUploadCountBadge.Create(count, limited);
+        Assert.Same(KuaishouLoginIcon.Online.Fill, badge.Foreground);
+        Assert.Equal(limited, badge.Hint.Contains("已达上传上限"));
+        Assert.NotSame(badge.Foreground, KuaishouUploadCountBadge.Create(0, false).Foreground);
+    }
 }
