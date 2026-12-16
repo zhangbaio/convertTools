@@ -80,11 +80,11 @@
                                         </DockPanel>
                                     </Grid>
                                     <TextBlock Text="{Binding Summary}" FontSize="12" Classes="pageSummary" TextTrimming="CharacterEllipsis" />
-                                    <StackPanel Spacing="3" Orientation="Horizontal" IsVisible="{Binding HasQueueStatus}">
-                                        <Ellipse Width="6" Height="6" Fill="#117046" VerticalAlignment="Center" />
-                                        <TextBlock Text="{Binding QueueStatusText}" Foreground="#117046"
-                                                   FontSize="10" LineHeight="14" TextTrimming="CharacterEllipsis" />
-                                    </StackPanel>
+                                    <Border IsVisible="{Binding HasQueueStatus}" HorizontalAlignment="Left"
+                                            Background="#075FC5" CornerRadius="5" Padding="8,2">
+                                        <TextBlock Text="{Binding QueueStatusText}" Foreground="White"
+                                                   FontSize="13" FontWeight="Bold" />
+                                    </Border>
                                 </StackPanel>
                                 <TextBlock Grid.Column="2" Text="{Binding UploadBadge.Text}" Foreground="{Binding UploadBadge.Foreground}"
                                            AutomationProperties.Name="{Binding UploadBadge.Hint}" MinWidth="18" TextAlignment="Center"
