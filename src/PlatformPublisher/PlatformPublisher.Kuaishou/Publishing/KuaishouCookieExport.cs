@@ -7,7 +7,8 @@ public static class KuaishouCookieExport
 {
     /// <param name="Cookie">单行 Cookie。</param>
     /// <param name="PassToken">登录态里是否有 passToken；为 true 且要求包含时，Cookie 末尾已附上 passToken。</param>
-    public sealed record Result(string Cookie, bool PassToken);
+    /// <param name="UserAgent">本机请求快手时使用的浏览器 User-Agent，导入时一并填写可保持同一浏览器身份。</param>
+    public sealed record Result(string Cookie, bool PassToken, string UserAgent = "");
 
     public static async Task<Result> ReadAsync(PublishJob job, KuaishouOperatorPortal portal, bool includePassToken,
         CancellationToken ct)
@@ -28,7 +29,10 @@ public static class KuaishouCookieExport
         {
             await VerifyAsync(session, config, job.Platform, portal, timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
-            return Compose(session.GetOperatorCookieHeader(portal), session.GetPassToken(), includePassToken);
+            return Compose(session.GetOperatorCookieHeader(portal), session.GetPassToken(), includePassToken) with
+            {
+                UserAgent = KuaishouBrowserIdentity.ForStateFile(config.SessionAuthStatePath).UserAgent,
+            };
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {

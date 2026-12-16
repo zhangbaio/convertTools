@@ -63,7 +63,7 @@ public partial class KuaishouCookieImportDialog : Window
         ShowStatus("正在验证登录态…");
         try
         {
-            var verified = await KuaishouCookieImport.VerifyAsync(CookieInput.Text, CancellationToken.None);
+            var verified = await KuaishouCookieImport.VerifyAsync(CookieInput.Text, UserAgentInput.Text, CancellationToken.None);
             var enterprise = verified.Platform == PublishPlatform.KuaishouEnterpriseRevenue;
             NicknameText.Text = $"昵称：{verified.Nickname}（快手 ID：{verified.UserId}）";
             EditionText.Text = enterprise ? "账号类型：企业版" : "账号类型：个人版";
@@ -115,6 +115,7 @@ public partial class KuaishouCookieImportDialog : Window
     private void UpdateControls()
     {
         CookieInput.IsEnabled = !_busy;
+        UserAgentInput.IsEnabled = !_busy;
         VerifyButton.IsEnabled = !_busy && !string.IsNullOrWhiteSpace(CookieInput.Text);
         ImportButton.IsEnabled = !_busy && _save is not null;
     }

@@ -14,6 +14,7 @@
         <WrapPanel Grid.Row="3" HorizontalAlignment="Right" ItemSpacing="8" LineSpacing="6">
             <Button Content="关闭" Click="OnCloseClick" />
             <Button x:Name="LoginButton" Content="扫码登录" Click="OnLoginClick" />
+            <Button x:Name="UserAgentButton" Content="复制 User-Agent" Click="OnCopyUserAgentClick" IsEnabled="False" />
             <Button x:Name="CopyButton" Content="复制 Cookie" Click="OnCopyClick" Classes="primaryAction" />
         </WrapPanel>
     </Grid>

@@ -24,8 +24,6 @@ public static class KuaishouPasswordLogin
     private const string PublicKey =
         "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjWfCb9IR5pMheXLUHCQko8VddGGDZ2jN0Edj/yQoXl91plE6r/muh1oKeuWtSpDwqDDAO5s3lHYfPFb45eWTky0a4ijOBlGbls5WJBQqoqD3gYTPcZyc1KFmn9wRTbNLMFhWN2kCHzo6YOO9kRcCQdAuXaj2sxFrirdglL8v7I0gp0n2ME+3V4Jwiv86cL24t6DfzxHqW/CO7Q/7P6bE5xVZHkuup7J1vXrjewN0r9nXovmahYlLIop4QuWC6zDVHDSTk/SXifHJBidOgEWHKgQSC5FS3xism5bth8XKWu4WX/z2pND4vA4STNE9LwULQPX2MJFjqUdYG7fBePZnIwIDAQAB";
     private const string NonceAlphabet = "ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678";
-    private const string UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-
     internal static Func<HttpMessageHandler>? Transport { get; set; }
     internal static Func<string, HttpMessageHandler>? SessionTransport { get; set; }
 
@@ -132,7 +130,8 @@ public static class KuaishouPasswordLogin
         {
             CookieContainer = cookies, AllowAutoRedirect = false,
         };
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
+        using var http = new HttpClient(new KuaishouBrowserIdentity.Handler(
+            KuaishouBrowserIdentity.ForStateFile(config.SessionAuthStatePath), handler)) { Timeout = TimeSpan.FromSeconds(12) };
         http.DefaultRequestHeaders.Referrer = new Uri(config.ResolveUploadPortal() == KuaishouOperatorPortal.Native
             ? KuaishouNativeDraftClient.EntryUrl : config.EntryUrl);
         var verified = await KuaishouCookieImport.VerifyAsync(http, cookies, ct).ConfigureAwait(false);
@@ -149,11 +148,12 @@ public static class KuaishouPasswordLogin
     private static async Task<DateTime> SaveSessionAsync(string path, CookieContainer cookies, DateTime stamp,
         CancellationToken ct, Func<CancellationToken, Task>? bindIdentity = null)
     {
+        var browser = KuaishouBrowserIdentity.RecordedIn(path);
         var state = JsonSerializer.Serialize(new
         {
             cookies = cookies.GetAllCookies().Cast<Cookie>().Where(cookie => !cookie.Expired)
                 .Select(KuaishouAuthCookies.ToNode),
-            origins = Array.Empty<object>(),
+            origins = browser is null ? Array.Empty<object>() : new[] { browser.ToOrigin() },
         });
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         var written = await KuaishouApiSession.SaveBrowserStateAsync(path, state, stamp, ct, bindIdentity).ConfigureAwait(false);
@@ -181,7 +181,10 @@ public static class KuaishouPasswordLogin
             clientHandler.AllowAutoRedirect = true;
         }
 
-        using var http = new HttpClient(handler, disposeHandler: Transport is null) { Timeout = TimeSpan.FromSeconds(30) };
+        if (handler is HttpClientHandler decompressing)
+            decompressing.AutomaticDecompression = DecompressionMethods.All;
+        using var http = new HttpClient(new KuaishouBrowserIdentity.Handler(KuaishouBrowserIdentity.ForStateFile(path), handler),
+            disposeHandler: Transport is null) { Timeout = TimeSpan.FromSeconds(30) };
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();
         var nonce = CreateNonce();
         using var login = new HttpRequestMessage(HttpMethod.Post, LoginUrl);
@@ -200,7 +203,6 @@ public static class KuaishouPasswordLogin
         login.Headers.TryAddWithoutValidation("yzzh-nc", nonce);
         login.Headers.TryAddWithoutValidation("Origin", "https://passport.kuaishou.com");
         login.Headers.TryAddWithoutValidation("Referer", "https://passport.kuaishou.com/");
-        login.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
         using var loginResponse = await http.SendAsync(login, cancellationToken).ConfigureAwait(false);
         CaptureCookies(cookies, login.RequestUri!, loginResponse);
         var loginText = await loginResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
@@ -227,7 +229,6 @@ public static class KuaishouPasswordLogin
                     "&followUrl=" + Uri.EscapeDataString(follow),
         }.Uri;
         using var stsRequest = new HttpRequestMessage(HttpMethod.Get, sts);
-        stsRequest.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
         using var stsResponse = await http.SendAsync(stsRequest, cancellationToken).ConfigureAwait(false);
         CaptureCookies(cookies, sts, stsResponse);
         if (!stsResponse.IsSuccessStatusCode)

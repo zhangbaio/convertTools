@@ -407,14 +407,16 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             UseCookies = true,
             AllowAutoRedirect = true,
         };
-        return new KuaishouApiSession(CreateClient(handler, entryUrl), cookies, authStatePath, gate, generation);
+        return new KuaishouApiSession(CreateClient(handler, entryUrl, KuaishouBrowserIdentity.ForStateFile(authStatePath)),
+            cookies, authStatePath, gate, generation);
     }
 
     public static KuaishouApiSession Open(string authStatePath, HttpMessageHandler handler)
     {
         var gate = GetRefreshGate(authStatePath);
         var generation = Volatile.Read(ref gate.Generation);
-        return new(CreateClient(handler), KuaishouAuthCookies.Load(authStatePath), authStatePath, gate, generation);
+        return new(CreateClient(handler, null, KuaishouBrowserIdentity.ForStateFile(authStatePath)),
+            KuaishouAuthCookies.Load(authStatePath), authStatePath, gate, generation);
     }
 
     // Keep any ticket refresh in memory until the candidate session has been verified.
@@ -504,7 +506,7 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
         {
             CookieContainer = cookies,
             AllowAutoRedirect = false,
-        }, entryUrl);
+        }, entryUrl, KuaishouBrowserIdentity.FromState(state));
         http.Timeout = TimeSpan.FromSeconds(15);
         using var response = await http.GetAsync(OperatorIdentityUrl, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
@@ -536,7 +538,8 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             var cookies = new CookieContainer();
             if (KuaishouAuthCookies.AddFromState(cookies, state) == 0)
                 return KuaishouDispatchLoginState.Expired;
-            using var http = CreateClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false });
+            var browser = KuaishouBrowserIdentity.FromState(state);
+            using var http = CreateClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false }, null, browser);
             using var response = await http.GetAsync(OperatorIdentityUrl, timeout.Token).ConfigureAwait(false);
             var text = response.IsSuccessStatusCode
                 ? await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false)
@@ -544,7 +547,7 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             if (KuaishouPassTokenLogin.IsRejected(text))
             {
                 KuaishouPassTokenLogin.TryGetPassTokenUrl(text, out var loginUrl);
-                var renewed = await RenewAsync(cookies, loginUrl, timeout.Token).ConfigureAwait(false);
+                var renewed = await RenewAsync(cookies, loginUrl, timeout.Token, browser).ConfigureAwait(false);
                 return renewed == KuaishouDispatchLoginState.Verified &&
                        !await SaveRenewalAsync(path, stamp, cookies, timeout.Token).ConfigureAwait(false)
                     ? KuaishouDispatchLoginState.Unknown
@@ -580,12 +583,12 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
 
     /// <summary>用 passToken 换取新会话。成功时新 Cookie 写入 <paramref name="cookies"/>。</summary>
     internal static async Task<KuaishouDispatchLoginState> RenewAsync(CookieContainer cookies, string? loginUrl,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, KuaishouBrowserIdentity? browser = null)
     {
         if (!HasPassToken(cookies))
             return KuaishouDispatchLoginState.Expired;
         var url = !string.IsNullOrEmpty(loginUrl) && KuaishouPassTokenLogin.IsPassTokenUrl(loginUrl) ? loginUrl : PassTokenRenewUrl;
-        using (var http = CreateClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = true }))
+        using (var http = CreateClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = true }, null, browser))
         using (var response = await http.GetAsync(url, cancellationToken).ConfigureAwait(false))
         {
             if ((int)response.StatusCode is >= 500 or 408 or 429)
@@ -595,7 +598,7 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
                 return KuaishouDispatchLoginState.Expired;
         }
 
-        using var verify = CreateClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false });
+        using var verify = CreateClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false }, null, browser);
         using var check = await verify.GetAsync(OperatorIdentityUrl, cancellationToken).ConfigureAwait(false);
         var text = check.IsSuccessStatusCode ? await check.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false) : "";
         var state = AssessDispatchLoginResponse(check.StatusCode, check.Headers.Location, text);
@@ -641,14 +644,17 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
 
     internal const string OperatorIdentityUrl = Origin + "/rest/ad/miniSeries/pc/teacher/info?withToken=false";
 
-    internal static HttpClient CreateClient(HttpMessageHandler handler, string? entryUrl = null)
+    internal static HttpClient CreateClient(HttpMessageHandler handler, string? entryUrl = null,
+        KuaishouBrowserIdentity? browser = null)
     {
-        var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
+        if (handler is HttpClientHandler client)
+            client.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli;
+        var http = new HttpClient(new KuaishouBrowserIdentity.Handler(browser ?? KuaishouBrowserIdentity.Fallback, handler))
+        {
+            Timeout = TimeSpan.FromMinutes(10),
+        };
         http.DefaultRequestHeaders.TryAddWithoutValidation("Origin", Origin);
         http.DefaultRequestHeaders.TryAddWithoutValidation("Referer", entryUrl ?? Origin + "/home/content/content-management");
-        http.DefaultRequestHeaders.TryAddWithoutValidation(
-            "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
         return http;
     }
 

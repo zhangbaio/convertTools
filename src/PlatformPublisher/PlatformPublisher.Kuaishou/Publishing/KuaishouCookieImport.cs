@@ -42,9 +42,14 @@ public static class KuaishouCookieImport
         public PublishPlatform Platform { get; }
         public string Company { get; }
         public KuaishouCookieRenewal Renewal { get; internal init; }
+        /// <summary>复制 Cookie 的浏览器；之后的接口请求沿用它的请求头。</summary>
+        public KuaishouBrowserIdentity? Browser { get; internal init; }
 
         internal VerifiedAccount WithRenewal(KuaishouCookieRenewal renewal) =>
-            new(UserId, Nickname, Platform, Company, _cookies) { Renewal = renewal, HeadUrl = HeadUrl };
+            new(UserId, Nickname, Platform, Company, _cookies) { Renewal = renewal, HeadUrl = HeadUrl, Browser = Browser };
+
+        internal VerifiedAccount WithBrowser(KuaishouBrowserIdentity? browser) =>
+            new(UserId, Nickname, Platform, Company, _cookies) { Renewal = Renewal, HeadUrl = HeadUrl, Browser = browser };
 
         public async Task SaveAsync(string path, DateTime expectedWriteTime, CancellationToken ct, PublishJob? job = null,
             string? originalUid = null, string? originalName = null, bool replace = false)
@@ -59,7 +64,7 @@ public static class KuaishouCookieImport
                         ? -1 : new DateTimeOffset(cookie.Expires.ToUniversalTime()).ToUnixTimeSeconds(),
                     httpOnly = cookie.HttpOnly, secure = cookie.Secure, sameSite = "Lax",
                 }),
-                origins = Array.Empty<object>(),
+                origins = Browser is null ? Array.Empty<object>() : new[] { Browser.ToOrigin() },
             });
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             if (job is not null && job.Platform != Platform)
@@ -75,20 +80,31 @@ public static class KuaishouCookieImport
         }
     }
 
-    public static async Task<VerifiedAccount> VerifyAsync(string input, CancellationToken ct)
+    public static Task<VerifiedAccount> VerifyAsync(string input, CancellationToken ct) => VerifyAsync(input, null, ct);
+
+    /// <param name="userAgent">复制 Cookie 的浏览器 User-Agent，留空时沿用本机浏览器版本。</param>
+    public static async Task<VerifiedAccount> VerifyAsync(string input, string? userAgent, CancellationToken ct)
     {
         var cookies = Parse(input);
-        using var handler = new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false };
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
+        var browser = string.IsNullOrWhiteSpace(userAgent)
+            ? null
+            : KuaishouBrowserIdentity.FromUserAgent(userAgent)
+              ?? throw new InvalidOperationException("User-Agent 格式无效，请从浏览器开发者工具重新复制。");
+        using var handler = new HttpClientHandler
+        {
+            CookieContainer = cookies, AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.All,
+        };
+        using var http = new HttpClient(new KuaishouBrowserIdentity.Handler(browser ?? KuaishouBrowserIdentity.Fallback, handler))
+            { Timeout = TimeSpan.FromSeconds(12) };
         http.DefaultRequestHeaders.Referrer = new Uri(KuaishouNativeDraftClient.EntryUrl);
-        var account = await VerifyAsync(http, cookies, ct).ConfigureAwait(false);
+        var account = (await VerifyAsync(http, cookies, ct).ConfigureAwait(false)).WithBrowser(browser);
         if (!KuaishouApiSession.HasPassToken(cookies))
             return account;
 
         KuaishouDispatchLoginState renewed;
         try
         {
-            renewed = await KuaishouApiSession.RenewAsync(cookies, null, ct).ConfigureAwait(false);
+            renewed = await KuaishouApiSession.RenewAsync(cookies, null, ct, browser).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException ||
                                    ex is OperationCanceledException && !ct.IsCancellationRequested)
@@ -108,7 +124,7 @@ public static class KuaishouCookieImport
         var current = await VerifyAsync(http, cookies, ct).ConfigureAwait(false);
         if (current.UserId != account.UserId)
             throw new InvalidOperationException("passToken 与 Cookie 不属于同一个快手账号，请重新复制。");
-        return current.WithRenewal(KuaishouCookieRenewal.Renewed);
+        return current.WithBrowser(browser).WithRenewal(KuaishouCookieRenewal.Renewed);
     }
 
     internal static async Task<VerifiedAccount> VerifyAsync(HttpClient http, CookieContainer cookies, CancellationToken ct)

@@ -10,6 +10,7 @@ public partial class KuaishouCookieExportDialog : Window
     private Func<Task> _login = null!;
     private CancellationTokenSource? _operation;
     private bool _closed;
+    private string _userAgent = "";
 
     public KuaishouCookieExportDialog()
     {
@@ -56,10 +57,12 @@ public partial class KuaishouCookieExportDialog : Window
             var result = await _read(include, operation.Token);
             operation.Token.ThrowIfCancellationRequested();
             await clipboard.SetTextAsync(result.Cookie);
+            _userAgent = result.UserAgent;
             if (!_closed)
-                StatusText.Text = !result.PassToken
+                StatusText.Text = (!result.PassToken
                     ? "已复制。此账号的登录态不含 passToken，导入后无法自动续期；请先点「扫码登录」再复制。"
-                    : include ? "已复制，含 passToken，导入后可自动续期。" : "已复制，未包含 passToken。";
+                    : include ? "已复制，含 passToken，导入后可自动续期。" : "已复制，未包含 passToken。") +
+                    (_userAgent.Length > 0 ? "\n导入时可再点「复制 User-Agent」一并填入，保持同一浏览器身份。" : "");
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception)
@@ -75,7 +78,19 @@ public partial class KuaishouCookieExportDialog : Window
         }
     }
 
-    private void SetCopyControlsEnabled(bool enabled) =>
+    private async void OnCopyUserAgentClick(object? sender, RoutedEventArgs e)
+    {
+        if (_userAgent.Length == 0 || Clipboard is not { } clipboard)
+            return;
+        await clipboard.SetTextAsync(_userAgent);
+        if (!_closed)
+            StatusText.Text = "已复制 User-Agent。";
+    }
+
+    private void SetCopyControlsEnabled(bool enabled)
+    {
         LoginButton.IsEnabled = CopyButton.IsEnabled = PassTokenCheck.IsEnabled = enabled;
+        UserAgentButton.IsEnabled = enabled && _userAgent.Length > 0;
+    }
     private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
 }

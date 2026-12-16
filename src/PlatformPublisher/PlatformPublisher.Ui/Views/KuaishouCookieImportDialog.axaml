@@ -7,6 +7,10 @@
         <TextBlock x:Name="TargetText" FontWeight="SemiBold" TextWrapping="Wrap" />
         <TextBox x:Name="CookieInput" Watermark="粘贴快手新平台 Cookie" PasswordChar="●"
                  AutomationProperties.Name="快手 Cookie" TextChanged="OnInputChanged" />
+        <TextBox x:Name="UserAgentInput" Watermark="可选：复制 Cookie 的浏览器 User-Agent"
+                 AutomationProperties.Name="浏览器 User-Agent" TextChanged="OnInputChanged" />
+        <TextBlock Text="在同一浏览器的开发者工具里，任一 kdj 请求的请求头 user-agent 即是。填写后上传等接口请求会沿用这个浏览器身份；留空则使用本机浏览器版本。"
+                   TextWrapping="Wrap" FontSize="12" Opacity="0.7" />
         <StackPanel x:Name="Preview" IsVisible="False" Spacing="6">
             <TextBlock x:Name="NicknameText" TextWrapping="Wrap" />
             <TextBlock x:Name="EditionText" />

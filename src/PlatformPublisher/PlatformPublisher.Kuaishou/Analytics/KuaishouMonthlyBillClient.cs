@@ -30,8 +30,8 @@ public sealed class KuaishouMonthlyBillClient
             AccountId = account.Id, Platform = account.Platform, ConfigPath = account.ConfigPath,
             AccountName = account.Name, ProjectDirectory = account.SessionDirectory,
         });
-        using var client = new HttpClient(new HttpClientHandler { CookieContainer = KuaishouAuthCookies.Load(authPath) });
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0");
+        using var client = new HttpClient(new KuaishouBrowserIdentity.Handler(KuaishouBrowserIdentity.ForStateFile(authPath),
+            new HttpClientHandler { CookieContainer = KuaishouAuthCookies.Load(authPath) }));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         try

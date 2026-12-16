@@ -539,6 +539,7 @@ public sealed class KuaishouPersonalSessionService
                 ? ["--disable-blink-features=AutomationControlled", "--no-sandbox", "--start-maximized", "--disable-site-isolation-trials", "--disable-gpu"]
                 : ["--disable-blink-features=AutomationControlled", "--no-sandbox", "--start-maximized", "--disable-site-isolation-trials"],
         });
+        KuaishouBrowserIdentity.Fallback = KuaishouBrowserIdentity.FromVersion(browser.Version);
         IBrowserContext? context = null;
         try
         {
@@ -548,6 +549,7 @@ public sealed class KuaishouPersonalSessionService
             if (options.StorageStatePath is null)
                 loginProgress?.Report(KuaishouOperatorLoginStatus.StateMissing);
             context = await CreateContextAsync(browser, options, allowInvalidStateFallback, loginProgress);
+            await context.AddInitScriptAsync(KuaishouBrowserIdentity.CaptureScript);
             var page = await context.NewPageAsync();
             var succeeded = false;
             // 停止只取消令牌。关掉浏览器，进行中的页面动作才会返回，上传槽才能放开。

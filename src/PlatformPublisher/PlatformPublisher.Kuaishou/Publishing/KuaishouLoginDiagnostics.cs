@@ -166,7 +166,7 @@ internal sealed class KuaishouLoginDiagnostics : IAsyncDisposable
             var cookies = new CookieContainer();
             if (KuaishouAuthCookies.AddFromState(cookies, state) == 0) return "未载入 Cookie";
             using var http = KuaishouApiSession.CreateClient(new HttpClientHandler
-                { CookieContainer = cookies, AllowAutoRedirect = false });
+                { CookieContainer = cookies, AllowAutoRedirect = false }, null, KuaishouBrowserIdentity.FromState(state));
             http.Timeout = TimeSpan.FromSeconds(8);
             using var response = await http.GetAsync(KuaishouApiSession.OperatorIdentityUrl, ct);
             var body = await response.Content.ReadAsStringAsync(ct);
