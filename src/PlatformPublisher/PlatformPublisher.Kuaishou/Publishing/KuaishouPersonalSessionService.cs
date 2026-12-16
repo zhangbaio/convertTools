@@ -56,7 +56,8 @@ public sealed class KuaishouPersonalSessionService
 
     internal async Task<bool> OpenInteractiveAsync(PublishJob job, KuaishouOperatorPortal portal,
         IProgress<KuaishouOperatorLoginStatus> progress,
-        Func<KuaishouScan, DateTime, CancellationToken, Task<ScanReceipt?>> choose, CancellationToken ct)
+        Func<KuaishouScan, DateTime, CancellationToken, Task<ScanReceipt?>> choose, CancellationToken ct,
+        Func<bool> browseOnly)
     {
         var config = KuaishouPersonalConfig.Load(job);
         var entry = portal == KuaishouOperatorPortal.Native ? KuaishouNativeDraftClient.EntryUrl : config.EntryUrl;
@@ -80,7 +81,7 @@ public sealed class KuaishouPersonalSessionService
                     using var scan = new KuaishouScan(profile!, edition!.Value, state, valid);
                     var receipt = await choose(scan, expected, lifetime.Token);
                     return (receipt?.Stamp, receipt != null && receipt.AccountId != job.AccountId);
-                });
+                }, browseOnly: browseOnly);
         }, ct, allowInvalidStateFallback: true, saveStorageState: false, loginProgress: progress);
         return saved;
     }
@@ -186,7 +187,8 @@ public sealed class KuaishouPersonalSessionService
         Func<string, CancellationToken, Task<KuaishouOperatorLoginStatus?>>? verifySnapshot = null,
         IProgress<KuaishouOperatorLoginStatus>? progress = null, DateTime? initialWriteTime = null,
         Func<CancellationToken, Task>? bindIdentity = null, bool stopAfterSave = false, Action<DateTime>? onSaved = null,
-        Func<string, DateTime, Func<bool>, CancellationToken, Task<(DateTime? Stamp, bool Redirected)>>? persist = null)
+        Func<string, DateTime, Func<bool>, CancellationToken, Task<(DateTime? Stamp, bool Redirected)>>? persist = null,
+        Func<bool>? browseOnly = null)
     {
         var expectedListPath = entryUrl == KuaishouNativeDraftClient.EntryUrl
             ? KuaishouNativeDraftClient.ListPath : new Uri(KuaishouShelfApi.ListUrl).AbsolutePath;
@@ -201,7 +203,7 @@ public sealed class KuaishouPersonalSessionService
             onListReady: (uri, version) =>
             {
                 var matches = uri.AbsolutePath == expectedListPath;
-                lists.Writer.TryWrite((matches, version, persist != null && matches ? CaptureAsync() : null));
+                lists.Writer.TryWrite((matches, version, persist != null && matches && browseOnly?.Invoke() != true ? CaptureAsync() : null));
             });
         var writeTime = initialWriteTime ?? File.GetLastWriteTimeUtc(authStatePath);
         var browserStateWriteTime = writeTime;
@@ -238,6 +240,14 @@ public sealed class KuaishouPersonalSessionService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var hasPages = context.Pages.Count > 0;
+                // Once the queue owns this account, the open window's snapshot may become stale.
+                if (browseOnly?.Invoke() == true)
+                {
+                    Report(KuaishouOperatorLoginStatus.Browsing);
+                    while (context.Pages.Count > 0)
+                        await Task.Delay(250, cancellationToken);
+                    break;
+                }
                 if (stopAfterSave && File.Exists(authStatePath) && File.GetLastWriteTimeUtc(authStatePath) != writeTime)
                     return false; // The queue will verify a session saved by another login window.
                 var logoutVersion = confirmation.LogoutVersion;
@@ -320,7 +330,7 @@ public sealed class KuaishouPersonalSessionService
                             if (persist != null) Report(KuaishouOperatorLoginStatus.Verifying);
                             var rejected = verifySnapshot is null
                                 ? null : await TryVerifyOperatorAsync(verifySnapshot, state, cancellationToken);
-                            if (list.LogoutVersion != confirmation.LogoutVersion) return false;
+                            if (list.LogoutVersion != confirmation.LogoutVersion || browseOnly?.Invoke() == true) return false;
                             if (rejected is { } reason)
                             {
                                 if (reason == KuaishouOperatorLoginStatus.AccountMismatch)

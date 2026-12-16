@@ -22,4 +22,5 @@ public enum KuaishouOperatorLoginStatus
     Verifying,
     Cancelled,
     SavedElsewhere,
+    Browsing,
 }

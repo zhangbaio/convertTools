@@ -4672,6 +4672,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         }
 
         var lifetime = _managementBrowserLifetime.Token;
+        var browseOnly = IsKuaishouPublishRunning(job.AccountId, job.Platform);
         KuaishouOperatorLoginStatus? logoutStatus = null;
         var progress = new Progress<KuaishouOperatorLoginStatus>(status =>
         {
@@ -4686,6 +4687,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             ScanChanged?.Invoke(job.AccountId);
             Report(status switch
             {
+                KuaishouOperatorLoginStatus.Browsing => "队列执行中，本窗口仅供浏览，登录变更不会保存到本机。",
                 KuaishouOperatorLoginStatus.Verifying => "正在核验扫码账号…",
                 KuaishouOperatorLoginStatus.SavedElsewhere => "登录态已保存到所选档案，原档案未替换。",
                 KuaishouOperatorLoginStatus.Cancelled => "已取消本次保存。",
@@ -4729,7 +4731,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                                 ChooseScanAsync(job, scan, stamp, ct, approvedUid));
                             if (result?.AccountId == job.AccountId) approvedUid = scan.Identity.UserId;
                             return result;
-                        }, lifetime);
+                        }, lifetime, () => browseOnly || IsKuaishouPublishRunning(job.AccountId, job.Platform));
                     await Dispatcher.UIThread.InvokeAsync(() => Report(saved
                         ? "窗口已关闭，登录态已保存。"
                         : logoutStatus switch

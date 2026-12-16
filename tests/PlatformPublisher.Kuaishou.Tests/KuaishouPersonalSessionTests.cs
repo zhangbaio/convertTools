@@ -96,6 +96,25 @@ public sealed class KuaishouPersonalSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task ManualNativeWindowDuringUploadWaitsForCloseAndPreservesQueueSession()
+    {
+        await File.WriteAllTextAsync(StatePath, OldState);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var browser = new LoginBrowser();
+        browser.OnOpen = () => browser.Reply(KuaishouApiSession.Origin + KuaishouNativeDraftClient.ListPath, 200, SuccessfulList);
+        var window = KuaishouPersonalSessionService.OpenLoginInContextAsync(
+            browser.Page, browser.Context, KuaishouNativeDraftClient.EntryUrl, StatePath, 5000, timeout.Token,
+            persist: (_, _, _, _) => throw new InvalidOperationException("不能覆盖队列登录态"),
+            browseOnly: () => true);
+        await browser.PageChecked.Task.WaitAsync(timeout.Token);
+        Assert.False(window.IsCompleted);
+        Assert.False(browser.SnapshotRequested.Task.IsCompleted);
+        browser.Close();
+        Assert.False(await window.WaitAsync(timeout.Token));
+        Assert.Equal(OldState, await File.ReadAllTextAsync(StatePath));
+    }
+
+    [Fact]
     public async Task CancellationWhileWaitingKeepsTheOldState()
     {
         await File.WriteAllTextAsync(StatePath, OldState);
