@@ -3227,16 +3227,6 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         MarkPrepareStep("rewrite_info");
                     }
                 }
-                if (request.AutoFill && config.VideoMetadataEnabled && !skipDedupForCompletedUpload &&
-                    (!request.Upload || !preserved.Contains("auto-fill-info")))
-                {
-                    preparationJob.PreparedUploadVideos = preparedVideos;
-                    preserved.Remove("auto-fill-info");
-                    await UpdateStepStateAsync(trackedJob, trackedRow, "auto-fill-info", "补齐字段",
-                        PublishJobStepStatus.Running, "正在修改视频元数据");
-                    await _kuaishouPersonalProjectDataService.PrepareFormVideosAsync(
-                        preparationJob, config, cancellationToken, new Progress<string>(message => AppendActivityLog(message, projectName)));
-                }
                 if (request.AutoFill && !preserved.Contains("auto-fill-info"))
                 {
                     await UpdateStepStateAsync(trackedJob, trackedRow, "auto-fill-info", "补齐字段", PublishJobStepStatus.Succeeded, "执行完成");

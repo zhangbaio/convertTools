@@ -92,7 +92,7 @@
                             <StackPanel Spacing="4">
                                 <ToggleSwitch x:Name="VideoMetadataBox" OnContent="修改视频元数据" OffContent="修改视频元数据"
                                               AutomationProperties.Name="修改视频元数据" />
-                                <TextBlock Text="生成发布表单时更新每集的标题和创建时间，清除其他描述性标签。将直接覆盖本次选用的原片或去重成片。"
+                                <TextBlock Text="上传剧集前更新每集的标题和创建时间，清除其他描述性标签。直接修改本次上传选用的原片或去重成片，已绑定草稿的分集自动跳过。"
                                            Foreground="#64748B" TextWrapping="Wrap" />
                             </StackPanel>
                             <StackPanel x:Name="PageUploadOptions" Spacing="10" IsVisible="False">
