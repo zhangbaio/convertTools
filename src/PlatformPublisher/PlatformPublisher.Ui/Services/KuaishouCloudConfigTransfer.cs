@@ -349,23 +349,29 @@ public sealed partial class KuaishouCloudConfigTransfer(
             {
                 cancellation.ThrowIfCancellationRequested();
                 if (files.ContainsKey(hash)) continue;
-                var cache = Path.Combine(Path.GetDirectoryName(database.Path)!, "cloud-commitment-pdfs", hash + ".pdf");
+                var basePath = Path.GetDirectoryName(database.Path)!;
                 var local = localPDFs.Values.FirstOrDefault(item => item.Hash == hash).Path;
-                if (local is null && ReadPdfHash(cache) == hash) local = cache;
                 try
                 {
+                    var legacy = Path.Combine(basePath, "cloud-commitment-pdfs", hash + ".pdf");
+                    if (local is null && ReadPdfHash(legacy) == hash) local = legacy;
                     if (local is null)
                     {
+                        var cache = PdfDestination(basePath, ["pdf"], hash[..16], hash);
+                        if (File.Exists(cache) && ReadPdfHash(cache) == hash)
+                        {
+                            files[hash] = cache;
+                            continue;
+                        }
                         var bytes = await downloadPdf(hash, cancellation).ConfigureAwait(false);
                         if (bytes.Length > KuaishouCloudConfigPdf.MaxBytes || !bytes.AsSpan().StartsWith("%PDF-"u8) ||
                             Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() != hash)
                             throw new InvalidDataException("承诺函 PDF 下载校验失败。");
-                        Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
-                        var temp = cache + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                        var temp = Path.Combine(Path.GetDirectoryName(cache)!, Path.GetRandomFileName());
                         try
                         {
                             await File.WriteAllBytesAsync(temp, bytes, cancellation).ConfigureAwait(false);
-                            File.Move(temp, cache, overwrite: true);
+                            File.Move(temp, cache);
                         }
                         finally { File.Delete(temp); }
                         local = cache;
@@ -687,8 +693,15 @@ public sealed partial class KuaishouCloudConfigTransfer(
         }
         if (publishSettings)
         {
-            var pdfPath = source.CommitmentPdf is { } pdf && useCloudPDF.Contains(source.Id) &&
-                files.TryGetValue(pdf.Sha256, out var available) && ReadPdfHash(available) == pdf.Sha256 ? available : null;
+            string? pdfPath = null;
+            if (source.CommitmentPdf is { } pdf && useCloudPDF.Contains(source.Id) &&
+                files.TryGetValue(pdf.Sha256, out var available) && ReadPdfHash(available) == pdf.Sha256)
+            {
+                var work = directories.FirstOrDefault(d => !d.IsArchive && d.AccountId == source.Id);
+                pdfPath = work?.KuaishouImportRoot is { } root
+                    ? CopyCommitmentPdf(root, work.Nickname, work.KuaishouId, account.Id, available, pdf.Sha256)
+                    : available;
+            }
             string? RestoreOptional(Func<string> restore)
             {
                 try { return restore(); }

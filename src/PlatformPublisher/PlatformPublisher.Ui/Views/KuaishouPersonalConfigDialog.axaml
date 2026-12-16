@@ -202,10 +202,13 @@
                             <TextBlock Classes="configurationHeading" Text="承诺函与工程图" />
                             <StackPanel Spacing="5">
                                 <TextBlock Classes="configurationLabel" Text="固定承诺函 PDF" />
-                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                    <TextBox x:Name="CommitmentPdfBox" Classes="configurationInput" AutomationProperties.Name="固定承诺函 PDF" Watermark="项目没有承诺函 PDF 时，使用此账号的固定 PDF" />
+                                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+                                    <TextBox x:Name="CommitmentPdfBox" IsReadOnly="True" Classes="configurationInput" AutomationProperties.Name="固定承诺函 PDF" Watermark="项目没有承诺函 PDF 时，使用此账号的固定 PDF" />
                                     <Button Grid.Column="1" Content="选择" Click="PickCommitmentPdf_Click" AutomationProperties.Name="选择固定承诺函 PDF" VerticalAlignment="Stretch" />
+                                    <Button Grid.Column="2" x:Name="OpenCommitmentFolder" Content="打开目录" Click="OpenCommitmentFolder_Click" VerticalAlignment="Stretch" />
+                                    <Button Grid.Column="3" x:Name="ClearCommitmentPdf" Content="清除" Click="ClearCommitmentPdf_Click" ToolTip.Tip="仅清除配置，保留 PDF 文件" VerticalAlignment="Stretch" />
                                 </Grid>
+                                <TextBlock x:Name="CommitmentPdfWarning" Text="承诺函 PDF 文件不存在，请重新选择。" Foreground="#C63836" IsVisible="False" />
                             </StackPanel>
                             <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="10">
                                 <StackPanel Spacing="5">

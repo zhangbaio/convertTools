@@ -80,6 +80,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
     public string? KuaishouId { get; init; }
     public string? LocalWorkspace { get; init; }
     public bool UsesSharedRoot => _sharedRoot is not null;
+    public string? KuaishouImportRoot { get; private set; }
     public string AccountId { get; } = accountId;
     public string Account { get; } = account;
     public string Local { get; } = local;
@@ -101,11 +102,13 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
         Selected = edited.Selected;
         KeepLocal = edited.KeepLocal;
         _sharedRoot = edited._sharedRoot;
+        KuaishouImportRoot = edited.KuaishouImportRoot;
     }
 
     public void RetainLocal()
     {
         Selected = Local;
+        KuaishouImportRoot = null;
         _sharedRoot = null;
         KeepLocal = true;
     }
@@ -116,6 +119,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
             throw new InvalidOperationException("所选目录在本机不可用。");
         _sharedRoot = null;
         KeepLocal = false;
+        KuaishouImportRoot = null;
         Selected = path;
     }
 
@@ -142,6 +146,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
         if (!Path.IsPathFullyQualified(root) || !Directory.Exists(root))
             throw new InvalidOperationException("所选根目录在本机不可用。");
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var importRoot = root;
         if (ClientWorkspace.Active) root = Directory.CreateDirectory(Path.Combine(ClientWorkspace.WorkRoot(root), "快手")).FullName;
         var used = Directory.EnumerateFileSystemEntries(root).Select(Path.GetFileName)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -170,12 +175,13 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
             {
                 item.Selected = item.IsArchive ? Path.Combine(workspace, "archive") : workspace;
                 item._sharedRoot = root;
+                item.KuaishouImportRoot = importRoot;
                 item.KeepLocal = false;
             }
         }
     }
 
-    private static string FolderName(params string?[] candidates)
+    public static string FolderName(params string?[] candidates)
     {
         foreach (var candidate in candidates)
         {

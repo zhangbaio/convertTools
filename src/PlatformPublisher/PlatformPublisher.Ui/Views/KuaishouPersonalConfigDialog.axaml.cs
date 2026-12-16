@@ -20,6 +20,7 @@ namespace PlatformPublisher.Desktop.Views;
 public partial class KuaishouPersonalConfigDialog : UserControl
 {
     private KuaishouPersonalConfig _config = new();
+    private string _commitmentPdfPath = "";
     private PublishPlatform _platform = PublishPlatform.KuaishouPersonalRevenue;
     private ChannelsAccount? _account;
     private readonly Dictionary<PublishPlatform, (string Workspace, string Archive)> _directoryDrafts = new();
@@ -240,7 +241,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         ScreenwriterNameBox.Text = screenwriter.Name;
         FillChoice(DirectorGenderBox, KuaishouFormChoices.Genders, director.Gender, "男");
         FillChoice(ScreenwriterGenderBox, KuaishouFormChoices.Genders, screenwriter.Gender, "女");
-        CommitmentPdfBox.Text = _config.CommitmentPdfPath;
+        SetCommitmentPdf(_config.CommitmentPdfPath);
         UploadPortalBox.SelectedIndex = _config.ResolveUploadPortal() == KuaishouOperatorPortal.Native ? 1 : 0;
         VideoMetadataBox.IsChecked = _config.VideoMetadataEnabled;
         LoginPhoneBox.Text = _config.LoginPhone;
@@ -271,7 +272,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         FillChoice(ScreenwriterGenderBox, genders, screenwriter.Gender, "女");
         FillChoice(GenderBox, genders, producer.Gender, "男");
         FixedCommitmentCrewNotice.IsVisible = _platform == PublishPlatform.KuaishouPersonalRevenue &&
-            !string.IsNullOrWhiteSpace(CommitmentPdfBox.Text);
+            !string.IsNullOrWhiteSpace(_commitmentPdfPath);
     }
 
     private async void PickCommitmentPdf_Click(object? sender, RoutedEventArgs e)
@@ -282,7 +283,36 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             AllowMultiple = false,
             FileTypeFilter = [new FilePickerFileType("PDF 文件") { Patterns = ["*.pdf"] }],
         });
-        if (files.Count > 0) CommitmentPdfBox.Text = files[0].Path.LocalPath;
+        if (files.Count > 0) SetCommitmentPdf(files[0].Path.LocalPath);
+    }
+
+    private void SetCommitmentPdf(string? path)
+    {
+        _commitmentPdfPath = path?.Trim() ?? "";
+        var configured = _commitmentPdfPath.Length > 0;
+        CommitmentPdfBox.Text = Path.GetFileName(_commitmentPdfPath.Replace('\\', '/'));
+        ToolTip.SetTip(CommitmentPdfBox, configured ? _commitmentPdfPath : null);
+        ClearCommitmentPdf.IsEnabled = configured;
+        OpenCommitmentFolder.IsEnabled = configured;
+        CommitmentPdfWarning.IsVisible = configured && !File.Exists(_commitmentPdfPath);
+    }
+
+    private void ClearCommitmentPdf_Click(object? sender, RoutedEventArgs e) => SetCommitmentPdf(null);
+
+    private async void OpenCommitmentFolder_Click(object? sender, RoutedEventArgs e)
+    {
+        if (_commitmentPdfPath.Length == 0 || TopLevel.GetTopLevel(this) is not { } host) return;
+        try
+        {
+            var folder = Path.GetDirectoryName(Path.GetFullPath(_commitmentPdfPath));
+            if (!Directory.Exists(folder) || !await host.Launcher.LaunchDirectoryInfoAsync(new DirectoryInfo(folder)))
+                ValidationText.Text = "无法打开承诺函所在目录，请检查文件路径。";
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or
+            NotSupportedException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            ValidationText.Text = "无法打开承诺函所在目录，请检查文件路径和访问权限。";
+        }
     }
 
     private async void ImportLegacy_Click(object? sender, RoutedEventArgs e)
@@ -494,8 +524,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             ValidationText.Text = "前 N 集免费需为非负整数，观看一次广告解锁集数需为正整数。";
             return false;
         }
-        if (!string.IsNullOrWhiteSpace(CommitmentPdfBox.Text) &&
-            (!File.Exists(CommitmentPdfBox.Text) || !string.Equals(Path.GetExtension(CommitmentPdfBox.Text), ".pdf", StringComparison.OrdinalIgnoreCase)))
+        if (!string.IsNullOrWhiteSpace(_commitmentPdfPath) &&
+            (!File.Exists(_commitmentPdfPath) || !string.Equals(Path.GetExtension(_commitmentPdfPath), ".pdf", StringComparison.OrdinalIgnoreCase)))
         {
             ValidationText.Text = "承诺函必须是存在的 PDF 文件。";
             return false;
@@ -558,7 +588,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         }
         _config.DirectorInfoJson = SaveCrewMember(_config.DirectorInfoJson, DirectorNameBox, DirectorGenderBox, "男");
         _config.ScreenwriterInfoJson = SaveCrewMember(_config.ScreenwriterInfoJson, ScreenwriterNameBox, ScreenwriterGenderBox, "女");
-        _config.CommitmentPdfPath = CommitmentPdfBox.Text?.Trim() ?? string.Empty;
+        _config.CommitmentPdfPath = _commitmentPdfPath;
         _config.UploadPortal = UploadPortalBox.SelectedIndex == 1 ? KuaishouOperatorPortal.Native : KuaishouOperatorPortal.Legacy;
         _config.VideoMetadataEnabled = VideoMetadataBox.IsChecked == true;
         _config.UploadTransport = ChoiceValue(UploadTransportBox, KuaishouUploadTransport.Api);
@@ -831,7 +861,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         ComboBox { SelectedItem: KuaishouFormChoice choice } => choice.Value,
         ToggleButton toggle => toggle.IsChecked == true ? "true" : "false",
         _ => "",
-    });
+    }).Append(_commitmentPdfPath);
 
     private void UpdatePasswordHint()
     {

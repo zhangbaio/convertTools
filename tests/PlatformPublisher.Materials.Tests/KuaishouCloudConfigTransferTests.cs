@@ -127,6 +127,7 @@ public sealed class KuaishouCloudConfigTransferTests
             var restored = KuaishouPersonalConfig.ReadPortableConfigSource(job, target.Settings);
             Assert.True(File.Exists(restored.CommitmentPdfPath));
             Assert.NotEqual(pdf, restored.CommitmentPdfPath);
+            Assert.Equal(Path.Combine(workspace, "云帆资料", "local", "承诺函", "幻影剧场_101.pdf"), restored.CommitmentPdfPath);
             Assert.Equal(("测试制片", "女"), restored.NativeProducerCredit);
             Assert.True(restored.RevenueShareHeadless && restored.KeepBrowserOpenOnFailure);
             Assert.Equal(5, restored.SubmitPreCheckWaitSeconds);
@@ -140,7 +141,9 @@ public sealed class KuaishouCloudConfigTransferTests
             again.UnlockForAccount!(key.ToArray());
             CloudDirectoryConflict.SelectKuaishouRoot(again.Directories, workspace);
             again.Apply();
-            Assert.Single(Directory.GetDirectories(workspace));
+            Assert.Equal(2, Directory.GetDirectories(workspace).Length);
+            Assert.Single(Directory.GetFiles(Path.Combine(workspace, "云帆资料"), "*.pdf", SearchOption.AllDirectories));
+            Assert.Equal(restored.CommitmentPdfPath, KuaishouPersonalConfig.ReadPortableConfigSource(job, target.Settings).CommitmentPdfPath);
         }
         finally { root.Delete(true); }
     }
@@ -271,6 +274,48 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(root.FullName, "已有项目")));
         }
         finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task LegacyPdfCacheIsReusableWithoutRedownloadingOrMovingOriginal()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var source = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "source")).FullName);
+        var target = new Fixture(root.Path);
+        var content = "%PDF-1.7\nlegacy"u8.ToArray();
+        var hash = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
+        var old = Path.Combine(Directory.CreateDirectory(Path.Combine(root.Path, "cloud-commitment-pdfs")).FullName, hash + ".pdf");
+        await File.WriteAllBytesAsync(old, content);
+        source.Add(new PublishAccount { Id = "acct", Name = "示例", KuaishouAccountEdition = "personal" },
+            new KuaishouPersonalConfig { CommitmentPdfPath = old, KuaishouId = "12345" });
+        var plan = await target.Transfer.PrepareRestoreAsync(source.Transfer.Export()!.Data,
+            (_, _) => throw new Exception("不应重新下载"), default);
+        CloudDirectoryConflict.SelectKuaishouRoot(plan.Directories, root.Path);
+        plan.Apply();
+        var restored = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "acct", PublishPlatform.KuaishouPersonalRevenue)!;
+        Assert.Equal("示例_2345.pdf", Path.GetFileName(restored.CommitmentPdfPath));
+        Assert.Equal(content, File.ReadAllBytes(restored.CommitmentPdfPath));
+        Assert.Equal(content, File.ReadAllBytes(old));
+    }
+
+    [Fact]
+    public void ShortPdfNamesReuseOnlyIdenticalContentAndNeverOverwriteNamesakes()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var source = Path.Combine(root.Path, "source.pdf");
+        string Copy(string body)
+        {
+            File.WriteAllText(source, "%PDF-1.7\n" + body);
+            var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(source))).ToLowerInvariant();
+            return KuaishouCloudConfigTransfer.CopyCommitmentPdf(root.Path, "开心/剧场", "12347245", "acct", source, hash);
+        }
+        var first = Copy("first");
+        Assert.Equal("开心_剧场_7245.pdf", Path.GetFileName(first));
+        var second = Copy("updated");
+        Assert.Equal("开心_剧场_7245_2.pdf", Path.GetFileName(second));
+        Assert.Equal(second, Copy("updated"));
+        Assert.Equal("%PDF-1.7\nfirst", File.ReadAllText(first));
+        Assert.Equal("%PDF-1.7\nupdated", File.ReadAllText(second));
     }
 
     [Fact]
