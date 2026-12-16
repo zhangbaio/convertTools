@@ -19,6 +19,7 @@ public sealed record KuaishouArtifactColumnStatus(
     string UploadStatus,
     string OverallStatus)
 {
+    public string? DownloadDetail { get; init; }
     public bool HasSubmittedDedupBatch { get; init; }
     public bool HasBoundDedupBatch { get; init; }
 }

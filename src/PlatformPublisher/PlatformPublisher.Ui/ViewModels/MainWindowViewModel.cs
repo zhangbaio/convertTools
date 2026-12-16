@@ -1208,6 +1208,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 ? scheduledAt is null ? "等待执行" : $"计划于 {scheduledAt:yyyy-MM-dd HH:mm} 执行"
                 : adapter.AvailabilityMessage,
         };
+        KuaishouDownloadCheck.Initialize(job);
         EnsureStepStates(job);
         _jobs.Add(job);
         await PersistAsync();
@@ -1483,6 +1484,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 IsChecked = checkNewJobs,
                 StatusMessage = batchJobs is null ? "本地导入，等待执行" : "按剧名入队，等待执行",
             };
+            KuaishouDownloadCheck.Initialize(job);
             EnsureStepStates(job);
             _jobs.Add(job);
             batchJobs?.Add(job);
@@ -1724,6 +1726,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 Status = PublishJobStatus.Pending,
                 StatusMessage = "扫描导入，等待执行",
             };
+            KuaishouDownloadCheck.Initialize(job);
             EnsureStepStates(job);
             _jobs.Add(job);
             added++;
@@ -3027,6 +3030,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 {
                     if (step.YunfanKey == KuaishouVideoDedup.Step)
                         continue;
+                    if (step.YunfanKey == "download" && trackedJob?.KuaishouExpectedEpisodes is not null &&
+                        !skipDedupForCompletedUpload)
+                        continue;
                     if (!IsPreparedKuaishouStep(trackedJob, artifacts, step.YunfanKey, step.AssistantKey))
                         continue;
                     preserved.Add(step.YunfanKey);
@@ -3091,7 +3097,10 @@ public sealed partial class MainWindowViewModel : ObservableObject
                             step);
                 }
 
-                if (request.Download && !preserved.Contains("download"))
+                var checkEpisodes = trackedJob?.KuaishouExpectedEpisodes is not null && !skipDedupForCompletedUpload;
+                var resumeEpisodes = checkEpisodes && !request.Force &&
+                    KuaishouDownloadCheck.Inspect(trackedJob!).Files.Count > 0;
+                if (request.Download && !preserved.Contains("download") && !resumeEpisodes)
                 {
                     var directories = KuaishouArtifactColumnStatusReader.ResolveDirectories(projectDirectory);
                     await UpdateStepStateAsync(trackedJob, trackedRow, "download", "下载剧集", PublishJobStepStatus.Running, "正在下载剧集");
@@ -3123,7 +3132,13 @@ public sealed partial class MainWindowViewModel : ObservableObject
                                 cancellationToken,
                                 runtimeConfigPath);
                             if (!downloaded.Ok)
-                                throw new InvalidOperationException(downloaded.Message ?? "下载剧集失败。");
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                if (!checkEpisodes || trackedJob!.KuaishouExpectedEpisodes!.Length == 0 ||
+                                    !KuaishouDownloadCheck.Inspect(trackedJob).Missing.Any())
+                                    throw new InvalidOperationException(downloaded.Message ?? "下载剧集失败。");
+                                AppendActivityLog(downloaded.Message ?? "下载未完成，准备核对缺集。", projectName);
+                            }
                         }
                         finally
                         {
@@ -3133,27 +3148,37 @@ public sealed partial class MainWindowViewModel : ObservableObject
                         SyncKuaishouWorkflow(directories.SourceDirectory, projectName);
                     }
 
-                    await UpdateStepStateAsync(trackedJob, trackedRow, "download", "下载剧集", PublishJobStepStatus.Running, "正在检查视频能否播放");
-                    try
+                    if (!checkEpisodes)
                     {
-                        await _dramaDownloader.EnsureDownloadReadyAsync(
-                            directories.SourceDirectory,
-                            KuaishouDownloadPolicy.ListVideosForPlaybackCheck(directories.SourceDirectory, directories.WorkflowDirectory),
-                            new Progress<string>(message => AppendActivityLog(message, projectName)),
-                            cancellationToken);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex)
-                    {
-                        await UpdateStepStateAsync(trackedJob, trackedRow, "download", "下载剧集", PublishJobStepStatus.Failed, ex.Message);
-                        throw;
-                    }
+                        await UpdateStepStateAsync(trackedJob, trackedRow, "download", "下载剧集", PublishJobStepStatus.Running, "正在检查视频能否播放");
+                        try
+                        {
+                            await _dramaDownloader.EnsureDownloadReadyAsync(
+                                directories.SourceDirectory,
+                                KuaishouDownloadPolicy.ListVideosForPlaybackCheck(directories.SourceDirectory, directories.WorkflowDirectory),
+                                new Progress<string>(message => AppendActivityLog(message, projectName)),
+                                cancellationToken);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            await UpdateStepStateAsync(trackedJob, trackedRow, "download", "下载剧集", PublishJobStepStatus.Failed, ex.Message);
+                            throw;
+                        }
 
-                    await UpdateStepStateAsync(trackedJob, trackedRow, "download", "下载剧集", PublishJobStepStatus.Succeeded, "执行完成");
-                    MarkPrepareStep("download");
+                        await UpdateStepStateAsync(trackedJob, trackedRow, "download", "下载剧集", PublishJobStepStatus.Succeeded, "执行完成");
+                        MarkPrepareStep("download");
+                    }
+                }
+
+                if (checkEpisodes)
+                {
+                    await ValidateKuaishouDownloadAsync(trackedJob!, trackedRow, request.Download, cancellationToken);
+                    if (request.Download)
+                        MarkPrepareStep("download");
                 }
                 if (skipDedupForCompletedUpload)
                 {
@@ -3375,6 +3400,8 @@ public sealed partial class MainWindowViewModel : ObservableObject
         {
             await RunTrackedStepAsync(trackedJob, trackedRow, "weixin-upload", "上传剧集", rerunUploadStep, async () =>
             {
+                if (trackedJob.KuaishouExpectedEpisodes is not null)
+                    await ValidateKuaishouDownloadAsync(trackedJob, trackedRow, false, cancellationToken);
                 var adapter = _coordinator.GetAdapter(trackedJob.Platform);
                 if (!adapter.IsAvailable)
                     throw new InvalidOperationException(adapter.AvailabilityMessage);

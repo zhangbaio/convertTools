@@ -491,7 +491,7 @@
                                             </Button>
                                             <TextBlock Grid.Column="4" Text="{Binding EpisodeCountText}" VerticalAlignment="Center" HorizontalAlignment="Center" TextAlignment="Center" />
                                             <TextBlock Grid.Column="5" Text="{Binding CreatedAtText}" VerticalAlignment="Center" HorizontalAlignment="Center" TextAlignment="Center" FontSize="12" TextTrimming="CharacterEllipsis" />
-                                            <Border Grid.Column="6" Classes="stepStatusBadge" Background="{Binding DownloadStepBackgroundBrush}" BorderBrush="{Binding DownloadStepBorderBrush}" ToolTip.Tip="{Binding DownloadStepStatus}">
+                                            <Border Grid.Column="6" Classes="stepStatusBadge" Background="{Binding DownloadStepBackgroundBrush}" BorderBrush="{Binding DownloadStepBorderBrush}" ToolTip.Tip="{Binding DownloadDetail}">
                                                 <TextBlock Text="{Binding DownloadStepStatus}" Foreground="{Binding DownloadStepBrush}" Classes="stepStatusText" />
                                             </Border>
                                             <Border Grid.Column="7" Classes="stepStatusBadge" Background="{Binding VideoDedupStepBackgroundBrush}" BorderBrush="{Binding VideoDedupStepBorderBrush}" ToolTip.Tip="{Binding VideoDedupStepStatus}">

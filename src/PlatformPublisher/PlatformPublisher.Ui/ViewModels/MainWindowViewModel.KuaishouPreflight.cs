@@ -23,7 +23,9 @@ public sealed partial class MainWindowViewModel
 
     internal static bool IsPreparedKuaishouStep(PublishJob? job, KuaishouArtifactColumnStatus? artifacts,
         string key, string artifactKey) =>
-        KuaishouArtifactDone(artifacts, artifactKey) ||
+        artifactKey == "download" && job?.KuaishouExpectedEpisodes is not null
+            ? KuaishouDownloadCheck.Inspect(job).Complete
+            : KuaishouArtifactDone(artifacts, artifactKey) ||
         (artifactKey != "download" && job?.StepStates.TryGetValue(key, out var state) == true &&
             state.Status == PublishJobStepStatus.Succeeded);
 

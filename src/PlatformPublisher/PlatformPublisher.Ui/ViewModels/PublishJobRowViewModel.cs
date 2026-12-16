@@ -90,7 +90,21 @@ public sealed partial class PublishJobRowViewModel : ObservableObject
     public string AttemptSummary => Model.AttemptCount == 0
         ? "未执行"
         : $"{Model.AttemptCount} 次";
-    public string DownloadStepStatus => KuaishouStep(_kuaishou?.DownloadStatus, "download");
+    public string DownloadStepStatus
+    {
+        get
+        {
+            if (Model.KuaishouExpectedEpisodes is not null && Model.StepStates.TryGetValue("download", out var step))
+            {
+                if (step.Status == PublishJobStepStatus.Failed) return "下载失败";
+                if (step.Status == PublishJobStepStatus.Running && step.Message.StartsWith("补下载", StringComparison.Ordinal))
+                    return step.Message;
+            }
+            return KuaishouStep(_kuaishou?.DownloadStatus, "download");
+        }
+    }
+    public string DownloadDetail => Model.KuaishouExpectedEpisodes is not null && StepFailed("download")
+        ? Model.StepStates["download"].Message : _kuaishou?.DownloadDetail ?? DownloadStepStatus;
     public string VideoDedupStepStatus => KuaishouStep(null, PlatformPublisher.Desktop.Services.KuaishouVideoDedup.Step) switch
     {
         "已跳过" when _kuaishou?.HasSubmittedDedupBatch == true => "已完成",
@@ -225,9 +239,17 @@ public sealed partial class PublishJobRowViewModel : ObservableObject
 
         try
         {
-            return KuaishouArtifactColumnStatusReader.Read(
+            var artifacts = KuaishouArtifactColumnStatusReader.Read(
                 Model.ProjectDirectory,
                 Model.Platform == PublishPlatform.KuaishouEnterpriseRevenue);
+            if (Model.KuaishouExpectedEpisodes is null)
+                return artifacts;
+
+            var check = Services.KuaishouDownloadCheck.Inspect(Model);
+            var status = check.Error is not null ? "待核对"
+                : check.Complete ? "已完成"
+                : check.Files.Count == 0 ? "待执行" : $"缺少 {check.Missing.Length} 集";
+            return artifacts with { DownloadStatus = status, DownloadDetail = check.Detail };
         }
         catch
         {
@@ -302,6 +324,8 @@ public sealed partial class PublishJobRowViewModel : ObservableObject
     {
         var text = status.Trim();
         if (text.StartsWith("已完成", StringComparison.Ordinal) || text is "完成" or "成功") return StepTone.Completed;
+        if (text.StartsWith("补下载", StringComparison.Ordinal)) return StepTone.Running;
+        if (text.StartsWith("缺少", StringComparison.Ordinal) || text == "待核对") return StepTone.Held;
         if (text.StartsWith("进行中", StringComparison.Ordinal) || text is "执行中" or "上传中" or "发布中" or "等待槽位") return StepTone.Running;
         if (text is "失败" or "异常" or "错误" || text.Contains("失败", StringComparison.Ordinal)) return StepTone.Failed;
         if (text is "已停止" or "停止中" or "已跳过") return StepTone.Stopped;
@@ -491,6 +515,7 @@ public sealed partial class PublishJobRowViewModel : ObservableObject
         OnPropertyChanged(nameof(ScheduleText));
         OnPropertyChanged(nameof(AttemptSummary));
         OnPropertyChanged(nameof(DownloadStepStatus));
+        OnPropertyChanged(nameof(DownloadDetail));
         OnPropertyChanged(nameof(VideoDedupStepStatus));
         OnPropertyChanged(nameof(VideoDedupStepBrush));
         OnPropertyChanged(nameof(VideoDedupStepBackgroundBrush));

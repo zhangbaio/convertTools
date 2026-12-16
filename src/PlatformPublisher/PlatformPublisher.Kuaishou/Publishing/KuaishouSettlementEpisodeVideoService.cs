@@ -377,7 +377,7 @@ public static class KuaishouSettlementEpisodeVideoService
         return episode is null ? (1, int.MaxValue, relative) : (0, episode.Value, relative);
     }
 
-    private static int? SettlementEpisode(string stem)
+    public static int? SettlementEpisode(string stem)
     {
         var match = SettlementEpisodePattern.Match(stem);
         return match.Success && int.TryParse(match.Groups[1].Value, out var value) && value > 0 ? value : null;
