@@ -39,6 +39,10 @@ public sealed partial class KuaishouCloudConfigTransfer
         return value;
     }
 
+    // An explicit blank selects automatic generation. Old backups omit this field.
+    private static bool ProvidedConfigField(string name, JsonNode? value) =>
+        name == nameof(KuaishouPersonalConfig.PersonalProductionOrganization) ? value != null : Provided(value);
+
     private static bool Provided(JsonNode? node) => node != null &&
         !(node is JsonValue value && value.TryGetValue<string>(out var text) && string.IsNullOrWhiteSpace(text));
 
@@ -140,7 +144,7 @@ public sealed partial class KuaishouCloudConfigTransfer
                 if (PlatformIdentity(match) != uid) continue;
                 var config = (JsonObject)prior.Config.DeepClone();
                 foreach (var field in match.Config)
-                    if (Provided(field.Value)) config[field.Key] = field.Value!.DeepClone();
+                    if (ProvidedConfigField(field.Key, field.Value)) config[field.Key] = field.Value!.DeepClone();
                 var ai = MergeAi(match.Ai, prior.Ai);
                 var missingDedup = next.Missing?.Contains("视频去重") == true;
                 updates[updates.IndexOf(match)] = match with

@@ -39,7 +39,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
         nameof(Config.SaleType), nameof(Config.FreeEpisodeCount), nameof(Config.UnlockEpisodeCount),
         nameof(Config.EpisodePrice), nameof(Config.SeriesPrice), nameof(Config.Actors), nameof(Config.Directors),
         nameof(Config.DirectorInfoJson), nameof(Config.Screenwriters), nameof(Config.ScreenwriterInfoJson),
-        nameof(Config.ProductionOrganization), nameof(Config.AudienceGender),
+        nameof(Config.ProductionOrganization), nameof(Config.PersonalProductionOrganization), nameof(Config.AudienceGender),
         nameof(Config.PlotLabels), nameof(Config.TagLabels), nameof(Config.HasCopyrightProof),
         nameof(Config.CopyrightValidStartTime), nameof(Config.CopyrightValidEndTime), nameof(Config.HasSubAuthorizationRight),
         nameof(Config.FullSceneDisplay), nameof(Config.RevenueShareFullSceneDisplay), nameof(Config.UploadPortal), nameof(Config.UploadTransport),
@@ -949,7 +949,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
     {
         var snapshot = JsonSerializer.SerializeToNode(local)!.AsObject();
         foreach (var name in PortableFields)
-            if (incoming.TryGetPropertyValue(name, out var value) && Provided(value))
+            if (incoming.TryGetPropertyValue(name, out var value) && ProvidedConfigField(name, value))
                 snapshot[name] = value!.DeepClone();
         var result = snapshot.Deserialize<Config>() ?? throw new JsonException("快手发布配置无效。");
         result.LegacyImportCompleted = true;

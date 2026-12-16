@@ -104,10 +104,8 @@ public sealed class KuaishouApiUploadService
             {
                 throw new InvalidOperationException("请先在快手「发布配置 → 播出与人员」中填写制片人姓名。");
             }
-            else if (string.IsNullOrWhiteSpace(config.KuaishouNickname) || !form.ProductionOrg.Contains('+'))
-            {
-                throw new InvalidOperationException("请核对发布配置中的快手昵称，再登录或导入 Cookie 以绑定账号。");
-            }
+            else if (string.IsNullOrWhiteSpace(form.ProductionOrg))
+                throw new InvalidOperationException(KuaishouPersonalFormResolver.MissingOrganization);
 
             var seriesId = state.MiniSeriesId?.Trim() ?? string.Empty;
             replacing = state.ReplaceExistingVideos && seriesId.Length > 0;

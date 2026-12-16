@@ -214,6 +214,9 @@
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="制作机构" />
                                     <TextBox x:Name="CommitmentRecipientBox" Classes="configurationInput" AutomationProperties.Name="制作机构" />
+                                    <TextBox x:Name="PersonalOrganizationBox" Classes="configurationInput" AutomationProperties.Name="制作机构"
+                                             Watermark="留空时自动使用快手昵称+快手ID" />
+                                    <TextBlock x:Name="OrganizationPreview" FontSize="12" Foreground="#526780" TextWrapping="Wrap" />
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="分账工程图模板" />

@@ -443,9 +443,8 @@ internal sealed partial class KuaishouNativeDraftUpload(
             return string.IsNullOrWhiteSpace(config.ProductionOrganization)
                 ? config.CommitmentRecipientCompanyName.Trim() : config.ProductionOrganization.Trim();
 
-        if (string.IsNullOrWhiteSpace(config.KuaishouNickname) ||
-            string.IsNullOrWhiteSpace(config.AdvertiserId) && string.IsNullOrWhiteSpace(config.KuaishouId))
-            throw new InvalidOperationException("请核对个人版快手昵称，再登录或导入 Cookie 以绑定账号。");
+        if (string.IsNullOrWhiteSpace(form.ProductionOrg))
+            throw new InvalidOperationException(KuaishouPersonalFormResolver.MissingOrganization);
         return form.ProductionOrg;
     }
 

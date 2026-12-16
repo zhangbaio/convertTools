@@ -1052,6 +1052,41 @@ public sealed class KuaishouCloudConfigTransferTests
         finally { root.Delete(true); }
     }
 
+    [Theory]
+    [InlineData("手填机构", "手填机构")]
+    [InlineData("", "阳光剧场+5960897588")]
+    public void PersonalOrganizationCloudMergeDistinguishesBlankFromMissing(string setting, string expected)
+    {
+        var root = Directory.CreateTempSubdirectory("ks-organization-");
+        try
+        {
+            var old = new Fixture(root.CreateSubdirectory("old").FullName);
+            var current = new Fixture(root.CreateSubdirectory("current").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            void Add(Fixture fixture, string value) =>
+                fixture.Add(new PublishAccount { Id = "acct", Name = "个人档案", KuaishouAccountEdition = "personal" },
+                    new KuaishouPersonalConfig
+                    {
+                        KuaishouNickname = "阳光剧场", KuaishouId = "5960897588", PersonalProductionOrganization = value,
+                        CommitmentRecipientCompanyName = "原接收方", ProductionOrganization = "企业机构"
+                    });
+            Add(old, "云端旧值");
+            Add(current, setting);
+            Add(target, "本机旧值");
+            var previous = old.Transfer.Export()!.ProtectForAccount!(new byte[32], new byte[60]);
+            var merged = current.Transfer.Export()!.MergeBackup!(previous, new byte[32], new HashSet<string>(), new byte[32], new byte[60]);
+            var plan = target.Transfer.PrepareRestore(merged);
+            plan.UnlockForAccount!(new byte[32]);
+            plan.Apply();
+            var config = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "acct", PublishPlatform.KuaishouPersonalRevenue)!;
+            Assert.Equal(setting, config.PersonalProductionOrganization);
+            Assert.Equal(expected, KuaishouPersonalFormResolver.Resolve(config).ProductionOrg);
+            Assert.Equal("原接收方", config.CommitmentRecipientCompanyName);
+            Assert.Equal("企业机构", config.ProductionOrganization);
+        }
+        finally { root.Delete(true); }
+    }
+
     private sealed class Fixture
     {
         private readonly PlatformDatabase _db;

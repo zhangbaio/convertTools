@@ -39,6 +39,31 @@ public sealed class KuaishouNativeDraftTests
         Assert.True(KuaishouNativeDraftUpload.ShouldUse(platform, legacy, new() { NativeDraft = new() { CreationPending = true } }));
     }
 
+    [Theory]
+    [InlineData("  武汉映正科技有限公司  ", "", "", "", "武汉映正科技有限公司")]
+    [InlineData("", "阳光剧场", "5960897588", "123", "阳光剧场+5960897588")]
+    [InlineData("   ", " 阳光剧场 ", "", "123", "阳光剧场+123")]
+    [InlineData(null, "阳光剧场", "", "123", "历史手填机构")]
+    [InlineData("", "阳光剧场", "", "", "")]
+    [InlineData("", "", "123", "", "")]
+    public void PersonalOrganizationPrefersManualValueAndDoesNotPersistFallback(
+        string? manual, string name, string advertiser, string id, string expected)
+    {
+        var config = new KuaishouPersonalConfig
+        {
+            PersonalProductionOrganization = manual, CommitmentRecipientCompanyName = "历史手填机构",
+            KuaishouNickname = name, AdvertiserId = advertiser, KuaishouId = id
+        };
+        var form = KuaishouPersonalFormResolver.Resolve(config);
+        Assert.Equal(expected, form.ProductionOrg);
+        Assert.Equal(manual, config.PersonalProductionOrganization);
+        Assert.Equal("历史手填机构", config.CommitmentRecipientCompanyName);
+        if (expected.Length == 0)
+            Assert.Throws<InvalidOperationException>(() => KuaishouNativeDraftUpload.ResolveProductionOrganization(config, form, false));
+        else Assert.Equal(expected, KuaishouNativeDraftUpload.ResolveProductionOrganization(config, form, false));
+        Assert.Equal("历史手填机构", KuaishouNativeDraftUpload.ResolveProductionOrganization(config, form, true));
+    }
+
     [Fact]
     public void PersonalProducerAndProductionOrganizationUsePersonalAccountFields()
     {
@@ -188,7 +213,7 @@ public sealed class KuaishouNativeDraftTests
     }
 
     [Theory]
-    [InlineData(PublishPlatform.KuaishouPersonalRevenue, "测试剧场+12345", "个人导演", "个人编剧", "个人制片人", 1)]
+    [InlineData(PublishPlatform.KuaishouPersonalRevenue, "手填机构", "个人导演", "个人编剧", "个人制片人", 1)]
     [InlineData(PublishPlatform.KuaishouEnterpriseRevenue, "企业机构", "企业导演", "企业编剧", "企业制片人", 2)]
     public async Task NativeBaseInfoUsesTheSelectedEditionsAudienceAndCredits(PublishPlatform platform,
         string organization, string director, string screenwriter, string producer, int audience)
@@ -209,6 +234,7 @@ public sealed class KuaishouNativeDraftTests
             var config = new KuaishouPersonalConfig
             {
                 KuaishouNickname = "测试剧场", KuaishouId = "12345", ProductionOrganization = "企业机构",
+                PersonalProductionOrganization = "手填机构",
                 Username = "个人制片人", Gender = "女", NativeProducerName = "企业制片人", NativeProducerGender = "男",
                 DirectorInfoJson = personal ? """[{"name":"个人导演","gender":"女"}]""" : """[{"name":"企业导演","gender":"男"}]""",
                 ScreenwriterInfoJson = personal ? """[{"name":"个人编剧","gender":"男"}]""" : """[{"name":"企业编剧","gender":"女"}]""",

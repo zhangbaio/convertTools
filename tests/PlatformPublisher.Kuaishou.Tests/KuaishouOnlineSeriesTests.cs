@@ -117,7 +117,23 @@ public sealed class KuaishouOnlineSeriesTests
         Assert.Equal(writes, gateway.Writes);
     }
 
-    private sealed class RepairGateway(bool changed, bool lost) : IKuaishouKdjGateway
+    [Theory]
+    [InlineData(" 新机构 ", "新机构")]
+    [InlineData("  ", "阳光剧场+12345")]
+    public async Task PersonalRepairUsesResolvedOrganization(string manual, string expected)
+    {
+        var config = new KuaishouPersonalConfig
+        {
+            PersonalProductionOrganization = manual, KuaishouNickname = "阳光剧场", KuaishouId = "12345"
+        };
+        var service = new KuaishouOnlineSeriesService(config, PublishPlatform.KuaishouPersonalRevenue,
+            () => throw new NotSupportedException());
+        var gateway = new RepairGateway(false, false, expected);
+        await service.RepairAsync(gateway, [KuaishouOnlineSeriesService.Parse(gateway.Series)], (_, _) => { }, default);
+        Assert.Equal(1, gateway.Writes);
+    }
+
+    private sealed class RepairGateway(bool changed, bool lost, string organization = "新机构") : IKuaishouKdjGateway
     {
         public int Writes { get; private set; }
         public JsonElement Series => JsonSerializer.SerializeToElement(new
@@ -132,7 +148,7 @@ public sealed class KuaishouOnlineSeriesTests
                 data = new
                 {
                     seriesId = 22, miniSeriesTitle = "示例", seriesContentType = 2, coverImgKey = "original",
-                    productionOrg = Writes == 0 || lost ? "原机构" : "新机构", hasFilingNo = false,
+                    productionOrg = Writes == 0 || lost ? "原机构" : organization, hasFilingNo = false,
                     copyrightProofMaterialInfoList = new[] { new { materialType = 4 } },
                     miniSeriesTagIdList = new[] { 2 }, directorInfoList = Array.Empty<object>(), displayInfoList = Array.Empty<object>()
                 };
@@ -142,7 +158,7 @@ public sealed class KuaishouOnlineSeriesTests
             {
                 Assert.EndsWith("/update/baseInfo", url);
                 using var json = JsonDocument.Parse(body);
-                Assert.Equal("新机构", json.RootElement.GetProperty("productionOrg").GetString());
+                Assert.Equal(organization, json.RootElement.GetProperty("productionOrg").GetString());
                 Assert.Equal("original", json.RootElement.GetProperty("coverImgKey").GetString());
                 Writes++;
                 data = new { };

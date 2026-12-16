@@ -5,7 +5,7 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 /// <summary>
 /// 与短剧助手快手分账个人版上传前的配置解析一致：
 /// 下拉存的是代码值，页面和产物使用对应文案；制作形式 auto 按视频方向展开；
-/// 播出时间 today 取当天；制作机构由昵称和快手号拼接。
+/// 播出时间 today 取当天；个人版制作机构优先采用手填值，留空时拼接昵称和快手号。
 /// </summary>
 public static class KuaishouPersonalFormResolver
 {
@@ -52,14 +52,37 @@ public static class KuaishouPersonalFormResolver
         return form with { FreeEpisodeCount = free, UnlockCount = unlock };
     }
 
+    public static string PersonalOrganizationSetting(KuaishouPersonalConfig config)
+    {
+        if (config.PersonalProductionOrganization is { } value) return value.Trim();
+        // Older clients used the commitment recipient box for this setting.
+        var legacy = config.CommitmentRecipientCompanyName?.Trim();
+        return legacy is null or KuaishouPersonalConfig.DefaultRecipient or "北京晨钟科技有限公司" ? "" : legacy;
+    }
+
+    public static string ResolvePersonalOrganization(KuaishouPersonalConfig config) =>
+        ResolvePersonalOrganization(config, PersonalOrganizationSetting(config), config.KuaishouNickname);
+
+    public static string ResolvePersonalOrganization(KuaishouPersonalConfig config, string? manual, string? nickname)
+    {
+        if (!string.IsNullOrWhiteSpace(manual)) return manual.Trim();
+        var id = First(config.AdvertiserId, config.KuaishouId);
+        return string.IsNullOrWhiteSpace(nickname) || id.Length == 0 ? "" : $"{nickname.Trim()}+{id}";
+    }
+
+    internal const string MissingOrganization = "请在发布配置中填写制作机构，或补齐快手昵称并登录绑定快手 ID。";
+
     public static Resolved Resolve(
         KuaishouPersonalConfig config,
         int videoWidth = 0,
         int videoHeight = 0,
         DateTime? today = null)
     {
-        var nickname = (config.KuaishouNickname ?? string.Empty).Trim();
-        var kuaishouId = First(config.AdvertiserId, config.KuaishouId);
+        var nickname = config.KuaishouNickname?.Trim() ?? "";
+        var id = First(config.AdvertiserId, config.KuaishouId);
+        var organization = config.StoragePlatform == PlatformPublisher.Common.Models.PublishPlatform.KuaishouEnterpriseRevenue
+            ? (nickname.Length == 0 && id.Length == 0 ? "" : $"{nickname}+{id}")
+            : ResolvePersonalOrganization(config);
         var creditName = First(config.Username, config.RealName);
         var gender = First(config.Gender, "男");
         if (gender is not ("男" or "女")) gender = "男";
@@ -84,7 +107,7 @@ public static class KuaishouPersonalFormResolver
             First(config.BroadcastPlatform, "快手"),
             First(config.BroadcastChannel, "小屏APP"),
             ResolveBroadcastDate(mode, today ?? DateTime.Today),
-            string.IsNullOrWhiteSpace(nickname) && string.IsNullOrWhiteSpace(kuaishouId) ? string.Empty : $"{nickname}+{kuaishouId}",
+            organization,
             creditName,
             gender,
             ResolveUploadActors(null, config),

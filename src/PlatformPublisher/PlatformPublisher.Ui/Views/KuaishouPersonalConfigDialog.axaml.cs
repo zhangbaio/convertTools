@@ -45,6 +45,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         InitializeComponent();
         DetachedFromVisualTree += (_, _) => CancelLogin();
         LoginPhoneBox.TextChanged += (_, _) => UpdatePasswordHint();
+        NicknameBox.TextChanged += (_, _) => UpdateOrganizationPreview();
+        PersonalOrganizationBox.TextChanged += (_, _) => UpdateOrganizationPreview();
         _editableFields = ConfigurationTabs.Items.OfType<TabItem>()
             .SelectMany(tab => tab.GetLogicalDescendants())
             .OfType<Control>()
@@ -154,6 +156,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             AccessTokenBox.Text = stored.AccessToken;
         }
         _config = stored;
+        UpdateOrganizationPreview();
         UpdatePasswordHint();
         UpdateLoginStatus();
         if (clean) CaptureClean();
@@ -187,6 +190,8 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         TokenHeaderBox.Text = _config.TokenHeader;
 
         CommitmentRecipientBox.Text = _config.CommitmentRecipientCompanyName;
+        PersonalOrganizationBox.Text = KuaishouPersonalFormResolver.PersonalOrganizationSetting(_config);
+        UpdateOrganizationPreview();
 
         AverageDurationBox.Text = _config.AverageEpisodeMinutes;
         ProductionCostBox.Text = FirstNonEmpty(_config.ProductionCost, KuaishouPersonalConfig.DefaultProductionCost.ToString());
@@ -442,6 +447,17 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             _ => _platform,
         };
 
+    private void UpdateOrganizationPreview()
+    {
+        var personal = SelectedDirectoryPlatform() == PublishPlatform.KuaishouPersonalRevenue;
+        CommitmentRecipientBox.IsVisible = !personal;
+        PersonalOrganizationBox.IsVisible = OrganizationPreview.IsVisible = personal;
+        if (!personal) return;
+        var value = KuaishouPersonalFormResolver.ResolvePersonalOrganization(
+            _config, PersonalOrganizationBox.Text, NicknameBox.Text);
+        OrganizationPreview.Text = value.Length > 0 ? $"实际使用：{value}" : "请填写制作机构，或补齐快手昵称并登录绑定 ID。";
+    }
+
     private void LoadDirectoryValues(PublishPlatform platform)
     {
         _directoryPlatform = platform;
@@ -470,6 +486,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             return;
         _directoryDrafts[current] = (WorkDirectoryBox.Text ?? "", ArchiveDirectoryBox.Text ?? "");
         LoadDirectoryValues(selected);
+        UpdateOrganizationPreview();
     }
 
     private async void BrowseWorkDirectory_Click(object? sender, RoutedEventArgs e) =>
@@ -536,7 +553,10 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _config.AccessToken = AccessTokenBox.Text ?? string.Empty;
         _config.TokenHeader = TokenHeaderBox.Text?.Trim() ?? "Access-Token";
 
-        _config.CommitmentRecipientCompanyName = CommitmentRecipientBox.Text?.Trim() ?? string.Empty;
+        if (SelectedDirectoryPlatform() == PublishPlatform.KuaishouPersonalRevenue)
+            _config.PersonalProductionOrganization = PersonalOrganizationBox.Text?.Trim() ?? "";
+        else
+            _config.CommitmentRecipientCompanyName = CommitmentRecipientBox.Text?.Trim() ?? "";
 
         _config.AverageEpisodeMinutes = AverageDurationBox.Text?.Trim() ?? string.Empty;
         _config.ProductionCost = FirstNonEmpty(ProductionCostBox.Text, KuaishouPersonalConfig.DefaultProductionCost.ToString());

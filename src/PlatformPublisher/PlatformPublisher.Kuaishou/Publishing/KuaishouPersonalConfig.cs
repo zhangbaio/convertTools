@@ -45,7 +45,12 @@ public sealed class KuaishouPersonalConfig
     public string CommitmentPdfPath { get; set; } = string.Empty;
     public string CommitmentTemplateDocxPath { get; set; } = string.Empty;
     public string CommitmentSealPath { get; set; } = string.Empty;
-    public string CommitmentRecipientCompanyName { get; set; } = "北京晨创科技有限公司";
+    internal const string DefaultRecipient = "北京晨创科技有限公司";
+    public string CommitmentRecipientCompanyName { get; set; } = DefaultRecipient;
+
+    // null denotes a pre-migration account. Empty means the user selected automatic generation.
+    public string? PersonalProductionOrganization { get; set; }
+
     public string RealName { get; set; } = string.Empty;
     public string Gender { get; set; } = "男";
     public string KuaishouNickname { get; set; } = string.Empty;
@@ -609,6 +614,7 @@ public sealed class KuaishouPersonalConfig
     private static bool LooksConfigured(KuaishouPersonalConfig? config) =>
         config is not null && (
             config.LegacyImportCompleted || config.VideoMetadataEnabled ||
+            config.PersonalProductionOrganization != null ||
             !string.IsNullOrWhiteSpace(config.KuaishouNickname) ||
             !string.IsNullOrWhiteSpace(config.AdvertiserId) ||
             !string.IsNullOrWhiteSpace(config.KuaishouId) ||

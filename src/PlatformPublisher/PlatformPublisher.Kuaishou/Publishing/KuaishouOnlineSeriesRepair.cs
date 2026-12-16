@@ -32,9 +32,12 @@ public sealed partial class KuaishouOnlineSeriesService
                 var title = row.Title;
                 if (row.Organization)
                 {
-                    if (string.IsNullOrWhiteSpace(config.ProductionOrganization))
-                        throw new InvalidOperationException("未配置制作机构。");
-                    fields["productionOrg"] = config.ProductionOrganization.Trim();
+                    var personal = platform == PlatformPublisher.Common.Models.PublishPlatform.KuaishouPersonalRevenue;
+                    var organization = personal ? KuaishouPersonalFormResolver.ResolvePersonalOrganization(config)
+                        : config.ProductionOrganization?.Trim();
+                    if (string.IsNullOrWhiteSpace(organization))
+                        throw new InvalidOperationException(personal ? KuaishouPersonalFormResolver.MissingOrganization : "未配置制作机构。");
+                    fields["productionOrg"] = organization;
                 }
                 if (row.Letter)
                 {
