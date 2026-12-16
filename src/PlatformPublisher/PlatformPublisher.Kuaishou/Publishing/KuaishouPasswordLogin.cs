@@ -12,7 +12,10 @@ public sealed class KuaishouVerificationRequiredException(string message) : Inva
 
 internal sealed class KuaishouPasswordRejectedException(string message) : InvalidOperationException(message);
 
-public sealed record KuaishouLoginResult(string Nickname, string Company, string StatePath, DateTime SavedAtUtc);
+public sealed record KuaishouLoginResult(string Nickname, string Company, string StatePath, DateTime SavedAtUtc)
+{
+    internal KuaishouOperatorIdentity? Identity { get; init; }
+}
 
 public static class KuaishouPasswordLogin
 {
@@ -118,7 +121,8 @@ public static class KuaishouPasswordLogin
         var identity = new KuaishouOperatorIdentity(verified.UserId, verified.Nickname);
         var written = await SaveSessionAsync(path, cookies, stamp, ct,
             token => KuaishouPersonalConfig.BindIdentityAsync(job, identity, token, config.KuaishouNickname, nickname)).ConfigureAwait(false);
-        return new(verified.Nickname, verified.Company, path, written);
+        return new(verified.Nickname, verified.Company, path, written)
+            { Identity = identity with { HeadUrl = verified.HeadUrl } };
     }
 
     private static async Task<KuaishouCookieImport.VerifiedAccount> VerifyAccountAsync(

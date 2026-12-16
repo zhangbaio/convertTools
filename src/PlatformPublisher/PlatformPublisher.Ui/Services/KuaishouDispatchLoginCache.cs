@@ -54,6 +54,11 @@ internal sealed class KuaishouDispatchLoginCache
         }
     }
 
+    internal event Action<string, string, string?>? AvatarAvailable;
+
+    internal void OfferAvatar(string account, string userId, string? url) =>
+        AvatarAvailable?.Invoke(account, userId, url);
+
     public void ConfirmLogin(string account, string edition, KuaishouLoginResult login)
     {
         var snapshot = Capture(account, edition, login.StatePath);
@@ -72,6 +77,7 @@ internal sealed class KuaishouDispatchLoginCache
                     NotifyChanged();
                 }
             }
+            if (login.Identity is { } identity) OfferAvatar(account, identity.UserId, identity.HeadUrl);
         }
         Invalidated?.Invoke(account, edition);
     }

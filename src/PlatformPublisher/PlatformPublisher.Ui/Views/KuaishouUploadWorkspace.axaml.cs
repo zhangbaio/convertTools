@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Avalonia.Controls;
+using Avalonia.Media.Imaging;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -218,6 +219,9 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             _lease = lease;
             _viewModel = viewModel;
             _viewModel.KsSettleLoginRefresh.Updated += OnSidebarProbeCompleted;
+            _avatarCache = new KuaishouAvatarCache(Path.GetDirectoryName(services.GetRequiredService<PlatformDatabase>().Path)!);
+            _avatarLifetime = new CancellationTokenSource();
+            _viewModel.KsSettleLogins.AvatarAvailable += OnAvatarAvailable;
             _viewModel.KsSettleLogins.Invalidated += OnSidebarLoginInvalidated;
             _viewModel.ScanChanged += OnScanChanged;
             _viewModel.ScanSaved += OnScanSaved;
@@ -379,6 +383,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                     var identity = KuaishouAccountConfig.SidebarIdentity(account, configStore);
                     row.UpdateAccount(account, identity.Name, AccountSummary(account));
                     row.UserId = identity.UserId;
+                    BindAvatar(row);
                 }
                 row.UploadBadge = GetUploadBadge(account);
                 row.QueueStatus = ReadQueueStatus(account);
@@ -469,6 +474,55 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     {
         RefreshSidebarQueueStatuses(accountId);
         if (_active) RefreshSidebarLoginStatuses(accountId);
+    }
+
+    private KuaishouAvatarCache? _avatarCache;
+    private CancellationTokenSource? _avatarLifetime;
+    private readonly Dictionary<string, Bitmap> _avatars = new();
+    private readonly HashSet<string> _avatarReads = new();
+
+    private void BindAvatar(SidebarAccount row)
+    {
+        var uid = row.UserId;
+        row.Avatar = _avatars.GetValueOrDefault(uid);
+        if (row.Avatar == null && KuaishouAvatarCache.ValidUid(uid) && _avatarReads.Add(uid))
+            _ = LoadAvatarAsync(uid, null);
+    }
+
+    private void OnAvatarAvailable(string accountId, string uid, string? url)
+    {
+        var cache = _avatarCache;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (cache == null || cache != _avatarCache || _disposed) return;
+            // Password and queue logins can bind a previously empty profile.
+            if (!_sidebarAccounts.TryGetValue(accountId, out var row) || row.UserId != uid)
+                RefreshSidebar();
+            if (string.IsNullOrWhiteSpace(url) || !_sidebarAccounts.TryGetValue(accountId, out row) || row.UserId != uid)
+                return;
+            _ = LoadAvatarAsync(uid, url);
+        });
+    }
+
+    private async Task LoadAvatarAsync(string uid, string? url)
+    {
+        if (_avatarCache is not { } cache || _avatarLifetime is not { } lifetime) return;
+        var ct = lifetime.Token;
+        try
+        {
+            var bytes = await Task.Run(() => url == null ? cache.ReadAsync(uid, ct) : cache.RefreshAsync(uid, url, ct), ct);
+            if (bytes == null || _disposed || cache != _avatarCache || ct.IsCancellationRequested ||
+                url == null && _avatars.ContainsKey(uid)) return;
+            using var stream = new MemoryStream(bytes);
+            var image = new Bitmap(stream);
+            _avatars.Remove(uid, out var previous);
+            _avatars[uid] = image;
+            foreach (var row in _sidebarAccounts.Values)
+                if (row.UserId == uid) row.Avatar = image;
+            previous?.Dispose();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Trace.TraceWarning($"快手头像加载失败（{ex.GetType().Name}）"); }
     }
 
     private void OnScanSaved(string accountId)
@@ -859,6 +913,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         }
         if (_viewModel is not null)
         {
+            _viewModel.KsSettleLogins.AvatarAvailable -= OnAvatarAvailable;
             _viewModel.KsSettleLogins.Invalidated -= OnSidebarLoginInvalidated;
             _viewModel.ScanChanged -= OnScanChanged;
             _viewModel.ScanSaved -= OnScanSaved;
@@ -870,6 +925,14 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             _viewModel.Shutdown();
             _viewModel = null;
         }
+        _avatarLifetime?.Cancel();
+        _avatarLifetime?.Dispose();
+        _avatarLifetime = null;
+        _avatarCache = null;
+        foreach (var row in _sidebarAccounts.Values) row.Avatar = null;
+        foreach (var image in _avatars.Values) image.Dispose();
+        _avatars.Clear();
+        _avatarReads.Clear();
         _services?.Dispose();
         _services = null;
         _lease?.Dispose();
@@ -892,6 +955,13 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             set => SetProperty(ref _sequenceNumber, value);
         }
         public string Name => _name;
+        public string Initial => string.IsNullOrWhiteSpace(Name) ? "快" : System.Globalization.StringInfo.GetNextTextElement(Name.Trim());
+        private Bitmap? _avatar;
+        public Bitmap? Avatar
+        {
+            get => _avatar;
+            set => SetProperty(ref _avatar, value);
+        }
         public string UserId { get; set; } = "";
         private KuaishouUidBadge _uidBadge = KuaishouUidBadge.Empty;
         public KuaishouUidBadge UidBadge
@@ -924,7 +994,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         public void UpdateAccount(Account value, string name, string summary)
         {
             Account = value;
-            SetProperty(ref _name, name, nameof(Name));
+            if (SetProperty(ref _name, name, nameof(Name))) OnPropertyChanged(nameof(Initial));
             SetProperty(ref _summary, summary, nameof(Summary));
         }
 

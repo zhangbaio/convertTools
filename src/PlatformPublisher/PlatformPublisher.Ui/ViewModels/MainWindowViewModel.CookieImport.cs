@@ -28,6 +28,7 @@ public sealed partial class MainWindowViewModel
                 Save = async ct =>
                 {
                     await plan.Save(ct);
+                    KsSettleLogins.OfferAvatar(account.Id, verified.UserId, verified.HeadUrl);
                     KsSettleLogins.Invalidate(account.Id, KsSettleEdition(verified.Platform));
                     StatusMessage = $"已把快手账号「{verified.Nickname}」的 Cookie 导入到「{account.Name}」。";
                     ScanSaved?.Invoke(account.Id);

@@ -349,7 +349,7 @@ public partial class MainWindow : Window
         AccountRail.Classes.Set("animateAccountRail", animate);
         AccountRail.IsVisible = hasAccounts;
         // Reserve the number column and its spacing only for Kuaishou.
-        var expandedWidth = ExpandedSidebarWidth + (_activeNavTag == "kuaishou" ? 34 : 0);
+        var expandedWidth = ExpandedSidebarWidth + (_activeNavTag == "kuaishou" ? 62 : 0);
         AccountPanelHost.Width = expandedWidth;
         AccountPanelHost.IsHitTestVisible = showAccounts;
         if (!animate || !hasAccounts || showAccounts)

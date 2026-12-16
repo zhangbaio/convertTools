@@ -125,7 +125,7 @@ public sealed class KuaishouPersonalSessionService
                 expected = verified!;
                 firstScan = false;
                 nicknameAtLogin = null;
-                onSaved?.Report(new(verified!.Nickname, "", config.SessionAuthStatePath, stamp));
+                onSaved?.Report(new(verified!.Nickname, "", config.SessionAuthStatePath, stamp) { Identity = verified });
             });
     }
 
@@ -161,6 +161,7 @@ public sealed class KuaishouPersonalSessionService
                             return null;
                     }
                     profile = await profile.CompleteNameAsync(tab, token);
+                    profile = await profile.CompleteAvatarAsync(tab, token);
                     // Never associate a live tab's identity with another set of cookies.
                     using var before = JsonDocument.Parse(state);
                     using var after = JsonDocument.Parse(await context.StorageStateAsync().WaitAsync(token));

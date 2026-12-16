@@ -7,6 +7,29 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 
 internal sealed record KuaishouOperatorIdentity(string UserId, string Nickname)
 {
+    internal string? HeadUrl { get; init; }
+
+    internal static string? ReadHeadUrl(JsonElement data) =>
+        data.TryGetProperty("headUrl", out var url) && url.ValueKind == JsonValueKind.String
+            ? url.GetString()?.Trim() : null;
+
+    internal async Task<KuaishouOperatorIdentity> CompleteAvatarAsync(IPage tab, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(HeadUrl) || UserId.Length == 0) return this;
+        try
+        {
+            var url = await tab.EvaluateAsync<string>("""
+                () => {
+                    if (location.origin !== 'https://kdj.kuaishou.com') return '';
+                    const images = document.querySelectorAll('[class*="rightContent"] .pro-avatar img');
+                    return images.length === 1 ? images[0].currentSrc || images[0].src : '';
+                }
+                """).WaitAsync(TimeSpan.FromSeconds(1), ct);
+            return this with { HeadUrl = url };
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException) { return this; }
+    }
+
     public bool Matches(KuaishouOperatorIdentity expected) =>
         expected.UserId.Length > 0
             ? UserId == expected.UserId
@@ -102,7 +125,7 @@ internal sealed record KuaishouOperatorIdentity(string UserId, string Nickname)
 
             var id = data.TryGetProperty("userId", out var userId) ? userId.ToString().Trim() : "";
             var name = ReadName(data, id);
-            return id.Length > 0 || name.Length > 0 ? new(id, name) : null;
+            return id.Length > 0 || name.Length > 0 ? new(id, name) { HeadUrl = ReadHeadUrl(data) } : null;
         }
         catch (JsonException)
         {

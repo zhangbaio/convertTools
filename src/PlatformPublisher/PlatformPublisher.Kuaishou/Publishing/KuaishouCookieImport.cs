@@ -38,12 +38,13 @@ public static class KuaishouCookieImport
 
         public string UserId { get; }
         public string Nickname { get; }
+        internal string? HeadUrl { get; init; }
         public PublishPlatform Platform { get; }
         public string Company { get; }
         public KuaishouCookieRenewal Renewal { get; internal init; }
 
         internal VerifiedAccount WithRenewal(KuaishouCookieRenewal renewal) =>
-            new(UserId, Nickname, Platform, Company, _cookies) { Renewal = renewal };
+            new(UserId, Nickname, Platform, Company, _cookies) { Renewal = renewal, HeadUrl = HeadUrl };
 
         public async Task SaveAsync(string path, DateTime expectedWriteTime, CancellationToken ct, PublishJob? job = null,
             string? originalUid = null, string? originalName = null, bool replace = false)
@@ -121,7 +122,8 @@ public static class KuaishouCookieImport
         var platform = await ReadEditionAsync(http, ct);
         var company = platform == PublishPlatform.KuaishouEnterpriseRevenue
             ? Text(await ReadDataAsync(http, QualificationUrl, ct), "organizationName") : "";
-        return new(number.ToString(CultureInfo.InvariantCulture), nickname, platform, company, cookies);
+        return new(number.ToString(CultureInfo.InvariantCulture), nickname, platform, company, cookies)
+            { HeadUrl = KuaishouOperatorIdentity.ReadHeadUrl(profile) };
     }
 
     internal static async Task<PublishPlatform> ReadEditionAsync(HttpClient http, CancellationToken ct)

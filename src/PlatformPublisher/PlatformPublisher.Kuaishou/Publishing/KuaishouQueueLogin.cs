@@ -40,7 +40,7 @@ internal sealed class KuaishouQueueLogin(
             .ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(config.KuaishouId))
             await KuaishouPersonalConfig.BindIdentityAsync(account, identity, ct).ConfigureAwait(false);
-        Confirm(new(identity.Nickname, "", path, File.GetLastWriteTimeUtc(path)));
+        Confirm(new(identity.Nickname, "", path, File.GetLastWriteTimeUtc(path)) { Identity = identity });
         report("快手登录有效，已核对账号及分账类型。");
     }
 
@@ -103,10 +103,11 @@ internal sealed class KuaishouQueueLogin(
             if (status == KuaishouOperatorLoginStatus.AccountUnverified)
                 report("未能核对账号和分账类型，请检查网络或刷新页面。");
         });
+        var captured = new CapturedLogin();
         var saved = OperatingSystem.IsMacOS()
-            ? await WaitForScanAsync(token => browser.OpenLoginAsync(account, token, portal, progress, stopAfterSave: true),
+            ? await WaitForScanAsync(token => browser.OpenLoginAsync(account, token, portal, progress, stopAfterSave: true, onSaved: captured),
                 TimeSpan.FromSeconds(config.LoginTimeoutSeconds), ct).ConfigureAwait(false)
-            : await browser.OpenLoginAsync(account, ct, portal, progress, stopAfterSave: true).ConfigureAwait(false);
+            : await browser.OpenLoginAsync(account, ct, portal, progress, stopAfterSave: true, onSaved: captured).ConfigureAwait(false);
         if (!saved)
         {
             if (File.GetLastWriteTimeUtc(path) != stamp && File.Exists(path))
@@ -116,8 +117,14 @@ internal sealed class KuaishouQueueLogin(
             }
             throw new KuaishouQueueLoginException("登录窗口已关闭，尚未确认登录。请登录后重新执行队列。");
         }
-        Confirm(new(config.KuaishouNickname, "", path, File.GetLastWriteTimeUtc(path)));
+        Confirm(captured.Result ?? new(config.KuaishouNickname, "", path, File.GetLastWriteTimeUtc(path)));
         report("快手已确认登录，继续执行队列。");
+    }
+
+    private sealed class CapturedLogin : IProgress<KuaishouLoginResult>
+    {
+        public KuaishouLoginResult? Result { get; private set; }
+        public void Report(KuaishouLoginResult value) => Result = value;
     }
 
     internal static async Task<bool> WaitForScanAsync(Func<CancellationToken, Task<bool>> scan,

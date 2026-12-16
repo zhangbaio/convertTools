@@ -31,15 +31,18 @@ public sealed partial class MainWindowViewModel
                 return account == null || IsKuaishouPublishRunning(account.Id, platform) ? null : CookieImportJob(account, platform);
             });
             if (job == null || ct.IsCancellationRequested) return state;
+            var stored = KuaishouPersonalConfig.ReadPortableConfigSource(job);
+            if (stored.KuaishouId?.Trim() != profile.UserId ||
+                KuaishouPersonalConfig.ReadAuthStatePath(job) != file.Path ||
+                File.GetLastWriteTimeUtc(file.Path) != file.LastWriteUtc) return state;
+            KsSettleLogins.OfferAvatar(job.AccountId, profile.UserId, profile.HeadUrl);
             if (profile.Nickname.Length == 0)
             {
-                var stored = KuaishouPersonalConfig.ReadPortableConfigSource(job);
-                if (stored.KuaishouId?.Trim() != profile.UserId ||
-                    KuaishouOperatorIdentity.UsableName(stored.KuaishouNickname, profile.UserId) ||
-                    KuaishouPersonalConfig.ReadAuthStatePath(job) != file.Path) return state;
+                if (KuaishouOperatorIdentity.UsableName(stored.KuaishouNickname, profile.UserId)) return state;
                 var browser = await _kuaishouSessionService.ReadMissingNicknameAsync(file.Path, file.LastWriteUtc, ct);
                 if (browser == null || browser.UserId != profile.UserId) return state;
                 profile = browser;
+                KsSettleLogins.OfferAvatar(job.AccountId, profile.UserId, profile.HeadUrl);
             }
             if (await KuaishouPersonalConfig.RepairNicknameAsync(job, profile, file.Path, file.LastWriteUtc, ct))
                 await Dispatcher.UIThread.InvokeAsync(() =>
@@ -159,7 +162,7 @@ public sealed partial class MainWindowViewModel
                     target.Uid, target.Name, replace, ct);
             }
             KsSettleLogins.ConfirmLogin(receipt.AccountId, KsSettleEdition(scan.Platform),
-                new(scan.Identity.Nickname, "", receipt.Path, receipt.Stamp));
+                new(scan.Identity.Nickname, "", receipt.Path, receipt.Stamp) { Identity = scan.Identity });
             ScanSaved?.Invoke(receipt.AccountId);
             ScanChanged?.Invoke(receipt.AccountId);
             return receipt;
