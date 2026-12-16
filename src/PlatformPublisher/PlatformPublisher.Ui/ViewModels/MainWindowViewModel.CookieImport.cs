@@ -1,128 +1,127 @@
 using Avalonia.Controls;
 using PlatformPublisher.Common.Models;
+using PlatformPublisher.Desktop.Services;
 using PlatformPublisher.Desktop.Views;
 using PlatformPublisher.Kuaishou.Publishing;
-using GlobalAccountStore = ChannelsPublisher.Core.Services.AccountStore;
 using GlobalAccount = ChannelsPublisher.Core.Models.PublishAccount;
 
 namespace PlatformPublisher.Desktop.ViewModels;
 
 public sealed partial class MainWindowViewModel
 {
+    internal sealed record CookieImportPlan(string Message, bool Warning, Func<CancellationToken, Task> Save);
+
     internal async Task<GlobalAccount?> ShowKuaishouCookieImportAsync(Window owner)
     {
-        GlobalAccount? imported = null;
-        var confirmed = await KuaishouCookieImportDialog.ShowAsync(owner, verified =>
+        var account = _activeGlobalAccount;
+        if (account is null || account.KuaishouRemovedFromWorkspace)
         {
-            var plan = PrepareCookieImport(verified);
-            return (plan.Message, async ct => { imported = await plan.Save(ct); });
-        });
-        return confirmed ? imported : null;
-    }
-
-    private (string Message, Func<CancellationToken, Task<GlobalAccount>> Save) PrepareCookieImport(KuaishouCookieImport.VerifiedAccount verified)
-    {
-        var match = FindCookieImportAccount(verified);
-        if (match is null)
-            return ("确认后将新建独立账号档案，保留已有档案和任务记录。", ct => SaveNewCookieAccountAsync(verified, ct));
-
-        var path = ReadUniqueCookieImportAuthPath(match, verified.Platform);
-        var lastWrite = File.GetLastWriteTimeUtc(path);
-        return ($"确认后将更新账号「{match.Name}」的快手昵称和登录态。", async ct =>
-        {
-            if (FindCookieImportAccount(verified)?.Id != match.Id ||
-                ReadUniqueCookieImportAuthPath(match, verified.Platform) != path)
-                throw new InvalidOperationException("账号档案已变更，请重新验证。");
-            if (IsKuaishouAccountRunning(KuaishouRunKey(match.Id, verified.Platform)))
-                throw new InvalidOperationException("该账号正在执行任务，请稍后导入。");
-            await verified.SaveAsync(path, lastWrite, ct, CookieImportJob(match, verified.Platform));
-            KsSettleLogins.Invalidate(match.Id, KsSettleEdition(verified.Platform));
-            StatusMessage = $"快手账号「{verified.Nickname}」登录态已更新。";
-            return match;
-        });
-    }
-
-    private GlobalAccount? FindCookieImportAccount(KuaishouCookieImport.VerifiedAccount verified) =>
-        MatchCookieAccount(_globalAccountStore.Accounts, verified.Platform, verified.UserId, verified.Nickname,
-            account => KuaishouPersonalConfig.ReadPortableConfigSource(CookieImportJob(account, verified.Platform)));
-
-    internal static GlobalAccount? MatchCookieAccount(IEnumerable<GlobalAccount> accounts, PublishPlatform platform,
-        string userId, string nickname, Func<GlobalAccount, KuaishouPersonalConfig> read)
-    {
-        GlobalAccount? exact = null;
-        GlobalAccount? unbound = null;
-        var sameNameCount = 0;
-        foreach (var account in accounts)
-        {
-            if (account.KuaishouRemovedFromWorkspace ||
-                !KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var edition) ||
-                edition != platform) continue;
-
-            var config = read(account);
-            if (long.TryParse(config.KuaishouId, out var id) &&
-                id.ToString(System.Globalization.CultureInfo.InvariantCulture) == userId)
-            {
-                if (exact != null)
-                    throw new InvalidOperationException("多个同类型档案已绑定该快手 ID，请先核对账号配置。");
-                exact = account;
-            }
-
-            var name = string.IsNullOrWhiteSpace(config.KuaishouNickname) ? account.Name : config.KuaishouNickname;
-            if (!string.Equals(name.Trim(), nickname, StringComparison.Ordinal)) continue;
-            sameNameCount++;
-            if (string.IsNullOrWhiteSpace(config.KuaishouId)) unbound = account;
+            StatusMessage = "请先在左侧选择要导入 Cookie 的快手账号。";
+            return null;
         }
-        // A nickname alone can only identify a single unbound profile.
-        return exact ?? (sameNameCount == 1 ? unbound : null);
+        var target = $"导入到：{KuaishouAccountConfig.DisplayName(account)}（{KuaishouAccountEdition.Label(account.KuaishouAccountEdition)}）";
+        var confirmed = await KuaishouCookieImportDialog.ShowAsync(owner, target, verified =>
+        {
+            var plan = PlanCookieImport(account, _globalAccountStore.Accounts, verified, IsKuaishouPublishRunning);
+            return plan with
+            {
+                Save = async ct =>
+                {
+                    await plan.Save(ct);
+                    KsSettleLogins.Invalidate(account.Id, KsSettleEdition(verified.Platform));
+                    StatusMessage = $"已把快手账号「{verified.Nickname}」的 Cookie 导入到「{account.Name}」。";
+                    ScanSaved?.Invoke(account.Id);
+                    ScanChanged?.Invoke(account.Id);
+                }
+            };
+        });
+        return confirmed ? account : null;
     }
 
-    private async Task<GlobalAccount> SaveNewCookieAccountAsync(KuaishouCookieImport.VerifiedAccount verified, CancellationToken ct)
+    internal static CookieImportPlan PlanCookieImport(GlobalAccount account, IEnumerable<GlobalAccount> accounts,
+        KuaishouCookieImport.VerifiedAccount verified, Func<string, PublishPlatform, bool> running)
     {
-        ct.ThrowIfCancellationRequested();
-        if (FindCookieImportAccount(verified) is not null)
-            throw new InvalidOperationException("此账号已添加，请重新验证。");
+        var roster = accounts.ToArray();
+        var platform = verified.Platform;
+        var edition = EditionLabel(platform);
+        var typed = KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var accountPlatform);
+        bool Busy() => running(account.Id, platform) || typed && running(account.Id, accountPlatform);
+        if (Busy())
+            throw new InvalidOperationException("该账号正在执行任务，请停止任务后再导入。");
 
-        var account = await CreateCookieAccountAsync(_globalAccountStore, verified, ct);
-        KsSettleLogins.Invalidate(account.Id, KsSettleEdition(verified.Platform));
-        StatusMessage = $"快手账号「{account.Name}」已导入。";
-        return account;
+        var job = CookieImportJob(account, platform);
+        var config = KuaishouPersonalConfig.ReadPortableConfigSource(job);
+        var originalUid = config.KuaishouId ?? "";
+        var originalName = config.KuaishouNickname ?? "";
+        var boundUid = KuaishouOperatorIdentity.FromConfiguration(originalUid, null).UserId;
+        var replace = originalUid.Trim().Length > 0 && boundUid != verified.UserId;
+        var path = ReadUniqueCookieImportAuthPath(roster, account, platform);
+        var stamp = File.GetLastWriteTimeUtc(path);
+
+        var lines = new List<string>();
+        var warning = false;
+        if (replace)
+        {
+            warning = true;
+            lines.Add($"⚠ 此账号当前绑定快手号 {originalUid.Trim()}，Cookie 属于 {verified.UserId}。导入后改绑为 {verified.UserId}，" +
+                      "原登录态会被替换，已保存的登录账号和密码会清除。");
+        }
+        else if (boundUid.Length == 0)
+            lines.Add($"将绑定快手号 {verified.Nickname}（{verified.UserId}）。");
+        else
+            lines.Add("将更新此账号的登录态。");
+
+        if (!replace && KuaishouOperatorIdentity.UsableName(originalName, originalUid) && originalName.Trim() != verified.Nickname)
+            lines.Add($"昵称将从「{originalName.Trim()}」更新为「{verified.Nickname}」。");
+
+        var others = roster.Where(other => other.Id != account.Id && !other.KuaishouRemovedFromWorkspace &&
+                KuaishouAccountEdition.TryGetPlatform(other.KuaishouAccountEdition, out _) &&
+                BoundUid(other, platform) == verified.UserId)
+            .Select(other => $"「{KuaishouAccountConfig.DisplayName(other)}」").ToArray();
+        if (others.Length > 0)
+        {
+            warning = true;
+            lines.Add($"⚠ 快手号 {verified.UserId} 也绑定在{string.Join("", others)}，导入后多个档案会使用同一个快手号。");
+        }
+
+        if (!typed)
+        {
+            warning = true;
+            lines.Add($"⚠ 此账号未设置账号类型，Cookie 是{edition}。登录态按{edition}保存，请在「发布配置」中把账号类型设为{edition}。");
+        }
+        else if (accountPlatform != platform)
+        {
+            warning = true;
+            var current = EditionLabel(accountPlatform);
+            lines.Add($"⚠ Cookie 是{edition}，此账号是{current}。登录态按{edition}保存，请在「发布配置」中把账号类型改为{edition}，" +
+                      $"否则上传仍使用{current}的登录态。");
+        }
+
+        return new(string.Join(Environment.NewLine, lines), warning, async ct =>
+        {
+            if (Busy())
+                throw new InvalidOperationException("该账号正在执行任务，请停止任务后再导入。");
+            if (ReadUniqueCookieImportAuthPath(roster, account, platform) != path || File.GetLastWriteTimeUtc(path) != stamp)
+                throw new InvalidOperationException("此账号的登录态已被其他操作更新，请重新验证后再导入。");
+            await verified.SaveAsync(path, stamp, ct, job, originalUid, originalName, replace);
+        });
     }
 
-    internal static async Task<GlobalAccount> CreateCookieAccountAsync(GlobalAccountStore store,
-        KuaishouCookieImport.VerifiedAccount verified, CancellationToken ct)
+    private static string BoundUid(GlobalAccount account, PublishPlatform platform)
     {
-        var name = verified.Nickname;
-        if (store.Accounts.Any(item => item.Name == name))
-            name += $"（{verified.UserId}）";
-        var account = store.Add(name);
-        var path = KuaishouPersonalConfig.DefaultConfigPath(account.Id, verified.Platform);
         try
         {
-            var config = new KuaishouPersonalConfig
-            {
-                KuaishouId = verified.UserId,
-                AdvertiserId = verified.UserId,
-                KuaishouNickname = verified.Nickname,
-                UploadPortal = KuaishouOperatorPortal.Native,
-            };
-            var authPath = ReadCookieImportAuthPath(account, verified.Platform);
-            var lastWrite = File.GetLastWriteTimeUtc(authPath);
-            if (File.Exists(authPath))
-                throw new InvalidOperationException("新档案的登录态路径已存在，请重新验证后再导入。");
-            await config.SaveAsync(path, ct);
-            account.KuaishouAccountEdition = verified.Platform == PublishPlatform.KuaishouEnterpriseRevenue
-                ? KuaishouAccountEdition.Enterprise : KuaishouAccountEdition.Personal;
-            account.KuaishouPersonalConfigPath = account.KuaishouEnterpriseConfigPath = path;
-            store.Update(account);
-            await verified.SaveAsync(authPath, lastWrite, ct);
+            return KuaishouOperatorIdentity.FromConfiguration(
+                KuaishouPersonalConfig.ReadPortableConfigSource(CookieImportJob(account, platform)).KuaishouId, null).UserId;
         }
-        catch
+        catch (InvalidOperationException)
         {
-            store.Remove(account);
-            throw;
+            return "";
         }
-        return account;
     }
+
+    private static string EditionLabel(PublishPlatform platform) =>
+        platform == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版";
 
     private static PublishJob CookieImportJob(GlobalAccount account, PublishPlatform platform) => new()
     {
@@ -135,11 +134,14 @@ public sealed partial class MainWindowViewModel
     private static string ReadCookieImportAuthPath(GlobalAccount account, PublishPlatform platform) =>
         KuaishouPersonalConfig.ReadAuthStatePath(CookieImportJob(account, platform));
 
-    private string ReadUniqueCookieImportAuthPath(GlobalAccount account, PublishPlatform platform)
+    private string ReadUniqueCookieImportAuthPath(GlobalAccount account, PublishPlatform platform) =>
+        ReadUniqueCookieImportAuthPath(_globalAccountStore.Accounts, account, platform);
+
+    private static string ReadUniqueCookieImportAuthPath(IEnumerable<GlobalAccount> accounts, GlobalAccount account, PublishPlatform platform)
     {
         var path = Path.GetFullPath(ReadCookieImportAuthPath(account, platform));
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        foreach (var other in _globalAccountStore.Accounts)
+        foreach (var other in accounts)
         {
             if (other.Id == account.Id || !KuaishouAccountEdition.TryGetPlatform(other.KuaishouAccountEdition, out var otherPlatform))
                 continue;

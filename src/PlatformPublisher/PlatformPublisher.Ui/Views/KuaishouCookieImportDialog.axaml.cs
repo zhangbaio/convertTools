@@ -1,13 +1,16 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using PlatformPublisher.Common.Models;
+using PlatformPublisher.Desktop.ViewModels;
 using PlatformPublisher.Kuaishou.Publishing;
 
 namespace PlatformPublisher.Desktop.Views;
 
 public partial class KuaishouCookieImportDialog : Window
 {
-    private Func<KuaishouCookieImport.VerifiedAccount, (string Message, Func<CancellationToken, Task> Save)> _prepare = null!;
+    private static readonly IBrush WarningBrush = Brush.Parse("#B45309");
+    private Func<KuaishouCookieImport.VerifiedAccount, MainWindowViewModel.CookieImportPlan> _prepare = null!;
     private Func<CancellationToken, Task>? _save;
     private bool _busy;
 
@@ -22,14 +25,25 @@ public partial class KuaishouCookieImportDialog : Window
         };
     }
 
-    internal static Task<bool> ShowAsync(Window owner,
-        Func<KuaishouCookieImport.VerifiedAccount, (string Message, Func<CancellationToken, Task> Save)> prepare) =>
-        new KuaishouCookieImportDialog { _prepare = prepare }.ShowDialog<bool>(owner);
+    internal static Task<bool> ShowAsync(Window owner, string target,
+        Func<KuaishouCookieImport.VerifiedAccount, MainWindowViewModel.CookieImportPlan> prepare)
+    {
+        var dialog = new KuaishouCookieImportDialog { _prepare = prepare };
+        dialog.TargetText.Text = target;
+        return dialog.ShowDialog<bool>(owner);
+    }
+
+    private void ShowStatus(string text, bool warning = false)
+    {
+        ImportStatus.Text = text;
+        if (warning) ImportStatus.Foreground = WarningBrush;
+        else ImportStatus.ClearValue(TextBlock.ForegroundProperty);
+    }
 
     private void OnInputChanged(object? sender, TextChangedEventArgs e)
     {
         ResetPreview();
-        ImportStatus.Text = "";
+        ShowStatus("");
         UpdateControls();
     }
 
@@ -46,7 +60,7 @@ public partial class KuaishouCookieImportDialog : Window
         ResetPreview();
         _busy = true;
         UpdateControls();
-        ImportStatus.Text = "正在验证登录态…";
+        ShowStatus("正在验证登录态…");
         try
         {
             var verified = await KuaishouCookieImport.VerifyAsync(CookieInput.Text, CancellationToken.None);
@@ -58,15 +72,15 @@ public partial class KuaishouCookieImportDialog : Window
             Preview.IsVisible = true;
             var prepared = _prepare(verified);
             _save = prepared.Save;
-            ImportStatus.Text = prepared.Message;
+            ShowStatus(prepared.Message, prepared.Warning);
         }
         catch (InvalidOperationException ex)
         {
-            ImportStatus.Text = ex.Message;
+            ShowStatus(ex.Message, true);
         }
         catch (Exception)
         {
-            ImportStatus.Text = "暂时无法验证登录态，请稍后重试。";
+            ShowStatus("暂时无法验证登录态，请稍后重试。", true);
         }
         finally
         {
@@ -81,7 +95,7 @@ public partial class KuaishouCookieImportDialog : Window
             return;
         _busy = true;
         UpdateControls();
-        ImportStatus.Text = "正在保存登录态…";
+        ShowStatus("正在保存登录态…");
         try
         {
             await save(CancellationToken.None);
@@ -90,7 +104,7 @@ public partial class KuaishouCookieImportDialog : Window
         {
             _save = null;
             _busy = false;
-            ImportStatus.Text = ex is InvalidOperationException ? ex.Message : "登录态保存失败，请重新验证后重试。";
+            ShowStatus(ex is InvalidOperationException ? ex.Message : "登录态保存失败，请重新验证后重试。", true);
             UpdateControls();
             return;
         }

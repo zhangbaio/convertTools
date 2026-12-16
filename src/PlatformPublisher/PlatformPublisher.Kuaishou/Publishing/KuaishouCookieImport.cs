@@ -28,7 +28,8 @@ public static class KuaishouCookieImport
         public PublishPlatform Platform { get; }
         public string Company { get; }
 
-        public async Task SaveAsync(string path, DateTime expectedWriteTime, CancellationToken ct, PublishJob? job = null)
+        public async Task SaveAsync(string path, DateTime expectedWriteTime, CancellationToken ct, PublishJob? job = null,
+            string? originalUid = null, string? originalName = null, bool replace = false)
         {
             var state = JsonSerializer.Serialize(new
             {
@@ -42,8 +43,13 @@ public static class KuaishouCookieImport
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
             if (job is not null && job.Platform != Platform)
                 throw new InvalidOperationException("快手分账类型与所选账号不符。");
-            if (await KuaishouApiSession.SaveBrowserStateAsync(path, state, expectedWriteTime, ct,
-                job is null ? null : token => KuaishouPersonalConfig.BindIdentityAsync(job, new(UserId, Nickname), token, refreshNickname: true)) is null)
+            // A chosen profile accepts the cookie's identity; the UID observed at confirmation guards against concurrent edits.
+            Func<CancellationToken, Task>? bind = job is null ? null : originalUid is null
+                ? token => KuaishouPersonalConfig.BindIdentityAsync(job, new(UserId, Nickname), token, refreshNickname: true)
+                : token => KuaishouPersonalConfig.BindIdentityAsync(job, new(UserId, Nickname), token, originalName,
+                    Nickname, refreshNickname: true, replaceUid: replace ? originalUid : null, expectedUid: originalUid);
+            if (await KuaishouApiSession.SaveBrowserStateAsync(path, state, expectedWriteTime, ct, bind,
+                    protectPrevious: originalUid is not null) is null)
                 throw new InvalidOperationException("登录态已被其他操作更新，请重新验证后再导入。");
         }
     }
