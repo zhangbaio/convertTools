@@ -218,6 +218,14 @@ public sealed class ClientSettingsWorkflowConfigWriterTests
                     .Replace("\r\n", "\n", StringComparison.Ordinal),
             })
             .Should().Be(ClientSettingsDefaults.KuaishouPublishInfoPrompt);
+        var previous = ClientSettingsDefaults.KuaishouPublishInfoPrompt
+            .Replace("不得与原剧名相同，可与新剧名相同。", "不得与原剧名或新剧名相同。", StringComparison.Ordinal)
+            .ReplaceLineEndings("\r\n");
+        ClientSettingsStore.ResolveKuaishouPublishInfoPrompt(new ClientSettings
+            {
+                KuaishouPublishInfoPrompt = previous,
+            })
+            .Should().Be(ClientSettingsDefaults.KuaishouPublishInfoPrompt);
     }
 
     [Fact]

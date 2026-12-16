@@ -56,6 +56,7 @@ public sealed class KuaishouPublishInfoServiceTests
     public async Task RepairsOnlyFailedFieldsAndResolvesCandidateNumbersBeforeWriting()
     {
         var first = PublishPayload();
+        first["title"] = "灯火再亮起来";
         first["short_title"] = "太短";
         first["tags"] = JsonSerializer.SerializeToNode(new[] { "家庭", "乡村", "目录之外" });
         first["categories"] = JsonSerializer.SerializeToNode(new[] { 42 });
@@ -87,7 +88,7 @@ public sealed class KuaishouPublishInfoServiceTests
             var secondRetry = secondInput.RootElement.GetProperty("retry");
             Assert.Equal(new[] { "short_title", "tags", "categories" },
                 secondRetry.GetProperty("fields").EnumerateArray().Select(field => field.GetString()));
-            Assert.Equal("归途灯火", secondRetry.GetProperty("keep_fields").GetProperty("title").GetString());
+            Assert.Equal("灯火再亮起来", secondRetry.GetProperty("keep_fields").GetProperty("title").GetString());
 
             using var thirdInput = JsonDocument.Parse(UserPrompt(handler.Bodies[2]));
             var thirdRetry = thirdInput.RootElement.GetProperty("retry");
@@ -95,7 +96,7 @@ public sealed class KuaishouPublishInfoServiceTests
             Assert.Equal("灯火再亮起来", thirdRetry.GetProperty("keep_fields").GetProperty("short_title").GetString());
 
             var info = await File.ReadAllTextAsync(path);
-            Assert.Contains("新剧名：归途灯火", info);
+            Assert.Contains("新剧名：灯火再亮起来", info);
             Assert.Contains("短标题：灯火再亮起来", info);
             Assert.Contains("标签：家庭 乡村 年代", info);
             using var written = JsonDocument.Parse(await File.ReadAllTextAsync(
@@ -106,26 +107,34 @@ public sealed class KuaishouPublishInfoServiceTests
         finally { directory.Delete(recursive: true); }
     }
 
-    [Fact]
-    public async Task PreservedShortTitleRemainsValidWhenRepairingTheMainTitle()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AcceptsTheSameMainAndShortTitle(bool repairMainTitle)
     {
+        const string sharedTitle = "灯火再亮起来";
         var first = PublishPayload();
-        first["title"] = "无";
-        using var handler = new Replies(
-            Completion(first.ToJsonString()),
-            Completion("""{"title":"灯火再亮起来"}"""),
-            Completion("""{"title":"归途灯火"}"""));
+        first["title"] = repairMainTitle ? "无" : sharedTitle;
+        using var handler = repairMainTitle
+            ? new Replies(Completion(first.ToJsonString()), Completion(JsonSerializer.Serialize(new { title = sharedTitle })))
+            : new Replies(Completion(first.ToJsonString()));
         using var http = new HttpClient(handler);
         var directory = Directory.CreateTempSubdirectory("kuaishou-info-");
         try
         {
             var path = CreateInfo(directory.FullName);
             await PrepareAsync(directory.FullName, http);
-            using var thirdInput = JsonDocument.Parse(UserPrompt(handler.Bodies[2]));
-            var retry = thirdInput.RootElement.GetProperty("retry");
-            Assert.Equal("title", Assert.Single(retry.GetProperty("fields").EnumerateArray()).GetString());
-            Assert.Equal("灯火再亮起来", retry.GetProperty("keep_fields").GetProperty("short_title").GetString());
-            Assert.Contains("短标题：灯火再亮起来", await File.ReadAllTextAsync(path));
+            Assert.Equal(repairMainTitle ? 2 : 1, handler.Bodies.Count);
+            if (repairMainTitle)
+            {
+                using var input = JsonDocument.Parse(UserPrompt(handler.Bodies[1]));
+                var retry = input.RootElement.GetProperty("retry");
+                Assert.Equal("title", Assert.Single(retry.GetProperty("fields").EnumerateArray()).GetString());
+                Assert.Equal(sharedTitle, retry.GetProperty("keep_fields").GetProperty("short_title").GetString());
+            }
+            var info = await File.ReadAllTextAsync(path);
+            Assert.Contains($"新剧名：{sharedTitle}", info);
+            Assert.Contains($"短标题：{sharedTitle}", info);
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -377,6 +386,20 @@ public sealed class KuaishouPublishInfoServiceTests
         var issues = KuaishouPublishInfoService.Validate(shortSynopsis, config, "原来的剧名", "原来的简介。", true, true, "");
         Assert.Contains(issues, issue => issue.Contains("100–200", StringComparison.Ordinal));
         Assert.Contains(issues, issue => issue.Contains("短剧分类", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Validator_still_rejects_using_the_original_title_for_both_fields()
+    {
+        const string originalTitle = "原来的那部剧";
+        var payload = PublishPayload();
+        payload["title"] = originalTitle;
+        payload["short_title"] = originalTitle;
+
+        var issues = KuaishouPublishInfoService.Validate(Json(payload.ToJsonString()), new(),
+            originalTitle, "原来的简介。", true, true, "");
+
+        Assert.Equal(new[] { "新剧名不能与原剧名相同", "短标题不能与原剧名相同" }, issues);
     }
 
     [Fact]

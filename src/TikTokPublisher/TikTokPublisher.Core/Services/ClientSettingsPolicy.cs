@@ -504,6 +504,10 @@ public static class ClientSettingsPolicy
             : ClientSettingsDefaults.AiPublishInfoPrompt;
     }
 
+    private static readonly string KuaishouPublishInfoPromptWithDistinctShortTitle = ClientSettingsDefaults.KuaishouPublishInfoPrompt
+        .Replace("不得与原剧名相同，可与新剧名相同。", "不得与原剧名或新剧名相同。", StringComparison.Ordinal)
+        .Trim().ReplaceLineEndings("\n");
+
     /// <summary>
     /// 快手发布信息提示词为空时，沿用用户改过的旧「完整信息 System Prompt」，否则使用新默认值。
     /// </summary>
@@ -512,9 +516,10 @@ public static class ClientSettingsPolicy
         var current = settings.KuaishouPublishInfoPrompt?.Trim() ?? "";
         if (current.Length > 0)
         {
-            var normalized = current.Replace("\r\n", "\n", StringComparison.Ordinal);
+            var normalized = current.ReplaceLineEndings("\n");
             return normalized == ClientSettingsDefaults.KuaishouPublishInfoPromptPrevious.Trim().Replace("\r\n", "\n", StringComparison.Ordinal) ||
-                   normalized == ClientSettingsDefaults.KuaishouPublishInfoPromptBeforeStrictValidation.Trim().Replace("\r\n", "\n", StringComparison.Ordinal)
+                   normalized == ClientSettingsDefaults.KuaishouPublishInfoPromptBeforeStrictValidation.Trim().Replace("\r\n", "\n", StringComparison.Ordinal) ||
+                   normalized == KuaishouPublishInfoPromptWithDistinctShortTitle
                 ? ClientSettingsDefaults.KuaishouPublishInfoPrompt
                 : current;
         }

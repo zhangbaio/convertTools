@@ -226,7 +226,7 @@ public static class ClientSettingsDefaults
         你负责为快手分账短剧整理发布资料。根据 original_title 和 synopsis 生成适合发布表单的信息。以原简介为事实来源，写清主要人物、他们面临的难题和已有的情节转折。
 
         title：用 2 至 title_max_length 个汉字拟定新剧名。不得与原剧名相同，不使用标点、空格、字母或数字。如果 keep_existing_title 非空，原样保留该值。
-        short_title：写 6 至 16 个汉字，概括剧情看点。不得含空格，不得与原剧名或新剧名相同。
+        short_title：写 6 至 16 个汉字，概括剧情看点。不得含空格，不得与原剧名相同，可与新剧名相同。
         description：rewrite_description 为 true 时，根据 synopsis 原简介改写发布简介，默认 100–200 字（含标点），以句号结尾。保留主要人物、人物关系、关键冲突、因果和原作已有的转折，不添加人物、身份、关键事件或结局，不重复内容。rewrite_description 为 false 时省略 description。
         tags：从 tag_options 原样选择 3 个最贴合内容的短标签，不得重复。
         actors：根据 synopsis 提取最多两位主要角色，每项包含 roleName、actorName、gender。角色姓名不明确时使用原文支持的角色称谓。只有来源明确给出演员姓名时才填写 actorName。gender 只能填「男」「女」或空字符串。缺项留空，由程序匹配演员库。禁止编造姓名、署名或剧情。

@@ -194,7 +194,7 @@ public sealed class KuaishouPublishInfoService
 
             var candidate = JsonSerializer.SerializeToElement(merged);
             var issues = ValidateFields(candidate, originalTitle, sourceSynopsis, rewrite, autoFill, existingTitle,
-                catalog, existingAudience, keptFields.ContainsKey("short_title"));
+                catalog, existingAudience);
             if (issues.Count == 0)
             {
                 accepted = candidate;
@@ -277,11 +277,11 @@ public sealed class KuaishouPublishInfoService
         KuaishouSeriesCatalog? catalog = null,
         KuaishouFormOption? existingAudience = null) =>
         ValidateFields(payload, originalTitle, sourceSynopsis, rewrite, autoFill, existingTitle,
-            catalog, existingAudience, preserveShortTitle: false).Values.ToArray();
+            catalog, existingAudience).Values.ToArray();
 
     private static Dictionary<string, string> ValidateFields(
         JsonElement payload, string originalTitle, string sourceSynopsis, bool rewrite, bool autoFill,
-        string existingTitle, KuaishouSeriesCatalog? catalog, KuaishouFormOption? existingAudience, bool preserveShortTitle)
+        string existingTitle, KuaishouSeriesCatalog? catalog, KuaishouFormOption? existingAudience)
     {
         var issues = new Dictionary<string, string>(StringComparer.Ordinal);
         var title = Text(payload, "title", trim: false);
@@ -296,13 +296,6 @@ public sealed class KuaishouPublishInfoService
                 issues["short_title"] = $"短标题必须是 {ShortTitleMinLength}-{ShortTitleMaxLength} 个汉字";
             else if (SameText(shortTitle, originalTitle))
                 issues["short_title"] = "短标题不能与原剧名相同";
-            else if (!issues.ContainsKey("title") && SameText(shortTitle, title))
-            {
-                if (preserveShortTitle)
-                    issues["title"] = "新剧名不能与已通过校验的短标题相同";
-                else
-                    issues["short_title"] = "短标题不能与新剧名或原剧名相同";
-            }
             if (!TryReadOutputStrings(payload, "tags", out var tags) || tags.Count != 3)
                 issues["tags"] = "标签必须是包含 3 个非空字符串或有效候选编号的数组";
             else if (tags.Any(tag => tag.Contains('#') || tag.Contains('＃')))
