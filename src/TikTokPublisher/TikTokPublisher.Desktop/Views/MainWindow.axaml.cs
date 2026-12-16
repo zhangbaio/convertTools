@@ -154,7 +154,7 @@ public partial class MainWindow : Window
         bool TransferringBlocked() => _exitPending || _viewModel.IsQueueRunning || KuaishouWorkspace.HasActiveUploads ||
             _viewModel.DramaDownload.IsDownloading || _accountLoginAttempts.Count > 0;
         AccountSidebar.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, busy: TransferringBlocked);
-        KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync, TransferringBlocked, KuaishouWorkspace.RefreshCloudUploadLoginStates);
+        KuaishouWorkspace.FindControl<CloudConfigButtons>("CloudSync")?.Configure(_viewModel.SystemServices, KuaishouWorkspace.GetCloudConfigSectionAsync, TransferringBlocked, KuaishouWorkspace.RefreshCloudUploadLoginStates, KuaishouWorkspace.RepairCloudAccountAsync);
         _viewModel.SystemServices.ConfigImported += () =>
         {
             _viewModel.ReloadAccountsFromDisk();

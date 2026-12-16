@@ -67,6 +67,8 @@ public sealed partial class TikTokManagementConfigSyncService
         var parsed = SafeJson(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
         if (!response.IsSuccessStatusCode || ReadOk(parsed) is not true || parsed?["data"] is not JsonObject data)
             return new(false, false, null, ReadFailureMessage(response.StatusCode, parsed));
+        if (data["kuaishou"] is not (null or JsonObject))
+            return new(false, false, null, "快手云端备份信息格式无效。");
         return data["kuaishou"] is JsonObject value
             ? new(true, true, ReadMeta(value), "")
             : new(true, false, null, "");
@@ -190,13 +192,20 @@ public sealed partial class TikTokManagementConfigSyncService
             if (existing.StatusCode == HttpStatusCode.OK) continue;
             if (existing.StatusCode != HttpStatusCode.NotFound)
                 throw new IOException($"检查承诺函 PDF 失败（HTTP {(int)existing.StatusCode}）");
-            await using var stream = File.OpenRead(file.LocalPath);
-            var data = await ReadBoundedAsync(stream, KuaishouCloudConfigPdf.MaxBytes, ct).ConfigureAwait(false);
-            ValidateKuaishouPDF(data, file.Sha256);
+            byte[] data;
+            try
+            {
+                await using var stream = File.OpenRead(file.LocalPath);
+                data = await ReadBoundedAsync(stream, KuaishouCloudConfigPdf.MaxBytes, ct).ConfigureAwait(false);
+                ValidateKuaishouPDF(data, file.Sha256);
+            }
+            catch (IOException ex) { throw new InvalidDataException("本地承诺函 PDF 读取或校验失败。", ex); }
             using var request = CreateRequest(HttpMethod.Put, route);
             request.Content = new ByteArrayContent(data);
             request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/pdf");
             using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+            if ((int)response.StatusCode is 400 or 413 or 415 or 422)
+                throw new InvalidDataException("云端未接受该承诺函 PDF。");
             if (!response.IsSuccessStatusCode)
                 throw new IOException($"上传承诺函 PDF「{file.FileName}」失败（HTTP {(int)response.StatusCode}）");
             count++;

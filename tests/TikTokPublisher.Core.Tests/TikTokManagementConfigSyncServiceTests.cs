@@ -312,6 +312,80 @@ public sealed class TikTokManagementConfigSyncServiceTests
         section.Applied.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData("success", 1)]
+    [InlineData("changed", 0)]
+    [InlineData("missing", 0)]
+    [InlineData("cancel", 0)]
+    [InlineData("allSkipped", 0)]
+    public async Task PartialUploadChecksOldBackupAndNeverCommitsEmptyOrStaleData(string scenario, int expectedPuts)
+    {
+        var puts = 0;
+        var checks = 0;
+        var previous = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { wrappedKey = new byte[60] }));
+        var sha = Convert.ToHexString(SHA256.HashData(previous));
+        var payload = new KuaishouCloudConfigExport([1], 1)
+        {
+            Rows = [new("ok", "A", "personal", null, "", scenario == "allSkipped" ? "bad" : null),
+                    new("skip", "B", "personal", null, "", "invalid"),
+                    new("gone", "C", "personal", "abc", "", scenario == "allSkipped" ? "bad" : null)],
+            PDFs = [new("abc", "gone.pdf", Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")))],
+            MergeBackup = (old, oldKey, excluded, key, envelope) =>
+            {
+                old.Should().Equal(previous);
+                oldKey.Should().HaveCount(32);
+                excluded.Should().BeEquivalentTo(new[] { "skip", "gone" });
+                return "merged"u8.ToArray();
+            }
+        };
+        using var http = new HttpClient(new StubHandler(async request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/meta"))
+            {
+                checks++;
+                return Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
+                {
+                    ok = true, data = new { kuaishou = new { revision = scenario == "changed" ? checks : 1, sha256 = sha } }
+                }));
+            }
+            if (request.Method == HttpMethod.Head) return new HttpResponseMessage(HttpStatusCode.NotFound);
+            if (request.Method == HttpMethod.Get)
+            {
+                if (scenario == "missing") return new HttpResponseMessage(HttpStatusCode.NotFound);
+                using var buffer = new MemoryStream();
+                using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, true))
+                using (var stream = archive.CreateEntry("kuaishou.json").Open()) stream.Write(previous);
+                var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(buffer.ToArray()) };
+                response.Headers.Add("X-KS-Config-Revision", "1");
+                response.Headers.Add("X-KS-Config-Sha256", sha);
+                return response;
+            }
+            if (request.Method == HttpMethod.Post)
+            {
+                var content = new ByteArrayContent(new byte[request.Content!.Headers.ContentLength == 60 ? 32 : 92]);
+                content.Headers.ContentType = new("application/octet-stream");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            }
+            request.Method.Should().Be(HttpMethod.Put);
+            puts++;
+            using var zip = new ZipArchive(new MemoryStream(await request.Content!.ReadAsByteArrayAsync()));
+            using var reader = new StreamReader(zip.Entries.Single().Open());
+            (await reader.ReadToEndAsync()).Should().Be("merged");
+            return Json(HttpStatusCode.OK, """{"ok":true}""");
+        }));
+        var service = CreateService(http, kuaishou: new TestKuaishouSection { Exported = payload });
+        using var package = service.PrepareUpload(true);
+        if (scenario == "cancel")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.UploadAsync(package, new CancellationToken(true)));
+        else
+        {
+            var result = await service.UploadAsync(package);
+            result.Ok.Should().Be(expectedPuts == 1, result.Message);
+        }
+        puts.Should().Be(expectedPuts);
+        if (scenario == "allSkipped") checks.Should().Be(0);
+    }
+
     private sealed class TestKuaishouSection : IKuaishouCloudConfigSection
     {
         public byte[]? Read { get; private set; }

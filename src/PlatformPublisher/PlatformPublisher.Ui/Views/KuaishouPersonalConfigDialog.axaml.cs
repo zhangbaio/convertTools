@@ -158,6 +158,20 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         if (clean) CaptureClean();
     }
 
+    internal void ShowUploadIssue(string message, bool pdf)
+    {
+        ValidationText.Foreground = Avalonia.Media.Brushes.DarkOrange;
+        ValidationText.Text = pdf ? $"{message} · {CommitmentPdfBox.Text}" : message;
+        Control? field = pdf ? CommitmentPdfBox : message.Contains("凭据") ? LoginPhoneBox :
+            message.Contains("工程图") ? PersonalTemplateBox : null;
+        if (field == null) return;
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            field.Focus();
+            field.BringIntoView();
+        }, Avalonia.Threading.DispatcherPriority.Loaded);
+    }
+
     private void LoadValues()
     {
         _directoryPlatform = null;

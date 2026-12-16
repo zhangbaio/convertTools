@@ -70,16 +70,20 @@ public sealed partial class KuaishouCloudConfigTransfer(
 
     public KuaishouCloudConfigExport? Export() => ExportCore(null, null, true);
 
+    public KuaishouCloudConfigExport? ExportSelected(IReadOnlySet<string>? selection) => ExportCore(selection, null, true);
+
     private KuaishouCloudConfigExport? ExportCore(IReadOnlySet<string>? selection,
         List<LocalEntry>? local, bool secrets)
     {
-        var accounts = ReadAccounts()
+        var roster = ReadAccounts();
+        var accounts = roster
             .Where(account => selection == null || selection.Contains(account.Id))
             .Where(account => !account.KuaishouRemovedFromWorkspace && KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out _))
             .ToArray();
         if (accounts.Length == 0)
             return null;
         var catalog = templates.Load();
+        var rows = new List<CloudUploadRow>();
         var entries = new List<CloudAccount>();
         var logins = new List<KuaishouCloudLoginState.Snapshot>();
         var privateData = new List<KuaishouCloudLoginState.Snapshot>();
@@ -90,65 +94,105 @@ public sealed partial class KuaishouCloudConfigTransfer(
         var pdfs = new Dictionary<string, KuaishouCloudConfigPdf>(StringComparer.Ordinal);
         foreach (var account in accounts)
         {
-            if (!ValidAccountId(account.Id))
-                throw new InvalidOperationException("快手账号档案标识无效，请检查账号配置。");
-            var config = ReadConfig(account);
-            var edition = account.KuaishouAccountEdition.Trim().ToLowerInvariant();
-            var state = secrets ? KuaishouCloudLoginState.Read(AuthStatePath(account, edition)) : null;
-            KuaishouAccountEdition.TryGetPlatform(edition, out var platform);
-            var saved = credentials.Load(account.Id, platform);
-            if (string.IsNullOrWhiteSpace(saved.LoginPhone))
-                saved = credentials.Load(account.Id, KuaishouAccountEdition.Other(platform));
-            var hasCredentials = secrets && !string.IsNullOrWhiteSpace(saved.LoginPhone) && !string.IsNullOrEmpty(saved.LoginPassword)
-                && (string.IsNullOrWhiteSpace(config.LoginPhone) ||
-                    KuaishouPasswordLogin.NormalizePhone(config.LoginPhone) == KuaishouPasswordLogin.NormalizePhone(saved.LoginPhone));
-            if (state is not null || hasCredentials)
-                logins.Add(new(account.Id, edition, config.KuaishouId, state ?? [],
-                    hasCredentials ? saved.LoginPhone : null, hasCredentials ? saved.LoginPassword : null));
-            PdfReference? commitment = null;
-            if (!string.IsNullOrWhiteSpace(config.CommitmentPdfPath))
+            var checkingPdf = false;
+            try
             {
-                var path = config.CommitmentPdfPath;
-                var sha = ReadPdfHash(path) ?? throw new InvalidDataException($"账号「{account.Name}」的固定承诺函 PDF 不可用或超过 8 MB。");
-                commitment = new PdfReference(sha, Path.GetFileName(path));
-                pdfs.TryAdd(sha, new KuaishouCloudConfigPdf(sha, commitment.FileName, path));
-            }
-            var ai = CaptureAi(aiStore.Load(account.Id), platformAi, defaults);
-            var template = commitment is null ? ReadAsset(config.CommitmentTemplateDocxPath, true) : null;
-            var seal = template is null ? null : ReadAsset(config.CommitmentSealPath, false);
-            var accountSecrets = new KuaishouCloudLoginState.Snapshot(account.Id, edition, config.KuaishouId,
-                state ?? [], hasCredentials ? saved.LoginPhone : null, hasCredentials ? saved.LoginPassword : null)
-            {
-                TextKeys = ai.TextKeys, ImageKeys = ai.ImageKeys, Template = template, Seal = seal,
-                Download = privateData.Count == 0 ? download : null,
-                ImageTemplate = ReadImageTemplate(config, edition, defaults?.TiktokProjectImageTemplateRoot),
-            };
-            privateData.Add(accountSecrets);
-            if (local != null)
-                local.Add(new LocalEntry(accountSecrets with
+                if (!ValidAccountId(account.Id))
+                    throw new InvalidOperationException("快手账号档案标识无效，请检查账号配置。");
+                var config = ReadConfig(account);
+                var edition = account.KuaishouAccountEdition.Trim().ToLowerInvariant();
+                var state = secrets ? KuaishouCloudLoginState.Read(AuthStatePath(account, edition)) : null;
+                KuaishouAccountEdition.TryGetPlatform(edition, out var platform);
+                var saved = credentials.Load(account.Id, platform);
+                if (string.IsNullOrWhiteSpace(saved.LoginPhone))
+                    saved = credentials.Load(account.Id, KuaishouAccountEdition.Other(platform));
+                var hasCredentials = secrets && !string.IsNullOrWhiteSpace(saved.LoginPhone) && !string.IsNullOrEmpty(saved.LoginPassword)
+                    && (string.IsNullOrWhiteSpace(config.LoginPhone) ||
+                        KuaishouPasswordLogin.NormalizePhone(config.LoginPhone) == KuaishouPasswordLogin.NormalizePhone(saved.LoginPhone));
+                PdfReference? commitment = null;
+                if (!string.IsNullOrWhiteSpace(config.CommitmentPdfPath))
                 {
-                    // A local package can be imported one account at a time.
-                    Download = secrets ? download : null, TextKeys = secrets ? ai.TextKeys : null, ImageKeys = secrets ? ai.ImageKeys : null
-                }, commitment == null ? null : File.ReadAllBytes(config.CommitmentPdfPath)));
-            var missing = new List<string>();
-            if (state is null && !hasCredentials) missing.Add("登录信息");
-            if (commitment is null && template is null) missing.Add("承诺函");
-            if (ai.TextKeys.Count == 0 || ai.ImageKeys.Count == 0) missing.Add("AI 密钥");
-            if (missing.Count > 0) warnings.Add($"{account.Name} 缺少{string.Join("、", missing)}");
-            var key = VideoDedupTemplateAccount.ForKuaishou(account.Id);
-            entries.Add(new CloudAccount(
-                account.Id, account.Name, edition,
-                account.KuaishouPersonalAccount, account.KuaishouEnterpriseAccount,
-                ConfigFields(config),
-                aiStore.HasSettings(account.Id) || platformAi is not null || defaults is not null ? PortableAi(ai) : null,
-                _settings.TryLoad<bool>(account.Id, KuaishouVideoDedup.EnabledKey, out var enabled) && enabled,
-                catalog.SelectedTemplateId(key) is null ? null : catalog.DefaultFor(key), commitment,
-                KuaishouAccountDirectories.WorkRoot(account, platform),
-                KuaishouAccountDirectories.ArchiveSetting(account, platform, config.ArchiveRootDirectory)));
+                    var path = config.CommitmentPdfPath;
+                    checkingPdf = true;
+                    var file = new FileInfo(path);
+                    if (file.Length > KuaishouCloudConfigPdf.MaxBytes)
+                        throw new InvalidDataException($"固定承诺函 PDF 为 {file.Length / 1048576d:F2} MB，超过 8 MB 限制");
+                    var sha = ReadPdfHash(path) ?? throw new InvalidDataException("固定承诺函 PDF 格式无效或无法读取");
+                    commitment = new PdfReference(sha, Path.GetFileName(path));
+                    checkingPdf = false;
+                }
+                var ai = CaptureAi(aiStore.Load(account.Id), platformAi, defaults);
+                var template = commitment is null ? ReadAsset(config.CommitmentTemplateDocxPath, true) : null;
+                var seal = template is null ? null : ReadAsset(config.CommitmentSealPath, false);
+                var accountSecrets = new KuaishouCloudLoginState.Snapshot(account.Id, edition, config.KuaishouId,
+                    state ?? [], hasCredentials ? saved.LoginPhone : null, hasCredentials ? saved.LoginPassword : null)
+                {
+                    TextKeys = ai.TextKeys, ImageKeys = ai.ImageKeys, Template = template, Seal = seal,
+                    Download = privateData.Count == 0 ? download : null,
+                    ImageTemplate = ReadImageTemplate(config, edition, defaults?.TiktokProjectImageTemplateRoot),
+                };
+                if (local == null && JsonSerializer.SerializeToUtf8Bytes(accountSecrets, WireJson).Length > (4 << 20) - 2)
+                    throw new InvalidDataException("单个账号加密资料超过 4 MB，请缩小模板或印章");
+                if (local != null)
+                    local.Add(new LocalEntry(accountSecrets with
+                    {
+                        // A local package can be imported one account at a time.
+                        Download = secrets ? download : null, TextKeys = secrets ? ai.TextKeys : null, ImageKeys = secrets ? ai.ImageKeys : null
+                    }, commitment == null ? null : File.ReadAllBytes(config.CommitmentPdfPath)));
+                var missing = new List<string>();
+                if (state is null && !hasCredentials) missing.Add("登录信息");
+                if (commitment is null && template is null) missing.Add("承诺函");
+                if (ai.TextKeys.Count == 0 || ai.ImageKeys.Count == 0) missing.Add("AI 密钥");
+                var key = VideoDedupTemplateAccount.ForKuaishou(account.Id);
+                entries.Add(new CloudAccount(
+                    account.Id, account.Name, edition,
+                    account.KuaishouPersonalAccount, account.KuaishouEnterpriseAccount,
+                    ConfigFields(config),
+                    aiStore.HasSettings(account.Id) || platformAi is not null || defaults is not null ? PortableAi(ai) : null,
+                    _settings.TryLoad<bool>(account.Id, KuaishouVideoDedup.EnabledKey, out var enabled) && enabled,
+                    catalog.SelectedTemplateId(key) is null ? null : catalog.DefaultFor(key), commitment,
+                    KuaishouAccountDirectories.WorkRoot(account, platform),
+                    KuaishouAccountDirectories.ArchiveSetting(account, platform, config.ArchiveRootDirectory)));
+                if (state is not null || hasCredentials)
+                    logins.Add(new(account.Id, edition, config.KuaishouId, state ?? [],
+                        hasCredentials ? saved.LoginPhone : null, hasCredentials ? saved.LoginPassword : null));
+                privateData.Add(accountSecrets);
+                if (missing.Count > 0) warnings.Add($"{account.Name} 缺少{string.Join("、", missing)}");
+                if (commitment != null)
+                    pdfs.TryAdd(commitment.Sha256, new(commitment.Sha256, commitment.FileName, config.CommitmentPdfPath));
+                var display = string.IsNullOrWhiteSpace(config.KuaishouNickname) ? account.Name : config.KuaishouNickname.Trim();
+                rows.Add(new(account.Id, display, edition, commitment?.Sha256,
+                    (commitment != null ? "固定 PDF" : template != null ? "承诺函模板" : "无承诺函") +
+                    (state == null ? " · 无本地登录态" : " · 含登录态") +
+                    (hasCredentials ? " · 含登录密码" : "") +
+                    (missing.Contains("AI 密钥") ? " · 缺少 AI 密钥" : "")));
+            }
+            catch (Exception ex) when (local == null && ex is IOException or UnauthorizedAccessException or
+                InvalidDataException or InvalidOperationException or JsonException or CryptographicException or ArgumentException or NotSupportedException)
+            {
+                var reason = ex switch
+                {
+                    FileNotFoundException or DirectoryNotFoundException => checkingPdf ? "固定承诺函 PDF 不存在" : "配置附件不存在",
+                    UnauthorizedAccessException => "没有读取文件的权限",
+                    InvalidDataException => ex.Message,
+                    CryptographicException => "账号凭据解密失败",
+                    InvalidOperationException when ex.Message.Contains("解密") => "账号凭据解密失败",
+                    JsonException or InvalidOperationException { InnerException: JsonException } => "账号配置格式损坏",
+                    _ => "无法读取账号配置或附件，请检查发布配置"
+                };
+                rows.Add(new(account.Id, account.Name, account.KuaishouAccountEdition, null, "", reason, checkingPdf));
+            }
         }
+        if (local == null && rows.Any(r => r.Problem != null))
+            warnings.Add($"自动跳过 {rows.Count(r => r.Problem != null)} 个异常账号。");
+        var reserved = roster.Select(a => a.Id).Except(entries.Select(a => a.Id), StringComparer.OrdinalIgnoreCase)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var package = new Package(Version, entries.ToArray());
         return new KuaishouCloudConfigExport(JsonSerializer.SerializeToUtf8Bytes(package, WireJson), entries.Count)
         {
+            Rows = rows,
+            MergeBackup = (previous, previousKey, excluded, key, envelope) =>
+                MergeUpload(entries, privateData, previous, previousKey, reserved.Union(excluded).ToHashSet(StringComparer.OrdinalIgnoreCase), key, envelope),
             PDFs = pdfs.Values.ToArray(),
             PersonalCount = entries.Count(item => item.Edition == "personal"),
             LoginStateCount = logins.Count(item => item.State.Length > 0),

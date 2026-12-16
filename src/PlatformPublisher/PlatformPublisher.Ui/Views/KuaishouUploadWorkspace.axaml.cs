@@ -725,6 +725,18 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             YunfanClientSettingsRepository.Shared);
     }
 
+    public async Task RepairCloudAccountAsync(TikTokPublisher.Core.Services.CloudUploadRow row)
+    {
+        if (_disposed || Owner is not { } owner || !await TryLeaveAsync(owner)) return;
+        var account = WorkspaceAccounts.SingleOrDefault(a => a.Id == row.Id && string.Equals(a.KuaishouAccountEdition, row.Edition, StringComparison.OrdinalIgnoreCase));
+        if (account == null) throw new InvalidOperationException("该账号已变化，请重新检测。");
+        AccountSearch.Text = "";
+        SelectAccount(account);
+        if (AccountList.SelectedItem is { } selected) AccountList.ScrollIntoView(selected);
+        await ShowPageAsync("config");
+        Configuration.ShowUploadIssue(row.Problem ?? "", row.PdfProblem);
+    }
+
     public void RefreshCloudConfig()
     {
         if (_accounts is null || _viewModel is null || _disposed)

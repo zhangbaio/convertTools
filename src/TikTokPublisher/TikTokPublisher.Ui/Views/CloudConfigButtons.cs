@@ -17,6 +17,7 @@ public sealed partial class CloudConfigButtons : UserControl
     private SystemServicesViewModel? _vm;
     private Func<Task<IKuaishouCloudConfigSection>>? _kuaishou;
     private Action? _refreshKuaishouLogins;
+    private Func<CloudUploadRow, Task>? _repairAccount;
     private bool _refreshing;
     private bool _busy;
     private bool _hasBackup;
@@ -47,12 +48,13 @@ public sealed partial class CloudConfigButtons : UserControl
         UpdateButtons();
     }
 
-    public void Configure(SystemServicesViewModel vm, Func<Task<IKuaishouCloudConfigSection>>? kuaishou = null, Func<bool>? busy = null, Action? refreshKuaishouLogins = null)
+    public void Configure(SystemServicesViewModel vm, Func<Task<IKuaishouCloudConfigSection>>? kuaishou = null, Func<bool>? busy = null, Action? refreshKuaishouLogins = null, Func<CloudUploadRow, Task>? repairAccount = null)
     {
         if (_vm is not null) _vm.PropertyChanged -= OnServicesChanged;
         _vm = vm;
         _kuaishou = kuaishou;
         _refreshKuaishouLogins = refreshKuaishouLogins;
+        _repairAccount = repairAccount;
         _tasksRunning = busy;
         _platform = kuaishou is null ? "TikTok" : "快手";
         vm.PropertyChanged += OnServicesChanged;
@@ -102,7 +104,8 @@ public sealed partial class CloudConfigButtons : UserControl
             var ks = _kuaishou is not null;
             if (upload && ks) _refreshKuaishouLogins?.Invoke();
             var service = new TikTokManagementConfigSyncService(ks ? await _kuaishou!() : null);
-            if (upload) await SystemServicesView.UploadCloudConfigAsync(owner, vm, service, ks);
+            if (upload && ks && owner != null) await KuaishouUploadReview.RunAsync(owner, vm, service, _repairAccount);
+            else if (upload) await SystemServicesView.UploadCloudConfigAsync(owner, vm, service, ks);
             else await SystemServicesView.DownloadCloudConfigAsync(owner, vm, service, ks);
         }
         catch (OperationCanceledException) { }

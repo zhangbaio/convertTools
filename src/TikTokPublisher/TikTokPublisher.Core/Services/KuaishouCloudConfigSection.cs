@@ -5,8 +5,16 @@ public sealed record KuaishouCloudConfigPdf(string Sha256, string FileName, stri
     public const int MaxBytes = 8 << 20;
 }
 
+public sealed record CloudUploadRow(string Id, string Name, string Edition, string? PdfHash,
+    string Details, string? Problem = null, bool PdfProblem = false);
+
+public delegate byte[] MergeKuaishouBackup(byte[]? previous, byte[]? previousKey,
+    IReadOnlySet<string> excluded, byte[] key, byte[] envelope);
+
 public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
 {
+    public IReadOnlyList<CloudUploadRow> Rows { get; init; } = [];
+    public MergeKuaishouBackup? MergeBackup { get; init; }
     public IReadOnlyList<KuaishouCloudConfigPdf> PDFs { get; init; } = [];
     public int LoginStateCount { get; init; }
     public int CredentialCount { get; init; }
@@ -214,6 +222,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
 public interface IKuaishouCloudConfigSection
 {
     KuaishouCloudConfigExport? Export();
+    KuaishouCloudConfigExport? ExportSelected(IReadOnlySet<string>? selection) => Export();
     KuaishouCloudConfigRestore PrepareRestore(byte[] data);
     Task<KuaishouCloudConfigRestore> PrepareRestoreAsync(byte[] data,
         Func<string, CancellationToken, Task<byte[]>> downloadPdf, CancellationToken ct) =>

@@ -741,6 +741,60 @@ public sealed class KuaishouCloudConfigTransferTests
         public void Update(Action<TikTokPublisher.Core.Models.ClientSettings> update) => update(Settings);
     }
 
+    [Fact]
+    public void InvalidPdfSkipsOnlyItsAccountAndRetryPreservesOtherEncryptedEntries()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-merge-");
+        try
+        {
+            var old = new Fixture(root.CreateSubdirectory("old").FullName);
+            var current = new Fixture(root.CreateSubdirectory("current").FullName);
+            var path = Path.Combine(root.FullName, "bad.pdf");
+            var oldPdf = Path.Combine(root.FullName, "old.pdf");
+            File.WriteAllText(oldPdf, "%PDF-1.4");
+            foreach (var id in new[] { "good", "bad", "remote" })
+            {
+                var account = new PublishAccount { Id = id, Name = id, KuaishouAccountEdition = "personal" };
+                old.Add(account, new KuaishouPersonalConfig { KuaishouNickname = "old-" + id,
+                    CommitmentPdfPath = id == "bad" ? oldPdf : "" });
+                if (id != "remote")
+                    current.Add(account, new KuaishouPersonalConfig { KuaishouNickname = "new-" + id,
+                        CommitmentPdfPath = id == "bad" ? path : "" });
+            }
+            old.Credentials.Save("bad", PublishPlatform.KuaishouPersonalRevenue,
+                new KuaishouCredentials("", "", "", "") { LoginPhone = "13800000000", LoginPassword = "fixture-secret" });
+            var original = old.Transfer.Export()!.ProtectForAccount!(new byte[32], new byte[60]);
+            var export = current.Transfer.Export()!;
+            Assert.Equal(1, export.AccountCount);
+            Assert.Empty(export.PDFs);
+            Assert.True(Assert.Single(export.Rows, r => r.Problem != null).PdfProblem);
+            var merged = export.MergeBackup!(original, new byte[32], new HashSet<string> { "bad" }, new byte[32], new byte[60]);
+            var text = Encoding.UTF8.GetString(merged);
+            Assert.Contains("new-good", text);
+            Assert.Contains("old-remote", text);
+            Assert.Contains("old-bad", text);
+            Assert.DoesNotContain("new-bad", text);
+            Assert.Contains("old.pdf", text);
+            Assert.Contains("\"credentialCount\":1", text);
+            Assert.DoesNotContain("fixture-secret", text);
+            File.WriteAllText(path, "invalid");
+            var selected = new HashSet<string> { "bad" };
+            Assert.Equal(0, current.Transfer.ExportSelected(selected)!.AccountCount);
+            using (var file = File.Create(path)) file.SetLength((8 << 20) + 1);
+            Assert.Contains("8 MB", current.Transfer.ExportSelected(selected)!.Rows.Single().Problem);
+            File.WriteAllText(path, "%PDF-1.4");
+            var retry = current.Transfer.ExportSelected(selected)!;
+            Assert.Equal("bad", Assert.Single(retry.Rows).Id);
+            var restored = retry.MergeBackup!(merged, new byte[32], new HashSet<string>(), new byte[32], new byte[60]);
+            var final = Encoding.UTF8.GetString(restored);
+            Assert.Contains("new-good", final);
+            Assert.Contains("old-remote", final);
+            Assert.Contains("new-bad", final);
+            Assert.DoesNotContain("old-bad", final);
+        }
+        finally { root.Delete(true); }
+    }
+
     private sealed class Fixture
     {
         private readonly PlatformDatabase _db;

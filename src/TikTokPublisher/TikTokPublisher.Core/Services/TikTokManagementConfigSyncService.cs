@@ -59,6 +59,9 @@ public sealed class TikTokConfigUploadPackage : IDisposable
         Kuaishou = kuaishou;
     }
 
+    public string? UploadScope => AccountScope == null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AccountScope)));
+    public IReadOnlyList<CloudUploadRow> Accounts { get; internal set; } = [];
+    internal MergeKuaishouBackup? MergeBackup { get; set; }
     public bool Ok { get; }
     public string Summary { get; }
     public string Message { get; }
@@ -75,6 +78,7 @@ public sealed class TikTokConfigUploadPackage : IDisposable
             return;
         _disposed = true;
         ProtectForAccount = null;
+        MergeBackup = null;
         if (string.IsNullOrWhiteSpace(PackagePath))
             return;
         try
@@ -125,7 +129,7 @@ public sealed partial class TikTokManagementConfigSyncService
 
     public TikTokConfigUploadPackage PrepareUpload() => PrepareUpload(kuaishouOnly: false);
 
-    public TikTokConfigUploadPackage PrepareUpload(bool kuaishouOnly)
+    public TikTokConfigUploadPackage PrepareUpload(bool kuaishouOnly, IReadOnlySet<string>? selection = null)
     {
         var authError = DescribeAuthError();
         if (authError is not null)
@@ -138,10 +142,12 @@ public sealed partial class TikTokManagementConfigSyncService
         {
             if (kuaishouOnly)
             {
-                var ks = _kuaishou?.Export();
+                var ks = _kuaishou?.ExportSelected(selection);
                 if (ks is null) return new(false, "", "本机没有可上传的快手账号配置。", null);
                 return new(true, $"{ks.Summary}承诺函 PDF {ks.PDFs.Count} 份。{ks.Readiness}", "", null, ks.Data)
                 {
+                    Accounts = ks.Rows,
+                    MergeBackup = ks.MergeBackup,
                     KuaishouPDFs = ks.PDFs,
                     AccountScope = CurrentScope(),
                     ProtectForAccount = ks.ProtectForAccount
@@ -160,6 +166,8 @@ public sealed partial class TikTokManagementConfigSyncService
                 summary += Environment.NewLine + $"快手承诺函 PDF {kuaishou.PDFs.Count} 份，云端已有的文件会跳过。";
             return new TikTokConfigUploadPackage(true, summary, "", packagePath, kuaishou?.Data)
             {
+                Accounts = kuaishou?.Rows ?? [],
+                MergeBackup = kuaishou?.MergeBackup,
                 KuaishouPDFs = kuaishou?.PDFs ?? [],
                 AccountScope = CurrentScope(),
                 ProtectForAccount = kuaishou?.ProtectForAccount
@@ -188,6 +196,8 @@ public sealed partial class TikTokManagementConfigSyncService
         try
         {
             var bytes = package.PackagePath is { } path ? await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false) : [];
+            if (package.MergeBackup != null)
+                return await UploadMergedAsync(package, bytes, ct).ConfigureAwait(false);
             var route = package.Kuaishou is null ? "/client-api/tt/config" : CombinedConfigRoute;
             var uploaded = 0;
             if (package.Kuaishou is not null)
@@ -228,6 +238,10 @@ public sealed partial class TikTokManagementConfigSyncService
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return new(false, "上传配置超时");
+        }
+        catch (Exception ex) when (ex is CryptographicException or System.Text.Json.JsonException or FormatException)
+        {
+            return new(false, "无法验证云端备份，未提交配置。请核对软件账号和备份版本。");
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or InvalidDataException)
         {
