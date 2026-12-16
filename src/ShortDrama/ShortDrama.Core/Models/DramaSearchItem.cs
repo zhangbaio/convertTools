@@ -10,4 +10,7 @@ public sealed record DramaSearchItem(
     string Author = "",
     string PublishTime = "",
     int FavoriteCount = 0,
-    int PlayCount = 0);
+    int PlayCount = 0)
+{
+    public decimal? Rating { get; init; }
+}

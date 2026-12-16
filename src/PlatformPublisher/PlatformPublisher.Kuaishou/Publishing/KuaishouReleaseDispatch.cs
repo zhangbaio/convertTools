@@ -4,13 +4,15 @@ using ShortDrama.Core.Models;
 namespace PlatformPublisher.Kuaishou.Publishing;
 
 internal enum KuaishouReleaseMatch { Eligible, Excluded, MissingData }
-internal enum KuaishouReleaseStage { Pending, Reserved, Queued, Running, Completed, Failed, Skipped }
+internal enum KuaishouReleaseStage { Pending, Reserved, Queued, Running, Completed, Failed, Skipped, WaitingLogin }
 internal enum KuaishouReleaseResult { Pending, Uploaded, UploadFailed, Finished, Failed }
 
 internal sealed record KuaishouReleaseFilters(int? MinimumEpisodes, int? MaximumEpisodes,
     int? MinimumPlays, int? MinimumFavorites, string IncludeCategories, string ExcludeCategories,
     string ExcludeAuthors, string ExcludeKeywords)
 {
+    public decimal? MinimumRating { get; init; }
+    public decimal? MaximumRating { get; init; }
     public static KuaishouReleaseFilters Empty { get; } = new(null, null, null, null, "", "", "", "");
 
     public KuaishouReleaseMatch Evaluate(DramaSearchItem drama) => Inspect(drama).Match;
@@ -23,6 +25,10 @@ internal sealed record KuaishouReleaseFilters(int? MinimumEpisodes, int? Maximum
         var keywords = Words(ExcludeKeywords);
         if (drama.EpisodeTotal > 0 && (drama.EpisodeTotal < MinimumEpisodes || drama.EpisodeTotal > MaximumEpisodes))
             return (KuaishouReleaseMatch.Excluded, "总集数超出范围");
+        if (drama.Rating < MinimumRating || drama.Rating > MaximumRating)
+            return (KuaishouReleaseMatch.Excluded, "评分超出范围");
+        if ((MinimumRating.HasValue || MaximumRating.HasValue) && drama.Rating is null)
+            return (KuaishouReleaseMatch.MissingData, "缺少评分");
         if (drama.PlayCount > 0 && drama.PlayCount < MinimumPlays)
             return (KuaishouReleaseMatch.Excluded, "播放量未达门槛");
         if (drama.FavoriteCount > 0 && drama.FavoriteCount < MinimumFavorites)
@@ -61,8 +67,22 @@ internal sealed record KuaishouReleaseFilters(int? MinimumEpisodes, int? Maximum
 }
 
 internal sealed record KuaishouReleaseOptions(string Source, bool Ai, bool Manga, string[] AccountIds,
-    KuaishouReleaseFilters Filters, int RefreshSeconds = 120, bool RunAfterImport = true, int FailureLimit = 5)
+    KuaishouReleaseFilters Filters, int RefreshSeconds = 600, bool RunAfterImport = true, int FailureLimit = 3)
 {
+    public TimeSpan DayStart { get; init; } = TimeSpan.FromHours(8);
+    public int ConfirmSeconds { get; init; } = 60;
+    public int EnterpriseQuota { get; init; } = 20;
+    public int PersonalQuota { get; init; } = 5;
+    public int BatchSize { get; init; } = 5;
+    public int MaxAttempts { get; init; } = 2;
+    public bool RoundRobin { get; init; }
+    public string Strategy { get; init; } = "first_seen";
+    public bool SkipManual { get; init; } = true;
+    public bool Force { get; init; }
+    public string[] Steps { get; init; } = ["download", "rewrite_info", "generate_poster", "generate_project_images",
+        "auto_fill_info", "upload_series", "auto_archive"];
+    public DateTime BusinessStart(DateTimeOffset now) => (now.LocalDateTime - DayStart).Date + DayStart;
+
     public static KuaishouReleaseOptions Default { get; } = new("playlet", true, false, [], KuaishouReleaseFilters.Empty);
     public bool Includes(string kind) => kind == "aiju" ? Ai : Manga;
 }
@@ -105,6 +125,11 @@ internal sealed record KuaishouReleaseAssignment(KuaishouRelease Release, DateTi
     public string Detail { get; set; } = "";
     public DateTimeOffset? RetryAfter { get; set; }
     public bool RunAfterImport { get; set; }
+    public string[]? Steps { get; set; }
+    public bool Force { get; set; }
+    public int Attempts { get; set; }
+    public DateTimeOffset? FinishedAt { get; set; }
+    public bool Uploaded { get; set; }
     public bool IsActive => Stage is KuaishouReleaseStage.Reserved or KuaishouReleaseStage.Queued or KuaishouReleaseStage.Running;
 }
 
@@ -116,35 +141,43 @@ internal sealed class KuaishouReleaseState
     public bool Enabled { get; set; }
     public DateTimeOffset? LastRefresh { get; set; }
     public string LastAccount { get; set; } = "";
-    public Dictionary<string, DateTimeOffset> Baselines { get; set; } = new();
+    public Dictionary<string, DateTimeOffset> RecentTitles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Seen { get; set; } = [];
     public Dictionary<string, KuaishouReleaseAssignment> Assignments { get; set; } = new();
     public Dictionary<string, KuaishouReleaseFailures> Failures { get; set; } = new();
 
-    public void RecordRefresh(IReadOnlyList<KuaishouRelease> releases, IReadOnlyList<string> feeds,
-        DateTimeOffset now, int firstRoundCapacity, IReadOnlySet<string>? queuedTitles = null)
+    public DateTime? FailureDay { get; set; }
+
+    public void BeginDay(DateTimeOffset now)
     {
-        var firstRound = Baselines.Count == 0;
-        var initial = firstRound
-            ? Latest(releases.Where(item => Options.Filters.Evaluate(item.Drama) == KuaishouReleaseMatch.Eligible &&
-                queuedTitles?.Contains(item.Drama.Title.Trim()) != true))
-                .DistinctBy(item => item.Key).DistinctBy(item => item.Drama.Title.Trim(), StringComparer.OrdinalIgnoreCase)
-                .Take(firstRoundCapacity).Select(item => item.Key).ToHashSet()
-            : [];
-        foreach (var release in Latest(releases))
+        var day = Options.BusinessStart(now).Date;
+        if (FailureDay == day) return;
+        if (FailureDay != null || (LastRefresh.HasValue && Options.BusinessStart(LastRefresh.Value).Date != day))
+            Failures.Clear();
+        FailureDay = day;
+    }
+
+    public void RecordRefresh(IReadOnlyList<KuaishouRelease> releases, DateTimeOffset now)
+    {
+        BeginDay(now);
+        var start = Options.BusinessStart(now);
+        foreach (var key in Assignments.Where(pair => pair.Value.Stage == KuaishouReleaseStage.Pending &&
+                     pair.Value.DiscoveredAt.LocalDateTime < start).Select(pair => pair.Key).ToArray())
+            Assignments.Remove(key);
+
+        foreach (var release in Latest(releases).DistinctBy(item => item.Key))
         {
-            if (Assignments.TryGetValue(release.Key, out var existing) && existing.Stage == KuaishouReleaseStage.Pending)
-                Assignments[release.Key] = existing with { Release = release };
-            if (!Seen.Add(release.Key))
+            if (Assignments.TryGetValue(release.Key, out var existing))
+            {
+                if (existing.Stage == KuaishouReleaseStage.Pending)
+                    Assignments[release.Key] = existing with { Release = release };
                 continue;
-
-            if (initial.Contains(release.Key) || Baselines.TryGetValue(release.Feed, out var started) &&
-                release.MayBeNewSince(started))
-                Assignments[release.Key] = new(release, now);
+            }
+            var firstSeen = Seen.Add(release.Key);
+            if (!release.MayBeNewSince(start) || (release.PublishedAt is null && !firstSeen)) continue;
+            if (release.PublishedAt is { } published && published.LocalDateTime >= start.AddDays(1)) continue;
+            Assignments[release.Key] = new(release, now);
         }
-
-        foreach (var feed in feeds)
-            Baselines.TryAdd(feed, now);
         LastRefresh = now;
     }
 
@@ -164,6 +197,31 @@ internal sealed class KuaishouReleaseState
     public bool IsPaused(string accountId) => Failures.TryGetValue(accountId, out var state) &&
         (state.Paused || state.Count >= Options.FailureLimit);
 
+    public bool ReleaseUnstarted(IReadOnlySet<string> unavailable)
+    {
+        var changed = false;
+        foreach (var item in Assignments.Values.Where(item => item.IsActive && unavailable.Contains(item.AccountId)))
+        {
+            if (item.Stage == KuaishouReleaseStage.Running) continue;
+            if (item.Project.Length > 0)
+            {
+                item.Stage = KuaishouReleaseStage.WaitingLogin;
+                item.Detail = "账号暂停，项目保留，等待恢复";
+            }
+            else
+            {
+                item.Stage = KuaishouReleaseStage.Pending;
+                item.AccountId = "";
+                item.AccountName = "";
+                item.Workspace = "";
+                item.Detail = "账号不可用，已释放名额";
+            }
+            item.RetryAfter = null;
+            changed = true;
+        }
+        return changed;
+    }
+
     public void Finish(KuaishouReleaseAssignment item, KuaishouReleaseResult result, string detail)
     {
         if (!item.IsActive || result == KuaishouReleaseResult.Pending)
@@ -172,8 +230,9 @@ internal sealed class KuaishouReleaseState
         item.Stage = result is KuaishouReleaseResult.UploadFailed or KuaishouReleaseResult.Failed
             ? KuaishouReleaseStage.Failed : KuaishouReleaseStage.Completed;
         item.Detail = detail;
-        if (result == KuaishouReleaseResult.Uploaded && !IsPaused(item.AccountId))
-            Failures.Remove(item.AccountId);
+        item.FinishedAt = DateTimeOffset.Now;
+        item.Uploaded = result == KuaishouReleaseResult.Uploaded;
+        BeginDay(item.FinishedAt.Value);
         if (result != KuaishouReleaseResult.UploadFailed)
             return;
 

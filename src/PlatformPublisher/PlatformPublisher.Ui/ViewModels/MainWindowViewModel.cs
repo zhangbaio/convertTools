@@ -2252,6 +2252,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
         public bool RunVideoDedup => RemoteVideoDedup ?? (VideoDedupPreset is not null);
         public string? DramaSourceChain { get; init; }
         public KuaishouQueueSessionManager? Session { get; init; }
+        public Action? OnLoginFailure { get; init; }
     }
 
     private KuaishouPipelineRequest CreateKuaishouPipelineRequest(out KuaishouPersonalConfig config)
@@ -2550,6 +2551,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
             }
             catch (Exception ex)
             {
+                if (IsKuaishouLoginFailure(ex)) request.OnLoginFailure?.Invoke();
                 var message = $"账号「{request.AccountName}」启动校验失败：{ex.Message}";
                 ReportRunStatus(message);
                 AppendActivityLog(message);
@@ -2673,6 +2675,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                 var first = Interlocked.Exchange(ref waitingForLogin, 1) == 0;
                 if (first)
                 {
+                    request.OnLoginFailure?.Invoke();
                     loginHint = KuaishouQueueSessionManager.Failure(ex)?.Message ?? loginHint;
                     NotifyKsSettleLoginChanged();
                 }

@@ -8,23 +8,22 @@ namespace PlatformPublisher.Kuaishou.Tests;
 public sealed class KuaishouReleaseDispatchTests
 {
     private static readonly DateTimeOffset Started = new(2026, 12, 9, 10, 0, 0, TimeSpan.FromHours(8));
-    private static readonly string[] Feeds = ["playlet|aiju", "playlet|mj"];
 
     [Fact]
-    public void FirstRefreshKeepsOnlyTheNewestEligibleDramasAndLaterRefreshDoesNotBackfill()
+    public void BusinessDayPoolRetainsEligibleDramasAndRefreshesOrdering()
     {
         var state = NewState();
         var existing = Enumerable.Range(1, 7).Select(i => Drama(i.ToString(), Started.AddMinutes(-i), 40)).ToArray();
         var excluded = Drama("short", Started.AddMinutes(-1), 29);
-        state.RecordRefresh([excluded, .. existing.Reverse()], Feeds, Started, 4, new HashSet<string> { "剧1" });
+        state.RecordRefresh([excluded, .. existing.Reverse()], Started);
 
-        Assert.Equal(new[] { "2", "3", "4", "5" }, PendingIds(state));
+        Assert.Equal(new[] { "1", "2", "3", "4", "5", "6", "7" }, PendingIds(state));
         var newDrama = Drama("next", Started.AddMinutes(1), 30);
         var duplicate = newDrama with { Kind = "mj" };
         var lateHistory = Drama("history", Started.AddMinutes(-20), 40);
-        state.RecordRefresh([duplicate, .. existing, newDrama, lateHistory], Feeds, Started.AddMinutes(2), 4);
+        state.RecordRefresh([duplicate, .. existing, newDrama, lateHistory], Started.AddMinutes(2));
 
-        Assert.Equal(new[] { "next", "2", "3", "4", "5" }, PendingIds(state));
+        Assert.Equal(new[] { "next", "1", "2", "3", "4", "5", "6", "7", "history" }, PendingIds(state));
         Assert.Single(state.Assignments.Values, item => item.Release.Drama.BookId == "next");
     }
 
@@ -32,14 +31,14 @@ public sealed class KuaishouReleaseDispatchTests
     public void PendingDramasAreReevaluatedAfterChangesAndPersistThroughRestart()
     {
         var state = NewState();
-        state.RecordRefresh([Drama("baseline", Started, 40)], Feeds, Started, 0);
-        state.RecordRefresh([Drama("next", Started.AddMinutes(1), 20)], Feeds, Started.AddMinutes(2), 4);
+        state.RecordRefresh([Drama("baseline", Started.AddDays(-1), 40)], Started);
+        state.RecordRefresh([Drama("next", Started.AddMinutes(1), 20)], Started.AddMinutes(2));
         Assert.Empty(state.Pending());
 
         var restored = JsonSerializer.Deserialize<KuaishouReleaseState>(JsonSerializer.Serialize(state))!;
         restored.Options = restored.Options with { Filters = restored.Options.Filters with { MinimumEpisodes = 20 } };
         Assert.Equal(new[] { "next" }, PendingIds(restored));
-        restored.RecordRefresh([Drama("next", Started.AddMinutes(1), 20)], Feeds, Started.AddMinutes(3), 4);
+        restored.RecordRefresh([Drama("next", Started.AddMinutes(1), 20)], Started.AddMinutes(3));
         Assert.Single(restored.Pending());
     }
 
@@ -60,8 +59,8 @@ public sealed class KuaishouReleaseDispatchTests
         Assert.False(state.Failures.ContainsKey("A"));
         for (var i = 0; i < 4; i++) Finish(i.ToString(), "A", KuaishouReleaseResult.UploadFailed);
         Finish("success", "A", KuaishouReleaseResult.Uploaded);
-        Assert.False(state.Failures.ContainsKey("A"));
-        for (var i = 0; i < 5; i++) Finish($"upload{i}", "A", KuaishouReleaseResult.UploadFailed);
+        Assert.Equal(4, state.Failures["A"].Count);
+        Finish("upload5", "A", KuaishouReleaseResult.UploadFailed);
         Finish("other", "B", KuaishouReleaseResult.UploadFailed);
 
         var restored = JsonSerializer.Deserialize<KuaishouReleaseState>(JsonSerializer.Serialize(state))!;
@@ -92,10 +91,75 @@ public sealed class KuaishouReleaseDispatchTests
             author, FavoriteCount: favorites, PlayCount: plays)).ToString());
     }
 
+    [Theory]
+    [InlineData(0, 3)]
+    [InlineData(2, 1)]
+    public void SharedSlotsReserveNewestForSecondAccount(int pending, int expected)
+    {
+        var dramas = Enumerable.Range(1, 8).Select(i => Drama(i.ToString(), Started.AddMinutes(i), 40));
+        var plan = KuaishouReleasePlanner.Plan(NewState().Options,
+            [new("A", 5, 2, pending), new("B", 5, 0, 0)], dramas, 4 - pending);
+        Assert.Equal(expected, plan.Count(item => item.AccountId == "A"));
+        Assert.Equal("8", Assert.Single(plan, item => item.AccountId == "B").Release.Drama.BookId);
+        Assert.Equal(plan.Count, plan.Select(item => item.Release.Key).Distinct().Count());
+    }
+
+    [Fact]
+    public void RoundRobinHonorsBatchAndRating()
+    {
+        var options = NewState().Options with { RoundRobin = true, BatchSize = 2, Strategy = "rating" };
+        var dramas = Enumerable.Range(1, 5).Select(i => Drama(i.ToString(), Started, 40))
+            .Select(item => item with { Drama = item.Drama with { Rating = decimal.Parse(item.Drama.BookId) } });
+        var accounts = new ReleaseCapacity[] { new("A", 5, 0, 0), new("B", 5, 0, 0) };
+        var plan = KuaishouReleasePlanner.Plan(options, accounts, dramas, 5);
+        Assert.Equal(new[] { "A", "B", "A", "B" }, plan.Select(item => item.AccountId));
+        Assert.Equal(new[] { "5", "4", "3", "2" }, plan.Select(item => item.Release.Drama.BookId));
+        Assert.Empty(KuaishouReleasePlanner.Plan(options, accounts, dramas, 0));
+    }
+
+    [Fact]
+    public void ExpiredLoginReleasesOnlyUnstartedWork()
+    {
+        var state = NewState();
+        state.RecordRefresh([Drama("1", Started, 42), Drama("2", Started, 40), Drama("3", Started, 41)], Started);
+        var items = state.Pending().ToArray();
+        foreach (var item in items)
+        {
+            item.AccountId = "A";
+            item.Stage = KuaishouReleaseStage.Reserved;
+        }
+        items[1].Project = "existing";
+        items[1].Stage = KuaishouReleaseStage.Queued;
+        items[2].Stage = KuaishouReleaseStage.Running;
+        Assert.True(state.ReleaseUnstarted(new HashSet<string> { "A" }));
+        Assert.Equal(KuaishouReleaseStage.Pending, items[0].Stage);
+        Assert.Equal(KuaishouReleaseStage.WaitingLogin, items[1].Stage);
+        Assert.Equal(KuaishouReleaseStage.Running, items[2].Stage);
+        Assert.False(state.ReleaseUnstarted(new HashSet<string> { "A" }));
+    }
+
+    [Fact]
+    public void BusinessDayResetsFailuresAndFiltersRatings()
+    {
+        var state = NewState();
+        var now = new DateTimeOffset(2026, 12, 10, 7, 59, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 12, 10)));
+        state.BeginDay(now);
+        state.Failures["A"] = new(5, true, "测试");
+        state.BeginDay(now.AddSeconds(30));
+        Assert.True(state.IsPaused("A"));
+        state.BeginDay(now.AddMinutes(1));
+        Assert.False(state.IsPaused("A"));
+        var filters = state.Options.Filters with { MinimumRating = 8, MaximumRating = 9 };
+        var drama = Drama("1", Started, 40).Drama;
+        Assert.Equal(KuaishouReleaseMatch.MissingData, filters.Evaluate(drama));
+        Assert.Equal(KuaishouReleaseMatch.Eligible, filters.Evaluate(drama with { Rating = 8.5m }));
+        Assert.Equal(KuaishouReleaseMatch.Excluded, filters.Evaluate(drama with { Rating = 9.5m }));
+    }
+
     private static KuaishouReleaseState NewState() => new()
     {
         Options = new("playlet", true, true, ["A", "B", "C", "D"],
-            KuaishouReleaseFilters.Empty with { MinimumEpisodes = 30, MaximumEpisodes = 200 })
+            KuaishouReleaseFilters.Empty with { MinimumEpisodes = 30, MaximumEpisodes = 200 }, FailureLimit: 5)
     };
 
     [Fact]

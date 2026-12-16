@@ -1,4 +1,6 @@
 using Avalonia.Threading;
+using TikTokPublisher.Core.Remote;
+using TikTokPublisher.Ui.Views;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Desktop.ViewModels;
 using PlatformPublisher.Kuaishou.Publishing;
@@ -25,6 +27,8 @@ internal sealed class KuaishouReleaseDispatcher
     private DateTimeOffset _nextRefresh;
     private string _status = "";
     private bool _storageError;
+    private CancellationTokenSource? _confirmation;
+    public int Capacity => KuaishouMachineGate.Shared.ProjectCapacity;
 
     public KuaishouReleaseDispatcher(MainWindowViewModel host, IJsonSettingStore store)
     {
@@ -60,7 +64,9 @@ internal sealed class KuaishouReleaseDispatcher
     public void Configure(KuaishouReleaseOptions options, bool enabled)
     {
         Validate(options);
+        _confirmation?.Cancel();
         State.Options = options;
+        State.BeginDay(DateTimeOffset.Now);
         State.Enabled = enabled;
         foreach (var (accountId, failure) in State.Failures.ToArray())
             if (!failure.Paused && failure.Count >= options.FailureLimit)
@@ -74,6 +80,7 @@ internal sealed class KuaishouReleaseDispatcher
 
     public void Pause()
     {
+        _confirmation?.Cancel();
         State.Enabled = false;
         Save();
     }
@@ -99,30 +106,132 @@ internal sealed class KuaishouReleaseDispatcher
     {
         Validate(options);
         var releases = await FetchAsync(options, cancellationToken);
-        var titles = _host.ReleaseQueuedTitles();
-        var eligible = KuaishouReleaseState.Latest(releases)
-            .DistinctBy(item => item.Key)
-            .Where(item => State.Assignments.TryGetValue(item.Key, out var assignment)
-                ? assignment.Stage == KuaishouReleaseStage.Pending
-                : !State.Seen.Contains(item.Key) && (State.Baselines.Count == 0 || State.Baselines.TryGetValue(item.Feed, out var baseline) &&
-                    item.MayBeNewSince(baseline)))
-            .ToArray();
-        var inspected = eligible.Select(item => (Item: item, Filter: titles.Contains(item.Drama.Title.Trim())
-            ? (Match: KuaishouReleaseMatch.Excluded, Reason: "已在快手队列") : options.Filters.Inspect(item.Drama))).ToArray();
-        var matches = inspected.Where(item => item.Filter.Match == KuaishouReleaseMatch.Eligible)
-            .Select(item => item.Item).ToArray();
-        var accounts = Available(options).Where(account =>
-            !State.Assignments.Values.Any(item => item.AccountId == account.Id && item.IsActive)).ToArray();
-        var lines = accounts.Zip(matches, (account, item) => $"{account.Name}　《{item.Drama.Title}》");
-        var skipped = inspected.Where(item => item.Filter.Match != KuaishouReleaseMatch.Eligible)
-            .GroupBy(item => item.Filter.Reason).Select(group => $"{group.Key} {group.Count()} 部").ToArray();
-        return string.Join("\n", new[]
+        var preview = new KuaishouReleaseState
         {
-            $"符合条件 {matches.Length} 部，筛选或重复跳过 {inspected.Count(item => item.Filter.Match == KuaishouReleaseMatch.Excluded)} 部，" +
-            $"待核对 {inspected.Count(item => item.Filter.Match == KuaishouReleaseMatch.MissingData)} 部。",
-            string.Join("，", skipped),
-            accounts.Length == 0 || matches.Length == 0 ? "当前没有可分配组合。" : "预计分配",
-        }.Concat(lines).Where(line => line.Length > 0));
+            Options = options, LastAccount = State.LastAccount, LastRefresh = State.LastRefresh,
+            Seen = new(State.Seen), Assignments = State.Assignments.ToDictionary(pair => pair.Key, pair => pair.Value with { }),
+            RecentTitles = new(State.RecentTitles, StringComparer.OrdinalIgnoreCase), FailureDay = State.FailureDay,
+            Failures = new(State.Failures)
+        };
+        preview.RecordRefresh(releases, DateTimeOffset.Now);
+        var plan = await PlanAsync(preview, cancellationToken);
+        var names = Accounts(options.RunAfterImport).ToDictionary(account => account.Id);
+        var lines = plan.Select(item => $"{names[item.AccountId].Name}　《{item.Release.Drama.Title}》");
+        var reasons = releases.Select(item => options.Filters.Inspect(item.Drama))
+            .Where(filter => filter.Match != KuaishouReleaseMatch.Eligible)
+            .GroupBy(filter => filter.Reason).Select(group => $"{group.Key} {group.Count()} 部");
+        var skipped = names.Values.Where(account => options.AccountIds.Contains(account.Id) &&
+                (account.Issue.Length > 0 || preview.IsPaused(account.Id)))
+            .Select(account => $"{account.Name} · {(preview.IsPaused(account.Id) ? "今日失败已达上限" : account.Issue)}");
+        return string.Join(Environment.NewLine, new[] {
+            $"符合筛选 {preview.Pending().Count()} 部 · 电脑并发 {Capacity} · 预计分配 {plan.Count} 部"
+        }.Concat(lines).Concat(reasons).Concat(skipped));
+    }
+
+    private async Task<List<ReleaseAllocation>> PlanAsync(KuaishouReleaseState state, CancellationToken ct)
+    {
+        var options = state.Options;
+        var start = options.BusinessStart(DateTimeOffset.Now);
+        var history = await Task.Run(() => KuaishouUploadRecordStore.List("personal")
+            .Concat(KuaishouUploadRecordStore.List("enterprise")).Where(row => row.Status == "成功").ToArray(), ct);
+        ct.ThrowIfCancellationRequested();
+        var available = Available(options, state, planning: true).ToArray();
+        var active = state.Assignments.Values.Where(item => item.IsActive).ToArray();
+        var occupied = OccupiedSlots(active);
+        var titles = _host.ReleaseQueuedTitles();
+        var cutoff = start.AddDays(-30);
+        foreach (var title in state.RecentTitles.Where(pair => pair.Value.LocalDateTime < cutoff).Select(pair => pair.Key).ToArray())
+            state.RecentTitles.Remove(title);
+        foreach (var (title, added) in _host.RecentReleaseTitles(cutoff))
+            if (title.Length > 0 && added > state.RecentTitles.GetValueOrDefault(title))
+                state.RecentTitles[title] = added;
+        if (options.SkipManual) titles.UnionWith(state.RecentTitles.Keys);
+        foreach (var record in history)
+        {
+            titles.Add(record.OriginalTitle.Trim());
+            titles.Add(record.NewTitle.Trim());
+        }
+        foreach (var assignment in state.Assignments.Values.Where(item => item.IsActive || item.Uploaded))
+            titles.Add(assignment.Release.Drama.Title.Trim());
+        var capacities = new List<ReleaseCapacity>();
+        foreach (var account in available)
+        {
+            var enterprise = account.Platform == PublishPlatform.KuaishouEnterpriseRevenue;
+            var edition = enterprise ? "enterprise" : "personal";
+            var uploaded = history.Where(row => row.AccountId == account.Id && row.Edition == edition &&
+                    row.RecordedAt.LocalDateTime >= start)
+                .Select(row => row.ProjectDirectory).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var own = state.Assignments.Values.Where(item => item.AccountId == account.Id && item.Platform == (int)account.Platform);
+            foreach (var item in own.Where(item => item.Uploaded && item.FinishedAt?.LocalDateTime >= start))
+                uploaded.Add(item.Project);
+            var pending = own.Count(item => item.IsActive && !uploaded.Contains(item.Project));
+            capacities.Add(new(account.Id, enterprise ? options.EnterpriseQuota : options.PersonalQuota, uploaded.Count, pending));
+        }
+        var candidates = state.Pending().Select(item => item.Release).Where(item => !titles.Contains(item.Drama.Title.Trim()));
+        return KuaishouReleasePlanner.Plan(options, capacities, candidates, Capacity - occupied);
+    }
+
+    private int OccupiedSlots(KuaishouReleaseAssignment[] active)
+    {
+        var gate = KuaishouMachineGate.Shared;
+        var localRunning = active.Where(item => item.Stage == KuaishouReleaseStage.Running &&
+                _workers.ContainsKey(item.AccountId)).GroupBy(item => item.AccountId)
+            .Sum(group => Math.Min(group.Count(), gate.ActiveFor(group.Key)));
+        return active.Length + Math.Max(0, gate.ActiveProjects - localRunning);
+    }
+
+    private async Task ConfirmAsync(KuaishouReleaseOptions options, List<ReleaseAllocation> plan)
+    {
+        if (plan.Count == 0) return;
+        var accounts = Available(options, State, planning: true).ToDictionary(account => account.Id);
+        var session = new DispatchConfirmSession(DateTimeOffset.Now, options.ConfirmSeconds);
+        long index = 0;
+        foreach (var allocation in plan)
+        {
+            var account = accounts[allocation.AccountId];
+            session.TryAdd(new DispatchConfirmItem
+            {
+                MessageId = ++index, AccountName = account.Name, Title = allocation.Release.Drama.Title,
+                Edition = account.Platform == PublishPlatform.KuaishouEnterpriseRevenue ? "enterprise" : "personal"
+            });
+        }
+        var businessDay = options.BusinessStart(DateTimeOffset.Now);
+        using var confirm = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _confirmation = confirm;
+        try
+        {
+            var window = new XingeDispatchConfirmWindow(session, confirm.Token) { Title = "快手本机分发确认" };
+            window.Show();
+            if (await session.Decision.Task.WaitAsync(confirm.Token) != DispatchConfirmDecision.Execute) return;
+            ObserveResults();
+            var current = await PlanAsync(State, confirm.Token);
+            var latestAccounts = Available(options, State, planning: true).ToDictionary(account => account.Id);
+            if (options.BusinessStart(DateTimeOffset.Now) != businessDay || !current.SequenceEqual(plan) ||
+                plan.Any(item => !latestAccounts.TryGetValue(item.AccountId, out var latest) ||
+                    accounts[item.AccountId].Workspace != latest.Workspace || accounts[item.AccountId].Platform != latest.Platform))
+            {
+                _status = "账号、任务或额度已变化，等待下一轮重新分配。";
+                Changed?.Invoke();
+                return;
+            }
+            foreach (var allocation in plan)
+            {
+                var account = accounts[allocation.AccountId];
+                var item = State.Assignments[allocation.Release.Key];
+                item.AccountId = account.Id;
+                item.AccountName = account.Name;
+                item.Platform = (int)account.Platform;
+                item.Workspace = Path.GetFullPath(account.Workspace);
+                item.Stage = KuaishouReleaseStage.Reserved;
+                item.RunAfterImport = options.RunAfterImport;
+                item.Steps = options.Steps;
+                item.Force = options.Force;
+                State.LastAccount = account.Id;
+            }
+            Save();
+        }
+        catch (OperationCanceledException) when (confirm.IsCancellationRequested) { }
+        finally { _confirmation = null; }
     }
 
     public async Task StopForExitAsync()
@@ -162,10 +271,40 @@ internal sealed class KuaishouReleaseDispatcher
         {
             foreach (var key in _workers.Where(pair => pair.Value.IsCompleted).Select(pair => pair.Key).ToArray())
                 _workers.Remove(key);
+            State.BeginDay(DateTimeOffset.Now);
             ObserveResults();
             if (!State.Enabled) return;
             var now = DateTimeOffset.Now;
             var options = State.Options;
+            var hasPendingWork = State.Assignments.Values.Any(item => item.Stage is
+                KuaishouReleaseStage.Reserved or KuaishouReleaseStage.Queued or KuaishouReleaseStage.WaitingLogin);
+            if (!hasPendingWork && now < _nextRefresh) return;
+            var unavailable = Accounts(options.RunAfterImport)
+                .Where(account => account.Issue == "请先扫码登录" || State.IsPaused(account.Id))
+                .Select(account => account.Id).ToHashSet();
+            foreach (var item in State.Assignments.Values.Where(item => item.IsActive))
+                if (!options.AccountIds.Contains(item.AccountId)) unavailable.Add(item.AccountId);
+            unavailable.ExceptWith(_workers.Keys);
+            if (State.ReleaseUnstarted(unavailable)) Save();
+            if (State.Assignments.Values.Any(item => item.Stage == KuaishouReleaseStage.WaitingLogin))
+            {
+                var slots = Capacity - OccupiedSlots(State.Assignments.Values.Where(item => item.IsActive).ToArray());
+                var ready = Available(options, State).ToDictionary(account => account.Id);
+                foreach (var item in State.Assignments.Values.Where(item => item.Stage == KuaishouReleaseStage.WaitingLogin))
+                {
+                    if (slots <= 0) break;
+                    if (!ready.TryGetValue(item.AccountId, out var account) || (int)account.Platform != item.Platform) continue;
+                    if (item.JobId.Length > 0 && _host.ReadReleaseResult(item).Result != KuaishouReleaseResult.Pending)
+                    {
+                        item.Stage = KuaishouReleaseStage.Completed;
+                        Save();
+                        continue;
+                    }
+                    item.Stage = item.JobId.Length == 0 ? KuaishouReleaseStage.Reserved : KuaishouReleaseStage.Queued;
+                    slots--;
+                    Save();
+                }
+            }
             if (now >= _nextRefresh)
             {
                 _nextRefresh = now.AddSeconds(options.RefreshSeconds);
@@ -173,9 +312,15 @@ internal sealed class KuaishouReleaseDispatcher
                 {
                     var releases = await FetchAsync(options, _lifetime.Token);
                     if (!State.Enabled || !ReferenceEquals(State.Options, options)) return;
-                    State.RecordRefresh(releases, Feeds(options), now, Available(options).Count(), _host.ReleaseQueuedTitles());
+                    State.RecordRefresh(releases, DateTimeOffset.Now);
                     _status = "";
                     Save();
+                    var plan = await PlanAsync(State, _lifetime.Token);
+                    if (!State.Enabled || !ReferenceEquals(State.Options, options)) return;
+                    Save();
+                    await ConfirmAsync(options, plan);
+                    if (ReferenceEquals(State.Options, options))
+                        _nextRefresh = DateTimeOffset.Now.AddSeconds(options.RefreshSeconds);
                 }
                 catch (Exception ex) when (!_storageError && !_lifetime.IsCancellationRequested)
                 {
@@ -185,48 +330,17 @@ internal sealed class KuaishouReleaseDispatcher
             }
             if (_lifetime.IsCancellationRequested || !State.Enabled || !ReferenceEquals(State.Options, options)) return;
 
-            var pending = new Queue<KuaishouReleaseAssignment>(State.Pending());
-            var hasJobsToStart = State.Assignments.Values.Any(item => item.Stage == KuaishouReleaseStage.Reserved ||
-                item.Stage == KuaishouReleaseStage.Queued && item.RunAfterImport);
-            if (pending.Count == 0 && !hasJobsToStart) return;
-            var available = Available(options).ToArray();
-            foreach (var item in State.Assignments.Values.Where(item => item.IsActive).ToArray())
-            {
-                if (_workers.ContainsKey(item.AccountId) || item.RetryAfter > now ||
-                    item.Stage == KuaishouReleaseStage.Running ||
-                    item.Stage == KuaishouReleaseStage.Queued && !item.RunAfterImport)
-                    continue;
-                if (available.Any(account => account.Id == item.AccountId && (int)account.Platform == item.Platform))
-                    StartWork(item);
-            }
-
-            var titles = _host.ReleaseQueuedTitles();
+            if (!State.Assignments.Values.Any(item => item.Stage == KuaishouReleaseStage.Reserved ||
+                (item.Stage == KuaishouReleaseStage.Queued && item.RunAfterImport))) return;
+            var available = Available(options, State).ToArray();
             foreach (var account in available)
             {
-                if (_workers.ContainsKey(account.Id) ||
-                    State.Assignments.Values.Any(item => item.AccountId == account.Id && item.IsActive))
-                    continue;
-                while (pending.TryDequeue(out var item))
-                {
-                    if (titles.Contains(item.Release.Drama.Title.Trim()))
-                    {
-                        item.Stage = KuaishouReleaseStage.Skipped;
-                        item.Detail = "已在快手队列";
-                        Save();
-                        continue;
-                    }
-                    item.AccountId = account.Id;
-                    item.AccountName = account.Name;
-                    item.Platform = (int)account.Platform;
-                    item.Workspace = Path.GetFullPath(account.Workspace);
-                    item.Stage = KuaishouReleaseStage.Reserved;
-                    item.RunAfterImport = options.RunAfterImport;
-                    State.LastAccount = account.Id;
-                    titles.Add(item.Release.Drama.Title.Trim());
-                    Save();
-                    StartWork(item);
-                    break;
-                }
+                if (_workers.ContainsKey(account.Id)) continue;
+                var work = State.Assignments.Values.Where(item => item.AccountId == account.Id &&
+                    item.Platform == (int)account.Platform && !(item.RetryAfter > now) &&
+                    (item.Stage == KuaishouReleaseStage.Reserved ||
+                     item.Stage == KuaishouReleaseStage.Queued && item.RunAfterImport)).ToArray();
+                if (work.Length > 0) _workers.Add(account.Id, ProcessBatchAsync(work));
             }
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
@@ -237,22 +351,90 @@ internal sealed class KuaishouReleaseDispatcher
         }
     }
 
-    private IEnumerable<KuaishouReleaseAccount> Available(KuaishouReleaseOptions options)
+    private IEnumerable<KuaishouReleaseAccount> Available(KuaishouReleaseOptions options, KuaishouReleaseState state, bool planning = false)
     {
         var selected = Accounts(options.RunAfterImport)
             .Where(account => options.AccountIds.Contains(account.Id) && account.Workspace.Length > 0).ToArray();
         var conflicts = selected.GroupBy(account => Path.TrimEndingDirectorySeparator(Path.GetFullPath(account.Workspace)),
                 StringComparer.OrdinalIgnoreCase)
             .Where(group => group.Count() > 1).SelectMany(group => group).Select(account => account.Id).ToHashSet();
-        foreach (var id in State.AccountOrder(options.AccountIds))
+        foreach (var id in options.RoundRobin ? state.AccountOrder(options.AccountIds) : options.AccountIds.AsEnumerable())
         {
             var account = selected.FirstOrDefault(value => value.Id == id);
-            if (account is not null && account.Issue.Length == 0 && !conflicts.Contains(id) && !State.IsPaused(id))
+            if (account is null || conflicts.Contains(id) || state.IsPaused(id)) continue;
+            if (account.Issue.Length == 0 || (planning && account.Issue == "正在执行队列" && _workers.ContainsKey(id)))
                 yield return account;
         }
     }
 
-    private void StartWork(KuaishouReleaseAssignment item) => _workers.Add(item.AccountId, ProcessAsync(item));
+    private async Task ProcessBatchAsync(KuaishouReleaseAssignment[] work)
+    {
+        await Task.Yield();
+        try
+        {
+            foreach (var item in work)
+            {
+                if (!State.Enabled || _storageError || _lifetime.IsCancellationRequested) return;
+                if (!State.Options.AccountIds.Contains(item.AccountId) || State.IsPaused(item.AccountId)) return;
+                if (item.Stage == KuaishouReleaseStage.Reserved) await ProcessAsync(item);
+            }
+            var groups = work.Where(item => item.Stage == KuaishouReleaseStage.Queued && item.RunAfterImport)
+                .GroupBy(item => (item.Release.Source, item.Force, Steps: string.Join(",", item.Steps ?? [])));
+            foreach (var group in groups)
+            {
+                if (!State.Enabled || _storageError || _lifetime.IsCancellationRequested || State.IsPaused(work[0].AccountId)) return;
+                if (!Available(State.Options, State).Any(account => account.Id == work[0].AccountId &&
+                        (int)account.Platform == work[0].Platform)) return;
+                var items = group.ToArray();
+                var result = await _host.RunReleaseProjectsAsync(items, () =>
+                {
+                    foreach (var item in items)
+                    {
+                        item.Stage = KuaishouReleaseStage.Running;
+                        item.Detail = "正在执行";
+                    }
+                    Save();
+                });
+                foreach (var item in items)
+                {
+                    if (!result.Started)
+                    {
+                        item.RetryAfter = DateTimeOffset.Now.AddSeconds(State.Options.RefreshSeconds);
+                        if (++item.Attempts >= State.Options.MaxAttempts)
+                            State.Finish(item, KuaishouReleaseResult.Failed, result.Detail);
+                    }
+                    if (result.Detail.Length > 0) item.Detail = result.Detail;
+                }
+                ObserveResults();
+                if (result.Started && result.Detail.Length > 0 &&
+                    Accounts(true).Any(account => account.Id == items[0].AccountId && account.Issue == "请先扫码登录"))
+                {
+                    foreach (var item in items.Where(item => item.IsActive))
+                    {
+                        item.Stage = KuaishouReleaseStage.WaitingLogin;
+                        item.Detail = "登录失效，恢复登录后再执行";
+                    }
+                }
+                Save();
+            }
+        }
+        catch (Exception ex)
+        {
+            _status = $"分发队列异常：{ex.Message}";
+            foreach (var item in work.Where(item => item.IsActive))
+            {
+                if (item.Stage != KuaishouReleaseStage.Running && ++item.Attempts >= State.Options.MaxAttempts)
+                    State.Finish(item, KuaishouReleaseResult.Failed, ex.Message);
+                item.RetryAfter = DateTimeOffset.Now.AddSeconds(State.Options.RefreshSeconds);
+            }
+            if (!_storageError)
+            {
+                try { Save(); }
+                catch (Exception saveError) { _status = $"保存分发状态失败：{saveError.Message}"; }
+            }
+            Changed?.Invoke();
+        }
+    }
 
     private async Task ProcessAsync(KuaishouReleaseAssignment item)
     {
@@ -268,7 +450,8 @@ internal sealed class KuaishouReleaseDispatcher
                     return;
                 }
                 var current = Accounts(item.RunAfterImport).FirstOrDefault(account => account.Id == item.AccountId);
-                if (current is null || current.Workspace.Length == 0 ||
+                if (current?.Issue == "请先扫码登录") return;
+                if (current is null || (int)current.Platform != item.Platform || current.Workspace.Length == 0 ||
                     !string.Equals(Path.GetFullPath(current.Workspace), item.Workspace, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("账号工作目录已变更，请恢复原目录后重试入队。");
 
@@ -286,29 +469,19 @@ internal sealed class KuaishouReleaseDispatcher
                 }
 
                 _lifetime.Token.ThrowIfCancellationRequested();
+                if (!State.Enabled || !State.Options.AccountIds.Contains(item.AccountId)) return;
                 var job = await _host.AddReleaseProjectAsync(item);
                 item.JobId = job.Id;
                 item.Stage = KuaishouReleaseStage.Queued;
                 item.Detail = "已加入快手队列";
                 Save();
             }
-
-            if (!State.Enabled || !item.RunAfterImport || _lifetime.IsCancellationRequested) return;
-            var result = await _host.RunReleaseProjectAsync(item, () =>
-            {
-                item.Stage = KuaishouReleaseStage.Running;
-                item.Detail = "正在执行";
-                Save();
-            });
-            if (!result.Started)
-                item.RetryAfter = DateTimeOffset.Now.AddSeconds(State.Options.RefreshSeconds);
-            item.Detail = result.Detail.Length == 0 ? item.Detail : result.Detail;
-            Save();
-            ObserveResults();
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception ex)
         {
+            if (++item.Attempts >= State.Options.MaxAttempts)
+                State.Finish(item, KuaishouReleaseResult.Failed, ex.Message);
             item.Detail = ex.Message;
             item.RetryAfter = DateTimeOffset.Now.AddSeconds(State.Options.RefreshSeconds);
             if (!_storageError)
@@ -424,13 +597,11 @@ internal sealed class KuaishouReleaseDispatcher
                     Author = string.IsNullOrWhiteSpace(drama.Author) ? detail.Author : drama.Author,
                     Category = string.IsNullOrWhiteSpace(drama.Category) ? detail.Category : drama.Category,
                     Intro = string.IsNullOrWhiteSpace(drama.Intro) ? detail.Intro : drama.Intro,
+                    Rating = drama.Rating ?? detail.Rating,
                 }
             };
         }).ToArray();
     }
-
-    private static string[] Feeds(KuaishouReleaseOptions options) =>
-        new[] { "aiju", "mj" }.Where(options.Includes).Select(kind => $"{options.Source}|{kind}").ToArray();
 
     private static void Validate(KuaishouReleaseOptions options)
     {
@@ -438,8 +609,15 @@ internal sealed class KuaishouReleaseDispatcher
             throw new ArgumentException("请选择支持上新的数据源和至少一种题材。");
         if (options.AccountIds.Length == 0)
             throw new ArgumentException("请至少选择一个快手账号。");
-        if (options.RefreshSeconds < 15 || options.FailureLimit < 1)
-            throw new ArgumentException("刷新间隔至少 15 秒，上传失败上限至少 1 部。");
+        if (options.RefreshSeconds is < 15 or > 7200 || options.FailureLimit < 1)
+            throw new ArgumentException("派单间隔最多 120 分钟，上传失败上限至少 1 部。");
+        if (options.ConfirmSeconds is < 5 or > 600 || options.BatchSize is < 1 or > 20 ||
+            options.EnterpriseQuota is < 1 or > 50 || options.PersonalQuota is < 1 or > 50 || options.MaxAttempts is < 1 or > 10)
+            throw new ArgumentException("倒计时为 5–600 秒，每轮 1–20 部，日额度 1–50 部，失败上限至少 1 次。");
+        if (options.Filters.MinimumRating > options.Filters.MaximumRating)
+            throw new ArgumentException("最低评分不能大于最高评分。");
+        if (options.RunAfterImport && options.Steps.Length == 0)
+            throw new ArgumentException("请至少选择一个执行步骤。");
         if (options.Filters.MinimumEpisodes > options.Filters.MaximumEpisodes)
             throw new ArgumentException("最小集数不能大于最大集数。");
     }

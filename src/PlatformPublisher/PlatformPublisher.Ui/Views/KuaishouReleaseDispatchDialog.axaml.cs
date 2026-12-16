@@ -34,7 +34,35 @@ internal sealed partial class KuaishouReleaseDispatchDialog : Window
         ExcludeCategories.Text = options.Filters.ExcludeCategories;
         ExcludeAuthors.Text = options.Filters.ExcludeAuthors;
         ExcludeKeywords.Text = options.Filters.ExcludeKeywords;
-        RefreshSeconds.Text = options.RefreshSeconds.ToString();
+        EnabledBox.IsChecked = dispatcher.State.Enabled;
+        DayStartBox.Text = options.DayStart.ToString(@"hh\:mm");
+        IntervalBox.Text = Math.Clamp((int)Math.Ceiling(options.RefreshSeconds / 60d), 1, 120).ToString();
+        ConfirmBox.Text = options.ConfirmSeconds.ToString();
+        EnterpriseBox.Text = options.EnterpriseQuota.ToString();
+        PersonalBox.Text = options.PersonalQuota.ToString();
+        BatchBox.Text = options.BatchSize.ToString();
+        AttemptsBox.Text = options.MaxAttempts.ToString();
+        MinRating.Text = options.Filters.MinimumRating?.ToString();
+        MaxRating.Text = options.Filters.MaximumRating?.ToString();
+        SkipManualBox.IsChecked = options.SkipManual;
+        ForceBox.IsChecked = options.Force;
+        ModeBox.ItemsSource = new[] { "按账号分发（优先补齐额度）", "轮流分发" };
+        ModeBox.SelectedIndex = options.RoundRobin ? 1 : 0;
+        var strategies = new[] {
+            new KuaishouFormChoice("上新时间（从新到旧）", "first_seen"),
+            new KuaishouFormChoice("播放量（从高到低）", "play_count"),
+            new KuaishouFormChoice("评分（从高到低）", "rating"),
+            new KuaishouFormChoice("列表顺序", "list_order")
+        };
+        StrategyBox.ItemsSource = strategies;
+        StrategyBox.SelectedItem = strategies.FirstOrDefault(item => item.Value == options.Strategy) ?? strategies[0];
+        foreach (var (key, label) in new[] {
+            ("download", "下载"), ("video_dedup", "视频去重"), ("rewrite_info", "改写"),
+            ("generate_poster", "海报"), ("generate_project_images", "工程图"), ("auto_fill_info", "补字段"),
+            ("upload_series", "上传"), ("auto_archive", "传后归档") })
+            StepPanel.Children.Add(new CheckBox { Tag = key, Content = label, IsChecked = options.Steps.Contains(key),
+                Margin = new Avalonia.Thickness(0, 0, 12, 0) });
+        CapacityText.Text = $"本机快手项目并发 {_dispatcher.Capacity} 部，所有账号共享。";
         FailureLimit.Text = options.FailureLimit.ToString();
         RunBox.IsChecked = options.RunAfterImport;
         foreach (var account in dispatcher.Accounts(options.RunAfterImport))
@@ -73,11 +101,12 @@ internal sealed partial class KuaishouReleaseDispatchDialog : Window
             if (!_rows.TryGetValue(account.Id, out var row)) continue;
             var failures = state.Failures.GetValueOrDefault(account.Id);
             var active = state.Assignments.Values.FirstOrDefault(item => item.AccountId == account.Id && item.IsActive);
+            var assigned = state.Assignments.Values.Count(item => item.AccountId == account.Id && item.IsActive);
             var paused = state.IsPaused(account.Id);
             var status = paused ? "已暂停分发" : account.Issue.Length > 0 ? account.Issue :
                 active is not null ? active.Detail : "空闲";
-            row.Status.Text = $"{status} · 今日已传 {account.TodayUploads?.ToString() ?? "—"} 部" +
-                (failures is null ? "" : $" · 连续上传失败 {failures.Count}/{state.Options.FailureLimit} 部");
+            row.Status.Text = $"{status} · 今日已传 {account.TodayUploads?.ToString() ?? "—"} 部 · 在途 {assigned}" +
+                (failures is null ? "" : $" · 当日上传失败 {failures.Count}/{state.Options.FailureLimit} 部");
             ToolTip.SetTip(row.Status, paused ? failures?.RecentFailure : active?.Detail);
             row.Resume.IsVisible = paused || active is { RetryAfter: not null } ||
                 active?.Stage == KuaishouReleaseStage.Running && account.Issue != "正在执行队列";
@@ -112,8 +141,12 @@ internal sealed partial class KuaishouReleaseDispatchDialog : Window
         finally { PreviewButton.IsEnabled = true; }
     }
 
-    private void Pause_Click(object? sender, RoutedEventArgs e) => Apply(_dispatcher.Pause);
-    private async void Save_Click(object? sender, RoutedEventArgs e) => await SaveOptionsAsync(_dispatcher.State.Enabled);
+    private void Pause_Click(object? sender, RoutedEventArgs e) => Apply(() =>
+    {
+        _dispatcher.Pause();
+        EnabledBox.IsChecked = false;
+    });
+    private async void Save_Click(object? sender, RoutedEventArgs e) => await SaveOptionsAsync(EnabledBox.IsChecked == true);
     private async void Enable_Click(object? sender, RoutedEventArgs e) => await SaveOptionsAsync(enabled: true);
 
     private async Task SaveOptionsAsync(bool enabled)
@@ -121,11 +154,17 @@ internal sealed partial class KuaishouReleaseDispatchDialog : Window
         try
         {
             var options = ReadOptions();
-            if (enabled && options.RunAfterImport && (!_dispatcher.State.Enabled || !_dispatcher.State.Options.RunAfterImport) &&
+            var previous = _dispatcher.State.Options;
+            if (enabled && options.RunAfterImport && options.Steps.Contains("upload_series") &&
+                (!_dispatcher.State.Enabled || !previous.RunAfterImport || !previous.Steps.Contains("upload_series")) &&
                 !await ConfirmDialog.ShowAsync(this, "启用自动分发",
                     "新剧入队后将自动执行快手上传，并按账号的发布配置保存草稿或提交审核。", confirmText: "启用"))
                 return;
-            Apply(() => _dispatcher.Configure(options, enabled));
+            Apply(() =>
+            {
+                _dispatcher.Configure(options, enabled);
+                EnabledBox.IsChecked = enabled;
+            });
         }
         catch (Exception ex) { FeedbackText.Text = ex.Message; }
     }
@@ -135,9 +174,39 @@ internal sealed partial class KuaishouReleaseDispatchDialog : Window
         _rows.Where(pair => pair.Value.Check.IsChecked == true).Select(pair => pair.Key).ToArray(),
         new(ReadNumber(MinimumEpisodes, "最小总集数"), ReadNumber(MaximumEpisodes, "最大总集数"),
             ReadNumber(MinimumPlays, "最低播放量"), ReadNumber(MinimumFavorites, "最低收藏量"),
-            IncludeCategories.Text ?? "", ExcludeCategories.Text ?? "", ExcludeAuthors.Text ?? "", ExcludeKeywords.Text ?? ""),
-        ReadNumber(RefreshSeconds, "刷新间隔") ?? 120, RunBox.IsChecked == true,
-        ReadNumber(FailureLimit, "连续上传失败上限") ?? 5);
+            IncludeCategories.Text ?? "", ExcludeCategories.Text ?? "", ExcludeAuthors.Text ?? "", ExcludeKeywords.Text ?? "")
+            { MinimumRating = ReadRating(MinRating), MaximumRating = ReadRating(MaxRating) },
+        ReadInterval(), RunBox.IsChecked == true,
+        ReadNumber(FailureLimit, "当日上传失败上限") ?? 3)
+    {
+        DayStart = TimeOnly.TryParseExact(DayStartBox.Text, "HH:mm", out var dayStart)
+            ? dayStart.ToTimeSpan() : throw new ArgumentException("业务日起点请使用 HH:mm 格式。"),
+        ConfirmSeconds = ReadNumber(ConfirmBox, "确认倒计时") ?? 60,
+        EnterpriseQuota = ReadNumber(EnterpriseBox, "企业版每日上限") ?? 20,
+        PersonalQuota = ReadNumber(PersonalBox, "个人版每日上限") ?? 5,
+        BatchSize = ReadNumber(BatchBox, "每轮分发上限") ?? 5,
+        MaxAttempts = ReadNumber(AttemptsBox, "同一部剧最多失败次数") ?? 2,
+        RoundRobin = ModeBox.SelectedIndex == 1,
+        Strategy = ((KuaishouFormChoice)StrategyBox.SelectedItem!).Value,
+        SkipManual = SkipManualBox.IsChecked == true,
+        Force = ForceBox.IsChecked == true,
+        Steps = StepPanel.Children.OfType<CheckBox>().Where(step => step.IsChecked == true)
+            .Select(step => (string)step.Tag!).ToArray()
+    };
+
+    private int ReadInterval()
+    {
+        var minutes = ReadNumber(IntervalBox, "派单间隔") ?? 10;
+        if (minutes > 120) throw new ArgumentException("派单间隔为 1–120 分钟。");
+        return minutes * 60;
+    }
+
+    private static decimal? ReadRating(TextBox box)
+    {
+        if (string.IsNullOrWhiteSpace(box.Text)) return null;
+        if (decimal.TryParse(box.Text, out var value) && value is >= 0 and <= 10) return value;
+        throw new ArgumentException("评分范围为 0 到 10。");
+    }
 
     private static int? ReadNumber(TextBox box, string label)
     {

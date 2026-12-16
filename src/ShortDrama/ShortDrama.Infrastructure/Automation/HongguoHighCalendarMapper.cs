@@ -246,12 +246,23 @@ public static class HongguoHighCalendarMapper
             Author: FirstMeaningful(obj, AuthorKeys, nested) ?? "",
             PublishTime: NormalizePublishTime(CollectPublishValues(obj, nested)),
             FavoriteCount: FirstPositiveInt(obj, FavoriteCountKeys, nested),
-            PlayCount: FirstPositiveInt(obj, PlayCountKeys, nested));
+            PlayCount: FirstPositiveInt(obj, PlayCountKeys, nested))
+        {
+            Rating = ReadRating(obj, nested)
+        };
         return ApplyCardFields(item, obj);
+    }
+
+    private static decimal? ReadRating(JsonObject obj, IReadOnlyList<JsonObject> nested)
+    {
+        var text = FirstMeaningful(obj, ["book_score", "score", "rating"], nested);
+        return decimal.TryParse(text?.Trim().TrimEnd('分'), System.Globalization.NumberStyles.AllowDecimalPoint,
+            System.Globalization.CultureInfo.InvariantCulture, out var rating) && rating is > 0 and <= 10 ? rating : null;
     }
 
     public static DramaSearchItem ApplyBookInfo(DramaSearchItem item, JsonObject bookInfo)
     {
+        item = item with { Rating = ReadRating(bookInfo, []) ?? item.Rating };
         var author = FirstMeaningful(bookInfo, AuthorKeys, []) ?? item.Author;
         var category = item.Category;
         if (string.IsNullOrWhiteSpace(category))

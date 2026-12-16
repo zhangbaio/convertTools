@@ -55,7 +55,8 @@ public sealed partial class MainWindowViewModel
             {
                 try
                 {
-                    if (!File.Exists(KuaishouPersonalConfig.ReadAuthStatePath(configJob)))
+                    var path = KuaishouPersonalConfig.ReadAuthStatePath(configJob);
+                    if (!File.Exists(path) || KsSettleLogins.Read(account.Id, KsSettleEdition(platform), path) == KuaishouDispatchLoginState.Expired)
                         issue = "请先扫码登录";
                 }
                 catch (Exception ex)
@@ -89,6 +90,22 @@ public sealed partial class MainWindowViewModel
         .SelectMany(job => new[] { job.ProjectName?.Trim(), job.DramaTitle?.Trim() })
         .OfType<string>().Where(title => title.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+    internal IEnumerable<(string Title, DateTimeOffset Added)> RecentReleaseTitles(DateTime since)
+    {
+        foreach (var job in _jobs.Where(job => job.Kind == PublishJobKind.Series && job.CreatedAt.LocalDateTime >= since &&
+                     job.Platform is PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue))
+        {
+            yield return (job.ProjectName.Trim(), job.CreatedAt);
+            yield return (job.DramaTitle.Trim(), job.CreatedAt);
+        }
+        foreach (var row in _kuaishouArchivedRows)
+        {
+            if (row.ArchivedAt is not { } archived || archived.LocalDateTime < since) continue;
+            yield return (row.OriginalTitle.Trim(), archived);
+            yield return (row.NewTitle.Trim(), archived);
+        }
+    }
+
     internal async Task<PublishJob> AddReleaseProjectAsync(KuaishouReleaseAssignment item)
     {
         var platform = (PublishPlatform)item.Platform;
@@ -115,12 +132,11 @@ public sealed partial class MainWindowViewModel
     {
         var job = ReleaseJob(item);
         if (job is null) return (KuaishouReleaseResult.Finished, "项目已从队列移除");
-        if (IsKuaishouPublishRunning(job.AccountId, job.Platform))
-            return (KuaishouReleaseResult.Pending, "");
-
         var upload = job.StepStates.GetValueOrDefault("weixin-upload");
         if (upload?.Status == PublishJobStepStatus.Succeeded)
             return (KuaishouReleaseResult.Uploaded, "上传成功");
+        if (IsKuaishouPublishRunning(job.AccountId, job.Platform))
+            return (KuaishouReleaseResult.Pending, "");
         if (upload?.Status == PublishJobStepStatus.Failed)
         {
             var error = new InvalidOperationException(upload.Message);
@@ -136,11 +152,14 @@ public sealed partial class MainWindowViewModel
         return (KuaishouReleaseResult.Pending, job.StatusMessage);
     }
 
-    internal async Task<(bool Started, string Detail)> RunReleaseProjectAsync(KuaishouReleaseAssignment item,
+    internal async Task<(bool Started, string Detail)> RunReleaseProjectsAsync(IReadOnlyList<KuaishouReleaseAssignment> items,
         Action markStarted)
     {
-        if (ReleaseJob(item) is not { } job)
+        var item = items[0];
+        var jobs = items.Select(ReleaseJob).OfType<PublishJob>().ToArray();
+        if (jobs.Length != items.Count)
             return (false, "自动分发项目已移除");
+        var job = jobs[0];
         var issue = ReleaseAccountIssue(job.AccountId, job.Platform, item.Workspace);
         if (issue.Length > 0) return (false, issue);
         var key = KuaishouRunKey(job.AccountId, job.Platform);
@@ -156,20 +175,24 @@ public sealed partial class MainWindowViewModel
         try
         {
             var config = KuaishouPersonalConfig.Load(job);
-            var request = new KuaishouPipelineRequest(job.Platform, job.AccountId, job.AccountName, job.ConfigPath,
-                Download: true, Rewrite: PipelineRewriteEnabled, Poster: PipelinePosterEnabled,
-                ProjectImages: PipelineProjectImageEnabled, AutoFill: PipelineAutoFillEnabled, Upload: true, Force: false,
-                EditionLabel: job.Platform == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版",
-                VideoDedupPreset: GetKuaishouDedupPreset(job.AccountId, PipelineKuaishouDedupEnabled))
-                { DramaSourceChain = item.Release.Source };
-            var targets = new[] { job.ProjectDirectory };
-            var checks = await Task.Run(() => CheckKuaishouQueueConfiguration(request, config, targets, [job], cancellation.Token),
+            var account = _globalAccounts.First(value => value.Id == job.AccountId);
+            var steps = item.Steps ?? DefaultKsSettleDispatchSteps;
+            var request = CreateDispatchPipelineRequest(account, job.Platform, steps, item.Force, false)
+                with { DramaSourceChain = item.Release.Source, Force = item.Force };
+            var targets = jobs.Select(target => target.ProjectDirectory).ToArray();
+            var checks = await Task.Run(() => CheckKuaishouQueueConfiguration(request, config, targets, jobs, cancellation.Token),
                 cancellation.Token);
             if (checks.Count > 0)
                 return (false, string.Join("；", checks));
 
+            if (_releaseDispatcher?.State.Enabled != true ||
+                !_releaseDispatcher.State.Options.AccountIds.Contains(job.AccountId))
+                return (false, "该账号已暂停本机分发");
             markStarted();
             PrepareKuaishouLogProjects(targets, key);
+            var auth = KsSettleLogins.Capture(job.AccountId, KsSettleEdition(job.Platform),
+                KuaishouPersonalConfig.ReadAuthStatePath(job));
+            request = request with { OnLoginFailure = () => KsSettleLogins.Observe(auth, KuaishouDispatchLoginState.Expired) };
             var outcome = await RunKuaishouCheckedProjectsAsync(targets, key, request, KuaishouMachineGate.Shared,
                 cancellation.Token);
             return (true, outcome.Error);

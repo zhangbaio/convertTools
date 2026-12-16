@@ -1,12 +1,57 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="PlatformPublisher.Desktop.Views.KuaishouReleaseDispatchDialog"
-        Title="自动分发新剧" Width="760" Height="740" MinWidth="560" MinHeight="450"
+        Title="自动分发新剧" Width="900" Height="800" MinWidth="560" MinHeight="450"
         WindowStartupLocation="CenterOwner">
     <Grid RowDefinitions="*,Auto" Margin="18" RowSpacing="12">
         <ScrollViewer HorizontalScrollBarVisibility="Disabled">
             <StackPanel Spacing="12" Margin="0,0,12,0">
                 <TextBlock x:Name="SummaryText" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="派单时段" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <CheckBox Grid.Column="1" x:Name="EnabledBox" Content="开启自动分发" />
+                </Grid>
+                <UniformGrid Columns="3" ColumnSpacing="12">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="业务日起点（HH:mm）" />
+                        <TextBox x:Name="DayStartBox" HorizontalAlignment="Stretch" AutomationProperties.Name="业务日起点（HH:mm）" />
+                    </StackPanel>
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="派单间隔（分钟）" />
+                        <TextBox x:Name="IntervalBox" HorizontalAlignment="Stretch" AutomationProperties.Name="派单间隔（分钟）" />
+                    </StackPanel>
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="确认倒计时（秒）" />
+                        <TextBox x:Name="ConfirmBox" HorizontalAlignment="Stretch" AutomationProperties.Name="确认倒计时（秒）" />
+                    </StackPanel>
+                </UniformGrid>
+                <TextBlock Text="分发与配额" FontWeight="SemiBold" />
+                <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="分发模式" />
+                        <ComboBox x:Name="ModeBox" HorizontalAlignment="Stretch" AutomationProperties.Name="分发模式" />
+                    </StackPanel>
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="每轮每账号分发上限" />
+                        <TextBox x:Name="BatchBox" HorizontalAlignment="Stretch" AutomationProperties.Name="每轮每账号分发上限" />
+                    </StackPanel>
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="企业版每账号每日上限" />
+                        <TextBox x:Name="EnterpriseBox" HorizontalAlignment="Stretch" AutomationProperties.Name="企业版每账号每日上限" />
+                    </StackPanel>
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="个人版每账号每日上限" />
+                        <TextBox x:Name="PersonalBox" HorizontalAlignment="Stretch" AutomationProperties.Name="个人版每账号每日上限" />
+                    </StackPanel>
+                </UniformGrid>
+                <TextBlock x:Name="CapacityText" TextWrapping="Wrap" />
+                <TextBlock Text="执行步骤" FontWeight="SemiBold" />
+                <WrapPanel x:Name="StepPanel" />
+                <StackPanel Orientation="Horizontal" Spacing="16">
+                    <CheckBox x:Name="RunBox" Content="入队后自动执行" IsCheckedChanged="ExecutionMode_Changed" />
+                    <CheckBox x:Name="ForceBox" Content="强制重跑" />
+                </StackPanel>
+                <TextBlock Text="选剧规则" FontWeight="SemiBold" />
                 <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
                     <StackPanel Spacing="5">
                         <TextBlock Text="数据源" FontWeight="SemiBold" />
@@ -20,12 +65,18 @@
                         </StackPanel>
                     </StackPanel>
                 </Grid>
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                    <TextBlock Text="参与账号" FontWeight="SemiBold" VerticalAlignment="Center" />
-                    <Button Grid.Column="1" Content="全选可用账号" Click="SelectAvailable_Click" />
-                </Grid>
-                <StackPanel x:Name="AccountRows" Spacing="4" />
-                <TextBlock Text="剧集筛选" FontWeight="SemiBold" />
+                <TextBlock Text="选剧策略" />
+                <ComboBox x:Name="StrategyBox" HorizontalAlignment="Stretch" AutomationProperties.Name="选剧策略" />
+                <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="8">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="评分最小（留空不限）" />
+                        <TextBox x:Name="MinRating" HorizontalAlignment="Stretch" AutomationProperties.Name="评分最小（留空不限）" />
+                    </StackPanel>
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="评分最大（留空不限）" />
+                        <TextBox x:Name="MaxRating" HorizontalAlignment="Stretch" AutomationProperties.Name="评分最大（留空不限）" />
+                    </StackPanel>
+                </UniformGrid>
                 <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="8">
                     <StackPanel Spacing="3">
                         <TextBlock Text="最小总集数" />
@@ -59,16 +110,24 @@
                         <TextBlock Text="题材排除关键词" />
                         <TextBox x:Name="ExcludeKeywords" Watermark="匹配剧名、简介和分类" AutomationProperties.Name="题材排除关键词" />
                     </StackPanel>
-                    <StackPanel Spacing="3">
-                        <TextBlock Text="刷新间隔（秒）" />
-                        <TextBox x:Name="RefreshSeconds" AutomationProperties.Name="刷新间隔" />
+                </UniformGrid>
+                <CheckBox x:Name="SkipManualBox" Content="跳过近 30 天手动下发过的快手分账剧集" />
+                <TextBlock Text="异常处理" FontWeight="SemiBold" />
+                <UniformGrid Columns="2" ColumnSpacing="12">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="每账号每日上传失败上限（部）" />
+                        <TextBox x:Name="FailureLimit" HorizontalAlignment="Stretch" AutomationProperties.Name="每账号每日上传失败上限（部）" />
                     </StackPanel>
-                    <StackPanel Spacing="3">
-                        <TextBlock Text="单账号连续上传失败上限（部）" />
-                        <TextBox x:Name="FailureLimit" AutomationProperties.Name="单账号连续上传失败上限" />
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="同一部剧最多失败次数" />
+                        <TextBox x:Name="AttemptsBox" HorizontalAlignment="Stretch" AutomationProperties.Name="同一部剧最多失败次数" />
                     </StackPanel>
                 </UniformGrid>
-                <CheckBox x:Name="RunBox" Content="入队后自动执行上传流程" IsCheckedChanged="ExecutionMode_Changed" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                    <TextBlock Text="参与账号" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Content="全选可用账号" Click="SelectAvailable_Click" />
+                </Grid>
+                <StackPanel x:Name="AccountRows" Spacing="4" />
                 <TextBlock Text="预览与近期分配" FontWeight="SemiBold" />
                 <TextBlock x:Name="PreviewText" TextWrapping="Wrap" />
                 <TextBlock x:Name="HistoryText" TextWrapping="Wrap" />

@@ -30,6 +30,9 @@ public sealed class KuaishouMachineGate
         _settings = settings ?? ReadSettings;
     }
 
+    internal int ActiveProjects => _projects.ActiveCount;
+    internal int ActiveFor(string accountId) => _projects.ActiveFor(accountId);
+
     public int ProjectCapacity => QueueProjectSlotCoordinator.NormalizeCapacity(_settings().Projects);
 
     public async Task<IDisposable> AcquireProjectAsync(
