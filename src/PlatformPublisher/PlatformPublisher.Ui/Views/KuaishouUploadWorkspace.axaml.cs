@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
-using Avalonia.Media;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.DependencyInjection;
@@ -381,7 +380,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                     row.UpdateAccount(account, identity.Name, AccountSummary(account));
                     row.UserId = identity.UserId;
                 }
-                row.UploadCountText = FormatUploadCount(account);
+                row.UploadBadge = GetUploadBadge(account);
                 row.QueueStatus = ReadQueueStatus(account);
                 if (row.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
                     account.Name.Contains(keyword, StringComparison.OrdinalIgnoreCase) ||
@@ -433,16 +432,16 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             ? KuaishouAccountEdition.Label(account.KuaishouAccountEdition)
             : "未设置账号类型";
 
-    private string FormatUploadCount(Account account) =>
-        KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform) &&
-        _viewModel?.GetKuaishouTodayUploadCount(platform, account.Id) is { } count
-            ? $"{count} 部"
-            : "—";
+    private KuaishouUploadCountBadge GetUploadBadge(Account account) =>
+        KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out var platform) && _viewModel is { } vm
+            ? KuaishouUploadCountBadge.Create(vm.GetKuaishouTodayUploadCount(platform, account.Id),
+                vm.IsKuaishouDailyUploadLimited(account.Id))
+            : KuaishouUploadCountBadge.Unknown;
 
     private void RefreshSidebarUploadCounts()
     {
         foreach (var row in _sidebarAccounts.Values)
-            row.UploadCountText = FormatUploadCount(row.Account);
+            row.UploadBadge = GetUploadBadge(row.Account);
     }
 
     private KuaishouAccountQueueStatus ReadQueueStatus(Account account)
@@ -663,6 +662,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
     private void OnDailyLimitReached(string accountId, string message)
     {
         RefreshSidebarQueueStatuses(accountId);
+        if (_sidebarAccounts.TryGetValue(accountId, out var row))
+            row.UploadBadge = GetUploadBadge(row.Account);
         _dispatch?.ReportDailyUploadLimit(accountId);
     }
 
@@ -870,16 +871,12 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
 
     private sealed class SidebarAccount(Account account) : ObservableObject
     {
-        private static readonly IBrush ValidLogin = Brush.Parse("#16834A");
-        private static readonly IBrush InvalidLogin = Brush.Parse("#C63836");
-        private static readonly IBrush UncertainLogin = Brush.Parse("#D97706");
-        private static readonly IBrush UnknownLogin = Brush.Parse("#748094");
         private int _sequenceNumber;
         private string _name = account.Name;
         private string _summary = "";
-        private string _uploadCountText = "—";
+        private KuaishouUploadCountBadge _uploadBadge = KuaishouUploadCountBadge.Unknown;
         private KuaishouAccountQueueStatus _queueStatus;
-        private IBrush _loginStatusBrush = UnknownLogin;
+        private KuaishouLoginIcon _loginIcon = KuaishouLoginIcon.Unknown;
         private string _loginStatusText = "快手登录态尚未核验";
         public Account Account { get; private set; } = account;
         public int SequenceNumber
@@ -896,22 +893,14 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             set => SetProperty(ref _uidBadge, value);
         }
         public string Summary => _summary;
-        public IBrush LoginStatusBrush => _loginStatusBrush;
+        public KuaishouLoginIcon LoginIcon => _loginIcon;
         public string LoginStatusText => _loginStatusText;
 
         public void UpdateLoginStatus(KuaishouDispatchLoginCache.Snapshot? snapshot, string? detail = null,
             DateTimeOffset? nextCheck = null)
         {
-            var (brush, text) = snapshot?.State switch
-            {
-                _ when detail == "验证中" => (Brush.Parse("#1479DE"), "正在核验扫码账号"),
-                _ when detail == "待确认" => (UncertainLogin, "等待选择登录态保存位置"),
-                _ when snapshot is { Failures: >= 3 } => (UncertainLogin, "连续核验失败，登录状态待确认"),
-                KuaishouDispatchLoginState.Verified => (ValidLogin, "快手登录态有效"),
-                KuaishouDispatchLoginState.Expired when snapshot.Value.File.Exists == false => (UnknownLogin, "未保存快手登录态"),
-                KuaishouDispatchLoginState.Expired => (InvalidLogin, "快手登录态已失效"),
-                _ => (UnknownLogin, detail ?? "快手登录态尚未核验"),
-            };
+            var (icon, text) = KuaishouLoginIcon.Resolve(snapshot?.State, snapshot?.File.Exists,
+                snapshot?.Failures ?? 0, detail);
             text = $"{Name} · {Summary}\n{text}";
             if (snapshot?.ConfirmedAt is { } confirmed)
                 text += $"\n最近确认 {confirmed.ToLocalTime():MM-dd HH:mm:ss}";
@@ -919,7 +908,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                 text += $"\n{checkedAt.ToLocalTime():HH:mm:ss} 本次核验超时或暂不可用";
             if (nextCheck is { } next && snapshot?.File.Exists != false)
                 text += $"\n预计下次检测 {next.ToLocalTime():HH:mm:ss}";
-            SetProperty(ref _loginStatusBrush, brush, nameof(LoginStatusBrush));
+            SetProperty(ref _loginIcon, icon, nameof(LoginIcon));
             SetProperty(ref _loginStatusText, text, nameof(LoginStatusText));
         }
 
@@ -930,10 +919,10 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             SetProperty(ref _summary, summary, nameof(Summary));
         }
 
-        public string UploadCountText
+        public KuaishouUploadCountBadge UploadBadge
         {
-            get => _uploadCountText;
-            set => SetProperty(ref _uploadCountText, value);
+            get => _uploadBadge;
+            set => SetProperty(ref _uploadBadge, value);
         }
 
         public KuaishouAccountQueueStatus QueueStatus
