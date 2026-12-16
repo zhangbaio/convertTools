@@ -289,6 +289,56 @@ public sealed class KuaishouDispatchLoginCacheTests : IDisposable
         Assert.Equal(KuaishouDispatchLoginState.Expired, _cache.Read("account", "personal", path));
     }
 
+    [Fact]
+    public async Task ForcedRefreshKeepsQueueVerificationAndChecksOtherAccountsUntilQueueEnds()
+    {
+        var path = SaveState("active");
+        var other = SaveState("idle");
+        var now = DateTimeOffset.UtcNow;
+        var busy = true;
+        var calls = new List<string?>();
+        var worker = new KuaishouDispatchLoginRefresh(_cache, (file, _) =>
+        {
+            calls.Add(file);
+            return Task.FromResult(KuaishouDispatchLoginState.Verified);
+        }, queueRunning: (account, _) => busy && account == "ACTIVE");
+        var login = new KuaishouLoginResult("莉莉剧场", "", path, File.GetLastWriteTimeUtc(path));
+        _cache.ConfirmLogin("active", "personal", login);
+        var before = _cache.Capture("active", "personal", path);
+        worker.UpdateAccounts([before], now);
+        var active = _cache.MarkPending("active", "personal", path, queueRunning: true);
+        var idle = _cache.MarkPending("idle", "personal", other);
+        Assert.Equal("verified", active.ReportState);
+        Assert.Equal(before.Generation, active.Generation);
+        Assert.Equal(before.ConfirmedAt, active.ConfirmedAt);
+        Assert.Equal("pending", idle.ReportState);
+        worker.UpdateAccounts([active, idle], now, force: true);
+        await worker.Tick(now, default)!;
+        Assert.Equal(other, Assert.Single(calls));
+        Assert.Equal("verified", _cache.MarkPending("active", "personal", path, true).ReportState);
+        busy = false;
+        worker.QueueChanged("active");
+        await worker.Tick(now.AddSeconds(1), default)!;
+        Assert.Equal(new[] { other, path }, calls);
+    }
+
+    [Fact]
+    public void ActiveQueueCannotHideExpiryOrInvalidateAReplacementLogin()
+    {
+        var path = SaveState("active");
+        var login = new KuaishouLoginResult("测试", "", path, File.GetLastWriteTimeUtc(path));
+        var verified = _cache.ConfirmLogin("active", "personal", login)!.Value;
+        _cache.RejectQueueSession(verified);
+        Assert.Equal(KuaishouDispatchLoginState.Expired, _cache.MarkPending("active", "personal", path, true).State);
+        _cache.ConfirmLogin("active", "personal", login);
+        _cache.RejectQueueSession(verified);
+        Assert.Equal(KuaishouDispatchLoginState.Verified, _cache.Read("active", "personal", path));
+        File.AppendAllText(path, " ");
+        Assert.Equal(KuaishouDispatchLoginState.Unknown, _cache.MarkPending("active", "personal", path, true).State);
+        File.Delete(path);
+        Assert.Equal(KuaishouDispatchLoginState.Expired, _cache.MarkPending("active", "personal", path, true).State);
+    }
+
     private string SaveState(string name)
     {
         var path = Path.Combine(_root, name + ".json");

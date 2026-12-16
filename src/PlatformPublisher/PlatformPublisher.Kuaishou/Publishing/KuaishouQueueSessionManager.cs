@@ -11,18 +11,20 @@ internal sealed class KuaishouQueueSessionManager
     private readonly object _gate = new();
     private readonly Func<CancellationToken, Task> _recover;
     private readonly CancellationToken _stop;
+    private readonly Action? _rejected;
     private Lazy<Task> _ready;
     private readonly KuaishouQueueLogin? _login;
     private readonly AsyncLocal<Slot?> _slot = new();
 
-    internal KuaishouQueueSessionManager(KuaishouQueueLogin login, CancellationToken stop)
-        : this(login.VerifyAsync, login.RecoverAsync, stop) => _login = login;
+    internal KuaishouQueueSessionManager(KuaishouQueueLogin login, CancellationToken stop, Action? rejected = null)
+        : this(login.VerifyAsync, login.RecoverAsync, stop, rejected) => _login = login;
 
     internal void CheckScope(PublishJob job, KuaishouPersonalConfig config) => _login?.CheckScope(job, config);
 
     internal KuaishouQueueSessionManager(Func<CancellationToken, Task> verify,
-        Func<CancellationToken, Task> recover, CancellationToken stop)
+        Func<CancellationToken, Task> recover, CancellationToken stop, Action? rejected = null)
     {
+        _rejected = rejected;
         _stop = stop;
         _recover = recover;
         _ready = new(() => StartAsync(verify));
@@ -54,6 +56,7 @@ internal sealed class KuaishouQueueSessionManager
     private async Task RecoverAsync()
     {
         _stop.ThrowIfCancellationRequested();
+        _rejected?.Invoke();
         try { await _recover(_stop).ConfigureAwait(false); }
         catch (Exception ex) when (!_stop.IsCancellationRequested && ex is not KuaishouQueueLoginException)
         {
@@ -144,11 +147,16 @@ internal sealed class KuaishouQueueSessionManager
             catch (Exception retry) when (IsExpired(retry))
             {
                 var error = new KuaishouQueueLoginException("恢复登录后快手仍拒绝访问，已暂停当前账号，请重新扫码登录。", retry);
+                var stopped = false;
                 lock (_gate)
                 {
                     if (ReferenceEquals(_ready, recovery))
+                    {
                         _ready = new(() => Task.FromException(error));
+                        stopped = true;
+                    }
                 }
+                if (stopped) _rejected?.Invoke();
                 throw error;
             }
         }

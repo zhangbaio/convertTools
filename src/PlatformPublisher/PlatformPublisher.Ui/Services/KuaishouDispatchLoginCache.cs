@@ -59,8 +59,9 @@ internal sealed class KuaishouDispatchLoginCache
     internal void OfferAvatar(string account, string userId, string? url) =>
         AvatarAvailable?.Invoke(account, userId, url);
 
-    public void ConfirmLogin(string account, string edition, KuaishouLoginResult login)
+    public Snapshot? ConfirmLogin(string account, string edition, KuaishouLoginResult login)
     {
+        Snapshot? confirmed = null;
         var snapshot = Capture(account, edition, login.StatePath);
         if (snapshot.File.Exists == true && snapshot.File.LastWriteUtc == login.SavedAtUtc)
         {
@@ -75,18 +76,29 @@ internal sealed class KuaishouDispatchLoginCache
                         CheckedAt = now, ConfirmedAt = now, Failures = 0, Revision = NextObservation(),
                     };
                     NotifyChanged();
+                    confirmed = Capture(account, edition, login.StatePath);
                 }
             }
             if (login.Identity is { } identity) OfferAvatar(account, identity.UserId, identity.HeadUrl);
         }
         Invalidated?.Invoke(account, edition);
+        return confirmed;
     }
 
-    public Snapshot MarkPending(string account, string edition, string? path)
+    public void RejectQueueSession(Snapshot snapshot)
+    {
+        Observe(snapshot, KuaishouDispatchLoginState.Expired);
+        Invalidated?.Invoke(snapshot.Key.Account, snapshot.Key.Edition);
+    }
+
+    public Snapshot MarkPending(string account, string edition, string? path, bool queueRunning = false)
     {
         lock (_gate)
         {
             var snapshot = Capture(account, edition, path);
+            // Active queues own verification until QueueChanged schedules the post-run probe.
+            // Capture still invalidates a replaced or deleted file.
+            if (queueRunning) return snapshot;
             var entry = _entries[snapshot.Key];
             _entries[snapshot.Key] = entry with
             {

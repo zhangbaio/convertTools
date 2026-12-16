@@ -70,7 +70,11 @@ internal sealed class KuaishouDispatchLoginRefresh(
             {
                 if (_targets.TryGetValue(account.Key, out var existing))
                 {
-                    if (existing.Snapshot.Generation >= account.Generation) continue;
+                    if (existing.Snapshot.Generation >= account.Generation)
+                    {
+                        if (force) CheckQueue(existing);
+                        continue;
+                    }
                     existing.Request?.Cancel();
                 }
                 var due = !force && existing is not null && account.CheckedAt is { } last ? last + Interval : now;

@@ -113,6 +113,20 @@ public sealed class KuaishouQueueSessionTests
     }
 
     [Fact]
+    public async Task RejectionIsReportedBeforeRecoveryAndAgainIfRetryIsRejected()
+    {
+        var events = new List<string>();
+        var queue = new KuaishouQueueSessionManager(_ => Task.CompletedTask,
+            _ => { events.Add("recover"); return Task.CompletedTask; }, default, () => events.Add("expired"));
+        await Assert.ThrowsAsync<HttpRequestException>(() =>
+            queue.RunAsync(_ => Task.FromException(new HttpRequestException()), default));
+        Assert.Empty(events);
+        await Assert.ThrowsAsync<KuaishouQueueLoginException>(() =>
+            queue.RunAsync(_ => Task.FromException(Expired()), default));
+        Assert.Equal(new[] { "expired", "recover", "expired" }, events);
+    }
+
+    [Fact]
     public async Task StopCancelsAllWaitersAndDoesNotRetry()
     {
         using var stop = new CancellationTokenSource();

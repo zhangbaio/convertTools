@@ -6,7 +6,8 @@ internal sealed class KuaishouQueueLogin(
     PublishJob account,
     KuaishouPersonalSessionService browser,
     Action<string> report,
-    Action<KuaishouLoginResult> confirmed)
+    Action<KuaishouLoginResult> confirmed,
+    Action<string>? verifying = null)
 {
     private string? _verifiedPath;
     private string? _verifiedId;
@@ -32,6 +33,7 @@ internal sealed class KuaishouQueueLogin(
         report("队列启动，正在校验快手登录状态。");
         var config = KuaishouPersonalConfig.Load(account);
         var path = config.SessionAuthStatePath;
+        verifying?.Invoke(path);
         if (string.IsNullOrWhiteSpace(config.KuaishouNickname))
             config.KuaishouNickname = account.AccountName;
         using var session = OpenSession(path, config.ResolveUploadPortal() == KuaishouOperatorPortal.Native

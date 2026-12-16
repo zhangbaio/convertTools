@@ -84,7 +84,7 @@ public sealed partial class MainWindowViewModel
     {
         var roster = ReadKsSettleRegistrationRoster();
         var snapshots = roster.Accounts.Select(account =>
-            KsSettleLogins.MarkPending(account.Id, account.Edition, account.AuthStatePath)).ToArray();
+            KsSettleLogins.MarkPending(account.Id, account.Edition, account.AuthStatePath, account.QueueRunning)).ToArray();
         KsSettleLoginRefresh.UpdateAccounts(snapshots, DateTimeOffset.UtcNow, roster.Complete, force: true);
         KsSettleLoginRefresh.Start(_managementBrowserLifetime.Token);
     }

@@ -110,9 +110,14 @@ public sealed partial class MainWindowViewModel
             if (IsViewingKuaishouRun(request)) SetStatusMessage(line);
         }
 
+        KuaishouDispatchLoginCache.Snapshot? current = null;
         var login = new KuaishouQueueLogin(account, _kuaishouSessionService, Report,
-            result => KsSettleLogins.ConfirmLogin(account.AccountId, edition, result));
-        return new(login, stop);
+            result => current = KsSettleLogins.ConfirmLogin(account.AccountId, edition, result),
+            path => current = KsSettleLogins.Capture(account.AccountId, edition, path));
+        return new(login, stop, () =>
+        {
+            if (current is { } snapshot) KsSettleLogins.RejectQueueSession(snapshot);
+        });
     }
 
     internal static IReadOnlyList<string> CheckKuaishouAiConfiguration(ClientSettings settings, bool text, bool poster)
