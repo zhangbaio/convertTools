@@ -813,6 +813,29 @@ public sealed class KuaishouCloudConfigTransferTests
     }
 
     [Fact]
+    public void SameKuaishouIdentityRestoresIndependentlyInTwoSoftwareWorkspaces()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var first = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "first-user")).FullName);
+        var second = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "second-user")).FullName);
+        const PublishPlatform platform = PublishPlatform.KuaishouPersonalRevenue;
+        byte[] Backup(string name, string price) => Encoding.UTF8.GetBytes($$"""
+            {"version":1,"accounts":[{"id":"same-profile","name":"{{name}}","edition":"personal",
+                "config":{"KuaishouId":"2101563318","EpisodePrice":"{{price}}"} }]}
+            """);
+        var firstPreview = first.Transfer.PrepareRestore(Backup("张三的配置", "0.11"));
+        var secondPreview = second.Transfer.PrepareRestore(Backup("李四的配置", "0.22"));
+        Assert.Empty(firstPreview.Conflicts);
+        Assert.Empty(secondPreview.Conflicts);
+        Assert.Contains("新增 1 个", firstPreview.Apply());
+        Assert.Contains("新增 1 个", secondPreview.Apply());
+        Assert.Equal("张三的配置", Assert.Single(first.ReadAccounts()).Name);
+        Assert.Equal("李四的配置", Assert.Single(second.ReadAccounts()).Name);
+        Assert.Equal("0.11", KuaishouPersonalConfig.ReadEditionSettings(first.Settings, "same-profile", platform)!.EpisodePrice);
+        Assert.Equal("0.22", KuaishouPersonalConfig.ReadEditionSettings(second.Settings, "same-profile", platform)!.EpisodePrice);
+    }
+
+    [Fact]
     public async Task RestoreRejectsSelectingMultipleCloudRowsForTheSameIdentity()
     {
         using var root = new TemporaryRestoreDirectory();
@@ -830,7 +853,7 @@ public sealed class KuaishouCloudConfigTransferTests
             """);
         var preview = target.Transfer.PrepareRestore(data);
         Assert.Equal(2, preview.Conflicts.Count);
-        Assert.All(preview.Conflicts, item => Assert.Contains("云端有多条配置", item.Reason));
+        Assert.All(preview.Conflicts, item => Assert.Contains("当前 XINGE 用户的备份内有多条配置", item.Reason));
         var choices = new Dictionary<string, KuaishouRestoreChoice> { ["first"] = new(false, "local"), ["second"] = new(false, "local") };
         await Assert.ThrowsAsync<InvalidOperationException>(() => preview.ReviewAccounts!(choices, false, default));
         choices.Remove("first");

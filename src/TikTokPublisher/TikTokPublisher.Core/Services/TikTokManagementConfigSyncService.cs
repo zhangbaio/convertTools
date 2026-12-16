@@ -19,6 +19,8 @@ public sealed record TikTokConfigPackageMeta(
     int LoginStateCount,
     int SealCount)
 {
+    internal string OwnerId { get; init; } = "";
+
     public string BuildConfirmationText()
     {
         var settings = HasAppSettings ? "有" : "无";

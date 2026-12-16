@@ -237,15 +237,21 @@ public sealed class TikTokManagementConfigSyncServiceTests
     }
 
     [Theory]
-    [InlineData(true, false, false)]
-    [InlineData(false, false, false)]
-    [InlineData(true, true, false)]
-    [InlineData(false, true, false)]
-    [InlineData(true, true, true)]
-    public async Task CombinedDownloadPreviewsBeforeApplyingAndChecksTheSectionHash(bool validHash, bool accountKey, bool changeAfterPreview)
+    [InlineData(true, false, false, 0)]
+    [InlineData(false, false, false, 0)]
+    [InlineData(true, true, false, 0)]
+    [InlineData(false, true, false, 0)]
+    [InlineData(true, true, true, 0)]
+    [InlineData(true, true, false, 1)]
+    [InlineData(true, true, false, 2)]
+    [InlineData(true, true, false, 3)]
+    public async Task CombinedDownloadChecksSectionHashAndOwnerBeforeRestoring(
+        bool validHash, bool accountKey, bool changeAfterPreview, int ownerScenario)
     {
         var unlocked = false;
         var revision = 2;
+        var metaOwner = "101";
+        const string ownerHeader = "X-Xinge-Config-Owner-Id";
         var section = new TestKuaishouSection
         {
             WrappedKey = accountKey ? new byte[60] : null,
@@ -272,20 +278,30 @@ public sealed class TikTokManagementConfigSyncServiceTests
             }
             if (request.RequestUri!.AbsolutePath.EndsWith("/meta", StringComparison.Ordinal))
             {
-                return Task.FromResult(Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
+                var metadata = Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
                 {
                     ok = true,
                     data = new { kuaishou = new { revision, sha256 = sha, summary = new { account_count = 1 } } }
-                })));
+                }));
+                if (ownerScenario != 0) metadata.Headers.Add(ownerHeader, metaOwner);
+                return Task.FromResult(metadata);
             }
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(buffer.ToArray()) };
             response.Headers.Add("X-KS-Config-Revision", "2");
             response.Headers.Add("X-KS-Config-Sha256", sha);
+            if (ownerScenario != 0) response.Headers.Add(ownerHeader, ownerScenario == 1 ? "202" : "101");
             return Task.FromResult(response);
         }));
         var service = CreateService(http, kuaishou: section);
         var prepared = await service.PrepareRestoreAsync();
         section.Applied.Should().BeFalse();
+        if (ownerScenario == 1)
+        {
+            prepared.Ok.Should().BeFalse();
+            prepared.Message.Should().Contain("备份归属已变化");
+            section.Read.Should().BeNull();
+            return;
+        }
         if (!validHash)
         {
             prepared.Ok.Should().BeFalse();
@@ -300,6 +316,15 @@ public sealed class TikTokManagementConfigSyncServiceTests
         {
             prepared.UnlockKuaishouLoginStates.Should().BeNull();
             unlocked.Should().BeTrue();
+            if (ownerScenario == 2)
+            {
+                metaOwner = "202";
+                var mismatch = await prepared.Apply!();
+                mismatch.Ok.Should().BeFalse();
+                mismatch.Message.Should().Contain("备份归属已变化");
+                section.Applied.Should().BeFalse();
+                return;
+            }
             if (changeAfterPreview)
             {
                 revision++;

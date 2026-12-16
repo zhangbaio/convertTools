@@ -243,7 +243,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
         var backup = package.LoginStates;
         if (backup is not null)
             KuaishouCloudLoginState.Validate(backup, package.Accounts.Length);
-        var plan = Plan(package.Accounts, selections, includeMatched);
+        var workspace = ClientWorkspace.Id;
+        var plan = Plan(package.Accounts, selections, includeMatched, cloud: localAssets is null);
         var conflicts = plan.Where(item => item.Conflict is not null).Select(item => item.Conflict!).ToArray();
         var options = new KuaishouRestoreOptions
         {
@@ -408,7 +409,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
             if (backup is not null && options.HasLoginSelection && unlocked is null)
                 throw new InvalidOperationException("请先输入快手登录状态的备份口令。");
             var result = Apply(package.Accounts, plan, selections, includeMatched, files, directories, SelectedAccounts(), unlocked,
-                options.ReplaceLocalSessions, options, verifyCloudIdentity: localAssets is null)
+                options.ReplaceLocalSessions, options, verifyCloudIdentity: localAssets is null, workspace: workspace)
                 + (options.PublishSettings ? " " + TransferSummary() : "");
             if (options.RestoreDownload && download is not null && downloadSettings is not null)
             {
@@ -476,14 +477,15 @@ public sealed partial class KuaishouCloudConfigTransfer(
         IReadOnlyDictionary<string, string> files,
         IReadOnlyList<CloudDirectoryConflict> directories, IReadOnlyCollection<string> useCloudPDF,
         IReadOnlyDictionary<string, KuaishouCloudLoginState.Snapshot>? logins, bool replaceLocalLogins,
-        KuaishouRestoreOptions options, bool verifyCloudIdentity)
+        KuaishouRestoreOptions options, bool verifyCloudIdentity, string? workspace)
     {
         database.WriteGate.Wait();
         var stagedLogins = new Dictionary<string, (PublishPlatform Platform, string Path)>(StringComparer.OrdinalIgnoreCase);
         var committed = false;
         try
         {
-            var current = Plan(source, selections, includeMatched);
+            CheckRestoreWorkspace();
+            var current = Plan(source, selections, includeMatched, cloud: verifyCloudIdentity);
             if (!current.Select(MatchIdentity).SequenceEqual(reviewed.Select(MatchIdentity)))
                 throw new InvalidOperationException("本机快手账号已变更，请重新下载并确认。");
             var selected = current.Where(item => item.Kind != Change.Skip &&
@@ -572,6 +574,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
             }
             void Commit()
             {
+                CheckRestoreWorkspace();
                 transaction.Commit();
                 committed = true;
             }
@@ -590,6 +593,14 @@ public sealed partial class KuaishouCloudConfigTransfer(
                 foreach (var login in stagedLogins.Values)
                     KuaishouCloudLoginState.DeleteStaged(login.Path);
             database.WriteGate.Release();
+        }
+
+        void CheckRestoreWorkspace()
+        {
+            if (!verifyCloudIdentity) return;
+            if (ClientWorkspace.Id != workspace)
+                throw new InvalidOperationException("XINGE 登录用户或工作区已变化，请重新下载并确认。");
+            ClientWorkspace.CheckCurrent();
         }
     }
 
@@ -695,7 +706,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
         return new PendingUpdate(source, account, personal, enterprise, ai);
     }
 
-    private ChangePlan[] Plan(CloudAccount[] source, IReadOnlyDictionary<string, ResolvedChoice>? selections = null, bool includeMatched = true)
+    private ChangePlan[] Plan(CloudAccount[] source, IReadOnlyDictionary<string, ResolvedChoice>? selections = null,
+        bool includeMatched = true, bool cloud = false)
     {
         var local = ReadAccounts()
             .Select(account => (Account: account, PlatformId: KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out _) ? ReadConfig(account).KuaishouId : ""))
@@ -711,7 +723,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
             var byPlatform = string.IsNullOrWhiteSpace(platformId) ? [] :
                 local.Where(item => Same(item.Account.KuaishouAccountEdition, entry.Edition) && Same(item.PlatformId, platformId)).ToArray();
             var reasons = new List<string>();
-            if (duplicatedPlatformIds.Contains(PlatformIdentity(entry))) reasons.Add("云端有多条配置使用同一快手 ID 和版本");
+            if (duplicatedPlatformIds.Contains(PlatformIdentity(entry)))
+                reasons.Add(cloud ? "当前 XINGE 用户的备份内有多条配置使用同一快手 ID 和版本" : "导入文件内有多条配置使用同一快手 ID 和版本");
             if (byPlatform.Length > 1) reasons.Add("本机有多个档案使用同一快手 ID 和版本");
             if (byId.Account is { } match)
             {

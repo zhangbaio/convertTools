@@ -8,6 +8,7 @@ namespace TikTokPublisher.Core.Services;
 public sealed partial class TikTokManagementConfigSyncService
 {
     private const string CombinedConfigRoute = "/client-api/config-backup";
+    private const string ConfigOwnerHeader = "X-Xinge-Config-Owner-Id";
     private const string KuaishouPDFRoute = CombinedConfigRoute + "/kuaishou-pdf/";
     private const int TikTokSectionLimit = 64 << 20;
     private const int KuaishouSectionLimit = 8 << 20;
@@ -70,7 +71,7 @@ public sealed partial class TikTokManagementConfigSyncService
         if (data["kuaishou"] is not (null or JsonObject))
             return new(false, false, null, "快手云端备份信息格式无效。");
         return data["kuaishou"] is JsonObject value
-            ? new(true, true, ReadMeta(value), "")
+            ? new(true, true, ReadKuaishouMeta(value, response), "")
             : new(true, false, null, "");
     }
 
@@ -89,6 +90,8 @@ public sealed partial class TikTokManagementConfigSyncService
         try
         {
             var scope = CurrentScope();
+            var workspace = ClientWorkspace.Id;
+            bool SameRestoreScope() => workspace == ClientWorkspace.Id && scope == CurrentScope();
             var query = kuaishouOnly ? "?platform=kuaishou" : "";
             using var metaRequest = CreateRequest(HttpMethod.Get, CombinedConfigRoute + "/meta" + query);
             using var metaResponse = await _http.SendAsync(metaRequest, ct).ConfigureAwait(false);
@@ -98,21 +101,27 @@ public sealed partial class TikTokManagementConfigSyncService
             if (!metaResponse.IsSuccessStatusCode || ReadOk(parsed) is not true || parsed?["data"] is not JsonObject data)
                 return new(false, $"读取云端配置失败：{ReadFailureMessage(metaResponse.StatusCode, parsed)}", "");
             var tiktok = data["tiktok"] is JsonObject tt ? ReadMeta(tt) : null;
-            var kuaishou = data["kuaishou"] is JsonObject ks ? ReadMeta(ks) : null;
+            var kuaishou = data["kuaishou"] is JsonObject ks ? ReadKuaishouMeta(ks, metaResponse) : null;
             if (kuaishouOnly && kuaishou is null)
                 return new(false, "暂无快手云端备份。", "");
             if (tiktok is null && kuaishou is null)
                 return new(false, "云端还没有配置", "");
+            if (!SameRestoreScope())
+                return new(false, "软件登录账号已切换，请重新下载配置。", "");
 
             using var downloadRequest = CreateRequest(HttpMethod.Get, CombinedConfigRoute + query);
             using var download = await _http.SendAsync(downloadRequest, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!download.IsSuccessStatusCode)
                 return new(false, $"下载配置失败：管理系统返回 HTTP {(int)download.StatusCode}", "");
+            if (kuaishou is not null && !string.Equals(kuaishou.OwnerId, ReadHeader(download, ConfigOwnerHeader), StringComparison.Ordinal))
+                return new(false, "快手备份归属已变化，请用当前 XINGE 用户重新下载配置。", "");
             if (!MatchesMeta(download, "X-TT-Config-", tiktok) || !MatchesMeta(download, "X-KS-Config-", kuaishou))
                 return new(false, "云端配置已更新，请重新下载并确认。", "");
             await using var content = await download.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             var body = await ReadBoundedAsync(content, CombinedLimit, ct).ConfigureAwait(false);
             var parts = await ReadCombinedConfigAsync(body, tiktok, kuaishou, ct).ConfigureAwait(false);
+            if (!SameRestoreScope())
+                return new(false, "软件登录账号已切换，请重新下载配置。", "");
             if (kuaishouOnly)
             {
                 tiktok = null;
@@ -124,6 +133,8 @@ public sealed partial class TikTokManagementConfigSyncService
 
             async Task<CloudConfigRestorePreparation> BuildPreparationAsync(KuaishouCloudConfigRestore? ksPlan)
             {
+                if (!SameRestoreScope())
+                    return new(false, "软件登录账号已切换，请重新下载配置。", "");
                 var unlockLogins = ksPlan?.UnlockLoginStates;
                 if (ksPlan?.WrappedKey is { } wrapped)
                 {
@@ -148,23 +159,27 @@ public sealed partial class TikTokManagementConfigSyncService
                     async () =>
                     {
                         ct.ThrowIfCancellationRequested();
-                        if (scope != CurrentScope())
+                        if (!SameRestoreScope())
                             return new(false, "软件登录账号已切换，请重新下载配置。");
                         if (!loginsUnlocked && ksPlan?.Options.HasLoginSelection == true)
                             return new(false, "请先输入快手登录状态的备份口令。");
                         if (ksPlan?.Options.PublishSettings == true && ksPlan.PrepareSelectedPDFs is { } prepare)
                             await prepare(ct).ConfigureAwait(false);
-                        if (scope != CurrentScope()) return new(false, "软件登录账号已切换，请重新下载配置。");
+                        if (!SameRestoreScope()) return new(false, "软件登录账号已切换，请重新下载配置。");
                         if (kuaishou is not null && ksPlan is not null)
                         {
                             var latest = await FetchPlatformMetaAsync(true, ct).ConfigureAwait(false);
+                            if (latest.Meta is { } latestMeta &&
+                                !string.Equals(latestMeta.OwnerId, kuaishou.OwnerId, StringComparison.Ordinal))
+                                return new(false, "快手备份归属已变化，请用当前 XINGE 用户重新下载配置。");
                             if (!latest.Ok || !latest.Exists || latest.Meta is not { } current ||
                                 current.Revision != kuaishou.Revision ||
                                 !string.Equals(current.Sha256, kuaishou.Sha256, StringComparison.OrdinalIgnoreCase))
                                 return new(false, "快手云端备份已变更或无法核验，请重新下载并确认。");
                         }
-                        if (scope != CurrentScope()) return new(false, "软件登录账号已切换，请重新下载配置。");
-                        var result = await Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct).ConfigureAwait(false);
+                        var result = await Task.Run(() => SameRestoreScope()
+                            ? ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories)
+                            : new TikTokConfigSyncResult(false, "软件登录账号已切换，请重新下载配置。"), ct).ConfigureAwait(false);
                         if (result.Ok && ksPlan?.CheckRestored is { } check)
                         {
                             try { result = result with { Message = result.Message + Environment.NewLine + await check(ct).ConfigureAwait(false) }; }
@@ -178,7 +193,7 @@ public sealed partial class TikTokManagementConfigSyncService
                     Conflicts = ksPlan?.Conflicts ?? [],
                     ReviewAccounts = ksPlan?.ReviewAccounts is { } review ? async (choices, includeMatched) =>
                     {
-                        if (scope != CurrentScope()) return new(false, "软件登录账号已切换，请重新下载配置。", "");
+                        if (!SameRestoreScope()) return new(false, "软件登录账号已切换，请重新下载配置。", "");
                         return await BuildPreparationAsync(await review(choices, includeMatched, ct).ConfigureAwait(false)).ConfigureAwait(false);
                     } : null,
                     Commitments = ksPlan?.Commitments ?? [],
@@ -295,6 +310,14 @@ public sealed partial class TikTokManagementConfigSyncService
             ks.Write(kuaishou);
         }
         return output.ToArray();
+    }
+
+    private static TikTokConfigPackageMeta ReadKuaishouMeta(JsonObject data, HttpResponseMessage response)
+    {
+        var owner = ReadHeader(response, ConfigOwnerHeader);
+        if (owner.Length != 0 && (!long.TryParse(owner, out var userId) || userId <= 0))
+            throw new InvalidDataException("快手云端备份归属无效。");
+        return ReadMeta(data) with { OwnerId = owner };
     }
 
     private static bool MatchesMeta(HttpResponseMessage response, string prefix, TikTokConfigPackageMeta? meta)
