@@ -363,6 +363,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             var configStore = _services?.GetRequiredService<AccountJsonSettingStore>();
             var visible = new List<SidebarAccount>();
             var stale = _sidebarAccounts.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var sequenceNumber = 0;
             foreach (var account in WorkspaceAccounts)
             {
                 stale.Remove(account.Id);
@@ -372,6 +373,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                     _sidebarAccounts.Add(account.Id, row);
                 }
 
+                // Number the full workspace before applying the sidebar search.
+                row.SequenceNumber = ++sequenceNumber;
                 if (refreshNames && configStore is not null)
                 {
                     var identity = KuaishouAccountConfig.SidebarIdentity(account, configStore);
@@ -858,6 +861,7 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         private static readonly IBrush InvalidLogin = Brush.Parse("#C63836");
         private static readonly IBrush UncertainLogin = Brush.Parse("#D97706");
         private static readonly IBrush UnknownLogin = Brush.Parse("#748094");
+        private int _sequenceNumber;
         private string _name = account.Name;
         private string _summary = "";
         private string _uploadCountText = "—";
@@ -865,6 +869,11 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         private IBrush _loginStatusBrush = UnknownLogin;
         private string _loginStatusText = "快手登录态尚未核验";
         public Account Account { get; private set; } = account;
+        public int SequenceNumber
+        {
+            get => _sequenceNumber;
+            set => SetProperty(ref _sequenceNumber, value);
+        }
         public string Name => _name;
         public string UserId { get; set; } = "";
         public string Summary => _summary;

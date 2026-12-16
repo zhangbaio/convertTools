@@ -348,7 +348,9 @@ public partial class MainWindow : Window
         var showAccounts = hasAccounts && !collapsed;
         AccountRail.Classes.Set("animateAccountRail", animate);
         AccountRail.IsVisible = hasAccounts;
-        AccountPanelHost.Width = ExpandedSidebarWidth;
+        // Reserve the number column and its spacing only for Kuaishou.
+        var expandedWidth = ExpandedSidebarWidth + (_activeNavTag == "kuaishou" ? 34 : 0);
+        AccountPanelHost.Width = expandedWidth;
         AccountPanelHost.IsHitTestVisible = showAccounts;
         if (!animate || !hasAccounts || showAccounts)
             AccountPanelHost.IsVisible = showAccounts;
@@ -357,7 +359,7 @@ public partial class MainWindow : Window
         WeixinWorkspace.SetAccountPanelVisible(_activeNavTag == "weixin");
 
         if (hasAccounts)
-            AccountRail.Width = collapsed ? CollapsedRailWidth : ExpandedSidebarWidth;
+            AccountRail.Width = collapsed ? CollapsedRailWidth : expandedWidth;
         AccountRail.Classes.Set("accountRailCollapsed", !showAccounts);
         var toggleLabel = collapsed ? "展开账号栏" : "收起账号栏";
         ToolTip.SetTip(SidebarToggleButton, toggleLabel);
