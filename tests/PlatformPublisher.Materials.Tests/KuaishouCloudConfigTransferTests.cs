@@ -1,6 +1,8 @@
 using System.Text;
 using System.Security.Cryptography;
 using CloudDirectoryConflict = TikTokPublisher.Core.Services.CloudDirectoryConflict;
+using KuaishouCloudConfigRestore = TikTokPublisher.Core.Services.KuaishouCloudConfigRestore;
+using KuaishouRestoreChoice = TikTokPublisher.Core.Services.KuaishouRestoreChoice;
 using ChannelsPublisher.Core.Services;
 using PlatformPublisher.Common.Models;
 using PlatformPublisher.Desktop.Services;
@@ -709,7 +711,7 @@ public sealed class KuaishouCloudConfigTransferTests
         """;
 
     [Fact]
-    public void RestoreSkipsAProfileIdThatBelongsToAnotherPlatformIdentity()
+    public async Task RestoreCanCreateAnIndependentProfileWhenTheCloudProfileIdCollides()
     {
         var root = Directory.CreateTempSubdirectory("ks-cloud-conflict-");
         try
@@ -723,12 +725,119 @@ public sealed class KuaishouCloudConfigTransferTests
                 """);
             var plan = target.Transfer.PrepareRestore(data);
             Assert.Contains("身份冲突，跳过", plan.Summary);
+            var conflict = Assert.Single(plan.Conflicts);
+            Assert.Contains("快手 ID 不同", conflict.Reason);
+            Assert.True(conflict.CanCreate);
+            Assert.Empty(conflict.Targets);
             plan.Apply();
             var account = Assert.Single(target.ReadAccounts());
             Assert.Equal("本机", account.Name);
             Assert.Equal("0.11", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, account.Id, PublishPlatform.KuaishouPersonalRevenue)!.EpisodePrice);
+            var reviewed = await plan.ReviewAccounts!(new Dictionary<string, KuaishouRestoreChoice> { ["acct-a"] = new(true) }, true, default);
+            Assert.Contains("新增 1 个", reviewed.Summary);
+            var workRoot = root.CreateSubdirectory("work").FullName;
+            CloudDirectoryConflict.SelectKuaishouRoot(reviewed.Directories, workRoot);
+            var reservedPath = reviewed.Directories.Single(item => !item.IsArchive).Selected;
+            Directory.CreateDirectory(reservedPath);
+            Assert.Throws<InvalidOperationException>(() => reviewed.Apply());
+            Assert.Single(target.ReadAccounts());
+            Directory.Delete(reservedPath);
+            Assert.Contains("新增 1 个", reviewed.Apply());
+            var created = Assert.Single(target.ReadAccounts(), item => item.Id != account.Id);
+            Assert.Equal("222", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, created.Id, PublishPlatform.KuaishouPersonalRevenue)!.KuaishouId);
+            Assert.Equal("111", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, account.Id, PublishPlatform.KuaishouPersonalRevenue)!.KuaishouId);
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task EnterpriseBindingUpdatesTheConfigurationUsedByThePublisher()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var fixture = new Fixture(root.Path);
+        fixture.Add(new PublishAccount { Id = "first", Name = "编号冲突", KuaishouAccountEdition = "enterprise" },
+            new KuaishouPersonalConfig { KuaishouId = "111" });
+        fixture.Add(new PublishAccount { Id = "target", Name = "目标", KuaishouAccountEdition = "enterprise" },
+            new KuaishouPersonalConfig { KuaishouId = "222", EpisodePrice = "0.33" });
+        var plan = fixture.Transfer.PrepareRestore(Encoding.UTF8.GetBytes("""
+            {"version":1,"accounts":[{"id":"first","name":"云端","edition":"enterprise",
+                "config":{"KuaishouId":"222","EpisodePrice":"0.55"}}]}
+            """));
+        var reviewed = await plan.ReviewAccounts!(
+            new Dictionary<string, KuaishouRestoreChoice> { ["first"] = new(false, "target") }, true, default);
+        reviewed.Apply();
+        var job = new PublishJob { AccountId = "target", Platform = PublishPlatform.KuaishouEnterpriseRevenue };
+        Assert.Equal("0.55", KuaishouPersonalConfig.ReadPortableConfigSource(job, fixture.Settings).EpisodePrice);
+    }
+
+    [Fact]
+    public async Task RestoreRequiresExactIdentityBindingAndRechecksTargetIdentityAndDirectory()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var fixture = new Fixture(root.Path);
+        var account = new PublishAccount { Id = "acct-b", Name = "正确档案", KuaishouAccountEdition = "personal" };
+        fixture.Add(new PublishAccount { Id = "acct-a", Name = "编号冲突", KuaishouAccountEdition = "personal" },
+            new KuaishouPersonalConfig { KuaishouId = "111" });
+        fixture.Add(account, new KuaishouPersonalConfig { KuaishouId = "222" });
+        var data = Encoding.UTF8.GetBytes("""
+            {"version":1,"accounts":[{"id":"acct-a","name":"云端","edition":"personal",
+                "config":{"KuaishouId":"222","EpisodePrice":"0.55"}}]}
+            """);
+        var preview = fixture.Transfer.PrepareRestore(data);
+        var conflict = Assert.Single(preview.Conflicts);
+        Assert.Contains("快手身份匹配另一个档案", conflict.Reason);
+        Assert.False(conflict.CanCreate);
+        Assert.Equal(account.Id, Assert.Single(conflict.Targets).Id);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => preview.ReviewAccounts!(
+            new Dictionary<string, KuaishouRestoreChoice> { ["acct-a"] = new(false, "acct-a") }, true, default));
+        Task<KuaishouCloudConfigRestore> Review() => preview.ReviewAccounts!(
+            new Dictionary<string, KuaishouRestoreChoice> { ["acct-a"] = new(false, account.Id) }, true, default);
+        var reviewed = await Review();
+        account.KuaishouPersonalWorkRootDirectory = Directory.CreateDirectory(Path.Combine(root.Path, "moved")).FullName;
+        fixture.Add(account, new KuaishouPersonalConfig { KuaishouId = "222" });
+        Assert.Contains("目录已变更", Assert.Throws<InvalidOperationException>(() => reviewed.Apply()).Message);
+        reviewed = await Review();
+        fixture.Add(account, new KuaishouPersonalConfig { KuaishouId = "333" });
+        Assert.Throws<InvalidOperationException>(() => reviewed.Apply());
+        fixture.Add(account, new KuaishouPersonalConfig { KuaishouId = "222" });
+        Assert.Contains("更新 1 个", (await Review()).Apply());
+        Assert.Equal("0.55", KuaishouPersonalConfig.ReadEditionSettings(fixture.Settings, account.Id, PublishPlatform.KuaishouPersonalRevenue)!.EpisodePrice);
+        Assert.Equal("111", KuaishouPersonalConfig.ReadEditionSettings(fixture.Settings, "acct-a", PublishPlatform.KuaishouPersonalRevenue)!.KuaishouId);
+    }
+
+    private sealed class TemporaryRestoreDirectory : IDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("ks-cloud-bind-");
+        public string Path => _directory.FullName;
+        public void Dispose() => _directory.Delete(recursive: true);
+    }
+
+    [Fact]
+    public async Task RestoreRejectsSelectingMultipleCloudRowsForTheSameIdentity()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var target = new Fixture(root.Path);
+        target.Add(new PublishAccount { Id = "local", Name = "本机账号", KuaishouAccountEdition = "personal" },
+            new KuaishouPersonalConfig { KuaishouId = "4321" });
+        target.Add(new PublishAccount { Id = "other", Name = "正常匹配的账号", KuaishouAccountEdition = "personal" },
+            new KuaishouPersonalConfig { KuaishouId = "5555", EpisodePrice = "0.33" });
+        var data = Encoding.UTF8.GetBytes("""
+            {"version":1,"accounts":[
+                {"id":"first","name":"云端一","edition":"personal","config":{"KuaishouId":"4321","EpisodePrice":"0.11"}},
+                {"id":"second","name":"云端二","edition":"personal","config":{"KuaishouId":"4321","EpisodePrice":"0.22"}},
+                {"id":"other","name":"正常匹配的账号","edition":"personal","config":{"KuaishouId":"5555","EpisodePrice":"0.99"}}
+            ]}
+            """);
+        var preview = target.Transfer.PrepareRestore(data);
+        Assert.Equal(2, preview.Conflicts.Count);
+        Assert.All(preview.Conflicts, item => Assert.Contains("云端有多条配置", item.Reason));
+        var choices = new Dictionary<string, KuaishouRestoreChoice> { ["first"] = new(false, "local"), ["second"] = new(false, "local") };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => preview.ReviewAccounts!(choices, false, default));
+        choices.Remove("first");
+        var approved = await preview.ReviewAccounts!(choices, false, default);
+        Assert.Contains("更新 1 个，跳过 2 个", approved.Apply());
+        Assert.Equal("0.22", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "local", PublishPlatform.KuaishouPersonalRevenue)!.EpisodePrice);
+        Assert.Equal("0.33", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "other", PublishPlatform.KuaishouPersonalRevenue)!.EpisodePrice);
     }
 
     private sealed class LocalSettings : TikTokPublisher.Core.Services.IClientSettingsRepository

@@ -118,58 +118,78 @@ public sealed partial class TikTokManagementConfigSyncService
                 tiktok = null;
                 parts.TikTok = null;
             }
-            var ksPlan = parts.Kuaishou is null ? null :
+            var initialPlan = parts.Kuaishou is null ? null :
                 await _kuaishou.PrepareRestoreAsync(parts.Kuaishou, DownloadKuaishouPDFAsync, ct).ConfigureAwait(false);
-            var unlockLogins = ksPlan?.UnlockLoginStates;
-            if (ksPlan?.WrappedKey is { } wrapped)
+            return await BuildPreparationAsync(initialPlan).ConfigureAwait(false);
+
+            async Task<CloudConfigRestorePreparation> BuildPreparationAsync(KuaishouCloudConfigRestore? ksPlan)
             {
-                if (wrapped.Length != 60 || ksPlan.UnlockForAccount is null)
-                    throw new InvalidDataException("快手备份密钥信息不完整。");
-                var key = await KuaishouKeyAsync(wrapped, ct).ConfigureAwait(false);
-                try { ksPlan.UnlockForAccount(key); }
-                finally { CryptographicOperations.ZeroMemory(key); }
-            }
-            var loginsUnlocked = unlockLogins is null;
-            var ttDirectories = parts.TikTok is null ? [] : PublisherConfigTransfer.CompareCloudDirectories(parts.TikTok, tiktok?.SourceDeviceName ?? "");
-            foreach (var directory in ksPlan?.Directories ?? [])
-                directory.SourceDevice = kuaishou?.SourceDeviceName ?? "";
-            var summary = string.Join(Environment.NewLine + Environment.NewLine,
-                new[] {
-                    tiktok is null ? "" : "TikTok" + Environment.NewLine + tiktok.BuildConfirmationText(),
-                    kuaishou is null || ksPlan is null ? "" :
-                        $"快手配置 · 云端版本 {kuaishou.Revision} · {kuaishou.SourceDeviceName} {kuaishou.UpdatedAt}"
-                        + Environment.NewLine + ksPlan.Summary
-                }.Where(text => text.Length > 0));
-            return new(true, "", summary,
-                async () =>
+                var unlockLogins = ksPlan?.UnlockLoginStates;
+                if (ksPlan?.WrappedKey is { } wrapped)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (scope != CurrentScope())
-                        return new(false, "软件登录账号已切换，请重新下载配置。");
-                    if (!loginsUnlocked && ksPlan?.Options.HasLoginSelection == true)
-                        return new(false, "请先输入快手登录状态的备份口令。");
-                    if (ksPlan?.Options.PublishSettings == true && ksPlan.PrepareSelectedPDFs is { } prepare)
-                        await prepare(ct).ConfigureAwait(false);
-                    if (scope != CurrentScope()) return new(false, "软件登录账号已切换，请重新下载配置。");
-                    var result = await Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct).ConfigureAwait(false);
-                    if (result.Ok && ksPlan?.CheckRestored is { } check)
-                    {
-                        try { result = result with { Message = result.Message + Environment.NewLine + await check(ct).ConfigureAwait(false) }; }
-                        catch (Exception) { result = result with { Message = result.Message + " 恢复已完成，上传条件检查未完成。" }; }
-                    }
-                    return result;
-                })
-            {
-                Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])],
-                KuaishouOptions = ksPlan?.Options,
-                Commitments = ksPlan?.Commitments ?? [],
-                UnlockKuaishouLoginStates = unlockLogins is null ? null : (passphrase, replace) =>
-                {
-                    var error = unlockLogins(passphrase, replace);
-                    loginsUnlocked = error is null;
-                    return error;
+                    if (wrapped.Length != 60 || ksPlan.UnlockForAccount is null)
+                        throw new InvalidDataException("快手备份密钥信息不完整。");
+                    var key = await KuaishouKeyAsync(wrapped, ct).ConfigureAwait(false);
+                    try { ksPlan.UnlockForAccount(key); }
+                    finally { CryptographicOperations.ZeroMemory(key); }
                 }
-            };
+                var loginsUnlocked = unlockLogins is null;
+                var ttDirectories = parts.TikTok is null ? [] : PublisherConfigTransfer.CompareCloudDirectories(parts.TikTok, tiktok?.SourceDeviceName ?? "");
+                foreach (var directory in ksPlan?.Directories ?? [])
+                    directory.SourceDevice = kuaishou?.SourceDeviceName ?? "";
+                var summary = string.Join(Environment.NewLine + Environment.NewLine,
+                    new[] {
+                        tiktok is null ? "" : "TikTok" + Environment.NewLine + tiktok.BuildConfirmationText(),
+                        kuaishou is null || ksPlan is null ? "" :
+                            $"快手配置 · 云端版本 {kuaishou.Revision} · {kuaishou.SourceDeviceName} {kuaishou.UpdatedAt}"
+                            + Environment.NewLine + ksPlan.Summary
+                    }.Where(text => text.Length > 0));
+                return new(true, "", summary,
+                    async () =>
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        if (scope != CurrentScope())
+                            return new(false, "软件登录账号已切换，请重新下载配置。");
+                        if (!loginsUnlocked && ksPlan?.Options.HasLoginSelection == true)
+                            return new(false, "请先输入快手登录状态的备份口令。");
+                        if (ksPlan?.Options.PublishSettings == true && ksPlan.PrepareSelectedPDFs is { } prepare)
+                            await prepare(ct).ConfigureAwait(false);
+                        if (scope != CurrentScope()) return new(false, "软件登录账号已切换，请重新下载配置。");
+                        if (kuaishou is not null && ksPlan is not null)
+                        {
+                            var latest = await FetchPlatformMetaAsync(true, ct).ConfigureAwait(false);
+                            if (!latest.Ok || !latest.Exists || latest.Meta is not { } current ||
+                                current.Revision != kuaishou.Revision ||
+                                !string.Equals(current.Sha256, kuaishou.Sha256, StringComparison.OrdinalIgnoreCase))
+                                return new(false, "快手云端备份已变更或无法核验，请重新下载并确认。");
+                        }
+                        if (scope != CurrentScope()) return new(false, "软件登录账号已切换，请重新下载配置。");
+                        var result = await Task.Run(() => ApplyCombinedRestore(parts.TikTok, ksPlan, ttDirectories), ct).ConfigureAwait(false);
+                        if (result.Ok && ksPlan?.CheckRestored is { } check)
+                        {
+                            try { result = result with { Message = result.Message + Environment.NewLine + await check(ct).ConfigureAwait(false) }; }
+                            catch (Exception) { result = result with { Message = result.Message + " 恢复已完成，上传条件检查未完成。" }; }
+                        }
+                        return result;
+                    })
+                {
+                    Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])],
+                    KuaishouOptions = ksPlan?.Options,
+                    Conflicts = ksPlan?.Conflicts ?? [],
+                    ReviewAccounts = ksPlan?.ReviewAccounts is { } review ? async (choices, includeMatched) =>
+                    {
+                        if (scope != CurrentScope()) return new(false, "软件登录账号已切换，请重新下载配置。", "");
+                        return await BuildPreparationAsync(await review(choices, includeMatched, ct).ConfigureAwait(false)).ConfigureAwait(false);
+                    } : null,
+                    Commitments = ksPlan?.Commitments ?? [],
+                    UnlockKuaishouLoginStates = unlockLogins is null ? null : (passphrase, replace) =>
+                    {
+                        var error = unlockLogins(passphrase, replace);
+                        loginsUnlocked = error is null;
+                        return error;
+                    }
+                };
+            }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {

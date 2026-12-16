@@ -42,6 +42,8 @@ public sealed class KuaishouRestoreOptions
 
 public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> Apply)
 {
+    public IReadOnlyList<KuaishouRestoreConflict> Conflicts { get; init; } = [];
+    public Func<IReadOnlyDictionary<string, KuaishouRestoreChoice>, bool, CancellationToken, Task<KuaishouCloudConfigRestore>>? ReviewAccounts { get; init; }
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
     public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
     public Func<CancellationToken, Task>? PrepareSelectedPDFs { get; init; }
@@ -51,6 +53,11 @@ public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> App
     public Action<byte[]>? UnlockForAccount { get; init; }
     public Func<CancellationToken, Task<string>>? CheckRestored { get; init; }
 }
+
+public sealed record KuaishouRestoreTarget(string Id, string Name);
+public sealed record KuaishouRestoreConflict(string AccountId, string Account, string Reason,
+    bool CanCreate, IReadOnlyList<KuaishouRestoreTarget> Targets);
+public sealed record KuaishouRestoreChoice(bool Create, string? TargetId = null);
 
 public sealed record CloudCommitmentChoice(string AccountId, string Account, string LocalPath, string CloudFile)
 {
@@ -69,6 +76,7 @@ public sealed class CloudDirectoryConflict(string accountId, string account, str
     public string AccountId { get; } = accountId;
     public string Account { get; } = account;
     public string Local { get; } = local;
+    public bool LocalExists { get; } = Directory.Exists(local);
     public string Cloud { get; } = cloud;
     public string SourceDevice { get; set; } = "";
     public string Selected { get; private set; } = local;
@@ -232,6 +240,8 @@ public interface IKuaishouCloudConfigSection
 public sealed record CloudConfigRestorePreparation(
     bool Ok, string Message, string Summary, Func<Task<TikTokConfigSyncResult>>? Apply = null)
 {
+    public IReadOnlyList<KuaishouRestoreConflict> Conflicts { get; init; } = [];
+    public Func<IReadOnlyDictionary<string, KuaishouRestoreChoice>, bool, Task<CloudConfigRestorePreparation>>? ReviewAccounts { get; init; }
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
     public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
     public KuaishouRestoreOptions? KuaishouOptions { get; init; }

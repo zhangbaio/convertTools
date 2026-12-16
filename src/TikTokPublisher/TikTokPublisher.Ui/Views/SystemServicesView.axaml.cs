@@ -340,7 +340,7 @@ public partial class SystemServicesView : UserControl
         try
         {
             var preparation = await service.PrepareRestoreAsync(kuaishou);
-            if (!preparation.Ok || preparation.Apply is not { } apply)
+            if (!preparation.Ok || preparation.Apply is null)
             {
                 await InfoDialog.ShowAsync(
                     owner,
@@ -348,6 +348,48 @@ public partial class SystemServicesView : UserControl
                     "从云端下载配置",
                     520,
                     180);
+                return;
+            }
+
+            if (preparation.ReviewAccounts is { } review && preparation.Conflicts.Count > 0)
+            {
+                var choices = new StackPanel { Spacing = 10 };
+                var includeMatched = new CheckBox { Content = "同时恢复已匹配的账号", IsChecked = true };
+                choices.Children.Add(includeMatched);
+                var rows = new List<(KuaishouRestoreConflict Conflict, ComboBox Picker, KuaishouRestoreChoice?[] Values)>();
+                foreach (var conflict in preparation.Conflicts)
+                {
+                    choices.Children.Add(new TextBlock { Text = $"{conflict.Account}\n{conflict.Reason}", TextWrapping = TextWrapping.Wrap });
+                    var labels = new List<string> { "跳过此账号" };
+                    var values = new List<KuaishouRestoreChoice?> { null };
+                    if (conflict.CanCreate)
+                    {
+                        labels.Add("另建独立档案");
+                        values.Add(new(true));
+                    }
+                    foreach (var target in conflict.Targets)
+                    {
+                        labels.Add($"绑定到「{target.Name}」（{target.Id}）");
+                        values.Add(new(false, target.Id));
+                    }
+                    var picker = new ComboBox { ItemsSource = labels, SelectedIndex = 0, IsEnabled = labels.Count > 1 };
+                    choices.Children.Add(picker);
+                    rows.Add((conflict, picker, values.ToArray()));
+                }
+                if (!await ConfirmDialog.ShowAsync(owner, "处理快手账号冲突",
+                    "请逐条核对账号。默认跳过冲突项，继续后可检查恢复目录。", 640, 560,
+                    confirmText: "继续预览", options: choices, validate: () =>
+                        includeMatched.IsChecked != true && rows.All(row => row.Picker.SelectedIndex <= 0)
+                            ? "请至少选择一个要恢复的快手账号。" : null))
+                    return;
+                var selected = rows.Where(row => row.Picker.SelectedIndex > 0).ToDictionary(row => row.Conflict.AccountId,
+                    row => row.Values[row.Picker.SelectedIndex]!, StringComparer.OrdinalIgnoreCase);
+                if (selected.Count > 0 || includeMatched.IsChecked != true)
+                    preparation = await review(selected, includeMatched.IsChecked == true);
+            }
+            if (!preparation.Ok || preparation.Apply is not { } apply)
+            {
+                await InfoDialog.ShowAsync(owner, preparation.Message, "恢复预览更新失败", 520, 180);
                 return;
             }
 

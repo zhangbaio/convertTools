@@ -237,13 +237,15 @@ public sealed class TikTokManagementConfigSyncServiceTests
     }
 
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    public async Task CombinedDownloadPreviewsBeforeApplyingAndChecksTheSectionHash(bool validHash, bool accountKey)
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, true)]
+    public async Task CombinedDownloadPreviewsBeforeApplyingAndChecksTheSectionHash(bool validHash, bool accountKey, bool changeAfterPreview)
     {
         var unlocked = false;
+        var revision = 2;
         var section = new TestKuaishouSection
         {
             WrappedKey = accountKey ? new byte[60] : null,
@@ -273,7 +275,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
                 return Task.FromResult(Json(HttpStatusCode.OK, JsonSerializer.Serialize(new
                 {
                     ok = true,
-                    data = new { kuaishou = new { revision = 2, sha256 = sha, summary = new { account_count = 1 } } }
+                    data = new { kuaishou = new { revision, sha256 = sha, summary = new { account_count = 1 } } }
                 })));
             }
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(buffer.ToArray()) };
@@ -298,6 +300,15 @@ public sealed class TikTokManagementConfigSyncServiceTests
         {
             prepared.UnlockKuaishouLoginStates.Should().BeNull();
             unlocked.Should().BeTrue();
+            if (changeAfterPreview)
+            {
+                revision++;
+                var obsolete = await prepared.Apply!();
+                obsolete.Ok.Should().BeFalse();
+                obsolete.Message.Should().Contain("云端备份已变更");
+                section.Applied.Should().BeFalse();
+                return;
+            }
             (await prepared.Apply!()).Ok.Should().BeTrue();
             section.Applied.Should().BeTrue();
             return;

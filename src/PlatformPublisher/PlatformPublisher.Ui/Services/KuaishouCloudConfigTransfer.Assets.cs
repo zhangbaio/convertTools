@@ -156,7 +156,7 @@ public sealed partial class KuaishouCloudConfigTransfer
         foreach (var change in accounts)
         {
             ct.ThrowIfCancellationRequested();
-            if (!local.TryGetValue(change.Destination?.Id ?? change.Source.Id, out var account)) continue;
+            if (!local.TryGetValue(change.Destination?.Id ?? change.NewId ?? change.Source.Id, out var account)) continue;
             var edition = change.Source.Edition;
             if (!KuaishouAccountEdition.TryGetPlatform(edition, out var platform)) continue;
             var config = ReadConfig(account);
@@ -206,7 +206,8 @@ public sealed partial class KuaishouCloudConfigTransfer
                 catch (Exception ex) when (KuaishouQueueSessionManager.IsExpired(ex))
                 {
                     var saved = credentials.Load(account.Id, platform);
-                    if (!options.Credentials || restored?.GetValueOrDefault(change.Source.Id)?.Phone is null ||
+                    if (!options.Credentials || change.Destination is not null && string.IsNullOrWhiteSpace(change.TargetPlatformId) ||
+                        restored?.GetValueOrDefault(change.Source.Id)?.Phone is null ||
                         string.IsNullOrWhiteSpace(saved.LoginPhone) || string.IsNullOrEmpty(saved.LoginPassword))
                         issues.Add("请扫码登录");
                     else
