@@ -142,8 +142,9 @@ public sealed partial class KuaishouCloudConfigTransfer
     }
 
     private async Task<string> CheckRestoredAsync(ChangePlan[] accounts, KuaishouRestoreOptions options,
-        IReadOnlyDictionary<string, KuaishouCloudLoginState.Snapshot>? restored, CancellationToken ct, bool verifyOnline)
+        IReadOnlyDictionary<string, KuaishouCloudLoginState.Snapshot>? restored, CancellationToken ct, bool verifyOnline, List<CloudRestoreIssue> results)
     {
+        results.Clear();
         var local = ReadAccounts().ToDictionary(a => a.Id, StringComparer.OrdinalIgnoreCase);
         var lines = new List<string>();
         if (downloadSettings is not null)
@@ -158,15 +159,24 @@ public sealed partial class KuaishouCloudConfigTransfer
             ct.ThrowIfCancellationRequested();
             if (!local.TryGetValue(change.Destination?.Id ?? change.NewId ?? change.Source.Id, out var account)) continue;
             var edition = change.Source.Edition;
-            if (!KuaishouAccountEdition.TryGetPlatform(edition, out var platform)) continue;
+            if (!KuaishouAccountEdition.TryGetPlatform(edition, out var platform))
+            {
+                results.Add(new(account.Id, account.Name, edition, "请选择账号类型", false, false));
+                lines.Add($"{account.Name} · 请选择账号类型");
+                continue;
+            }
             var config = ReadConfig(account);
             var enterprise = platform == PublishPlatform.KuaishouEnterpriseRevenue;
             var issues = new List<string>();
             if (!Directory.Exists(WorkPath(account, edition))) issues.Add("工作目录不可用");
             var archive = ArchivePath(account, edition);
             if (archive.Length > 0 && !Directory.Exists(archive)) issues.Add("归档目录不可用");
-            if (!File.Exists(config.CommitmentPdfPath) && !File.Exists(config.CommitmentTemplateDocxPath))
-                issues.Add("缺少承诺函");
+            var missing = restored?.GetValueOrDefault(change.Source.Id)?.Missing ?? [];
+            var needsPdf = ReadPdfHash(config.CommitmentPdfPath) == null && !File.Exists(config.CommitmentTemplateDocxPath);
+            if (needsPdf)
+                issues.Add(missing.FirstOrDefault(m => m.StartsWith("承诺函")) ?? "缺少承诺函");
+            if (missing.Contains("印章") && !File.Exists(config.CommitmentSealPath)) issues.Add("缺少印章");
+            if (missing.Contains("视频去重")) issues.Add("请检查视频去重配置");
             var templateId = ImageTemplateId(config, edition);
             if (!templates.Contains(templateId) && !ProjectImageTemplateCatalog.Discover(config.RestoredProjectImageRoot).Any(t => t.Id == templateId))
                 issues.Add("请检查工程图模板");
@@ -225,6 +235,9 @@ public sealed partial class KuaishouCloudConfigTransfer
             }
             if (!verifyOnline && issues.Count == 0) continue;
             var label = string.IsNullOrWhiteSpace(config.KuaishouNickname) ? account.Name : config.KuaishouNickname;
+            if (issues.Count > 0)
+                results.Add(new(account.Id, label, edition, string.Join("，", issues),
+                    issues.Any(issue => issue.Contains("登录") || issue.Contains("扫码")), needsPdf));
             lines.Add($"{label} · " + (issues.Count == 0 ? "上传配置检查通过" : string.Join("，", issues)));
         }
         if (!verifyOnline) lines.Insert(0, "本机配置检查（未联网验证快手登录态）" + (lines.Count == 0 ? "通过。" : ""));

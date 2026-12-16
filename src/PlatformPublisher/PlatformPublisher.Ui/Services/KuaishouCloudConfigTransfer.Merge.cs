@@ -1,21 +1,85 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using TikTokPublisher.Core.Services;
+using System.Text.Json.Nodes;
+using PlatformPublisher.Kuaishou.Publishing;
 using Snapshot = PlatformPublisher.Desktop.Services.KuaishouCloudLoginState.Snapshot;
 
 namespace PlatformPublisher.Desktop.Services;
 
 public sealed partial class KuaishouCloudConfigTransfer
 {
+    private static bool OptionalFieldError(Exception ex) => ex is IOException or UnauthorizedAccessException or
+        InvalidDataException or InvalidOperationException or JsonException or CryptographicException or
+        ArgumentException or NotSupportedException or FormatException or System.ComponentModel.Win32Exception;
+
+    private static Snapshot TrimLargeAssets(Snapshot value, List<string> missing)
+    {
+        while (JsonSerializer.SerializeToUtf8Bytes(value, WireJson).Length > (4 << 20) - 2048)
+        {
+            var image = value.ImageTemplate?.Values.Sum(b => (long)b.Length) ?? 0;
+            var template = value.Template?.Length ?? 0;
+            var seal = value.Seal?.Length ?? 0;
+            if (image > 0 && image >= template && image >= seal)
+            {
+                value = value with { ImageTemplate = null };
+                missing.Add("工程图模板过大");
+            }
+            else if (template > 0 && template >= seal)
+            {
+                value = value with { Template = null };
+                missing.Add("承诺函模板过大");
+            }
+            else if (seal > 0)
+            {
+                value = value with { Seal = null };
+                missing.Add("印章过大");
+            }
+            else break;
+        }
+        return value;
+    }
+
+    private static bool Provided(JsonNode? node) => node != null &&
+        !(node is JsonValue value && value.TryGetValue<string>(out var text) && string.IsNullOrWhiteSpace(text));
+
+    private static string? Prefer(string? next, string? previous) => string.IsNullOrWhiteSpace(next) ? previous : next;
+
+    private static KuaishouAccountAiOptions? MergeAi(KuaishouAccountAiOptions? next, KuaishouAccountAiOptions? previous)
+    {
+        if (next == null) return previous;
+        if (previous == null) return next;
+        return next with
+        {
+            PublishPrompt = Prefer(next.PublishPrompt, previous.PublishPrompt) ?? "",
+            PosterMode = Prefer(next.PosterMode, previous.PosterMode) ?? "",
+            VerticalDirectPrompt = Prefer(next.VerticalDirectPrompt, previous.VerticalDirectPrompt) ?? "",
+            HorizontalDirectPrompt = Prefer(next.HorizontalDirectPrompt, previous.HorizontalDirectPrompt) ?? "",
+            VerticalErasePrompt = Prefer(next.VerticalErasePrompt, previous.VerticalErasePrompt) ?? "",
+            HorizontalErasePrompt = Prefer(next.HorizontalErasePrompt, previous.HorizontalErasePrompt) ?? "",
+            TextPresetId = Prefer(next.TextPresetId, previous.TextPresetId) ?? "",
+            ImagePresetId = Prefer(next.ImagePresetId, previous.ImagePresetId) ?? "",
+            TextPresets = next.TextPresets.Concat(previous.TextPresets).DistinctBy(p => p.Id).ToArray(),
+            ImagePresets = next.ImagePresets.Concat(previous.ImagePresets).DistinctBy(p => p.Id).ToArray()
+        };
+    }
+
     // The server stores a single encrypted section. Rebuild its authenticated header and
     // encrypted account list together, including the accounts omitted from this upload.
     private static byte[] MergeUpload(List<CloudAccount> incoming, List<Snapshot> secrets,
-        byte[]? previous, byte[]? previousKey, IReadOnlySet<string> excluded, byte[] key, byte[] envelope)
+        byte[]? previous, byte[]? previousKey, IReadOnlySet<string> excluded, byte[] key, byte[] envelope, IReadOnlySet<string>? failedPdfs)
     {
         var updates = incoming.Where(a => !excluded.Contains(a.Id)).ToList();
         if (updates.Count == 0) throw new InvalidDataException("没有可上传的快手账号。");
         var states = secrets.Where(s => !excluded.Contains(s.AccountId))
             .ToDictionary(s => s.AccountId, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < updates.Count; i++)
+        {
+            var entry = updates[i];
+            if (entry.CommitmentPdf is not { } pdf || failedPdfs?.Contains(pdf.Sha256) != true) continue;
+            updates[i] = entry with { CommitmentPdf = null };
+            var snapshot = states[entry.Id];
+            states[entry.Id] = snapshot with { Missing = [.. snapshot.Missing ?? [], "承诺函 PDF 未能上传"] };
+        }
         var download = secrets.FirstOrDefault()?.Download;
         if (previous != null)
         {
@@ -64,15 +128,42 @@ public sealed partial class KuaishouCloudConfigTransfer
                     states.Add(prior.Id, secret ?? new Snapshot(prior.Id, prior.Edition, CloudPlatformId(prior), []));
                     continue;
                 }
-                if (secret != null && PlatformIdentity(match) == uid)
+                var next = states[match.Id];
+                if (string.IsNullOrEmpty(match.Edition) && !string.IsNullOrEmpty(prior.Edition) ||
+                    string.IsNullOrWhiteSpace(CloudPlatformId(match)) && !string.IsNullOrWhiteSpace(uid.Id))
                 {
-                    var next = states[match.Id];
-                    states[match.Id] = next with
-                    {
-                        State = next.State.Length == 0 ? secret.State : next.State,
-                        Phone = next.Phone ?? secret.Phone, Password = next.Password ?? secret.Password
-                    };
+                    // Do not replace a known identity with an incomplete local profile.
+                    updates[updates.IndexOf(match)] = prior;
+                    states[match.Id] = secret ?? new Snapshot(prior.Id, prior.Edition, CloudPlatformId(prior), []);
+                    continue;
                 }
+                if (PlatformIdentity(match) != uid) continue;
+                var config = (JsonObject)prior.Config.DeepClone();
+                foreach (var field in match.Config)
+                    if (Provided(field.Value)) config[field.Key] = field.Value!.DeepClone();
+                var ai = MergeAi(match.Ai, prior.Ai);
+                var missingDedup = next.Missing?.Contains("视频去重") == true;
+                updates[updates.IndexOf(match)] = match with
+                {
+                    Config = config, Ai = ai, CommitmentPdf = match.CommitmentPdf ?? prior.CommitmentPdf,
+                    DedupEnabled = missingDedup ? prior.DedupEnabled : match.DedupEnabled,
+                    Dedup = missingDedup ? prior.Dedup : match.Dedup,
+                    PersonalAccount = Prefer(match.PersonalAccount, prior.PersonalAccount) ?? "",
+                    EnterpriseAccount = Prefer(match.EnterpriseAccount, prior.EnterpriseAccount) ?? "",
+                    WorkDirectory = Prefer(match.WorkDirectory, prior.WorkDirectory),
+                    ArchiveDirectory = Prefer(match.ArchiveDirectory, prior.ArchiveDirectory)
+                };
+                if (secret == null) continue;
+                states[match.Id] = next with
+                {
+                    State = next.State.Length == 0 ? secret.State : next.State,
+                    Phone = next.Phone ?? secret.Phone, Password = next.Password ?? secret.Password,
+                    Template = next.Template ?? secret.Template, Seal = next.Seal ?? secret.Seal,
+                    ImageTemplate = next.ImageTemplate ?? secret.ImageTemplate,
+                    TextKeys = MergeKeys(secret.TextKeys ?? new(), next.TextKeys, ai?.TextPresets.Select(p => p.Endpoint) ?? []),
+                    ImageKeys = MergeKeys(secret.ImageKeys ?? new(), next.ImageKeys, ai?.ImagePresets.Select(p => p.Endpoint) ?? []),
+                    Missing = missingDedup ? next.Missing?.Where(m => m != "视频去重").ToArray() : next.Missing
+                };
             }
         }
         var combined = updates.Select((a, i) => states[a.Id] with { Download = i == 0 ? download : null }).ToArray();

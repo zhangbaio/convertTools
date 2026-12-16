@@ -146,7 +146,9 @@ public sealed partial class TikTokManagementConfigSyncService
             {
                 var ks = _kuaishou?.ExportSelected(selection);
                 if (ks is null) return new(false, "", "本机没有可上传的快手账号配置。", null);
-                return new(true, $"{ks.Summary}承诺函 PDF {ks.PDFs.Count} 份。{ks.Readiness}", "", null, ks.Data)
+                return new(true, $"当前工作区共 {ks.AccountCount} 个快手账号（{ks.EditionSummary}）。" +
+                    $"\n登录态 {ks.LoginStateCount} 份，登录账号及密码 {ks.CredentialCount} 份，承诺函 PDF {ks.PDFs.Count} 份。" +
+                    "\n\n登录信息和密钥将加密保存。缺少配置的账号也会上传，下载时会提示补充。", "", null, ks.Data)
                 {
                     Accounts = ks.Rows,
                     MergeBackup = ks.MergeBackup,

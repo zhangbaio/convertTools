@@ -16,6 +16,7 @@ internal static class KuaishouCloudLoginState
     {
         public Dictionary<string, string>? TextKeys { get; init; }
         public Dictionary<string, string>? ImageKeys { get; init; }
+        public string[]? Missing { get; init; }
         public byte[]? Template { get; init; }
         public byte[]? Seal { get; init; }
         public KuaishouDownloadBackup? Download { get; init; }

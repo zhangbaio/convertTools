@@ -224,7 +224,8 @@ public partial class SystemServicesView : UserControl
             var current = meta.Meta is { } backup ? $"云端版本 {backup.Revision} · {backup.UpdatedAt}" :
                 meta.Ok ? "暂无云端备份" : "未能读取当前云端备份";
             var confirmed = await ConfirmDialog.ShowAsync(owner, kuaishou ? "上传快手配置到云端" : "上传 TikTok 配置到云端",
-                $"{package.Summary}\n\n{current}", 560, 340);
+                $"{package.Summary}\n\n{current}", 560, 340,
+                confirmText: kuaishou ? $"确认上传 {package.Accounts.Count} 个" : "确定");
             if (!confirmed)
                 return;
 
@@ -331,7 +332,8 @@ public partial class SystemServicesView : UserControl
         return panel;
     }
 
-    internal static async Task DownloadCloudConfigAsync(Window? owner, SystemServicesViewModel vm, TikTokManagementConfigSyncService service, bool kuaishou)
+    internal static async Task DownloadCloudConfigAsync(Window? owner, SystemServicesViewModel vm, TikTokManagementConfigSyncService service,
+        bool kuaishou, Func<CloudUploadRow, Task>? repair = null)
     {
         if (vm.IsBusy)
             return;
@@ -448,6 +450,13 @@ public partial class SystemServicesView : UserControl
             var result = await apply();
             if (result.Ok || result.ConfigChanged)
                 vm.NotifyPlatformCloudConfigImported(kuaishou);
+            if (result.Ok && kuaishou && owner != null && preparation.Issues.Count > 0)
+            {
+                var choice = await new KuaishouRestoreReview(preparation.Issues, result.Message, repair != null)
+                    .ShowDialog<CloudUploadRow?>(owner);
+                if (choice != null && repair != null) await repair(choice);
+                return;
+            }
             await InfoDialog.ShowAsync(
                 owner,
                 result.Message,

@@ -104,9 +104,8 @@ public sealed partial class CloudConfigButtons : UserControl
             var ks = _kuaishou is not null;
             if (upload && ks) _refreshKuaishouLogins?.Invoke();
             var service = new TikTokManagementConfigSyncService(ks ? await _kuaishou!() : null);
-            if (upload && ks && owner != null) await KuaishouUploadReview.RunAsync(owner, vm, service, _repairAccount);
-            else if (upload) await SystemServicesView.UploadCloudConfigAsync(owner, vm, service, ks);
-            else await SystemServicesView.DownloadCloudConfigAsync(owner, vm, service, ks);
+            if (upload) await SystemServicesView.UploadCloudConfigAsync(owner, vm, service, ks);
+            else await SystemServicesView.DownloadCloudConfigAsync(owner, vm, service, ks, _repairAccount);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)

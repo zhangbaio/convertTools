@@ -874,7 +874,7 @@ public sealed class KuaishouCloudConfigTransferTests
     }
 
     [Fact]
-    public void InvalidPdfSkipsOnlyItsAccountAndRetryPreservesOtherEncryptedEntries()
+    public void InvalidPdfStillUploadsAccountAndPreservesCloudAttachmentAndCredentials()
     {
         var root = Directory.CreateTempSubdirectory("ks-merge-");
         try
@@ -897,23 +897,35 @@ public sealed class KuaishouCloudConfigTransferTests
                 new KuaishouCredentials("", "", "", "") { LoginPhone = "13800000000", LoginPassword = "fixture-secret" });
             var original = old.Transfer.Export()!.ProtectForAccount!(new byte[32], new byte[60]);
             var export = current.Transfer.Export()!;
-            Assert.Equal(1, export.AccountCount);
+            Assert.Equal(2, export.AccountCount);
             Assert.Empty(export.PDFs);
-            Assert.True(Assert.Single(export.Rows, r => r.Problem != null).PdfProblem);
-            var merged = export.MergeBackup!(original, new byte[32], new HashSet<string> { "bad" }, new byte[32], new byte[60]);
+            Assert.All(export.Rows, r => Assert.Null(r.Problem));
+            var merged = export.MergeBackup!(original, new byte[32], new HashSet<string>(), new byte[32], new byte[60]);
             var text = Encoding.UTF8.GetString(merged);
             Assert.Contains("new-good", text);
             Assert.Contains("old-remote", text);
-            Assert.Contains("old-bad", text);
-            Assert.DoesNotContain("new-bad", text);
+            Assert.DoesNotContain("old-bad", text);
+            Assert.Contains("new-bad", text);
             Assert.Contains("old.pdf", text);
             Assert.Contains("\"credentialCount\":1", text);
             Assert.DoesNotContain("fixture-secret", text);
             File.WriteAllText(path, "invalid");
             var selected = new HashSet<string> { "bad" };
-            Assert.Equal(0, current.Transfer.ExportSelected(selected)!.AccountCount);
+            Assert.Equal(1, current.Transfer.ExportSelected(selected)!.AccountCount);
             using (var file = File.Create(path)) file.SetLength((8 << 20) + 1);
-            Assert.Contains("8 MB", current.Transfer.ExportSelected(selected)!.Rows.Single().Problem);
+            var large = current.Transfer.ExportSelected(selected)!;
+            Assert.Equal(1, large.AccountCount);
+            Assert.Empty(large.PDFs);
+            var largeBytes = large.ProtectForAccount!(new byte[32], new byte[60]);
+            var plan = old.Transfer.PrepareRestore(largeBytes);
+            plan.UnlockForAccount!(new byte[32]);
+            Assert.DoesNotContain("8 MB", plan.MissingSummary!());
+            var fresh = new Fixture(root.CreateSubdirectory("fresh").FullName);
+            var newPlan = fresh.Transfer.PrepareRestore(largeBytes);
+            newPlan.UnlockForAccount!(new byte[32]);
+            Assert.Contains("8 MB", newPlan.MissingSummary!());
+            newPlan.Apply();
+            Assert.Equal("bad", Assert.Single(fresh.ReadAccounts()).Id);
             File.WriteAllText(path, "%PDF-1.4");
             var retry = current.Transfer.ExportSelected(selected)!;
             Assert.Equal("bad", Assert.Single(retry.Rows).Id);
@@ -923,6 +935,74 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Contains("old-remote", final);
             Assert.Contains("new-bad", final);
             Assert.DoesNotContain("old-bad", final);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task UnavailableCloudPdfAndEmptyFieldsKeepLocalSettingsAndStillAddOtherAccounts()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-fields-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            var path = Path.Combine(root.FullName, "cloud.pdf");
+            File.WriteAllText(path, "%PDF-1.7");
+            var local = Path.Combine(root.FullName, "local.pdf");
+            File.WriteAllText(local, "%PDF-1.5");
+            foreach (var id in new[] { "existing", "new" })
+                source.Add(new PublishAccount { Id = id, Name = id, KuaishouAccountEdition = "personal" },
+                    new KuaishouPersonalConfig { CommitmentPdfPath = path, EpisodePrice = "0.56" });
+            target.Add(new PublishAccount { Id = "existing", Name = "existing", KuaishouAccountEdition = "personal" },
+                new KuaishouPersonalConfig { KuaishouNickname = "本地昵称", CommitmentPdfPath = local });
+            target.Ai.Save("existing", new KuaishouAccountAiOptions { PublishPrompt = "本地提示词" });
+            source.Ai.Save("existing", new KuaishouAccountAiOptions { VerticalDirectPrompt = "新海报" });
+            var export = source.Transfer.Export()!;
+            var data = export.ProtectForAccount!(new byte[32], new byte[60]);
+            var plan = await target.Transfer.PrepareRestoreAsync(data, (_, _) => throw new IOException("missing"), default);
+            plan.UnlockForAccount!(new byte[32]);
+            Assert.Contains("下载失败", plan.MissingSummary!());
+            Assert.Single(plan.Commitments).UseCloud = true;
+            await plan.PrepareSelectedPDFs!(default);
+            plan.Apply();
+            Assert.Equal(2, target.ReadAccounts().Count);
+            var stored = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "existing", PublishPlatform.KuaishouPersonalRevenue)!;
+            Assert.Equal("本地昵称", stored.KuaishouNickname);
+            Assert.Equal(local, stored.CommitmentPdfPath);
+            Assert.Equal("0.56", stored.EpisodePrice);
+            Assert.Equal("本地提示词", target.Ai.Load("existing").PublishPrompt);
+            Assert.Equal("新海报", target.Ai.Load("existing").VerticalDirectPrompt);
+            var afterRace = export.MergeBackup!(null, null, new HashSet<string>(), new byte[32], new byte[60],
+                new HashSet<string> { export.PDFs.Single().Sha256 });
+            var another = new Fixture(root.CreateSubdirectory("another").FullName);
+            var restored = another.Transfer.PrepareRestore(afterRace);
+            restored.UnlockForAccount!(new byte[32]);
+            Assert.Contains("未能上传", restored.MissingSummary!());
+            restored.Apply();
+            Assert.Equal(2, another.ReadAccounts().Count);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void UnconfiguredKuaishouProfileSurvivesSyncWithoutBorrowingAnEdition()
+    {
+        var root = Directory.CreateTempSubdirectory("ks-unset-");
+        try
+        {
+            var source = new Fixture(root.CreateSubdirectory("source").FullName);
+            var target = new Fixture(root.CreateSubdirectory("target").FullName);
+            source.Add(new PublishAccount { Id = "new-profile", Name = "快手账号4" }, new());
+            source.Add(new PublishAccount { Id = "removed", Name = "已移除", KuaishouRemovedFromWorkspace = true }, new());
+            source.Add(new PublishAccount { Id = "wechat", Name = "视频号", IsWeixinWorkspaceAccount = true }, new());
+            var export = source.Transfer.Export()!;
+            Assert.Equal(1, export.UnconfiguredCount);
+            var plan = target.Transfer.PrepareRestore(export.ProtectForAccount!(new byte[32], new byte[60]));
+            plan.UnlockForAccount!(new byte[32]);
+            Assert.Contains("账号类型", plan.MissingSummary!());
+            plan.Apply();
+            Assert.Equal("", Assert.Single(target.ReadAccounts()).KuaishouAccountEdition);
         }
         finally { root.Delete(true); }
     }

@@ -725,7 +725,8 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
             TikTokPublisher.Core.Services.VideoDedup.VideoDedupTemplateCatalog.OpenDefault(),
             services.GetRequiredService<KuaishouCredentialStore>(),
             new TikTokPublisher.Core.Services.TikTokClientSettingsRepository(),
-            YunfanClientSettingsRepository.Shared);
+            YunfanClientSettingsRepository.Shared,
+            (id, edition, path) => _viewModel?.KsSettleLogins.Read(id, edition, path) == KuaishouDispatchLoginState.Expired);
     }
 
     public async Task RepairCloudAccountAsync(TikTokPublisher.Core.Services.CloudUploadRow row)
@@ -736,6 +737,12 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         AccountSearch.Text = "";
         SelectAccount(account);
         if (AccountList.SelectedItem is { } selected) AccountList.ScrollIntoView(selected);
+        if (row.Login && _viewModel != null)
+        {
+            await ShowPageAsync("queue");
+            await _viewModel.OpenKuaishouNativePlatformCommand.ExecuteAsync(null);
+            return;
+        }
         await ShowPageAsync("config");
         Configuration.ShowUploadIssue(row.Problem ?? "", row.PdfProblem);
     }

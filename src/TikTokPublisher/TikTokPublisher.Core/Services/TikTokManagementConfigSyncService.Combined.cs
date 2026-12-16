@@ -153,7 +153,7 @@ public sealed partial class TikTokManagementConfigSyncService
                         tiktok is null ? "" : "TikTok" + Environment.NewLine + tiktok.BuildConfirmationText(),
                         kuaishou is null || ksPlan is null ? "" :
                             $"快手配置 · 云端版本 {kuaishou.Revision} · {kuaishou.SourceDeviceName} {kuaishou.UpdatedAt}"
-                            + Environment.NewLine + ksPlan.Summary
+                            + Environment.NewLine + ksPlan.Summary + ksPlan.MissingSummary?.Invoke()
                     }.Where(text => text.Length > 0));
                 return new(true, "", summary,
                     async () =>
@@ -189,6 +189,7 @@ public sealed partial class TikTokManagementConfigSyncService
                     })
                 {
                     Directories = [.. ttDirectories, .. (ksPlan?.Directories ?? [])],
+                    Issues = ksPlan?.Issues ?? [],
                     KuaishouOptions = ksPlan?.Options,
                     Conflicts = ksPlan?.Conflicts ?? [],
                     ReviewAccounts = ksPlan?.ReviewAccounts is { } review ? async (choices, includeMatched) =>

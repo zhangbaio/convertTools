@@ -6,10 +6,10 @@ public sealed record KuaishouCloudConfigPdf(string Sha256, string FileName, stri
 }
 
 public sealed record CloudUploadRow(string Id, string Name, string Edition, string? PdfHash,
-    string Details, string? Problem = null, bool PdfProblem = false);
+    string Details, string? Problem = null, bool PdfProblem = false, bool Login = false);
 
 public delegate byte[] MergeKuaishouBackup(byte[]? previous, byte[]? previousKey,
-    IReadOnlySet<string> excluded, byte[] key, byte[] envelope);
+    IReadOnlySet<string> excluded, byte[] key, byte[] envelope, IReadOnlySet<string>? failedPdfs = null);
 
 public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
 {
@@ -19,7 +19,10 @@ public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
     public int LoginStateCount { get; init; }
     public int CredentialCount { get; init; }
     public int PersonalCount { get; init; }
-    public string Summary => $"快手账号 {AccountCount} 个（个人版 {PersonalCount} 个，企业版 {AccountCount - PersonalCount} 个），登录状态 {LoginStateCount} 份，登录账号及密码 {CredentialCount} 份。";
+    public int UnconfiguredCount { get; init; }
+    public string EditionSummary => $"个人版 {PersonalCount} 个，企业版 {AccountCount - PersonalCount - UnconfiguredCount} 个" +
+        (UnconfiguredCount > 0 ? $"，未设置类型 {UnconfiguredCount} 个" : "");
+    public string Summary => $"快手账号 {AccountCount} 个（{EditionSummary}），登录状态 {LoginStateCount} 份，登录账号及密码 {CredentialCount} 份。";
     public Func<string, byte[]>? ProtectLoginStates { get; init; }
     public Func<byte[], byte[], byte[]>? ProtectForAccount { get; init; }
     public string Readiness { get; init; } = "";
@@ -40,6 +43,8 @@ public sealed class KuaishouRestoreOptions
     public bool RestoreAiKeys { get; set; } = true;
 }
 
+public sealed record CloudRestoreIssue(string Id, string Name, string Edition, string Details, bool Login, bool Pdf);
+
 public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> Apply)
 {
     public IReadOnlyList<KuaishouRestoreConflict> Conflicts { get; init; } = [];
@@ -51,6 +56,8 @@ public sealed record KuaishouCloudConfigRestore(string Summary, Func<string> App
     public Func<string, bool, string?>? UnlockLoginStates { get; init; }
     public byte[]? WrappedKey { get; init; }
     public Action<byte[]>? UnlockForAccount { get; init; }
+    public Func<string>? MissingSummary { get; init; }
+    public IReadOnlyList<CloudRestoreIssue> Issues { get; init; } = [];
     public Func<CancellationToken, Task<string>>? CheckRestored { get; init; }
 }
 
@@ -244,6 +251,7 @@ public sealed record CloudConfigRestorePreparation(
     public Func<IReadOnlyDictionary<string, KuaishouRestoreChoice>, bool, Task<CloudConfigRestorePreparation>>? ReviewAccounts { get; init; }
     public IReadOnlyList<CloudDirectoryConflict> Directories { get; init; } = [];
     public IReadOnlyList<CloudCommitmentChoice> Commitments { get; init; } = [];
+    public IReadOnlyList<CloudRestoreIssue> Issues { get; init; } = [];
     public KuaishouRestoreOptions? KuaishouOptions { get; init; }
     public Func<string, bool, string?>? UnlockKuaishouLoginStates { get; init; }
 }

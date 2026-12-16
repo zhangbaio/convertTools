@@ -28,7 +28,8 @@ public sealed partial class TikTokManagementConfigSyncService
             CheckScope();
             using var get = CreateRequest(HttpMethod.Get, CombinedConfigRoute + "?platform=kuaishou");
             using var download = await _http.SendAsync(get, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (!download.IsSuccessStatusCode || !MatchesMeta(download, "X-KS-Config-", revision))
+            if (!download.IsSuccessStatusCode || !MatchesMeta(download, "X-KS-Config-", revision) ||
+                !string.Equals(revision.OwnerId, ReadHeader(download, ConfigOwnerHeader), StringComparison.Ordinal))
                 return new(false, "无法核对原云端备份，已停止上传。请重新检测。");
             await using var stream = await download.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             var body = await ReadBoundedAsync(stream, CombinedLimit, ct).ConfigureAwait(false);
@@ -44,15 +45,14 @@ public sealed partial class TikTokManagementConfigSyncService
             }
         }
 
-        var uploaded = 0;
+        var failedPdfs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in package.KuaishouPDFs)
         {
             CheckScope();
-            try { uploaded += await UploadKuaishouPDFsAsync([file], ct).ConfigureAwait(false); }
+            try { await UploadKuaishouPDFsAsync([file], ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException or InvalidDataException)
             {
-                package.Accounts = package.Accounts.Select(a => a.PdfHash == file.Sha256
-                    ? a with { Problem = "承诺函 PDF 读取、校验或上传失败，请重新检测", PdfProblem = true } : a).ToArray();
+                failedPdfs.Add(file.Sha256);
             }
         }
         var excluded = package.Accounts.Where(a => a.Problem != null).Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -69,7 +69,7 @@ public sealed partial class TikTokManagementConfigSyncService
             CheckScope();
             if (envelope != null) oldKey = await KuaishouKeyAsync(envelope, ct).ConfigureAwait(false);
             CheckScope();
-            section = package.MergeBackup!(previous, oldKey, excluded, key, issued[32..]);
+            section = package.MergeBackup!(previous, oldKey, excluded, key, issued[32..], failedPdfs);
         }
         finally
         {
@@ -80,7 +80,8 @@ public sealed partial class TikTokManagementConfigSyncService
         var bytes = BuildCombinedConfig(tiktok, section);
         CheckScope();
         var latest = await FetchPlatformMetaAsync(true, ct).ConfigureAwait(false);
-        if (!latest.Ok || latest.Meta?.Revision != meta.Meta?.Revision || latest.Meta?.Sha256 != meta.Meta?.Sha256)
+        if (!latest.Ok || latest.Meta?.Revision != meta.Meta?.Revision || latest.Meta?.Sha256 != meta.Meta?.Sha256 ||
+            latest.Meta?.OwnerId != meta.Meta?.OwnerId)
             return new(false, "云端备份已变化或无法核对，未提交。请重新检测。");
         CheckScope();
         using var request = CreateRequest(HttpMethod.Put, CombinedConfigRoute);
@@ -89,7 +90,7 @@ public sealed partial class TikTokManagementConfigSyncService
         using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
         var parsed = SafeJson(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
         return response.IsSuccessStatusCode && ReadOk(parsed) is true
-            ? new(true, $"已更新 {count} 个快手账号，自动跳过 {excluded.Count} 个。上传承诺函 PDF {uploaded} 份。")
+            ? new(true, $"配置上传成功，共上传 {count} 个快手账号。")
             : new(false, $"上传配置失败：{ReadFailureMessage(response.StatusCode, parsed)}");
     }
 }

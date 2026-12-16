@@ -366,11 +366,12 @@ public sealed class TikTokManagementConfigSyncServiceTests
                     new("skip", "B", "personal", null, "", "invalid"),
                     new("gone", "C", "personal", "abc", "", scenario == "allSkipped" ? "bad" : null)],
             PDFs = [new("abc", "gone.pdf", Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")))],
-            MergeBackup = (old, oldKey, excluded, key, envelope) =>
+            MergeBackup = (old, oldKey, excluded, key, envelope, failedPdfs) =>
             {
                 old.Should().Equal(previous);
                 oldKey.Should().HaveCount(32);
-                excluded.Should().BeEquivalentTo(new[] { "skip", "gone" });
+                excluded.Should().BeEquivalentTo(new[] { "skip" });
+                failedPdfs.Should().BeEquivalentTo(new[] { "abc" });
                 return "merged"u8.ToArray();
             }
         };
