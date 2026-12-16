@@ -44,7 +44,7 @@
                         <DataTemplate>
                             <Grid ColumnDefinitions="26,*,Auto" ColumnSpacing="8">
                                 <TextBlock Text="{Binding SequenceNumber}" Classes="pageSummary"
-                                           TextAlignment="Right" VerticalAlignment="Center" />
+                                           TextAlignment="Left" VerticalAlignment="Center" />
                                 <StackPanel Grid.Column="1" Spacing="2">
                                     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="5" ToolTip.Tip="{Binding LoginStatusText}">
                                         <Ellipse Width="7" Height="7" Fill="{Binding LoginStatusBrush}" VerticalAlignment="Center"
