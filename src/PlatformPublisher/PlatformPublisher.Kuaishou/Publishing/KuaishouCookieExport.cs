@@ -5,7 +5,12 @@ namespace PlatformPublisher.Kuaishou.Publishing;
 
 public static class KuaishouCookieExport
 {
-    public static async Task<string> ReadAsync(PublishJob job, KuaishouOperatorPortal portal, CancellationToken ct)
+    /// <param name="Cookie">单行 Cookie。</param>
+    /// <param name="PassToken">登录态里是否有 passToken；为 true 且要求包含时，Cookie 末尾已附上 passToken。</param>
+    public sealed record Result(string Cookie, bool PassToken);
+
+    public static async Task<Result> ReadAsync(PublishJob job, KuaishouOperatorPortal portal, bool includePassToken,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(job.AccountId) ||
             job.Platform is not (PublishPlatform.KuaishouPersonalRevenue or PublishPlatform.KuaishouEnterpriseRevenue))
@@ -23,12 +28,19 @@ public static class KuaishouCookieExport
         {
             await VerifyAsync(session, config, job.Platform, portal, timeout.Token);
             timeout.Token.ThrowIfCancellationRequested();
-            return session.GetOperatorCookieHeader(portal);
+            return Compose(session.GetOperatorCookieHeader(portal), session.GetPassToken(), includePassToken);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new TimeoutException("快手登录态核验超时，请稍后重试。");
         }
+    }
+
+    internal static Result Compose(string header, string? passToken, bool includePassToken)
+    {
+        if (string.IsNullOrEmpty(passToken) || passToken.Any(char.IsControl) || passToken.Contains(';'))
+            return new(header, false);
+        return new(includePassToken ? $"{header}; passToken={passToken}" : header, true);
     }
 
     internal static async Task VerifyAsync(IKuaishouKdjGateway session, KuaishouPersonalConfig config,

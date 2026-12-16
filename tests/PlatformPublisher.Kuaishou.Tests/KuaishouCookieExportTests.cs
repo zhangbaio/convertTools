@@ -25,6 +25,15 @@ public sealed class KuaishouCookieExportTests
     }
 
     [Fact]
+    public void PassTokenIsAppendedOnlyWhenRequestedAndPresent()
+    {
+        Assert.Equal(new("a=1; passToken=pt", true), KuaishouCookieExport.Compose("a=1", "pt", true));
+        Assert.Equal(new("a=1", true), KuaishouCookieExport.Compose("a=1", "pt", false));
+        Assert.Equal(new("a=1", false), KuaishouCookieExport.Compose("a=1", null, true));
+        Assert.Equal(new("a=1", false), KuaishouCookieExport.Compose("a=1", "p;t", true));
+    }
+
+    [Fact]
     public void EmptyOperatorSessionIsRejected()
     {
         var cookies = new CookieContainer();

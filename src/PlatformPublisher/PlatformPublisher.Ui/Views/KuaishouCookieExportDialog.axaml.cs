@@ -1,11 +1,12 @@
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using PlatformPublisher.Kuaishou.Publishing;
 
 namespace PlatformPublisher.Desktop.Views;
 
 public partial class KuaishouCookieExportDialog : Window
 {
-    private Func<CancellationToken, Task<string>> _read = null!;
+    private Func<bool, CancellationToken, Task<KuaishouCookieExport.Result>> _read = null!;
     private Func<Task> _login = null!;
     private CancellationTokenSource? _operation;
     private bool _closed;
@@ -21,7 +22,7 @@ public partial class KuaishouCookieExportDialog : Window
     }
 
     internal static Task ShowAsync(Window owner, string accountName, string edition,
-        Func<CancellationToken, Task<string>> read, Func<Task> login)
+        Func<bool, CancellationToken, Task<KuaishouCookieExport.Result>> read, Func<Task> login)
     {
         var dialog = new KuaishouCookieExportDialog { _read = read, _login = login };
         dialog.AccountText.Text = $"账号「{accountName}」 · {edition}";
@@ -51,11 +52,14 @@ public partial class KuaishouCookieExportDialog : Window
         StatusText.Text = "正在核对当前账号的登录态…";
         try
         {
-            var header = await _read(operation.Token);
+            var include = PassTokenCheck.IsChecked == true;
+            var result = await _read(include, operation.Token);
             operation.Token.ThrowIfCancellationRequested();
-            await clipboard.SetTextAsync(header);
+            await clipboard.SetTextAsync(result.Cookie);
             if (!_closed)
-                StatusText.Text = "已复制。";
+                StatusText.Text = !result.PassToken
+                    ? "已复制。此账号的登录态不含 passToken，导入后无法自动续期；请先点「扫码登录」再复制。"
+                    : include ? "已复制，含 passToken，导入后可自动续期。" : "已复制，未包含 passToken。";
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception)
@@ -72,6 +76,6 @@ public partial class KuaishouCookieExportDialog : Window
     }
 
     private void SetCopyControlsEnabled(bool enabled) =>
-        LoginButton.IsEnabled = CopyButton.IsEnabled = enabled;
+        LoginButton.IsEnabled = CopyButton.IsEnabled = PassTokenCheck.IsEnabled = enabled;
     private void OnCloseClick(object? sender, RoutedEventArgs e) => Close();
 }

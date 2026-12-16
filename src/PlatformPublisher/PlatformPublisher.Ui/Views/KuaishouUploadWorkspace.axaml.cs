@@ -524,8 +524,15 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
                 var path = WorkspaceViewModel.ReadKsSettleAuthPath(account, platform, configStore);
                 var snapshot = viewModel.KsSettleLogins.Capture(account.Id, accountEdition, path);
                 snapshots.Add(snapshot);
+                var renewal = KuaishouAuthCookies.ReadPassToken(path) switch
+                {
+                    null => null,
+                    { Present: false } => "无续期凭据，会话过期后需重新扫码",
+                    { Expires: { } expires } => $"可自动续期，passToken 到期 {expires.ToLocalTime():MM-dd HH:mm}",
+                    _ => "可自动续期",
+                };
                 row.UpdateLoginStatus(snapshot, viewModel.ScanStatus.GetValueOrDefault(account.Id),
-                    viewModel.KsSettleLoginRefresh.NextCheck(snapshot));
+                    viewModel.KsSettleLoginRefresh.NextCheck(snapshot), renewal);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
                                       InvalidOperationException or ArgumentException or Microsoft.Data.Sqlite.SqliteException)
@@ -897,11 +904,13 @@ public partial class KuaishouUploadWorkspace : UserControl, IDisposable
         public string LoginStatusText => _loginStatusText;
 
         public void UpdateLoginStatus(KuaishouDispatchLoginCache.Snapshot? snapshot, string? detail = null,
-            DateTimeOffset? nextCheck = null)
+            DateTimeOffset? nextCheck = null, string? renewal = null)
         {
             var (icon, text) = KuaishouLoginIcon.Resolve(snapshot?.State, snapshot?.File.Exists,
                 snapshot?.Failures ?? 0, detail);
             text = $"{Name} · {Summary}\n{text}";
+            if (renewal is not null)
+                text += $"\n{renewal}";
             if (snapshot?.ConfirmedAt is { } confirmed)
                 text += $"\n最近确认 {confirmed.ToLocalTime():MM-dd HH:mm:ss}";
             if (snapshot is { Uncertain: true, CheckedAt: { } checkedAt })

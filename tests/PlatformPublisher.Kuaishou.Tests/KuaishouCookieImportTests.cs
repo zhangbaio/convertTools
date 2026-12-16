@@ -62,6 +62,60 @@ public sealed class KuaishouCookieImportTests
         finally { folder.Delete(recursive: true); }
     }
 
+    [Fact]
+    public async Task PassTokenAndDeviceIdsAreStoredOnTheirOwnHosts()
+    {
+        var cookies = KuaishouCookieImport.Parse("kuaishou.cebp.skit_st=st; userId=42; did=d1; passToken=pt");
+        Assert.True(KuaishouApiSession.HasPassToken(cookies));
+        Assert.Equal("kuaishou.cebp.skit_st=st; userId=42; did=d1",
+            cookies.GetCookieHeader(new Uri(KuaishouApiSession.Origin + "/")));
+        Assert.Equal("passToken=pt; userId=42; did=d1", cookies.GetCookieHeader(KuaishouApiSession.PassportOrigin));
+        Assert.False(KuaishouApiSession.HasPassToken(KuaishouCookieImport.Parse("userId=42")));
+
+        using var http = new HttpClient(new TestHandler(2));
+        var account = await KuaishouCookieImport.VerifyAsync(http, cookies, CancellationToken.None);
+        Assert.Equal(KuaishouCookieRenewal.Missing, account.Renewal);
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(folder.FullName, "state.json");
+            await account.SaveAsync(path, File.GetLastWriteTimeUtc(path), CancellationToken.None);
+            Assert.Equal((true, (DateTimeOffset?)null), KuaishouAuthCookies.ReadPassToken(path));
+            using var state = JsonDocument.Parse(File.ReadAllText(path));
+            var domains = state.RootElement.GetProperty("cookies").EnumerateArray()
+                .ToDictionary(c => c.GetProperty("name").GetString() + "@" + c.GetProperty("domain").GetString(),
+                    c => c.GetProperty("expires").GetInt64());
+            Assert.Equal(-1, domains["passToken@id.kuaishou.com"]);
+            Assert.Equal(-1, domains["userId@id.kuaishou.com"]);
+            Assert.True(domains["did@.kuaishou.com"] > DateTimeOffset.UtcNow.AddDays(300).ToUnixTimeSeconds());
+            Assert.Equal(-1, domains["kuaishou.cebp.skit_st@kdj.kuaishou.com"]);
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task RenewedCookiesUpdateValueAndExpiryInTheSavedState()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(folder.FullName, "state.json");
+            await File.WriteAllTextAsync(path, """
+                {"cookies":[{"name":"passToken","value":"old","domain":"id.kuaishou.com","path":"/","expires":1}],"origins":[]}
+                """);
+            Assert.Equal((false, (DateTimeOffset?)null), KuaishouAuthCookies.ReadPassToken(path));
+            var expires = DateTimeOffset.UtcNow.AddDays(20);
+            var cookies = new CookieContainer();
+            cookies.Add(new Cookie("passToken", "new", "/", "id.kuaishou.com") { Expires = expires.UtcDateTime });
+            KuaishouAuthCookies.Save(path, cookies);
+            var token = KuaishouAuthCookies.ReadPassToken(path);
+            Assert.True(token?.Present);
+            Assert.Equal(expires.ToUnixTimeSeconds(), token?.Expires?.ToUnixTimeSeconds());
+            Assert.Null(KuaishouAuthCookies.ReadPassToken(Path.Combine(folder.FullName, "missing.json")));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData(1, PublishPlatform.KuaishouEnterpriseRevenue)]
     [InlineData(2, PublishPlatform.KuaishouPersonalRevenue)]

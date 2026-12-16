@@ -96,7 +96,11 @@ public static class KuaishouAuthCookies
                 if (match is null)
                     cookies.Add(ToNode(cookie));
                 else
+                {
                     match["value"] = cookie.Value;
+                    if (cookie.Expires != DateTime.MinValue)
+                        match["expires"] = ToNode(cookie)["expires"]!.DeepClone();
+                }
             }
         }
 
@@ -110,6 +114,25 @@ public static class KuaishouAuthCookies
         {
             TryDelete(temp);
             throw;
+        }
+    }
+
+    /// <summary>读取登录态中的续期凭据。文件不可读时返回 null。</summary>
+    public static (bool Present, DateTimeOffset? Expires)? ReadPassToken(string? authStatePath)
+    {
+        if (string.IsNullOrWhiteSpace(authStatePath) || !File.Exists(authStatePath))
+            return null;
+        try
+        {
+            var container = new CookieContainer();
+            AddFromFile(container, authStatePath);
+            if (container.GetCookies(KuaishouApiSession.PassportOrigin)["passToken"] is not { Expired: false, Value.Length: > 0 } token)
+                return (false, null);
+            return (true, token.Expires == DateTime.MinValue ? null : new DateTimeOffset(token.Expires.ToUniversalTime()));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
         }
     }
 
@@ -505,9 +528,10 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             return KuaishouDispatchLoginState.Expired;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
+            var stamp = File.GetLastWriteTimeUtc(path);
             var state = await File.ReadAllTextAsync(path, timeout.Token).ConfigureAwait(false);
             var cookies = new CookieContainer();
             if (KuaishouAuthCookies.AddFromState(cookies, state) == 0)
@@ -517,6 +541,15 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             var text = response.IsSuccessStatusCode
                 ? await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false)
                 : "";
+            if (KuaishouPassTokenLogin.IsRejected(text))
+            {
+                KuaishouPassTokenLogin.TryGetPassTokenUrl(text, out var loginUrl);
+                var renewed = await RenewAsync(cookies, loginUrl, timeout.Token).ConfigureAwait(false);
+                return renewed == KuaishouDispatchLoginState.Verified &&
+                       !await SaveRenewalAsync(path, stamp, cookies, timeout.Token).ConfigureAwait(false)
+                    ? KuaishouDispatchLoginState.Unknown
+                    : renewed;
+            }
             var result = AssessDispatchLoginResponse(response.StatusCode, response.Headers.Location, text);
             if (onIdentity != null && result == KuaishouDispatchLoginState.Verified &&
                 KuaishouOperatorIdentity.Parse(text) is { } identity)
@@ -537,6 +570,60 @@ public sealed class KuaishouApiSession : IDisposable, IKuaishouKdjGateway
             return KuaishouDispatchLoginState.Unknown;
         }
     }
+
+    internal const string PassTokenRenewUrl = "https://id.kuaishou.com/pass/kuaishou/login/passToken?sid=kuaishou.cebp.skit" +
+        "&callback=https%3A%2F%2Fkdj.kuaishou.com%2Frest%2Finfra%2Fsts%3FfollowUrl%3Dhttp%253A%252F%252Fkdj.kuaishou.com%252F";
+    internal static readonly Uri PassportOrigin = new("https://id.kuaishou.com/");
+
+    internal static bool HasPassToken(CookieContainer cookies) =>
+        cookies.GetCookies(PassportOrigin)["passToken"] is { Expired: false, Value.Length: > 0 };
+
+    /// <summary>用 passToken 换取新会话。成功时新 Cookie 写入 <paramref name="cookies"/>。</summary>
+    internal static async Task<KuaishouDispatchLoginState> RenewAsync(CookieContainer cookies, string? loginUrl,
+        CancellationToken cancellationToken)
+    {
+        if (!HasPassToken(cookies))
+            return KuaishouDispatchLoginState.Expired;
+        var url = !string.IsNullOrEmpty(loginUrl) && KuaishouPassTokenLogin.IsPassTokenUrl(loginUrl) ? loginUrl : PassTokenRenewUrl;
+        using (var http = CreateClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = true }))
+        using (var response = await http.GetAsync(url, cancellationToken).ConfigureAwait(false))
+        {
+            if ((int)response.StatusCode is >= 500 or 408 or 429)
+                return KuaishouDispatchLoginState.Unknown;
+            // An accepted passToken hands over to the kdj callback; a rejected one stays on id/passport.
+            if (response.RequestMessage?.RequestUri?.Host != new Uri(Origin).Host)
+                return KuaishouDispatchLoginState.Expired;
+        }
+
+        using var verify = CreateClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false });
+        using var check = await verify.GetAsync(OperatorIdentityUrl, cancellationToken).ConfigureAwait(false);
+        var text = check.IsSuccessStatusCode ? await check.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false) : "";
+        var state = AssessDispatchLoginResponse(check.StatusCode, check.Headers.Location, text);
+        return state == KuaishouDispatchLoginState.Unknown && KuaishouPassTokenLogin.IsRejected(text)
+            ? KuaishouDispatchLoginState.Expired
+            : state;
+    }
+
+    private static async Task<bool> SaveRenewalAsync(string path, DateTime stamp, CookieContainer cookies, CancellationToken ct)
+    {
+        var gate = GetRefreshGate(path);
+        await gate.Semaphore.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (File.GetLastWriteTimeUtc(path) != stamp)
+                return false;
+            KuaishouAuthCookies.Save(path, cookies);
+            Interlocked.Increment(ref gate.Generation);
+            return true;
+        }
+        finally
+        {
+            gate.Semaphore.Release();
+        }
+    }
+
+    internal string? GetPassToken() => _cookies.GetCookies(PassportOrigin)["passToken"] is { Expired: false } token
+        ? token.Value : null;
 
     internal static KuaishouDispatchLoginState AssessDispatchLoginResponse(HttpStatusCode status, Uri? redirect, string body)
     {

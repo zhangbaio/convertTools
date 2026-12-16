@@ -5,10 +5,23 @@ using PlatformPublisher.Common.Models;
 
 namespace PlatformPublisher.Kuaishou.Publishing;
 
+public enum KuaishouCookieRenewal
+{
+    /// <summary>Cookie 不含 passToken。</summary>
+    Missing,
+    /// <summary>passToken 已实测续期成功。</summary>
+    Renewed,
+    /// <summary>passToken 已被快手拒绝。</summary>
+    Rejected,
+    /// <summary>网络原因暂时无法验证 passToken。</summary>
+    Unverified,
+}
+
 public static class KuaishouCookieImport
 {
     private static readonly Uri Origin = new(KuaishouApiSession.Origin);
     private const string QualificationUrl = KuaishouApiSession.Origin + "/rest/lightks/ad/miniSeries/pc/creator/info";
+    private static readonly HashSet<string> DeviceCookies = new(StringComparer.Ordinal) { "did", "kwfv1", "weblogger_did" };
 
     public sealed class VerifiedAccount
     {
@@ -27,16 +40,23 @@ public static class KuaishouCookieImport
         public string Nickname { get; }
         public PublishPlatform Platform { get; }
         public string Company { get; }
+        public KuaishouCookieRenewal Renewal { get; internal init; }
+
+        internal VerifiedAccount WithRenewal(KuaishouCookieRenewal renewal) =>
+            new(UserId, Nickname, Platform, Company, _cookies) { Renewal = renewal };
 
         public async Task SaveAsync(string path, DateTime expectedWriteTime, CancellationToken ct, PublishJob? job = null,
             string? originalUid = null, string? originalName = null, bool replace = false)
         {
             var state = JsonSerializer.Serialize(new
             {
-                cookies = _cookies.GetCookies(Origin).Cast<Cookie>().Select(cookie => new
+                cookies = _cookies.GetAllCookies().Where(cookie => !cookie.Expired).Select(cookie => new
                 {
-                    name = cookie.Name, value = cookie.Value, domain = Origin.Host, path = "/",
-                    expires = -1, httpOnly = true, secure = true, sameSite = "Lax",
+                    name = cookie.Name, value = cookie.Value, domain = cookie.Domain,
+                    path = string.IsNullOrEmpty(cookie.Path) ? "/" : cookie.Path,
+                    expires = cookie.Expires == DateTime.MinValue
+                        ? -1 : new DateTimeOffset(cookie.Expires.ToUniversalTime()).ToUnixTimeSeconds(),
+                    httpOnly = cookie.HttpOnly, secure = cookie.Secure, sameSite = "Lax",
                 }),
                 origins = Array.Empty<object>(),
             });
@@ -60,7 +80,34 @@ public static class KuaishouCookieImport
         using var handler = new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(12) };
         http.DefaultRequestHeaders.Referrer = new Uri(KuaishouNativeDraftClient.EntryUrl);
-        return await VerifyAsync(http, cookies, ct).ConfigureAwait(false);
+        var account = await VerifyAsync(http, cookies, ct).ConfigureAwait(false);
+        if (!KuaishouApiSession.HasPassToken(cookies))
+            return account;
+
+        KuaishouDispatchLoginState renewed;
+        try
+        {
+            renewed = await KuaishouApiSession.RenewAsync(cookies, null, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException ||
+                                   ex is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            renewed = KuaishouDispatchLoginState.Unknown;
+        }
+        if (renewed == KuaishouDispatchLoginState.Expired)
+        {
+            foreach (var cookie in cookies.GetCookies(KuaishouApiSession.PassportOrigin).Cast<Cookie>()
+                         .Where(cookie => cookie.Domain.TrimStart('.') == KuaishouApiSession.PassportOrigin.Host))
+                cookie.Expired = true;
+            return account.WithRenewal(KuaishouCookieRenewal.Rejected);
+        }
+        if (renewed != KuaishouDispatchLoginState.Verified)
+            return account.WithRenewal(KuaishouCookieRenewal.Unverified);
+
+        var current = await VerifyAsync(http, cookies, ct).ConfigureAwait(false);
+        if (current.UserId != account.UserId)
+            throw new InvalidOperationException("passToken 与 Cookie 不属于同一个快手账号，请重新复制。");
+        return current.WithRenewal(KuaishouCookieRenewal.Renewed);
     }
 
     internal static async Task<VerifiedAccount> VerifyAsync(HttpClient http, CookieContainer cookies, CancellationToken ct)
@@ -124,23 +171,33 @@ public static class KuaishouCookieImport
             throw new InvalidOperationException("请输入单行 Cookie。");
 
         var cookies = new CookieContainer();
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var part in text.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             var equal = part.IndexOf('=');
             if (equal <= 0)
                 throw new InvalidOperationException("Cookie 格式无效，请重新复制。");
-            var name = part[..equal].Trim();
-            if (!names.Add(name))
-                continue;
-            try
+            values.TryAdd(part[..equal].Trim(), part[(equal + 1)..].Trim());
+        }
+        var passport = KuaishouApiSession.PassportOrigin.Host;
+        try
+        {
+            foreach (var (name, value) in values)
             {
-                cookies.Add(Origin, new Cookie(name, part[(equal + 1)..].Trim(), "/") { HttpOnly = true, Secure = true });
+                // passToken renews the session from id.kuaishou.com; device ids are shared across Kuaishou hosts.
+                if (name == "passToken")
+                    cookies.Add(new Cookie(name, value, "/", passport) { HttpOnly = true, Secure = true });
+                else if (DeviceCookies.Contains(name))
+                    cookies.Add(new Cookie(name, value, "/", ".kuaishou.com") { Expires = DateTime.UtcNow.AddYears(1) });
+                else
+                    cookies.Add(Origin, new Cookie(name, value, "/") { HttpOnly = true, Secure = true });
             }
-            catch (CookieException)
-            {
-                throw new InvalidOperationException("Cookie 格式无效，请重新复制。");
-            }
+            if (values.ContainsKey("passToken") && values.TryGetValue("userId", out var userId))
+                cookies.Add(new Cookie("userId", userId, "/", passport) { Secure = true });
+        }
+        catch (CookieException)
+        {
+            throw new InvalidOperationException("Cookie 格式无效，请重新复制。");
         }
         if (cookies.Count == 0)
             throw new InvalidOperationException("请输入单行 Cookie。");

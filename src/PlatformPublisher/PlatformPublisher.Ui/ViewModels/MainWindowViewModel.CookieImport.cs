@@ -97,6 +97,26 @@ public sealed partial class MainWindowViewModel
                       $"否则上传仍使用{current}的登录态。");
         }
 
+        switch (verified.Renewal)
+        {
+            case KuaishouCookieRenewal.Renewed:
+                lines.Add("含 passToken，已验证可自动续期。");
+                break;
+            case KuaishouCookieRenewal.Rejected:
+                warning = true;
+                lines.Add("⚠ passToken 已被快手拒绝，导入后会话过期时无法自动续期，需要重新扫码。");
+                break;
+            case KuaishouCookieRenewal.Unverified:
+                warning = true;
+                lines.Add("⚠ 暂时无法验证 passToken，已一并保存，后台核验时会再尝试续期。");
+                break;
+            default:
+                warning = true;
+                lines.Add("⚠ Cookie 不含 passToken，会话过期后无法自动续期。可在浏览器开发者工具「应用 → Cookie → " +
+                          "id.kuaishou.com」复制 passToken 的值，以「; passToken=值」接在 Cookie 末尾后重新验证。");
+                break;
+        }
+
         return new(string.Join(Environment.NewLine, lines), warning, async ct =>
         {
             if (Busy())

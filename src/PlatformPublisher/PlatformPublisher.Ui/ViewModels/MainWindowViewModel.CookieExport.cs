@@ -16,7 +16,7 @@ public sealed partial class MainWindowViewModel
         var accountName = string.IsNullOrWhiteSpace(job.AccountName) ? job.ProjectName : job.AccountName;
         var edition = job.Platform == PublishPlatform.KuaishouEnterpriseRevenue ? "企业版" : "个人版";
         return KuaishouCookieExportDialog.ShowAsync(owner, accountName, edition,
-            ct => KuaishouCookieExport.ReadAsync(job, portal, ct),
+            (passToken, ct) => KuaishouCookieExport.ReadAsync(job, portal, passToken, ct),
             () => OpenKuaishouManagementPlatformAsync(job, portal));
     }
 }

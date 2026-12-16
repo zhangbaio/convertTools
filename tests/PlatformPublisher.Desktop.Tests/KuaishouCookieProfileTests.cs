@@ -101,6 +101,18 @@ public sealed class KuaishouCookieProfileTests
         Assert.True(string.IsNullOrEmpty(Config(account, Personal).KuaishouId));
     });
 
+    [Theory]
+    [InlineData(KuaishouCookieRenewal.Missing, "不含 passToken")]
+    [InlineData(KuaishouCookieRenewal.Rejected, "passToken 已被快手拒绝")]
+    [InlineData(KuaishouCookieRenewal.Unverified, "暂时无法验证 passToken")]
+    public Task CookiesThatCannotRenewAreFlagged(KuaishouCookieRenewal renewal, string text) => InWorkspace(async store =>
+    {
+        var account = await AddAccountAsync(store, "新档案", Personal, new KuaishouPersonalConfig());
+        var plan = Plan(store, account, Verified("101", "时光剧场", Personal).WithRenewal(renewal));
+        Assert.True(plan.Warning);
+        Assert.Contains(text, plan.Message);
+    });
+
     private static MainWindowViewModel.CookieImportPlan Plan(AccountStore store, GlobalAccount account,
         KuaishouCookieImport.VerifiedAccount verified, bool running = false) =>
         MainWindowViewModel.PlanCookieImport(account, store.Accounts, verified, (_, _) => running);
@@ -109,7 +121,7 @@ public sealed class KuaishouCookieProfileTests
     {
         var cookies = new CookieContainer();
         cookies.Add(new Uri("https://kdj.kuaishou.com"), new Cookie("fixture", id));
-        return new(id, nickname, platform, "", cookies);
+        return new(id, nickname, platform, "", cookies) { Renewal = KuaishouCookieRenewal.Renewed };
     }
 
     private static PublishJob Job(GlobalAccount account, PublishPlatform platform) => new()
