@@ -85,11 +85,11 @@ public sealed partial class TikTokManagementConfigSyncService
                 return new(true, "");
             }
             var confirmed = package.Reviewed!;
-            if (review.Stamp != confirmed.Stamp || confirmed.Options.Selection == null)
-                return new(false, "本机配置已变更或尚未确认，请重新预览。");
+            if (confirmed.ValidateSelection(review) is { } problem)
+                return new(false, problem);
             review.Options.RestoreDirectories = confirmed.Options.RestoreDirectories;
             review.Options.RestoreDownload = confirmed.Options.RestoreDownload;
-            review.Options.Selection = confirmed.Options.Selection;
+            review.Options.Selection = confirmed.Options.Selection!;
             if (!review.Options.Selection.Values.Any(keys => keys.Count > 0) &&
                 !(review.Options.RestoreDownload && review.Options.Preview!().DownloadChanged))
                 return new(false, "没有选中变更，云端备份未修改。");

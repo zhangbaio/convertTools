@@ -33,7 +33,40 @@ public sealed record KuaishouUploadReview(KuaishouRestoreOptions Options, string
     Func<byte[], byte[], byte[]> Build, Action SaveBaseline, IReadOnlyList<string> Blocked)
 {
     public Func<CancellationToken, Task>? VerifyIdentityChanges { get; init; }
+    public IReadOnlyDictionary<string, UploadAccountSnapshot>? Snapshots { get; init; }
+    public string? DownloadStamp { get; init; }
+
+    public string? ValidateSelection(KuaishouUploadReview fresh)
+    {
+        if (Options.Selection == null) return "尚未确认上传内容，请重新预览。";
+        if (Stamp != fresh.Stamp) return "工作区或备份范围已变化，请重新预览。";
+        if (Options.RestoreDownload && DownloadStamp != fresh.DownloadStamp)
+            return "本土剧下载设置已变化，请重新预览。";
+        if (Snapshots == null && fresh.Snapshots == null) return null;
+        if (Snapshots == null || fresh.Snapshots == null) return "无法核对上传档案，请重新预览。";
+
+        foreach (var (id, keys) in Options.Selection)
+        {
+            if (keys.Count == 0) continue;
+            if (!Snapshots.TryGetValue(id, out var original)) return "所选账号不在原预览中，请重新预览。";
+            if (!fresh.Snapshots.TryGetValue(id, out var current))
+                return $"「{original.Name}」档案不可用，请检查登录状态和身份冲突后重新预览。";
+            if (original.Identity != current.Identity)
+                return $"「{original.Name}」快手 ID、分账版本或目标档案已变化，请重新预览。";
+            foreach (var key in keys)
+            {
+                if (!original.Fields.TryGetValue(key, out var field))
+                    return $"「{original.Name}」所选配置不在原预览中，请重新预览。";
+                if (!current.Fields.TryGetValue(key, out var next) || field.Hash != next.Hash)
+                    return $"「{original.Name}」的「{field.Label}」已变化，请重新预览。";
+            }
+        }
+        return null;
+    }
 }
+
+public sealed record UploadAccountSnapshot(string Name, string Identity,
+    IReadOnlyDictionary<string, (string Label, string Hash)> Fields);
 
 public sealed record CloudFieldChange(string Key, string Label, string Local, string Incoming, string? Warning = null);
 public sealed record CloudAccountChange(string Id, string Name, string Edition, bool Added, IReadOnlyList<CloudFieldChange> Fields);

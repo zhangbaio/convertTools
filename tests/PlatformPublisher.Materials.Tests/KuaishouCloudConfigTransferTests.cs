@@ -1114,8 +1114,17 @@ public sealed class KuaishouCloudConfigTransferTests
         await Assert.ThrowsAsync<InvalidDataException>(() => review.VerifyIdentityChanges!(CancellationToken.None));
         Assert.Throws<InvalidDataException>(() => review.Build(key, new byte[60]));
         verifiedId = "1238493";
-        await review.VerifyIdentityChanges!(CancellationToken.None);
-        var merged = review.Build(key, new byte[60]);
+        // A different account and an unselected setting changed while the dialog was open.
+        local.Add(new PublishAccount { Id = "b", Name = "其他剧场", KuaishouAccountEdition = "personal" },
+            new KuaishouPersonalConfig { KuaishouId = "222" });
+        local.Add(profile, new KuaishouPersonalConfig { KuaishouId = "1238493", KuaishouNickname = "小太阳剧场",
+            EpisodePrice = "4", AuthStatePath = path });
+        File.WriteAllText(path, FixtureState("verified-session-refreshed"));
+        var fresh = local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(bytes, key);
+        Assert.Null(review.ValidateSelection(fresh));
+        fresh.Options.Selection = review.Options.Selection;
+        await fresh.VerifyIdentityChanges!(CancellationToken.None);
+        var merged = fresh.Build(key, new byte[60]);
         using var doc = System.Text.Json.JsonDocument.Parse(merged);
         var account = Assert.Single(doc.RootElement.GetProperty("accounts").EnumerateArray());
         Assert.Equal("a", account.GetProperty("id").GetString());
@@ -1129,6 +1138,29 @@ public sealed class KuaishouCloudConfigTransferTests
         Assert.Contains(changes, f => f.Key == "session");
         var next = local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(merged, key);
         Assert.DoesNotContain(next.Options.Preview!().Accounts.SelectMany(r => r.Fields), f => f.Key == "identity");
+    }
+
+    [Fact]
+    public void RecheckOnlyComparesSelectedFieldsAndAlwaysChecksTheTarget()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var local = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "pc")).FullName);
+        var remote = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "remote")).FullName);
+        var account = new PublishAccount { Id = "a", Name = "甲剧场", KuaishouAccountEdition = "personal" };
+        remote.Add(account, new KuaishouPersonalConfig { KuaishouId = "101", EpisodePrice = "1" });
+        var key = new byte[32];
+        var cloud = remote.Transfer.ExportCloudSelected(null, true)!.ProtectForAccount!(key, new byte[60]);
+        TikTokPublisher.Core.Services.KuaishouUploadReview Preview(string price, string series, string uid = "101")
+        {
+            local.Add(account, new KuaishouPersonalConfig { KuaishouId = uid, EpisodePrice = price, SeriesPrice = series });
+            return local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(cloud, key);
+        }
+        var confirmed = Preview("2", "3");
+        confirmed.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = ["EpisodePrice"], ["unused"] = [] };
+        Assert.Null(confirmed.ValidateSelection(Preview("2", "4")));
+        Assert.Contains("单集价格", confirmed.ValidateSelection(Preview("4", "3")));
+        Assert.Contains("单集价格", confirmed.ValidateSelection(Preview("1", "3")));
+        Assert.Contains("甲剧场", confirmed.ValidateSelection(Preview("2", "3", "999")));
     }
 
     [Fact]

@@ -163,8 +163,34 @@ public sealed partial class KuaishouCloudConfigTransfer
             { Fields = row.Fields.Where(f => options.RestoreDirectories || f.Key is not ("work" or "archive")).ToArray() })
             .Where(row => row.Fields.Count > 0).ToArray(), global);
 
-        var stamp = Digest(new { workspace, localDownload, blocked, Accounts = matches.Select(m => new
-            { m.Local.Id, m.Local.Edition, Target = m.Prior?.Id, m.LocalHashes, m.CloudHashes, m.Base }) });
+        // The reviewed selection is only known after the dialog closes. Capture each
+        // field independently so unrelated heartbeats cannot invalidate this upload.
+        var snapshots = new Dictionary<string, UploadAccountSnapshot>();
+        var byId = rows.ToDictionary(row => row.Id);
+        foreach (var m in matches)
+        {
+            var identity = Digest(new { m.Local.Id, m.Local.Edition, Uid = CloudPlatformId(m.Local),
+                Target = m.Prior?.Id, PriorUid = m.Prior == null ? null : CloudPlatformId(m.Prior) });
+            var fields = new Dictionary<string, (string Label, string Hash)>();
+            if (byId.TryGetValue(m.Local.Id, out var row))
+            {
+                foreach (var field in row.Fields)
+                {
+                    // Identity replacement uses the freshly exported session, verified
+                    // online against this exact UID and edition before building the backup.
+                    var hash = field.Key switch
+                    {
+                        "identity" or "profile" => Digest(new { m.Local.Name, Nickname = m.Local.Config[nameof(Config.KuaishouNickname)] }),
+                        "keys" => Digest(new { Keys = m.LocalHashes[field.Key],
+                            Text = m.Local.Ai?.TextPresets.Select(p => p.Endpoint).Order(StringComparer.Ordinal),
+                            Image = m.Local.Ai?.ImagePresets.Select(p => p.Endpoint).Order(StringComparer.Ordinal) }),
+                        _ => m.LocalHashes[field.Key]
+                    };
+                    fields[field.Key] = (field.Label, Digest(new { hash, field.Warning }));
+                }
+            }
+            snapshots[m.Local.Id] = new(CloudProfileName(m.Local), identity, fields);
+        }
         var verified = new HashSet<string>();
         async Task VerifyIdentityChanges(CancellationToken ct)
         {
@@ -228,7 +254,8 @@ public sealed partial class KuaishouCloudConfigTransfer
             foreach (var m in matches)
             {
                 var selected = options.Selection?.GetValueOrDefault(m.Local.Id);
-                if (m.Prior == null && selected?.Contains("profile") != true) continue;
+                if (selected == null || selected.Count == 0) continue;
+                if (m.Prior == null && !selected.Contains("profile")) continue;
                 var replacing = m.Prior != null && PlatformIdentity(m.Prior) != PlatformIdentity(m.Local);
                 if (replacing && selected?.Contains("identity") != true) continue;
                 var values = replacing ? new Dictionary<string, string>() : new Dictionary<string, string>(m.Base);
@@ -239,7 +266,12 @@ public sealed partial class KuaishouCloudConfigTransfer
                 if (values.Count > 0) _settings.Save(m.Local.Id, BaselineKey(m.Local), values);
             }
         }
-        return new(options, stamp, Build, SaveBaseline, blocked) { VerifyIdentityChanges = VerifyIdentityChanges };
+        return new(options, Digest(workspace), Build, SaveBaseline, blocked)
+        {
+            Snapshots = snapshots,
+            DownloadStamp = Digest(new { localDownload, global }),
+            VerifyIdentityChanges = VerifyIdentityChanges
+        };
     }
 
     private static (CloudAccount Account, Snapshot State) ApplyUploadFields(UploadMatch m, HashSet<string> keys)
