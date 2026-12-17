@@ -221,14 +221,36 @@ public partial class SystemServicesView : UserControl
             }
 
             var meta = await service.FetchPlatformMetaAsync(kuaishou);
+            if (kuaishou && !meta.Ok)
+            {
+                await InfoDialog.ShowAsync(owner, "无法核对云端备份版本，请稍后重试。", "上传配置失败", 480, 180);
+                return;
+            }
             var current = meta.Meta is { } backup ? $"云端版本 {backup.Revision} · {backup.UpdatedAt}" :
                 meta.Ok ? "暂无云端备份" : "未能读取当前云端备份";
+            var includeDirectories = kuaishou
+                ? new CheckBox { Content = "包含本机工作目录和归档目录", IsChecked = false } : null;
             var confirmed = await ConfirmDialog.ShowAsync(owner, kuaishou ? "上传快手配置到云端" : "上传 TikTok 配置到云端",
                 $"{package.Summary}\n\n{current}", 560, 340,
-                confirmText: kuaishou ? $"确认上传 {package.Accounts.Count} 个" : "确定");
+                confirmText: kuaishou ? $"确认上传 {package.Accounts.Count} 个" : "确定", options: includeDirectories);
             if (!confirmed)
                 return;
 
+            if (includeDirectories?.IsChecked == true)
+            {
+                var scope = package.UploadScope;
+                var ids = package.Accounts.Select(account => account.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                package.Dispose();
+                package = await Task.Run(() => service.PrepareUpload(kuaishouOnly: true,
+                    selection: ids, includeKuaishouDirectories: true));
+                if (!package.Ok || package.UploadScope != scope || !ids.SetEquals(package.Accounts.Select(account => account.Id)))
+                {
+                    await InfoDialog.ShowAsync(owner, package.Ok ? "本机账号已变化，请重新预览。" : package.Message, "上传配置失败", 520, 180);
+                    return;
+                }
+            }
+            if (kuaishou)
+                package.ExpectedKuaishouRevision = meta.Meta?.Revision ?? 0;
             var result = await service.UploadAsync(package);
             await InfoDialog.ShowAsync(
                 owner,
@@ -257,14 +279,18 @@ public partial class SystemServicesView : UserControl
         var ks = directories.Where(d => d.IsKuaishou).ToArray();
         if (ks.Length > 0)
         {
+            var restoreDirectories = new CheckBox { Content = "恢复工作目录和归档目录", IsChecked = options.RestoreDirectories };
+            panel.Children.Add(restoreDirectories);
             var browse = new Button { Content = "选择工作根目录…" };
             var preview = new TextBlock { TextWrapping = TextWrapping.Wrap };
             var missingOnly = new CheckBox { Content = "保留本机已有工作目录", IsChecked = true,
                 IsVisible = ks.Any(d => !d.IsArchive && Directory.Exists(d.Local)) };
             void RefreshPreview()
             {
-                preview.Text = string.Join(Environment.NewLine, ks.Where(d => !d.IsArchive)
-                    .Select(d => $"{d.Nickname}  →  {(d.Selected.Length == 0 ? "请选择根目录" : d.Selected)}"));
+                preview.Text = string.Join(Environment.NewLine, ks.Where(d => !d.IsArchive).Select(d =>
+                    options.RestoreDirectories
+                        ? $"{d.Nickname}  →  {(d.Selected.Length == 0 ? "请选择根目录" : d.Selected)}"
+                        : $"{d.Nickname}  →  {(d.Local.Length == 0 ? "稍后设置本机目录" : "保留本机目录")}"));
             }
             string? selectedRoot = null;
             refresh = () =>
@@ -300,8 +326,19 @@ public partial class SystemServicesView : UserControl
             }
             browse.Click += async (_, _) => await SelectRootAsync(true);
             missingOnly.IsCheckedChanged += async (_, _) => await SelectRootAsync(false);
-            panel.Children.Add(new WrapPanel { ItemSpacing = 12, Children = { browse, missingOnly } });
-            panel.Children.Add(new TextBlock { Text = "确认恢复时，按快手昵称创建工作目录，并在其中创建 archive 归档目录。", TextWrapping = TextWrapping.Wrap });
+            var rootOptions = new WrapPanel { ItemSpacing = 12, IsVisible = options.RestoreDirectories, Children = { browse, missingOnly } };
+            restoreDirectories.IsCheckedChanged += (_, _) =>
+            {
+                options.RestoreDirectories = restoreDirectories.IsChecked == true;
+                rootOptions.IsVisible = options.RestoreDirectories;
+                if (!options.RestoreDirectories)
+                {
+                    foreach (var choice in ks) choice.RetainLocal();
+                    selectedRoot = null;
+                }
+                RefreshPreview();
+            };
+            panel.Children.Add(rootOptions);
             panel.Children.Add(preview);
         }
         void AddOption(string label, Action<bool> select, bool selected = true)
@@ -418,12 +455,16 @@ public partial class SystemServicesView : UserControl
                 preparation.KuaishouOptions is null ? 460 : 660,
                 confirmText: kuaishou ? "确认恢复" : "确定",
                 options: controls,
-                validate: () => kuaishou && preparation.KuaishouOptions?.PublishSettings == true &&
-                    directories.Any(d => !d.IsArchive && !d.UsesSharedRoot && !Directory.Exists(d.Selected))
-                    ? "请先选择工作根目录，为缺少目录的快手账号创建工作区。" : null,
+                validate: () => preparation.KuaishouOptions?.RestoreDirectories == true &&
+                    directories.Any(d => d.IsKuaishou && !d.KeepLocal && !d.UsesSharedRoot && !Directory.Exists(d.Selected))
+                    ? "所选快手目录在本机不可用，请重新选择。" : null,
                 editDetails: directories.Length == 0 ? null : async dialog =>
                 {
-                    await ConfirmCloudDirectoriesAsync(dialog, directories);
+                    var editable = directories.Where(d => !d.IsKuaishou || preparation.KuaishouOptions?.RestoreDirectories == true).ToArray();
+                    if (editable.Length == 0)
+                        await InfoDialog.ShowAsync(dialog, "请先勾选「恢复工作目录和归档目录」。", "目录差异", 440, 150);
+                    else
+                        await ConfirmCloudDirectoriesAsync(dialog, editable);
                     refresh();
                     return Summary();
                 },
@@ -436,7 +477,7 @@ public partial class SystemServicesView : UserControl
                 return;
 
             if (kuaishou && preparation.KuaishouOptions is { PublishSettings: false, HasLoginSelection: false, RestoreDownload: false }
-                && directories.All(item => item.KeepLocal))
+                && (preparation.KuaishouOptions.RestoreDirectories == false || directories.All(item => item.KeepLocal)))
             {
                 await InfoDialog.ShowAsync(owner, "请选择至少一项恢复内容或目录。", "未选择恢复内容", 420, 160);
                 return;

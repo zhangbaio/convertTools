@@ -71,10 +71,13 @@ public sealed partial class KuaishouCloudConfigTransfer(
 
     public KuaishouCloudConfigExport? Export() => ExportCore(null, null, true);
 
-    public KuaishouCloudConfigExport? ExportSelected(IReadOnlySet<string>? selection) => ExportCore(selection, null, true);
+    public KuaishouCloudConfigExport? ExportSelected(IReadOnlySet<string>? selection) => ExportCloudSelected(selection, false);
+
+    public KuaishouCloudConfigExport? ExportCloudSelected(IReadOnlySet<string>? selection, bool includeDirectories) =>
+        ExportCore(selection, null, true, includeDirectories);
 
     private KuaishouCloudConfigExport? ExportCore(IReadOnlySet<string>? selection,
-        List<LocalEntry>? local, bool secrets)
+        List<LocalEntry>? local, bool secrets, bool includeDirectories = false)
     {
         var roster = ReadAccounts();
         var accounts = roster
@@ -151,8 +154,10 @@ public sealed partial class KuaishouCloudConfigTransfer(
             var key = VideoDedupTemplateAccount.ForKuaishou(account.Id);
             var enabled = Field("视频去重", () => _settings.TryLoad<bool>(account.Id, KuaishouVideoDedup.EnabledKey, out var on) && on, false);
             var dedup = Field("视频去重", () => catalog?.SelectedTemplateId(key) is null ? null : catalog.DefaultFor(key), null);
-            var work = Field("工作目录", () => KuaishouAccountDirectories.WorkRoot(account, platform), null);
-            var archive = Field("归档目录", () => KuaishouAccountDirectories.ArchiveSetting(account, platform, config.ArchiveRootDirectory), null);
+            var work = includeDirectories ? Field("工作目录", () => KuaishouAccountDirectories.WorkRoot(account, platform), null) : null;
+            var archive = includeDirectories
+                ? Field("归档目录", () => KuaishouAccountDirectories.ArchiveSetting(account, platform, config.ArchiveRootDirectory), null)
+                : null;
             var portable = ai == null ? null : Field("AI 配置", () => aiStore.HasSettings(account.Id) || platformAi != null || defaults != null
                 ? PortableAi(ai) : null, null);
             var accountSecrets = new KuaishouCloudLoginState.Snapshot(account.Id, edition, config.KuaishouId,
@@ -251,6 +256,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
         var conflicts = plan.Where(item => item.Conflict is not null).Select(item => item.Conflict!).ToArray();
         var options = new KuaishouRestoreOptions
         {
+            RestoreDirectories = localAssets is not null,
             Sessions = (backup?.SessionCount ?? backup?.Count ?? 0) > 0,
             Credentials = backup?.CredentialCount > 0,
         };
@@ -406,7 +412,6 @@ public sealed partial class KuaishouCloudConfigTransfer(
             };
             preview.Add($"{item.Source.Name}（{edition}） · {result}");
         }
-        preview.Add("选择根目录后将按快手昵称创建工作目录和归档目录。");
         preview.Add(backup is null
             ? "云端备份没有快手登录状态，继续沿用本机登录。"
             : $"云端有 {backup.SessionCount ?? backup.Count} 份快手登录状态、{backup.CredentialCount} 份登录账号及密码。" +
@@ -442,12 +447,13 @@ public sealed partial class KuaishouCloudConfigTransfer(
         }
         return new KuaishouCloudConfigRestore(string.Join(Environment.NewLine, preview), () =>
         {
-            if (!options.PublishSettings && !options.HasLoginSelection && !options.RestoreDownload && directories.All(choice => choice.KeepLocal))
+            IReadOnlyList<CloudDirectoryConflict> selectedDirectories = options.RestoreDirectories ? directories : [];
+            if (!options.PublishSettings && !options.HasLoginSelection && !options.RestoreDownload && selectedDirectories.All(choice => choice.KeepLocal))
                 return "已跳过快手配置恢复。";
             if (package.Version == 2 && unlocked is null) throw new InvalidOperationException("请先使用软件账号解密快手配置。");
             if (backup is not null && options.HasLoginSelection && unlocked is null)
                 throw new InvalidOperationException("请先输入快手登录状态的备份口令。");
-            var result = Apply(package.Accounts, plan, selections, includeMatched, files, directories, SelectedAccounts(), unlocked,
+            var result = Apply(package.Accounts, plan, selections, includeMatched, files, selectedDirectories, SelectedAccounts(), unlocked,
                 options.ReplaceLocalSessions, options, verifyCloudIdentity: localAssets is null, workspace: workspace)
                 + (options.PublishSettings ? " " + TransferSummary() : "");
             if (options.RestoreDownload && download is not null && downloadSettings is not null)
@@ -535,7 +541,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
                  (options.Sessions && snapshot.State.Length > 0 || options.Credentials && snapshot.Phone is not null))).ToArray();
             if (selected.Length == 0)
                 return $"快手配置已检查，跳过 {current.Length} 个身份冲突或未选中恢复内容的账号。";
-            ValidateRestoreDirectories(selected, directories);
+            if (directories.Count > 0)
+                ValidateRestoreDirectories(selected, directories);
             // Read local settings before starting the write transaction so existing per-machine fields and keys survive.
             if (!verifyCloudIdentity && options.PublishSettings && files.Any(file => ReadPdfHash(file.Value) != file.Key))
                 throw new InvalidOperationException("本机承诺函 PDF 已变更，请重新下载配置。");

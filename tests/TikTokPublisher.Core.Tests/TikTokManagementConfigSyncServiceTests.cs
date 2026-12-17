@@ -351,6 +351,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
     [Theory]
     [InlineData("success", 1)]
     [InlineData("changed", 0)]
+    [InlineData("previewChanged", 0)]
     [InlineData("missing", 0)]
     [InlineData("cancel", 0)]
     [InlineData("allSkipped", 0)]
@@ -404,6 +405,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
             }
             request.Method.Should().Be(HttpMethod.Put);
+            request.Headers.GetValues("X-KS-Config-Expected-Revision").Should().Equal("1");
             puts++;
             using var zip = new ZipArchive(new MemoryStream(await request.Content!.ReadAsByteArrayAsync()));
             using var reader = new StreamReader(zip.Entries.Single().Open());
@@ -412,6 +414,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
         }));
         var service = CreateService(http, kuaishou: new TestKuaishouSection { Exported = payload });
         using var package = service.PrepareUpload(true);
+        if (scenario == "previewChanged") package.ExpectedKuaishouRevision = 0;
         if (scenario == "cancel")
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.UploadAsync(package, new CancellationToken(true)));
         else

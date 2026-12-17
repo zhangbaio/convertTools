@@ -131,6 +131,7 @@ public sealed class KuaishouCloudConfigTransferTests
                 Assert.Throws<InvalidOperationException>(() => plan.Apply());
                 Assert.Empty(target.ReadAccounts());
                 plan.UnlockForAccount!(key.ToArray());
+                plan.Options.RestoreDirectories = true;
                 CloudDirectoryConflict.SelectKuaishouRoot(plan.Directories, workspace);
                 Assert.Empty(Directory.EnumerateFileSystemEntries(workspace));
                 plan.Apply();
@@ -171,6 +172,7 @@ public sealed class KuaishouCloudConfigTransferTests
             if (local) return;
             var again = await target.Transfer.PrepareRestoreAsync(bytes, (_, _) => throw new Exception("重复下载 PDF"), default);
             again.UnlockForAccount!(key.ToArray());
+            again.Options.RestoreDirectories = true;
             CloudDirectoryConflict.SelectKuaishouRoot(again.Directories, workspace);
             again.Apply();
             Assert.Equal(2, Directory.GetDirectories(workspace).Length);
@@ -322,6 +324,7 @@ public sealed class KuaishouCloudConfigTransferTests
             new KuaishouPersonalConfig { CommitmentPdfPath = old, KuaishouId = "12345" });
         var plan = await target.Transfer.PrepareRestoreAsync(source.Transfer.Export()!.Data,
             (_, _) => throw new Exception("不应重新下载"), default);
+        plan.Options.RestoreDirectories = true;
         CloudDirectoryConflict.SelectKuaishouRoot(plan.Directories, root.Path);
         plan.Apply();
         var restored = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "acct", PublishPlatform.KuaishouPersonalRevenue)!;
@@ -462,16 +465,63 @@ public sealed class KuaishouCloudConfigTransferTests
             Assert.Equal(localArchive, archive.Selected);
             Assert.Equal(localWork, choice.Selected);
             choice.Select(cloudWork);
+            plan.Options.RestoreDirectories = true;
             plan.Apply();
             var account = Assert.Single(target.ReadAccounts());
             Assert.Equal(cloudWork, account.KuaishouEnterpriseWorkRootDirectory);
             Assert.Equal(localArchive, account.KuaishouEnterpriseArchiveRootDirectory);
             var next = target.Transfer.PrepareRestore(source.Transfer.Export()!.Data);
+            next.Options.RestoreDirectories = true;
             next.Directories.Single(item => item.IsArchive).Select(cloudArchive);
             next.Apply();
             Assert.Equal(cloudArchive, Assert.Single(target.ReadAccounts()).KuaishouEnterpriseArchiveRootDirectory);
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void CloudSyncSkipsLocalDirectoriesByDefaultEvenWhenAccountsAreShared()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var machineA = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "machine-a")).FullName);
+        var machineB = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "machine-b")).FullName);
+        string Folder(string name) => Directory.CreateDirectory(Path.Combine(root.Path, name)).FullName;
+        var workA = Folder("work-a");
+        var workB = Folder("work-b");
+        var archiveA = Folder("archive-a");
+        var archiveB = Folder("archive-b");
+        void Add(Fixture fixture, string work, string archive, string price) =>
+            fixture.Add(new PublishAccount { Id = "same-account", Name = "快手账号", KuaishouAccountEdition = "personal",
+                KuaishouPersonalWorkRootDirectory = work, KuaishouPersonalArchiveRootDirectory = archive },
+                new KuaishouPersonalConfig { KuaishouId = "123456", EpisodePrice = price });
+        Add(machineA, workA, archiveA, "0.11");
+        Add(machineB, workB, archiveB, "0.22");
+        var key = new byte[32];
+        var envelope = new byte[60];
+        var initial = machineA.Transfer.ExportCloudSelected(null, includeDirectories: true)!.ProtectForAccount!(key, envelope);
+        var upload = machineB.Transfer.Export()!;
+        var raw = Encoding.UTF8.GetString(upload.Data);
+        Assert.DoesNotContain("work-b", raw);
+        Assert.DoesNotContain("archive-b", raw);
+        var merged = upload.MergeBackup!(initial, key, new HashSet<string>(), key, envelope);
+
+        var downloadA = machineA.Transfer.PrepareRestore(merged);
+        var downloadB = machineB.Transfer.PrepareRestore(merged);
+        Assert.False(downloadA.Options.RestoreDirectories);
+        Assert.False(downloadB.Options.RestoreDirectories);
+        Assert.Equal(workA, downloadB.Directories.Single(item => !item.IsArchive).Cloud);
+        Assert.Equal(archiveA, downloadB.Directories.Single(item => item.IsArchive).Cloud);
+        foreach (var choice in downloadB.Directories) choice.Select(choice.Cloud);
+        downloadA.UnlockForAccount!(key);
+        downloadB.UnlockForAccount!(key);
+        downloadA.Apply();
+        downloadB.Apply();
+        Assert.Equal(workA, Assert.Single(machineA.ReadAccounts()).KuaishouPersonalWorkRootDirectory);
+        Assert.Equal(archiveA, Assert.Single(machineA.ReadAccounts()).KuaishouPersonalArchiveRootDirectory);
+        Assert.Equal(workB, Assert.Single(machineB.ReadAccounts()).KuaishouPersonalWorkRootDirectory);
+        Assert.Equal(archiveB, Assert.Single(machineB.ReadAccounts()).KuaishouPersonalArchiveRootDirectory);
+        Assert.Equal("0.22", KuaishouPersonalConfig.ReadEditionSettings(machineA.Settings, "same-account",
+            PublishPlatform.KuaishouPersonalRevenue)!.EpisodePrice);
     }
 
     [Fact]
@@ -488,6 +538,7 @@ public sealed class KuaishouCloudConfigTransferTests
             var shared = root.CreateSubdirectory("projects").FullName;
             var work = plan.Directories.Where(item => !item.IsArchive).ToDictionary(item => item.AccountId);
             Assert.Equal(2, work.Count);
+            plan.Options.RestoreDirectories = true;
             TikTokPublisher.Core.Services.CloudDirectoryConflict.SelectKuaishouRoot(plan.Directories, shared);
             Assert.Empty(Directory.EnumerateFileSystemEntries(shared));
             plan.Apply();
@@ -551,7 +602,8 @@ public sealed class KuaishouCloudConfigTransferTests
             var targetBinding = VideoDedupTemplateAccount.ForKuaishou("acct-local");
             target.Templates.Save(null, "快手云端模板", target.Templates.Load().DefaultFor(targetBinding).Preset);
 
-            var payload = Assert.IsType<TikTokPublisher.Core.Services.KuaishouCloudConfigExport>(source.Transfer.Export());
+            var payload = Assert.IsType<TikTokPublisher.Core.Services.KuaishouCloudConfigExport>(
+                source.Transfer.ExportCloudSelected(null, includeDirectories: true));
             Assert.Equal(2, payload.AccountCount);
             var json = Encoding.UTF8.GetString(payload.Data);
             Assert.Contains("source-machine-workspace", json);
@@ -813,6 +865,7 @@ public sealed class KuaishouCloudConfigTransferTests
             var reviewed = await plan.ReviewAccounts!(new Dictionary<string, KuaishouRestoreChoice> { ["acct-a"] = new(true) }, true, default);
             Assert.Contains("新增 1 个", reviewed.Summary);
             var workRoot = root.CreateSubdirectory("work").FullName;
+            reviewed.Options.RestoreDirectories = true;
             CloudDirectoryConflict.SelectKuaishouRoot(reviewed.Directories, workRoot);
             var reservedPath = reviewed.Directories.Single(item => !item.IsArchive).Selected;
             Directory.CreateDirectory(reservedPath);
@@ -870,6 +923,7 @@ public sealed class KuaishouCloudConfigTransferTests
         Task<KuaishouCloudConfigRestore> Review() => preview.ReviewAccounts!(
             new Dictionary<string, KuaishouRestoreChoice> { ["acct-a"] = new(false, account.Id) }, true, default);
         var reviewed = await Review();
+        reviewed.Options.RestoreDirectories = true;
         account.KuaishouPersonalWorkRootDirectory = Directory.CreateDirectory(Path.Combine(root.Path, "moved")).FullName;
         fixture.Add(account, new KuaishouPersonalConfig { KuaishouId = "222" });
         Assert.Contains("目录已变更", Assert.Throws<InvalidOperationException>(() => reviewed.Apply()).Message);

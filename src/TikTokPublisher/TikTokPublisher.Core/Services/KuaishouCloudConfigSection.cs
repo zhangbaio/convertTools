@@ -30,6 +30,7 @@ public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
 
 public sealed class KuaishouRestoreOptions
 {
+    public bool RestoreDirectories { get; set; }
     public bool PublishSettings { get; set; } = true;
     public bool Credentials { get; set; } = true;
     public bool Sessions { get; set; } = true;
@@ -244,6 +245,7 @@ public interface IKuaishouCloudConfigSection
 {
     KuaishouCloudConfigExport? Export();
     KuaishouCloudConfigExport? ExportSelected(IReadOnlySet<string>? selection) => Export();
+    KuaishouCloudConfigExport? ExportCloudSelected(IReadOnlySet<string>? selection, bool includeDirectories) => ExportSelected(selection);
     KuaishouCloudConfigRestore PrepareRestore(byte[] data);
     Task<KuaishouCloudConfigRestore> PrepareRestoreAsync(byte[] data,
         Func<string, CancellationToken, Task<byte[]>> downloadPdf, CancellationToken ct) =>

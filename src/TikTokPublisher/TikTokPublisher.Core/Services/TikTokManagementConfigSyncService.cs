@@ -63,6 +63,7 @@ public sealed class TikTokConfigUploadPackage : IDisposable
 
     public string? UploadScope => AccountScope == null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AccountScope)));
     public IReadOnlyList<CloudUploadRow> Accounts { get; internal set; } = [];
+    public int? ExpectedKuaishouRevision { get; set; }
     internal MergeKuaishouBackup? MergeBackup { get; set; }
     public bool Ok { get; }
     public string Summary { get; }
@@ -131,7 +132,7 @@ public sealed partial class TikTokManagementConfigSyncService
 
     public TikTokConfigUploadPackage PrepareUpload() => PrepareUpload(kuaishouOnly: false);
 
-    public TikTokConfigUploadPackage PrepareUpload(bool kuaishouOnly, IReadOnlySet<string>? selection = null)
+    public TikTokConfigUploadPackage PrepareUpload(bool kuaishouOnly, IReadOnlySet<string>? selection = null, bool includeKuaishouDirectories = false)
     {
         var authError = DescribeAuthError();
         if (authError is not null)
@@ -144,7 +145,7 @@ public sealed partial class TikTokManagementConfigSyncService
         {
             if (kuaishouOnly)
             {
-                var ks = _kuaishou?.ExportSelected(selection);
+                var ks = _kuaishou?.ExportCloudSelected(selection, includeKuaishouDirectories);
                 if (ks is null) return new(false, "", "本机没有可上传的快手账号配置。", null);
                 return new(true, $"当前工作区共 {ks.AccountCount} 个快手账号（{ks.EditionSummary}）。" +
                     $"\n登录态 {ks.LoginStateCount} 份，登录账号及密码 {ks.CredentialCount} 份，承诺函 PDF {ks.PDFs.Count} 份。" +
@@ -159,7 +160,7 @@ public sealed partial class TikTokManagementConfigSyncService
             }
             PublisherConfigTransfer.ExportTo(packagePath, includeRunData: false, deduplicateSeals: true);
             var info = PublisherConfigTransfer.Inspect(packagePath);
-            var kuaishou = _kuaishou?.Export();
+            var kuaishou = _kuaishou?.ExportCloudSelected(null, includeKuaishouDirectories);
             var summary = info.Summary;
             if (kuaishou is not null)
                 summary += Environment.NewLine + kuaishou.Summary + "恢复时可确认目录差异。";

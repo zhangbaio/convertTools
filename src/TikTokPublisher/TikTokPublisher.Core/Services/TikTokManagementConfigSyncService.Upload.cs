@@ -21,6 +21,8 @@ public sealed partial class TikTokManagementConfigSyncService
         CheckScope();
         var meta = await FetchPlatformMetaAsync(true, ct).ConfigureAwait(false);
         if (!meta.Ok) return new(false, "读取原云端备份失败，已停止上传。" + meta.Message);
+        if (package.ExpectedKuaishouRevision is { } previewRevision && previewRevision != (meta.Meta?.Revision ?? 0))
+            return new(false, "快手云端备份在确认期间已更新，请重新预览。");
         byte[]? previous = null;
         byte[]? envelope = null;
         if (meta.Meta is { } revision)
@@ -85,6 +87,8 @@ public sealed partial class TikTokManagementConfigSyncService
             return new(false, "云端备份已变化或无法核对，未提交。请重新检测。");
         CheckScope();
         using var request = CreateRequest(HttpMethod.Put, CombinedConfigRoute);
+        request.Headers.TryAddWithoutValidation("X-KS-Config-Expected-Revision",
+            (meta.Meta?.Revision ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture));
         request.Content = new ByteArrayContent(bytes);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
         using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
