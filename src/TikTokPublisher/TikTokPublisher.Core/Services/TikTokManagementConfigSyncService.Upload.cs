@@ -7,7 +7,20 @@ namespace TikTokPublisher.Core.Services;
 
 public sealed partial class TikTokManagementConfigSyncService
 {
-    private async Task<TikTokConfigSyncResult> UploadMergedAsync(TikTokConfigUploadPackage package, byte[] tiktok, CancellationToken ct)
+    public async Task<KuaishouUploadReview> ReviewKuaishouUploadAsync(TikTokConfigUploadPackage package,
+        TikTokConfigPackageMeta? expected, CancellationToken ct = default)
+    {
+        if (package.ReviewUpload == null) throw new InvalidOperationException("当前配置不支持差异预览。");
+        package.ExpectedKuaishouRevision = expected?.Revision ?? 0;
+        package.ReviewedMeta = expected;
+        package.Reviewed = null;
+        var result = await UploadMergedAsync(package, [], ct, preview: true).ConfigureAwait(false);
+        if (!result.Ok || package.Reviewed == null) throw new InvalidOperationException(result.Message);
+        return package.Reviewed;
+    }
+
+    private async Task<TikTokConfigSyncResult> UploadMergedAsync(TikTokConfigUploadPackage package, byte[] tiktok,
+        CancellationToken ct, bool preview = false)
     {
         void CheckScope()
         {
@@ -23,6 +36,9 @@ public sealed partial class TikTokManagementConfigSyncService
         if (!meta.Ok) return new(false, "读取原云端备份失败，已停止上传。" + meta.Message);
         if (package.ExpectedKuaishouRevision is { } previewRevision && previewRevision != (meta.Meta?.Revision ?? 0))
             return new(false, "快手云端备份在确认期间已更新，请重新预览。");
+        if ((preview || package.Reviewed != null) && (package.ReviewedMeta?.Sha256 != meta.Meta?.Sha256 ||
+            package.ReviewedMeta?.OwnerId != meta.Meta?.OwnerId))
+            return new(false, "云端备份或归属已变化，请重新预览。");
         byte[]? previous = null;
         byte[]? envelope = null;
         if (meta.Meta is { } revision)
@@ -47,19 +63,55 @@ public sealed partial class TikTokManagementConfigSyncService
             }
         }
 
+        KuaishouUploadReview? review = null;
+        if (preview || package.Reviewed != null)
+        {
+            CheckScope();
+            using var fresh = preview ? null : PrepareUpload(true, includeKuaishouDirectories: true);
+            var source = fresh ?? package;
+            if (source.AccountScope != package.AccountScope || source.ReviewUpload == null)
+                return new(false, "本机工作区已变更，请重新预览。");
+            var previousKey = envelope == null ? null : await KuaishouKeyAsync(envelope, ct).ConfigureAwait(false);
+            try
+            {
+                CheckScope();
+                review = await Task.Run(() => source.ReviewUpload(previous, previousKey), ct).ConfigureAwait(false);
+            }
+            finally { if (previousKey != null) CryptographicOperations.ZeroMemory(previousKey); }
+            CheckScope();
+            if (preview)
+            {
+                package.Reviewed = review;
+                return new(true, "");
+            }
+            var confirmed = package.Reviewed!;
+            if (review.Stamp != confirmed.Stamp || confirmed.Options.Selection == null)
+                return new(false, "本机配置已变更或尚未确认，请重新预览。");
+            review.Options.RestoreDirectories = confirmed.Options.RestoreDirectories;
+            review.Options.RestoreDownload = confirmed.Options.RestoreDownload;
+            review.Options.Selection = confirmed.Options.Selection;
+            if (!review.Options.Selection.Values.Any(keys => keys.Count > 0) &&
+                !(review.Options.RestoreDownload && review.Options.Preview!().DownloadChanged))
+                return new(false, "没有选中变更，云端备份未修改。");
+        }
+
         var failedPdfs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in package.KuaishouPDFs)
         {
             CheckScope();
+            if (review != null && !package.Accounts.Any(a => a.PdfHash == file.Sha256 && review.Options.Includes(a.Id, "pdf")))
+                continue;
             try { await UploadKuaishouPDFsAsync([file], ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException or InvalidDataException)
             {
+                if (review != null) return new(false, "所选承诺函上传失败，未提交配置，请重新预览。");
                 failedPdfs.Add(file.Sha256);
             }
         }
         var excluded = package.Accounts.Where(a => a.Problem != null).Select(a => a.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var count = package.Accounts.Count(a => a.Problem == null);
-        if (count == 0) return new(false, "全部账号已跳过，未提交配置。");
+        if (review != null) count = review.Options.Selection!.Values.Count(keys => keys.Count > 0);
+        if (count == 0 && review == null) return new(false, "全部账号已跳过，未提交配置。");
 
         CheckScope();
         var issued = await KuaishouKeyAsync(null, ct).ConfigureAwait(false);
@@ -69,9 +121,9 @@ public sealed partial class TikTokManagementConfigSyncService
         try
         {
             CheckScope();
-            if (envelope != null) oldKey = await KuaishouKeyAsync(envelope, ct).ConfigureAwait(false);
+            if (review == null && envelope != null) oldKey = await KuaishouKeyAsync(envelope, ct).ConfigureAwait(false);
             CheckScope();
-            section = package.MergeBackup!(previous, oldKey, excluded, key, issued[32..], failedPdfs);
+            section = review?.Build(key, issued[32..]) ?? package.MergeBackup!(previous, oldKey, excluded, key, issued[32..], failedPdfs);
         }
         finally
         {
@@ -93,8 +145,17 @@ public sealed partial class TikTokManagementConfigSyncService
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
         using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
         var parsed = SafeJson(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-        return response.IsSuccessStatusCode && ReadOk(parsed) is true
-            ? new(true, $"配置上传成功，共上传 {count} 个快手账号。")
-            : new(false, $"上传配置失败：{ReadFailureMessage(response.StatusCode, parsed)}");
+        if (!response.IsSuccessStatusCode || ReadOk(parsed) is not true)
+            return new(false, $"上传配置失败：{ReadFailureMessage(response.StatusCode, parsed)}");
+        if (review != null)
+        {
+            try
+            {
+                if (package.AccountScope != CurrentScope()) throw new InvalidOperationException();
+                review.SaveBaseline();
+            }
+            catch (Exception) { return new(true, "云端已更新，但本机同步记录未保存，下次请再次核对差异。"); }
+        }
+        return new(true, count == 0 ? "已更新全局下载设置。" : $"配置上传成功，共上传 {count} 个快手账号。");
     }
 }

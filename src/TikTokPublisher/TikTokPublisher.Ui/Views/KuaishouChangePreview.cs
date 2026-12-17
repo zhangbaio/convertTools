@@ -8,6 +8,9 @@ namespace TikTokPublisher.Ui.Views;
 
 internal sealed class KuaishouChangePreview : Window
 {
+    private readonly IReadOnlyList<string>? _blocked;
+    private bool Upload => _blocked != null;
+    private readonly HashSet<(string Id, string Key)> _seen = new();
     private readonly KuaishouRestoreOptions _options;
     private readonly StackPanel _rows = new() { Spacing = 6 };
     private readonly TextBlock _summary = new() { TextWrapping = TextWrapping.Wrap };
@@ -21,11 +24,14 @@ internal sealed class KuaishouChangePreview : Window
     private readonly IReadOnlyDictionary<string, HashSet<string>>? _retry;
 
     public KuaishouChangePreview(KuaishouRestoreOptions options, Control controls, string source,
-        Func<Task>? directories, Func<Task>? commitments, IReadOnlyDictionary<string, HashSet<string>>? retry)
+        Func<Task>? directories, Func<Task>? commitments, IReadOnlyDictionary<string, HashSet<string>>? retry,
+        IReadOnlyList<string>? blocked = null)
     {
         _options = options;
         _retry = retry;
-        Title = "从云端下载快手配置";
+        _blocked = blocked;
+        _includeDownload = !Upload;
+        Title = Upload ? "上传快手配置到云端" : "从云端下载快手配置";
         Width = 850;
         Height = 680;
         MinWidth = 600;
@@ -54,7 +60,7 @@ internal sealed class KuaishouChangePreview : Window
             };
             toolbar.Children.Add(button);
         }
-        ActionButton("全选", () => SelectAll(true));
+        ActionButton(Upload ? "全选无冲突项" : "全选", () => SelectAll(true));
         ActionButton("取消全选", () => SelectAll(false));
         if (directories != null)
             ActionButton("目录差异", async () =>
@@ -71,7 +77,18 @@ internal sealed class KuaishouChangePreview : Window
         Grid.SetRow(toolbar, 1);
         body.Children.Add(toolbar);
         var content = new StackPanel { Spacing = 12 };
-        content.Children.Add(new Expander { Header = "同步选项", Content = controls, HorizontalAlignment = HorizontalAlignment.Stretch });
+        if (Upload)
+        {
+            content.Children.Add(controls);
+            content.Children.Add(new TextBlock { Text = "首次比较或双方都修改的配置默认保留云端值，请在「查看差异」中逐项确认。", TextWrapping = TextWrapping.Wrap });
+            foreach (var reason in blocked!)
+                content.Children.Add(new TextBlock { Text = reason, Foreground = Brushes.DarkRed, TextWrapping = TextWrapping.Wrap });
+        }
+        else
+        {
+            content.Children.Add(new TextBlock { Text = "标有「仅本机修改」或「双方已修改」的配置默认保留本机值，可在「查看差异」中选择。", TextWrapping = TextWrapping.Wrap });
+            content.Children.Add(new Expander { Header = "同步选项", Content = controls, HorizontalAlignment = HorizontalAlignment.Stretch });
+        }
         content.Children.Add(_rows);
         var scroll = new ScrollViewer { Content = content, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         Grid.SetRow(scroll, 2);
@@ -105,8 +122,11 @@ internal sealed class KuaishouChangePreview : Window
                 if (select) _excluded.Remove(row.Id);
                 else _excluded.Add(row.Id);
             }
-            _includeDownload = select;
-            if (select) _unchecked.Clear();
+            if (!Upload || !select) _includeDownload = select;
+            if (select)
+                foreach (var row in _preview.Accounts)
+                    foreach (var field in row.Fields.Where(f => f.Warning == null))
+                        _unchecked.Remove((row.Id, field.Key));
             Render();
         }
         return Task.CompletedTask;
@@ -131,6 +151,10 @@ internal sealed class KuaishouChangePreview : Window
                     .Where(row => row.Fields.Count > 0).ToArray();
                 result = new(_retry.Count, _retry.Count - failed.Length, failed, false);
             }
+            foreach (var row in result.Accounts)
+                foreach (var field in row.Fields)
+                    if (field.Warning != null && _seen.Add((row.Id, field.Key)))
+                        _unchecked.Add((row.Id, field.Key));
             _preview = result;
             _ready = true;
             Render();
@@ -140,7 +164,7 @@ internal sealed class KuaishouChangePreview : Window
             if (revision != _revision) return;
             _ready = false;
             _rows.Children.Clear();
-            _summary.Text = "无法读取配置差异，请检查本机资料后重新下载。";
+            _summary.Text = "无法读取配置差异，请检查本机资料后重新预览。";
         }
     }
 
@@ -152,7 +176,10 @@ internal sealed class KuaishouChangePreview : Window
         if (!_ready || _preview == null) return;
         var selected = _preview.Accounts.Count(row => !_excluded.Contains(row.Id) && Selected(row).Count > 0);
         var syncDownload = _includeDownload && _preview.DownloadChanged;
-        _confirm.Content = selected == 0 && syncDownload ? "同步下载设置" : $"确认同步（{selected} 个账号）";
+        if (Upload && _preview.Total == _preview.Accounts.Count && _preview.Accounts.All(row => row.Added) && selected == 0)
+            syncDownload = false;
+        _confirm.Content = Upload ? (selected == 0 && syncDownload ? "上传下载设置" : $"确认上传（{selected} 个账号）") :
+            selected == 0 && syncDownload ? "同步下载设置" : $"确认同步（{selected} 个账号）";
         _confirm.IsEnabled = selected > 0 || syncDownload;
     }
 
@@ -172,11 +199,12 @@ internal sealed class KuaishouChangePreview : Window
         else if (_retry != null && _preview.Accounts.Count == 0)
             _rows.Children.Add(new TextBlock { Text = "没有可重试的变更。涉及目录时请在同步选项中重新选择目录，身份变化时请重新下载。", TextWrapping = TextWrapping.Wrap });
         else if (_preview.Accounts.Count == 0)
-            _rows.Children.Add(new TextBlock { Text = _preview.Skipped == 0 ? "本机与云端所选配置一致，无需同步。" : "除跳过项外，无需同步。" });
+            _rows.Children.Add(new TextBlock { Text = Upload ? "当前没有需要上传的变更。" : _preview.Skipped == 0 ? "本机与云端所选配置一致，无需同步。" : "除跳过项外，无需同步。" });
         foreach (var row in _preview.Accounts)
         {
             var line = new Grid { ColumnDefinitions = new("Auto,2*,Auto,3*,Auto"), ColumnSpacing = 12, Margin = new(8) };
-            var check = new CheckBox { IsChecked = !_excluded.Contains(row.Id) && Selected(row).Count > 0 };
+            var check = new CheckBox { IsChecked = !_excluded.Contains(row.Id) && Selected(row).Count > 0,
+                IsEnabled = Selected(row).Count > 0 || row.Fields.All(f => f.Warning == null) };
             check.IsCheckedChanged += (_, _) =>
             {
                 if (check.IsChecked == true)
@@ -191,7 +219,8 @@ internal sealed class KuaishouChangePreview : Window
             var edition = row.Edition == "enterprise" ? "企业版" : row.Edition == "personal" ? "个人版" : "未设置版本";
             AddText(line, 1, $"{row.Name} · {edition}");
             AddText(line, 2, row.Added ? "新增" : "更新");
-            var labels = row.Fields.Where(field => !_unchecked.Contains((row.Id, field.Key))).Select(field => field.Label).ToArray();
+            var labels = row.Fields.OrderByDescending(field => field.Warning != null)
+                .Select(field => field.Label + (field.Warning == null ? "" : $"（{field.Warning}）")).ToArray();
             AddText(line, 3, string.Join("、", labels.Take(4)) + (labels.Length > 4 ? $" 等 {labels.Length} 项" : ""));
             var detail = new Button { Content = "查看差异" };
             detail.Click += async (_, _) => await EditFieldsAsync(row);
@@ -217,7 +246,12 @@ internal sealed class KuaishouChangePreview : Window
         {
             var line = new Grid { ColumnDefinitions = new("2*,2*,2*"), ColumnSpacing = 12 };
             var required = row.Added && field.Key is "profile" or "KuaishouId" or "KuaishouNickname";
-            var check = new CheckBox { Content = field.Label, IsChecked = required || !_unchecked.Contains((row.Id, field.Key)), IsEnabled = !required };
+            var label = field.Warning == null ? field.Label : field.Label + " · " + field.Warning;
+            var check = new CheckBox
+            {
+                Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, MaxWidth = 176 },
+                IsChecked = required || !_unchecked.Contains((row.Id, field.Key)), IsEnabled = !required
+            };
             controls.Add(field.Key, check);
             line.Children.Add(check);
             AddText(line, 1, field.Local);
@@ -227,7 +261,7 @@ internal sealed class KuaishouChangePreview : Window
         var heading = new Grid { ColumnDefinitions = new("2*,2*,2*"), ColumnSpacing = 12 };
         AddText(heading, 0, "配置项");
         AddText(heading, 1, "本机");
-        AddText(heading, 2, "云端或所选值");
+        AddText(heading, 2, Upload ? "云端当前值" : "云端或所选值");
         panel.Children.Insert(0, heading);
         if (!await ConfirmDialog.ShowAsync(this, row.Name + " · 配置差异", "", 760, 520,
             confirmText: "确定选择", options: panel)) return;

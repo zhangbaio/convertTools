@@ -29,6 +29,9 @@ public sealed partial class KuaishouCloudConfigTransfer
     private static bool Equivalent<T>(T a, T b) =>
         JsonNode.DeepEquals(JsonSerializer.SerializeToNode(a), JsonSerializer.SerializeToNode(b));
 
+    private static bool SensitiveField(string key) => key is nameof(Config.RealName) or nameof(Config.Username) or nameof(Config.DirectorInfoJson)
+                        or nameof(Config.ScreenwriterInfoJson) || key.EndsWith("Prompt", StringComparison.Ordinal);
+
     private static string Display(JsonNode? value)
     {
         if (value == null) return "未设置";
@@ -162,16 +165,19 @@ public sealed partial class KuaishouCloudConfigTransfer
             if (options.PublishSettings)
             {
                 var local = target == null ? new Config() : ReadConfig(target);
+                var baseline = target == null ? new Dictionary<string, string>() : Baseline(id, source);
                 var before = ConfigFields(local);
                 var after = ConfigFields(MergeConfig(local, source.Config));
                 foreach (var key in PortableFields)
                 {
                     if (!ProvidedConfigField(key, source.Config[key]) || JsonNode.DeepEquals(before[key], after[key])) continue;
-                    if (key is nameof(Config.RealName) or nameof(Config.Username) or nameof(Config.DirectorInfoJson)
-                        or nameof(Config.ScreenwriterInfoJson) || key.EndsWith("Prompt", StringComparison.Ordinal))
+                    var warning = baseline.TryGetValue(key, out var last) && last != Digest(before[key])
+                        ? last == Digest(after[key]) ? "仅本机修改" : "双方已修改" : null;
+                    if (SensitiveField(key))
                         Changed(key, FieldName(key), !string.IsNullOrWhiteSpace(before[key]?.ToString()));
                     else
                         fields.Add(new(key, FieldName(key), Display(before[key]), Display(after[key])));
+                    if (warning != null) fields[^1] = fields[^1] with { Warning = warning };
                 }
                 if (target?.KuaishouRemovedFromWorkspace == true || target != null && !Same(target.KuaishouAccountEdition, source.Edition))
                     Changed("profile", "恢复账号档案");
@@ -228,7 +234,7 @@ public sealed partial class KuaishouCloudConfigTransfer
                 if (options.Sessions && snapshot.State.Length > 0 && KuaishouCloudLoginState.Filter(snapshot.State) is { } state)
                 {
                     var previous = target == null ? null : KuaishouCloudLoginState.Read(AuthStatePath(target, source.Edition));
-                    if (previous == null || options.ReplaceLocalSessions && !previous.AsSpan().SequenceEqual(state))
+                    if (previous == null || options.ReplaceLocalSessions && SessionDigest(previous) != SessionDigest(state))
                         Changed("session", "登录状态", previous != null);
                 }
             }

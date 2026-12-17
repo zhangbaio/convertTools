@@ -352,6 +352,9 @@ public sealed class TikTokManagementConfigSyncServiceTests
     [InlineData("success", 1)]
     [InlineData("changed", 0)]
     [InlineData("previewChanged", 0)]
+    [InlineData("reviewed", 1)]
+    [InlineData("localChanged", 0)]
+    [InlineData("nothingSelected", 0)]
     [InlineData("missing", 0)]
     [InlineData("cancel", 0)]
     [InlineData("allSkipped", 0)]
@@ -359,6 +362,8 @@ public sealed class TikTokManagementConfigSyncServiceTests
     {
         var puts = 0;
         var checks = 0;
+        var previews = 0;
+        var saved = false;
         var previous = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { wrappedKey = new byte[60] }));
         var sha = Convert.ToHexString(SHA256.HashData(previous));
         var payload = new KuaishouCloudConfigExport([1], 1)
@@ -367,6 +372,18 @@ public sealed class TikTokManagementConfigSyncServiceTests
                     new("skip", "B", "personal", null, "", "invalid"),
                     new("gone", "C", "personal", "abc", "", scenario == "allSkipped" ? "bad" : null)],
             PDFs = [new("abc", "gone.pdf", Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")))],
+            ReviewUpload = (old, oldKey) =>
+            {
+                old.Should().Equal(previous);
+                oldKey.Should().HaveCount(32);
+                previews++;
+                var options = new KuaishouRestoreOptions { Preview = () => new(1, 0, [], false) };
+                return new(options, scenario == "localChanged" ? previews.ToString() : "same", (_, _) =>
+                {
+                    options.Selection!["ok"].Should().ContainSingle("EpisodePrice");
+                    return "merged"u8.ToArray();
+                }, () => saved = true, []);
+            },
             MergeBackup = (old, oldKey, excluded, key, envelope, failedPdfs) =>
             {
                 old.Should().Equal(previous);
@@ -414,6 +431,15 @@ public sealed class TikTokManagementConfigSyncServiceTests
         }));
         var service = CreateService(http, kuaishou: new TestKuaishouSection { Exported = payload });
         using var package = service.PrepareUpload(true);
+        if (scenario is "reviewed" or "localChanged" or "nothingSelected")
+        {
+            var meta = await service.FetchPlatformMetaAsync(true);
+            var review = await service.ReviewKuaishouUploadAsync(package, meta.Meta);
+            puts.Should().Be(0);
+            saved.Should().BeFalse();
+            review.Options.Selection = new Dictionary<string, HashSet<string>>
+                { ["ok"] = scenario == "nothingSelected" ? [] : ["EpisodePrice"] };
+        }
         if (scenario == "previewChanged") package.ExpectedKuaishouRevision = 0;
         if (scenario == "cancel")
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.UploadAsync(package, new CancellationToken(true)));
@@ -424,6 +450,7 @@ public sealed class TikTokManagementConfigSyncServiceTests
         }
         puts.Should().Be(expectedPuts);
         if (scenario == "allSkipped") checks.Should().Be(0);
+        saved.Should().Be(scenario == "reviewed");
     }
 
     private sealed class TestKuaishouSection : IKuaishouCloudConfigSection

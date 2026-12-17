@@ -213,7 +213,7 @@ public partial class SystemServicesView : UserControl
         TikTokConfigUploadPackage? package = null;
         try
         {
-            package = await Task.Run(() => service.PrepareUpload(kuaishou));
+            package = await Task.Run(() => service.PrepareUpload(kuaishou, includeKuaishouDirectories: kuaishou));
             if (!package.Ok)
             {
                 await InfoDialog.ShowAsync(owner, package.Message, "上传配置失败", 520, 180);
@@ -228,29 +228,22 @@ public partial class SystemServicesView : UserControl
             }
             var current = meta.Meta is { } backup ? $"云端版本 {backup.Revision} · {backup.UpdatedAt}" :
                 meta.Ok ? "暂无云端备份" : "未能读取当前云端备份";
-            var includeDirectories = kuaishou
-                ? new CheckBox { Content = "包含本机工作目录和归档目录", IsChecked = false } : null;
-            var confirmed = await ConfirmDialog.ShowAsync(owner, kuaishou ? "上传快手配置到云端" : "上传 TikTok 配置到云端",
-                $"{package.Summary}\n\n{current}", 560, 340,
-                confirmText: kuaishou ? $"确认上传 {package.Accounts.Count} 个" : "确定", options: includeDirectories);
-            if (!confirmed)
-                return;
-
-            if (includeDirectories?.IsChecked == true)
-            {
-                var scope = package.UploadScope;
-                var ids = package.Accounts.Select(account => account.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                package.Dispose();
-                package = await Task.Run(() => service.PrepareUpload(kuaishouOnly: true,
-                    selection: ids, includeKuaishouDirectories: true));
-                if (!package.Ok || package.UploadScope != scope || !ids.SetEquals(package.Accounts.Select(account => account.Id)))
-                {
-                    await InfoDialog.ShowAsync(owner, package.Ok ? "本机账号已变化，请重新预览。" : package.Message, "上传配置失败", 520, 180);
-                    return;
-                }
-            }
             if (kuaishou)
-                package.ExpectedKuaishouRevision = meta.Meta?.Revision ?? 0;
+            {
+                if (owner == null) throw new InvalidOperationException("请在主窗口中预览变更。");
+                var review = await service.ReviewKuaishouUploadAsync(package, meta.Meta);
+                var directories = new CheckBox { Content = "包含本机工作目录和归档目录" };
+                var dialog = new KuaishouChangePreview(review.Options, directories, current,
+                    null, null, null, review.Blocked);
+                directories.IsCheckedChanged += (_, _) =>
+                {
+                    review.Options.RestoreDirectories = directories.IsChecked == true;
+                    dialog.Refresh();
+                };
+                if (!await dialog.ShowDialog<bool>(owner)) return;
+            }
+            else if (!await ConfirmDialog.ShowAsync(owner, "上传 TikTok 配置到云端",
+                $"{package.Summary}\n\n{current}", 560, 340, confirmText: "确定")) return;
             var result = await service.UploadAsync(package);
             await InfoDialog.ShowAsync(
                 owner,

@@ -14,6 +14,7 @@ public delegate byte[] MergeKuaishouBackup(byte[]? previous, byte[]? previousKey
 public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
 {
     public IReadOnlyList<CloudUploadRow> Rows { get; init; } = [];
+    public Func<byte[]?, byte[]?, KuaishouUploadReview>? ReviewUpload { get; init; }
     public MergeKuaishouBackup? MergeBackup { get; init; }
     public IReadOnlyList<KuaishouCloudConfigPdf> PDFs { get; init; } = [];
     public int LoginStateCount { get; init; }
@@ -28,7 +29,10 @@ public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
     public string Readiness { get; init; } = "";
 }
 
-public sealed record CloudFieldChange(string Key, string Label, string Local, string Incoming);
+public sealed record KuaishouUploadReview(KuaishouRestoreOptions Options, string Stamp,
+    Func<byte[], byte[], byte[]> Build, Action SaveBaseline, IReadOnlyList<string> Blocked);
+
+public sealed record CloudFieldChange(string Key, string Label, string Local, string Incoming, string? Warning = null);
 public sealed record CloudAccountChange(string Id, string Name, string Edition, bool Added, IReadOnlyList<CloudFieldChange> Fields);
 public sealed record CloudRestorePreview(int Total, int Skipped, IReadOnlyList<CloudAccountChange> Accounts, bool DownloadChanged);
 

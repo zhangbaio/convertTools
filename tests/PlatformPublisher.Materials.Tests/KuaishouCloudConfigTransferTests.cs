@@ -1039,6 +1039,119 @@ public sealed class KuaishouCloudConfigTransferTests
     }
 
     [Fact]
+    public void UploadPreviewMergesTwoComputersAndRequiresReviewForConcurrentEdits()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var local = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "pc1")).FullName);
+        var remote = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "pc2")).FullName);
+        var key = new byte[32];
+        void Set(Fixture f, string price, string series) =>
+            f.Add(new PublishAccount { Id = "a", Name = "甲", KuaishouAccountEdition = "personal" },
+                new KuaishouPersonalConfig { KuaishouId = "101", EpisodePrice = price, SeriesPrice = series });
+        Set(local, "1", "2");
+        var initial = local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(null, null);
+        var added = Assert.Single(initial.Options.Preview!().Accounts);
+        Assert.True(added.Added);
+        initial.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = added.Fields.Select(f => f.Key).ToHashSet() };
+        var first = initial.Build(key, new byte[60]);
+        initial.SaveBaseline();
+        Assert.Empty(local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(first, key).Options.Preview!().Accounts);
+        Set(remote, "1", "4");
+        remote.Add(new PublishAccount { Id = "b", Name = "乙", KuaishouAccountEdition = "personal" },
+            new KuaishouPersonalConfig { KuaishouId = "102", SeriesPrice = "8" });
+        byte[] Cloud() => remote.Transfer.ExportCloudSelected(null, true)!.ProtectForAccount!(key, new byte[60]);
+        Assert.Empty(local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(Cloud(), key).Options.Preview!().Accounts);
+        Set(local, "3", "2");
+        var review = local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(Cloud(), key);
+        var field = Assert.Single(Assert.Single(review.Options.Preview!().Accounts).Fields);
+        Assert.Equal("EpisodePrice", field.Key);
+        Assert.Null(field.Warning);
+        review.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = ["EpisodePrice"] };
+        var bytes = review.Build(key, new byte[60]);
+        using var result = System.Text.Json.JsonDocument.Parse(bytes);
+        var rows = result.RootElement.GetProperty("accounts").EnumerateArray().ToDictionary(x => x.GetProperty("id").GetString()!);
+        Assert.Equal("3", rows["a"].GetProperty("config").GetProperty("EpisodePrice").GetString());
+        Assert.Equal("4", rows["a"].GetProperty("config").GetProperty("SeriesPrice").GetString());
+        Assert.Equal("8", rows["b"].GetProperty("config").GetProperty("SeriesPrice").GetString());
+        Set(remote, "5", "4");
+        var conflict = local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(Cloud(), key);
+        Assert.Equal("双方已修改", Assert.Single(Assert.Single(conflict.Options.Preview!().Accounts).Fields).Warning);
+    }
+
+    [Fact]
+    public void UploadPreviewProtectsUnselectedFieldsAndDetectsIdentityChanges()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var local = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "local")).FullName);
+        var remote = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "remote")).FullName);
+        void Set(Fixture f, string uid, string price, string folder) =>
+            f.Add(new PublishAccount { Id = "a", Name = "甲", KuaishouAccountEdition = "personal",
+                KuaishouPersonalWorkRootDirectory = folder },
+                new KuaishouPersonalConfig { KuaishouId = uid, EpisodePrice = price, SeriesPrice = price });
+        Set(local, "101", "1", Path.Combine(root.Path, "left"));
+        Set(remote, "101", "2", Path.Combine(root.Path, "right"));
+        var key = new byte[32];
+        var cloud = remote.Transfer.ExportCloudSelected(null, true)!.ProtectForAccount!(key, new byte[60]);
+        var review = local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(cloud, key);
+        var row = Assert.Single(review.Options.Preview!().Accounts);
+        Assert.Equal(2, row.Fields.Count);
+        Assert.All(row.Fields, field => Assert.Equal("首次比较", field.Warning));
+        review.Options.RestoreDirectories = true;
+        Assert.Contains(Assert.Single(review.Options.Preview!().Accounts).Fields, field => field.Key == "work");
+        review.Options.RestoreDirectories = false;
+        review.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = ["work"] };
+        Assert.Throws<InvalidOperationException>(() => review.Build(key, new byte[60]));
+        review.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = ["EpisodePrice"] };
+        var merged = review.Build(key, new byte[60]);
+        var next = local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(merged, key);
+        Assert.Equal("SeriesPrice", Assert.Single(Assert.Single(next.Options.Preview!().Accounts).Fields).Key);
+        Set(local, "999", "1", "");
+        var blocked = local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(merged, key);
+        Assert.Single(blocked.Blocked);
+        Assert.Empty(blocked.Options.Preview!().Accounts);
+    }
+
+    [Fact]
+    public void UploadKeepsCloudCredentialsWhenLocalHasNoneAndRecordsDownloadedPrice()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var pc = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "pc")).FullName);
+        var other = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "other")).FullName);
+        var platform = PublishPlatform.KuaishouPersonalRevenue;
+        var account = new PublishAccount { Id = "a", Name = "A", KuaishouAccountEdition = "personal" };
+        void Set(Fixture machine, string price) =>
+            machine.Add(account, new KuaishouPersonalConfig { KuaishouId = "105", EpisodePrice = price });
+        Set(pc, "1");
+        Set(other, "2");
+        other.Credentials.Save("a", platform, new KuaishouCredentials("", "", "", "")
+            { LoginPhone = "13200000000", LoginPassword = "test-only-value" });
+        var key = new byte[32];
+        var cloud = other.Transfer.ExportCloudSelected(null, true)!.ProtectForAccount!(key, new byte[60]);
+        var restore = pc.Transfer.PrepareRestore(cloud);
+        restore.UnlockForAccount!(key);
+        restore.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = ["EpisodePrice"] };
+        restore.Apply();
+        Assert.Empty(restore.Options.Failures);
+        Set(pc, "3");
+        var refresh = pc.Transfer.PrepareRestore(cloud);
+        refresh.UnlockForAccount!(key);
+        var price = Assert.Single(Assert.Single(refresh.Options.Preview!().Accounts).Fields.Where(f => f.Key == "EpisodePrice"));
+        Assert.Equal("仅本机修改", price.Warning);
+        var review = pc.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(cloud, key);
+        var change = Assert.Single(Assert.Single(review.Options.Preview!().Accounts).Fields);
+        Assert.Equal("EpisodePrice", change.Key);
+        Assert.Null(change.Warning);
+        review.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = ["EpisodePrice"] };
+        var merged = review.Build(key, new byte[60]);
+        var read = pc.Transfer.PrepareRestore(merged);
+        read.UnlockForAccount!(key);
+        var credential = Assert.Single(Assert.Single(read.Options.Preview!().Accounts).Fields);
+        Assert.Equal("credentials", credential.Key);
+        Assert.DoesNotContain("test-only-value", credential.ToString());
+        Assert.DoesNotContain("13200000000", credential.ToString());
+    }
+
+    [Fact]
     public void PreviewShowsEffectiveChangesAndOnlyWritesSelectedFields()
     {
         using var root = new TemporaryRestoreDirectory();

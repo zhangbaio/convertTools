@@ -198,6 +198,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
         return new KuaishouCloudConfigExport(JsonSerializer.SerializeToUtf8Bytes(package, WireJson), entries.Count)
         {
             Rows = rows,
+            ReviewUpload = (previous, previousKey) => ReviewUpload(entries, privateData, previous, previousKey, reserved),
             MergeBackup = (previous, previousKey, excluded, key, envelope, failedPdfs) =>
                 MergeUpload(entries, privateData, previous, previousKey, reserved.Union(excluded).ToHashSet(StringComparer.OrdinalIgnoreCase), key, envelope, failedPdfs),
             PDFs = pdfs.Values.ToArray(),
@@ -642,6 +643,20 @@ public sealed partial class KuaishouCloudConfigTransfer(
                 stagedLogins.Add(accountId, (platform, path));
             }
 
+            // Only record values confirmed for this restore. Roll back the baseline with its account.
+            Dictionary<string, string>? baseline = null;
+            if (onlyId != null && verifyCloudIdentity && options.Selection != null)
+            {
+                var update = updates.Single();
+                var sourceAccount = update.Source;
+                baseline = Baseline(update.Account.Id, sourceAccount);
+                var snapshot = logins?.GetValueOrDefault(onlyId) ?? new KuaishouCloudLoginState.Snapshot(
+                    onlyId, sourceAccount.Edition, CloudPlatformId(sourceAccount), []);
+                foreach (var (key, hash) in Fingerprints(sourceAccount, snapshot))
+                    if (options.Includes(onlyId, key) && key is not ("work" or "archive" or "keys" or "ai") &&
+                        (key != "session" || stagedLogins.ContainsKey(update.Account.Id)))
+                        baseline[key] = hash;
+            }
             using var connection = database.Open();
             using var transaction = connection.BeginTransaction();
             foreach (var saved in restoredCredentials)
@@ -651,6 +666,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
             {
                 var accountId = item.Account.Id;
                 AccountStore.SaveInTransaction(transaction, item.Account);
+                if (baseline != null)
+                    AccountJsonSettingStore.SaveInTransaction(transaction, accountId, BaselineKey(item.Source), baseline);
                 if (options.Selection == null || options.Selection[item.Source.Id].Any(key =>
                     key is "profile" or "credentials" or "pdf" or "template" or "seal" or "images" || PortableFields.Contains(key)))
                     Config.SaveSyncedConfig(transaction, accountId, item.Personal, item.Enterprise);

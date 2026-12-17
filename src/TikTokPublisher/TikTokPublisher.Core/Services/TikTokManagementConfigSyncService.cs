@@ -64,6 +64,9 @@ public sealed class TikTokConfigUploadPackage : IDisposable
     public string? UploadScope => AccountScope == null ? null : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(AccountScope)));
     public IReadOnlyList<CloudUploadRow> Accounts { get; internal set; } = [];
     public int? ExpectedKuaishouRevision { get; set; }
+    internal Func<byte[]?, byte[]?, KuaishouUploadReview>? ReviewUpload { get; set; }
+    internal KuaishouUploadReview? Reviewed { get; set; }
+    internal TikTokConfigPackageMeta? ReviewedMeta { get; set; }
     internal MergeKuaishouBackup? MergeBackup { get; set; }
     public bool Ok { get; }
     public string Summary { get; }
@@ -82,6 +85,8 @@ public sealed class TikTokConfigUploadPackage : IDisposable
         _disposed = true;
         ProtectForAccount = null;
         MergeBackup = null;
+        ReviewUpload = null;
+        Reviewed = null;
         if (string.IsNullOrWhiteSpace(PackagePath))
             return;
         try
@@ -153,6 +158,7 @@ public sealed partial class TikTokManagementConfigSyncService
                 {
                     Accounts = ks.Rows,
                     MergeBackup = ks.MergeBackup,
+                    ReviewUpload = ks.ReviewUpload,
                     KuaishouPDFs = ks.PDFs,
                     AccountScope = CurrentScope(),
                     ProtectForAccount = ks.ProtectForAccount
