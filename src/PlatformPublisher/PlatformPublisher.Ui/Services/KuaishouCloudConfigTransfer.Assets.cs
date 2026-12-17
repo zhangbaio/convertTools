@@ -208,7 +208,9 @@ public sealed partial class KuaishouCloudConfigTransfer
                     issues.Add("请检查 AI 模型和密钥");
             }
             catch (InvalidOperationException) { issues.Add("请重新选择 AI 预设"); }
-            if (!verifyOnline)
+            var checkLogin = verifyOnline && (options.Includes(change.Source.Id, "session") ||
+                options.Includes(change.Source.Id, "credentials"));
+            if (!checkLogin)
             {
                 if (KuaishouCloudLoginState.Read(AuthStatePath(account, edition)) is null)
                 {
@@ -229,7 +231,7 @@ public sealed partial class KuaishouCloudConfigTransfer
                 catch (Exception ex) when (KuaishouQueueSessionManager.IsExpired(ex))
                 {
                     var saved = credentials.Load(account.Id, platform);
-                    if (!options.Credentials || change.Destination is not null && string.IsNullOrWhiteSpace(change.TargetPlatformId) ||
+                    if (!options.Credentials || !options.Includes(change.Source.Id, "credentials") || change.Destination is not null && string.IsNullOrWhiteSpace(change.TargetPlatformId) ||
                         restored?.GetValueOrDefault(change.Source.Id)?.Phone is null ||
                         string.IsNullOrWhiteSpace(saved.LoginPhone) || string.IsNullOrEmpty(saved.LoginPassword))
                         issues.Add("请扫码登录");
@@ -246,7 +248,7 @@ public sealed partial class KuaishouCloudConfigTransfer
                 }
                 catch (Exception) when (!ct.IsCancellationRequested) { issues.Add("登录状态待核实"); }
             }
-            if (!verifyOnline && issues.Count == 0) continue;
+            if (!checkLogin && issues.Count == 0) continue;
             var label = string.IsNullOrWhiteSpace(config.KuaishouNickname) ? account.Name : config.KuaishouNickname;
             if (issues.Count > 0)
                 results.Add(new(account.Id, label, edition, string.Join("，", issues),

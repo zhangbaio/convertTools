@@ -271,7 +271,7 @@ public partial class SystemServicesView : UserControl
     }
 
     private static Control? RestoreOptions(KuaishouRestoreOptions? options, CloudDirectoryConflict[] directories,
-        bool legacy, out Action refresh)
+        bool legacy, out Action refresh, Action? changed = null)
     {
         refresh = () => { };
         if (options is null) return null;
@@ -282,11 +282,16 @@ public partial class SystemServicesView : UserControl
             var restoreDirectories = new CheckBox { Content = "恢复工作目录和归档目录", IsChecked = options.RestoreDirectories };
             panel.Children.Add(restoreDirectories);
             var browse = new Button { Content = "选择工作根目录…" };
-            var preview = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            var preview = new TextBlock { TextWrapping = TextWrapping.Wrap, IsVisible = changed == null };
             var missingOnly = new CheckBox { Content = "保留本机已有工作目录", IsChecked = true,
                 IsVisible = ks.Any(d => !d.IsArchive && Directory.Exists(d.Local)) };
             void RefreshPreview()
             {
+                if (changed != null)
+                {
+                    changed();
+                    return;
+                }
                 preview.Text = string.Join(Environment.NewLine, ks.Where(d => !d.IsArchive).Select(d =>
                     options.RestoreDirectories
                         ? $"{d.Nickname}  →  {(d.Selected.Length == 0 ? "请选择根目录" : d.Selected)}"
@@ -344,18 +349,18 @@ public partial class SystemServicesView : UserControl
         void AddOption(string label, Action<bool> select, bool selected = true)
         {
             var check = new CheckBox { Content = label, IsChecked = selected };
-            check.IsCheckedChanged += (_, _) => select(check.IsChecked == true);
+            check.IsCheckedChanged += (_, _) => { select(check.IsChecked == true); changed?.Invoke(); };
             panel.Children.Add(check);
         }
         AddOption("恢复快手发布配置、AI 预设和视频去重设置", value => options.PublishSettings = value);
         if (options.HasAiKeys)
             AddOption("随发布配置恢复 AI 密钥", value => options.RestoreAiKeys = value);
-        if (options.HasDownload)
+        if (options.HasDownload && options.RestoreDownload)
             AddOption("恢复本土剧下载链路及参数", value => options.RestoreDownload = value);
-        if (options.DownloadDeviceLabel is { } label)
+        if (options.RestoreDownload && options.DownloadDeviceLabel is { } label)
         {
             var device = new TextBox { Watermark = $"本机{label}，可稍后在下载设置中填写" };
-            device.TextChanged += (_, _) => options.DownloadDeviceId = device.Text ?? "";
+            device.TextChanged += (_, _) => { options.DownloadDeviceId = device.Text ?? ""; changed?.Invoke(); };
             panel.Children.Add(device);
         }
         if (options.Credentials)
@@ -364,7 +369,7 @@ public partial class SystemServicesView : UserControl
         {
             AddOption("恢复快手登录状态", value => options.Sessions = value);
             if (!legacy)
-                AddOption("替换本机已有登录状态", value => options.ReplaceLocalSessions = value, false);
+                AddOption("替换本机已有登录状态", value => options.ReplaceLocalSessions = value, options.ReplaceLocalSessions);
         }
         return panel;
     }
@@ -378,132 +383,176 @@ public partial class SystemServicesView : UserControl
         vm.IsBusy = true;
         try
         {
-            var preparation = await service.PrepareRestoreAsync(kuaishou);
-            if (!preparation.Ok || preparation.Apply is null)
+            IReadOnlyDictionary<string, HashSet<string>>? retry = null;
+            while (true)
             {
+                var preparation = await service.PrepareRestoreAsync(kuaishou);
+                if (!preparation.Ok || preparation.Apply is null)
+                {
+                    await InfoDialog.ShowAsync(
+                        owner,
+                        preparation.Message,
+                        "从云端下载配置",
+                        520,
+                        180);
+                    return;
+                }
+
+                if (preparation.ReviewAccounts is { } review && preparation.Conflicts.Count > 0)
+                {
+                    var choices = new StackPanel { Spacing = 10 };
+                    var includeMatched = new CheckBox { Content = "同时恢复已匹配的账号", IsChecked = true };
+                    choices.Children.Add(includeMatched);
+                    var rows = new List<(KuaishouRestoreConflict Conflict, ComboBox Picker, KuaishouRestoreChoice?[] Values)>();
+                    foreach (var conflict in preparation.Conflicts)
+                    {
+                        choices.Children.Add(new TextBlock { Text = $"{conflict.Account}\n{conflict.Reason}", TextWrapping = TextWrapping.Wrap });
+                        var labels = new List<string> { "跳过此账号" };
+                        var values = new List<KuaishouRestoreChoice?> { null };
+                        if (conflict.CanCreate)
+                        {
+                            labels.Add("另建独立档案");
+                            values.Add(new(true));
+                        }
+                        foreach (var target in conflict.Targets)
+                        {
+                            labels.Add($"绑定到「{target.Name}」（{target.Id}）");
+                            values.Add(new(false, target.Id));
+                        }
+                        var picker = new ComboBox { ItemsSource = labels, SelectedIndex = 0, IsEnabled = labels.Count > 1 };
+                        choices.Children.Add(picker);
+                        rows.Add((conflict, picker, values.ToArray()));
+                    }
+                    if (!await ConfirmDialog.ShowAsync(owner, "处理快手账号冲突",
+                        "请逐条核对账号。默认跳过冲突项，继续后可检查恢复目录。", 640, 560,
+                        confirmText: "继续预览", options: choices, validate: () =>
+                            includeMatched.IsChecked != true && rows.All(row => row.Picker.SelectedIndex <= 0)
+                                ? "请至少选择一个要恢复的快手账号。" : null))
+                        return;
+                    var selected = rows.Where(row => row.Picker.SelectedIndex > 0).ToDictionary(row => row.Conflict.AccountId,
+                        row => row.Values[row.Picker.SelectedIndex]!, StringComparer.OrdinalIgnoreCase);
+                    if (selected.Count > 0 || includeMatched.IsChecked != true)
+                        preparation = await review(selected, includeMatched.IsChecked == true);
+                }
+                if (!preparation.Ok || preparation.Apply is not { } apply)
+                {
+                    await InfoDialog.ShowAsync(owner, preparation.Message, "恢复预览更新失败", 520, 180);
+                    return;
+                }
+
+                var directories = preparation.Directories.Where(d => d.IsKuaishou || !CloudDirectoryConflict.PathsMatch(d.Local, d.Cloud) ||
+                    !Directory.Exists(d.Local)).ToArray();
+                string Summary()
+                {
+                    var replace = preparation.Commitments.Count(item => item.UseCloud);
+                    var summary = preparation.Summary + (replace > 0 ? $"\n另有 {replace} 个账号已选用云端承诺函。" : "");
+                    if (directories.Length == 0 || kuaishou) return summary;
+                    var kept = directories.Count(d => d.KeepLocal);
+                    var needsFolder = directories.Count(d => d.KeepLocal && !Directory.Exists(d.Local));
+                    return summary + $"\n\n目录将保留本机 {kept} 项，更新 {directories.Length - kept} 项。" +
+                        (needsFolder > 0 ? $"\n其中 {needsFolder} 项本机目录为空或不可用，可在「目录差异」中选择。" : "");
+                }
+
+                if (kuaishou && owner != null && preparation.KuaishouOptions is { Preview: not null } options)
+                {
+                    if (options.HasLoginSelection && preparation.UnlockKuaishouLoginStates is { } decrypt &&
+                        !await CloudLoginPassphraseDialog.ShowAsync(owner, decrypt, options.Sessions))
+                    {
+                        options.Sessions = options.Credentials = false;
+                    }
+                    if (retry != null)
+                    {
+                        options.RestoreDownload = false;
+                        options.RestoreDirectories = retry.Values.Any(keys => keys.Contains("work") || keys.Contains("archive"));
+                    }
+                    KuaishouChangePreview? dialog = null;
+                    var settings = RestoreOptions(options, directories, preparation.UnlockKuaishouLoginStates != null,
+                        out var refreshOptions, () => dialog?.Refresh());
+                    dialog = new KuaishouChangePreview(options, settings!, preparation.Summary.Split('\n')[0],
+                        directories.Length == 0 ? null : async () =>
+                        {
+                            await ConfirmCloudDirectoriesAsync(dialog!, directories);
+                            refreshOptions();
+                        },
+                        preparation.Commitments.Count == 0 ? null : () => ConfirmCloudCommitmentsAsync(dialog!, preparation.Commitments),
+                        retry);
+                    if (!await dialog.ShowDialog<bool>(owner)) return;
+                }
+                else
+                {
+                    var controls = RestoreOptions(preparation.KuaishouOptions, directories,
+                        preparation.UnlockKuaishouLoginStates is not null, out var refresh);
+                    var confirmed = await ConfirmDialog.ShowAsync(
+                        owner,
+                        kuaishou ? "从云端下载快手配置" : "从云端下载 TikTok 配置",
+                        Summary(),
+                        640,
+                        preparation.KuaishouOptions is null ? 460 : 660,
+                        confirmText: kuaishou ? "确认恢复" : "确定",
+                        options: controls,
+                        validate: () => preparation.KuaishouOptions?.RestoreDirectories == true &&
+                            directories.Any(d => d.IsKuaishou && !d.KeepLocal && !d.UsesSharedRoot && !Directory.Exists(d.Selected))
+                            ? "所选快手目录在本机不可用，请重新选择。" : null,
+                        editDetails: directories.Length == 0 ? null : async dialog =>
+                        {
+                            var editable = directories.Where(d => !d.IsKuaishou || preparation.KuaishouOptions?.RestoreDirectories == true).ToArray();
+                            if (editable.Length == 0)
+                                await InfoDialog.ShowAsync(dialog, "请先勾选「恢复工作目录和归档目录」。", "目录差异", 440, 150);
+                            else
+                                await ConfirmCloudDirectoriesAsync(dialog, editable);
+                            refresh();
+                            return Summary();
+                        },
+                        editCommitments: preparation.Commitments.Count == 0 ? null : async dialog =>
+                        {
+                            await ConfirmCloudCommitmentsAsync(dialog, preparation.Commitments);
+                            return Summary();
+                        });
+                    if (!confirmed)
+                        return;
+
+                    if (kuaishou && preparation.KuaishouOptions is { PublishSettings: false, HasLoginSelection: false, RestoreDownload: false }
+                        && (preparation.KuaishouOptions.RestoreDirectories == false || directories.All(item => item.KeepLocal)))
+                    {
+                        await InfoDialog.ShowAsync(owner, "请选择至少一项恢复内容或目录。", "未选择恢复内容", 420, 160);
+                        return;
+                    }
+                    if (preparation.KuaishouOptions?.HasLoginSelection == true &&
+                        preparation.UnlockKuaishouLoginStates is { } unlock &&
+                        !await CloudLoginPassphraseDialog.ShowAsync(owner, unlock,
+                            preparation.KuaishouOptions.Sessions))
+                        return;
+
+                }
+
+                var result = await apply();
+                if (result.Ok || result.ConfigChanged)
+                    vm.NotifyPlatformCloudConfigImported(kuaishou);
+                if (kuaishou && owner != null && preparation.KuaishouOptions is { Failures.Count: > 0, Selection: { } selection } failed)
+                {
+                    if (await ConfirmDialog.ShowAsync(owner, "部分账号同步失败", result.Message, 560, 300,
+                        confirmText: "重新预览失败项", cancelText: "关闭"))
+                    {
+                        retry = selection.Where(pair => failed.Failures.ContainsKey(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value);
+                        continue;
+                    }
+                    return;
+                }
+                if (result.Ok && kuaishou && owner != null && preparation.Issues.Count > 0)
+                {
+                    var choice = await new KuaishouRestoreReview(preparation.Issues, result.Message, repair != null)
+                        .ShowDialog<CloudUploadRow?>(owner);
+                    if (choice != null && repair != null) await repair(choice);
+                    return;
+                }
                 await InfoDialog.ShowAsync(
                     owner,
-                    preparation.Message,
-                    "从云端下载配置",
-                    520,
-                    180);
+                    result.Message,
+                    result.Ok ? "下载配置" : "下载配置失败",
+                    560,
+                    result.Ok ? 360 : 220);
                 return;
             }
-
-            if (preparation.ReviewAccounts is { } review && preparation.Conflicts.Count > 0)
-            {
-                var choices = new StackPanel { Spacing = 10 };
-                var includeMatched = new CheckBox { Content = "同时恢复已匹配的账号", IsChecked = true };
-                choices.Children.Add(includeMatched);
-                var rows = new List<(KuaishouRestoreConflict Conflict, ComboBox Picker, KuaishouRestoreChoice?[] Values)>();
-                foreach (var conflict in preparation.Conflicts)
-                {
-                    choices.Children.Add(new TextBlock { Text = $"{conflict.Account}\n{conflict.Reason}", TextWrapping = TextWrapping.Wrap });
-                    var labels = new List<string> { "跳过此账号" };
-                    var values = new List<KuaishouRestoreChoice?> { null };
-                    if (conflict.CanCreate)
-                    {
-                        labels.Add("另建独立档案");
-                        values.Add(new(true));
-                    }
-                    foreach (var target in conflict.Targets)
-                    {
-                        labels.Add($"绑定到「{target.Name}」（{target.Id}）");
-                        values.Add(new(false, target.Id));
-                    }
-                    var picker = new ComboBox { ItemsSource = labels, SelectedIndex = 0, IsEnabled = labels.Count > 1 };
-                    choices.Children.Add(picker);
-                    rows.Add((conflict, picker, values.ToArray()));
-                }
-                if (!await ConfirmDialog.ShowAsync(owner, "处理快手账号冲突",
-                    "请逐条核对账号。默认跳过冲突项，继续后可检查恢复目录。", 640, 560,
-                    confirmText: "继续预览", options: choices, validate: () =>
-                        includeMatched.IsChecked != true && rows.All(row => row.Picker.SelectedIndex <= 0)
-                            ? "请至少选择一个要恢复的快手账号。" : null))
-                    return;
-                var selected = rows.Where(row => row.Picker.SelectedIndex > 0).ToDictionary(row => row.Conflict.AccountId,
-                    row => row.Values[row.Picker.SelectedIndex]!, StringComparer.OrdinalIgnoreCase);
-                if (selected.Count > 0 || includeMatched.IsChecked != true)
-                    preparation = await review(selected, includeMatched.IsChecked == true);
-            }
-            if (!preparation.Ok || preparation.Apply is not { } apply)
-            {
-                await InfoDialog.ShowAsync(owner, preparation.Message, "恢复预览更新失败", 520, 180);
-                return;
-            }
-
-            var directories = preparation.Directories.Where(d => d.IsKuaishou || !CloudDirectoryConflict.PathsMatch(d.Local, d.Cloud) ||
-                !Directory.Exists(d.Local)).ToArray();
-            string Summary()
-            {
-                var replace = preparation.Commitments.Count(item => item.UseCloud);
-                var summary = preparation.Summary + (replace > 0 ? $"\n另有 {replace} 个账号已选用云端承诺函。" : "");
-                if (directories.Length == 0 || kuaishou) return summary;
-                var kept = directories.Count(d => d.KeepLocal);
-                var needsFolder = directories.Count(d => d.KeepLocal && !Directory.Exists(d.Local));
-                return summary + $"\n\n目录将保留本机 {kept} 项，更新 {directories.Length - kept} 项。" +
-                    (needsFolder > 0 ? $"\n其中 {needsFolder} 项本机目录为空或不可用，可在「目录差异」中选择。" : "");
-            }
-
-            var controls = RestoreOptions(preparation.KuaishouOptions, directories,
-                preparation.UnlockKuaishouLoginStates is not null, out var refresh);
-            var confirmed = await ConfirmDialog.ShowAsync(
-                owner,
-                kuaishou ? "从云端下载快手配置" : "从云端下载 TikTok 配置",
-                Summary(),
-                640,
-                preparation.KuaishouOptions is null ? 460 : 660,
-                confirmText: kuaishou ? "确认恢复" : "确定",
-                options: controls,
-                validate: () => preparation.KuaishouOptions?.RestoreDirectories == true &&
-                    directories.Any(d => d.IsKuaishou && !d.KeepLocal && !d.UsesSharedRoot && !Directory.Exists(d.Selected))
-                    ? "所选快手目录在本机不可用，请重新选择。" : null,
-                editDetails: directories.Length == 0 ? null : async dialog =>
-                {
-                    var editable = directories.Where(d => !d.IsKuaishou || preparation.KuaishouOptions?.RestoreDirectories == true).ToArray();
-                    if (editable.Length == 0)
-                        await InfoDialog.ShowAsync(dialog, "请先勾选「恢复工作目录和归档目录」。", "目录差异", 440, 150);
-                    else
-                        await ConfirmCloudDirectoriesAsync(dialog, editable);
-                    refresh();
-                    return Summary();
-                },
-                editCommitments: preparation.Commitments.Count == 0 ? null : async dialog =>
-                {
-                    await ConfirmCloudCommitmentsAsync(dialog, preparation.Commitments);
-                    return Summary();
-                });
-            if (!confirmed)
-                return;
-
-            if (kuaishou && preparation.KuaishouOptions is { PublishSettings: false, HasLoginSelection: false, RestoreDownload: false }
-                && (preparation.KuaishouOptions.RestoreDirectories == false || directories.All(item => item.KeepLocal)))
-            {
-                await InfoDialog.ShowAsync(owner, "请选择至少一项恢复内容或目录。", "未选择恢复内容", 420, 160);
-                return;
-            }
-            if (preparation.KuaishouOptions?.HasLoginSelection == true &&
-                preparation.UnlockKuaishouLoginStates is { } unlock &&
-                !await CloudLoginPassphraseDialog.ShowAsync(owner, unlock,
-                    preparation.KuaishouOptions.Sessions))
-                return;
-
-            var result = await apply();
-            if (result.Ok || result.ConfigChanged)
-                vm.NotifyPlatformCloudConfigImported(kuaishou);
-            if (result.Ok && kuaishou && owner != null && preparation.Issues.Count > 0)
-            {
-                var choice = await new KuaishouRestoreReview(preparation.Issues, result.Message, repair != null)
-                    .ShowDialog<CloudUploadRow?>(owner);
-                if (choice != null && repair != null) await repair(choice);
-                return;
-            }
-            await InfoDialog.ShowAsync(
-                owner,
-                result.Message,
-                result.Ok ? "下载配置" : "下载配置失败",
-                560,
-                result.Ok ? 360 : 220);
         }
         catch (Exception ex)
         {

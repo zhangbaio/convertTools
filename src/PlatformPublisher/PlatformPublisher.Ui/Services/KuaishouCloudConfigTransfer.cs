@@ -424,6 +424,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
         if (files.Count > 0 || matchingLocal.Count > 0)
             preview.Add(TransferSummary());
         var issues = new List<CloudRestoreIssue>();
+        var applied = new List<ChangePlan>();
+        options.Preview = () => CompareAccounts(plan, options, unlocked, directories, choices, files, download);
         string MissingSummary()
         {
             var lines = new List<string>();
@@ -453,9 +455,40 @@ public sealed partial class KuaishouCloudConfigTransfer(
             if (package.Version == 2 && unlocked is null) throw new InvalidOperationException("请先使用软件账号解密快手配置。");
             if (backup is not null && options.HasLoginSelection && unlocked is null)
                 throw new InvalidOperationException("请先输入快手登录状态的备份口令。");
-            var result = Apply(package.Accounts, plan, selections, includeMatched, files, selectedDirectories, SelectedAccounts(), unlocked,
-                options.ReplaceLocalSessions, options, verifyCloudIdentity: localAssets is null, workspace: workspace)
-                + (options.PublishSettings ? " " + TransferSummary() : "");
+            applied.Clear();
+            issues.Clear();
+            options.Failures.Clear();
+            var selectedPdfs = SelectedAccounts();
+            string Save(string? onlyId) => Apply(package.Accounts, plan, selections, includeMatched, files, selectedDirectories,
+                selectedPdfs, unlocked, options.ReplaceLocalSessions, options, localAssets is null, workspace, onlyId);
+            string result;
+            if (options.Selection == null)
+            {
+                result = Save(null);
+                applied.AddRange(eligible);
+            }
+            else
+            {
+                var chosen = eligible.Where(item => options.Selection.TryGetValue(item.Source.Id, out var keys) && keys.Count > 0).ToArray();
+                foreach (var item in chosen)
+                {
+                    try
+                    {
+                        if (options.Includes(item.Source.Id, "pdf") && !selectedPdfs.Contains(item.Source.Id))
+                            throw new InvalidDataException("承诺函 PDF 未能下载，请重试。");
+                        Save(item.Source.Id);
+                        applied.Add(item);
+                    }
+                    catch (Exception ex) when (OptionalFieldError(ex) || ex is Microsoft.Data.Sqlite.SqliteException)
+                    {
+                        options.Failures[item.Source.Id] = CloudProfileName(item.Source);
+                    }
+                }
+                result = $"快手配置新增 {applied.Count(item => item.Kind == Change.Add)} 个，更新 {applied.Count(item => item.Kind == Change.Update)} 个，" +
+                    $"跳过 {plan.Length - chosen.Length} 个，失败 {options.Failures.Count} 个。";
+                if (options.Failures.Count > 0) result += "\n失败账号：" + string.Join("、", options.Failures.Values);
+            }
+            if (options.PublishSettings && options.Selection == null) result += " " + TransferSummary();
             if (options.RestoreDownload && download is not null && downloadSettings is not null)
             {
                 try { downloadSettings.Update(settings => download.Apply(settings, options.DownloadDeviceId)); }
@@ -479,10 +512,10 @@ public sealed partial class KuaishouCloudConfigTransfer(
             UnlockLoginStates = backup is not null && package.Version == Version ? UnlockLoginStates : null,
             MissingSummary = MissingSummary,
             Issues = issues,
-            CheckRestored = token => CheckRestoredAsync(eligible, options, unlocked, token, verifyOnline: localAssets is null, issues),
+            CheckRestored = token => CheckRestoredAsync(applied.ToArray(), options, unlocked, token, verifyOnline: localAssets is null, issues),
             Directories = directories,
             Commitments = choices,
-            PrepareSelectedPDFs = token => PreparePDFs(eligible.Where(item => choices.Any(choice => choice.UseCloud && choice.AccountId == item.Source.Id)), token)
+            PrepareSelectedPDFs = token => PreparePDFs(eligible.Where(item => options.Includes(item.Source.Id, "pdf") && choices.Any(choice => choice.UseCloud && choice.AccountId == item.Source.Id)), token)
         };
     }
 
@@ -524,7 +557,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
         IReadOnlyDictionary<string, string> files,
         IReadOnlyList<CloudDirectoryConflict> directories, IReadOnlyCollection<string> useCloudPDF,
         IReadOnlyDictionary<string, KuaishouCloudLoginState.Snapshot>? logins, bool replaceLocalLogins,
-        KuaishouRestoreOptions options, bool verifyCloudIdentity, string? workspace)
+        KuaishouRestoreOptions options, bool verifyCloudIdentity, string? workspace, string? onlyId)
     {
         database.WriteGate.Wait();
         var stagedLogins = new Dictionary<string, (PublishPlatform Platform, string Path)>(StringComparer.OrdinalIgnoreCase);
@@ -533,6 +566,12 @@ public sealed partial class KuaishouCloudConfigTransfer(
         {
             CheckRestoreWorkspace();
             var current = Plan(source, selections, includeMatched, cloud: verifyCloudIdentity);
+            if (onlyId != null)
+            {
+                current = current.Where(item => item.Source.Id == onlyId).ToArray();
+                reviewed = reviewed.Where(item => item.Source.Id == onlyId).ToArray();
+                directories = directories.Where(d => d.AccountId == onlyId && options.Includes(onlyId, d.IsArchive ? "archive" : "work")).ToArray();
+            }
             if (!current.Select(MatchIdentity).SequenceEqual(reviewed.Select(MatchIdentity)))
                 throw new InvalidOperationException("本机快手账号已变更，请重新下载并确认。");
             var selected = current.Where(item => item.Kind != Change.Skip &&
@@ -567,7 +606,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
                     unverifiedLogins++;
                     continue;
                 }
-                if (options.Credentials && state.Phone is { } phone && state.Password is { } password)
+                if (options.Credentials && options.Includes(item.Source.Id, "credentials") && state.Phone is { } phone && state.Password is { } password)
                 {
                     KuaishouAccountEdition.TryGetPlatform(item.Source.Edition, out var editionPlatform);
                     var versions = selections?.ContainsKey(item.Source.Id) == true
@@ -581,7 +620,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
                     // Load the phone from the protected credential store on this machine.
                     item.Personal.LoginPhone = item.Enterprise.LoginPhone = "";
                 }
-                if (!options.Sessions || state.State.Length == 0)
+                if (!options.Sessions || !options.Includes(item.Source.Id, "session") || state.State.Length == 0)
                     continue;
                 if (KuaishouCloudLoginState.Filter(state.State) is not { } snapshot)
                 {
@@ -612,13 +651,16 @@ public sealed partial class KuaishouCloudConfigTransfer(
             {
                 var accountId = item.Account.Id;
                 AccountStore.SaveInTransaction(transaction, item.Account);
-                Config.SaveSyncedConfig(transaction, accountId, item.Personal, item.Enterprise);
+                if (options.Selection == null || options.Selection[item.Source.Id].Any(key =>
+                    key is "profile" or "credentials" or "pdf" or "template" or "seal" or "images" || PortableFields.Contains(key)))
+                    Config.SaveSyncedConfig(transaction, accountId, item.Personal, item.Enterprise);
                 if (item.Ai is not null)
                     aiStore.SaveInTransaction(transaction, accountId, item.Ai);
                 if (options.PublishSettings && logins?.GetValueOrDefault(item.Source.Id)?.Missing?.Contains("视频去重") != true)
                 {
-                    AccountJsonSettingStore.SaveInTransaction(transaction, accountId, KuaishouVideoDedup.EnabledKey, item.Source.DedupEnabled);
-                    bindings[accountId] = item.Source.Dedup;
+                    if (options.Includes(item.Source.Id, "dedupEnabled"))
+                        AccountJsonSettingStore.SaveInTransaction(transaction, accountId, KuaishouVideoDedup.EnabledKey, item.Source.DedupEnabled);
+                    if (options.Includes(item.Source.Id, "dedup")) bindings[accountId] = item.Source.Dedup;
                 }
                 if (stagedLogins.TryGetValue(accountId, out var login))
                     Config.SaveRestoredAuthStatePath(transaction, accountId, login.Platform, login.Path);
@@ -629,7 +671,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
                 transaction.Commit();
                 committed = true;
             }
-            if (options.PublishSettings) templates.ImportKuaishouCloudSelections(bindings, Commit);
+            if (bindings.Count > 0) templates.ImportKuaishouCloudSelections(bindings, Commit);
             else Commit();
             var summary = $"快手配置已恢复，新增 {selected.Count(item => item.Kind == Change.Add)} 个，"
                 + $"更新 {selected.Count(item => item.Kind == Change.Update)} 个，跳过 {current.Length - updates.Length} 个。";
@@ -661,6 +703,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
     {
         var publishSettings = options.PublishSettings;
         var source = item.Source;
+        bool Include(string key) => options.Includes(source.Id, key);
         var accountId = item.NewId ?? source.Id;
         var account = item.Destination ?? new Account
         {
@@ -685,10 +728,18 @@ public sealed partial class KuaishouCloudConfigTransfer(
         }
         if (publishSettings)
         {
-            if (restorePersonal || syncPersonalMirror) personal = MergeConfig(personal, source.Config);
-            if (restoreEnterprise) enterprise = MergeConfig(enterprise, source.Config);
+            var incoming = source.Config;
+            if (options.Selection != null)
+            {
+                incoming = (JsonObject)source.Config.DeepClone();
+                foreach (var key in PortableFields)
+                    if (!Include(key) && !(item.Kind == Change.Add && key is nameof(Config.KuaishouId) or nameof(Config.KuaishouNickname)))
+                        incoming.Remove(key);
+            }
+            if (restorePersonal || syncPersonalMirror) personal = MergeConfig(personal, incoming);
+            if (restoreEnterprise) enterprise = MergeConfig(enterprise, incoming);
         }
-        else
+        else if (options.Selection == null || item.Destination == null)
         {
             foreach (var config in item.Explicit
                 ? new[] { source.Edition == "personal" ? personal : enterprise }
@@ -702,7 +753,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
         if (publishSettings)
         {
             string? pdfPath = null;
-            if (source.CommitmentPdf is { } pdf && useCloudPDF.Contains(source.Id) &&
+            if (Include("pdf") && source.CommitmentPdf is { } pdf && useCloudPDF.Contains(source.Id) &&
                 files.TryGetValue(pdf.Sha256, out var available) && ReadPdfHash(available) == pdf.Sha256)
             {
                 var work = directories.FirstOrDefault(d => !d.IsArchive && d.AccountId == source.Id);
@@ -713,11 +764,11 @@ public sealed partial class KuaishouCloudConfigTransfer(
             string? RestoreOptional(Func<string> restore)
             {
                 try { return restore(); }
-                catch (Exception ex) when (OptionalFieldError(ex)) { return null; }
+                catch (Exception ex) when (options.Selection == null && OptionalFieldError(ex)) { return null; }
             }
-            var templatePath = snapshot?.Template is { } docx ? RestoreOptional(() => RestoreAsset(docx, true)) : null;
-            var sealPath = snapshot?.Seal is { } seal ? RestoreOptional(() => RestoreAsset(seal, false)) : null;
-            var imageRoot = snapshot?.ImageTemplate is { } images
+            var templatePath = Include("template") && snapshot?.Template is { } docx ? RestoreOptional(() => RestoreAsset(docx, true)) : null;
+            var sealPath = Include("seal") && snapshot?.Seal is { } seal ? RestoreOptional(() => RestoreAsset(seal, false)) : null;
+            var imageRoot = Include("images") && snapshot?.ImageTemplate is { } images
                 ? RestoreOptional(() => RestoreImageTemplate(images, ImageTemplateId(source.Edition == "personal" ? personal : enterprise, source.Edition)))
                 : null;
             foreach (var config in item.Explicit && !syncPersonalMirror
@@ -730,7 +781,11 @@ public sealed partial class KuaishouCloudConfigTransfer(
                 if (imageRoot is not null) config.RestoredProjectImageRoot = imageRoot;
             }
         }
-        account.KuaishouAccountEdition = source.Edition;
+        if (item.Destination == null || Include("profile"))
+        {
+            account.KuaishouAccountEdition = source.Edition;
+            account.KuaishouRemovedFromWorkspace = false;
+        }
         foreach (var choice in directories.Where(choice => choice.AccountId == source.Id))
         {
             var current = choice.IsArchive ? ArchivePath(item.Destination, source.Edition) : WorkPath(item.Destination, source.Edition);
@@ -748,22 +803,17 @@ public sealed partial class KuaishouCloudConfigTransfer(
             else
                 account.KuaishouPersonalWorkRootDirectory = choice.Selected;
         }
-        account.KuaishouRemovedFromWorkspace = false;
-        if (publishSettings && restorePersonal && !string.IsNullOrWhiteSpace(source.PersonalAccount)) account.KuaishouPersonalAccount = source.PersonalAccount;
-        if (publishSettings && restoreEnterprise && !string.IsNullOrWhiteSpace(source.EnterpriseAccount)) account.KuaishouEnterpriseAccount = source.EnterpriseAccount;
+        if (publishSettings && Include("personal") && restorePersonal && !string.IsNullOrWhiteSpace(source.PersonalAccount)) account.KuaishouPersonalAccount = source.PersonalAccount;
+        if (publishSettings && Include("enterprise") && restoreEnterprise && !string.IsNullOrWhiteSpace(source.EnterpriseAccount)) account.KuaishouEnterpriseAccount = source.EnterpriseAccount;
         KuaishouAccountAiOptions? ai = null;
-        if (publishSettings && source.Ai is not null)
+        if (publishSettings && source.Ai is not null && (Include("ai") || Include("keys")))
         {
             var localAi = aiStore.Load(account.Id);
-            var restored = MergeAi(RestoreAi(source.Ai), localAi)!;
-            ai = restored with
+            var restored = RestoredAi(localAi, source.Ai, snapshot, options.RestoreAiKeys && Include("keys"), platformAi);
+            ai = Include("ai") ? restored : localAi with
             {
-                TextKeys = localAi.TextKeys,
-                ImageKeys = localAi.ImageKeys,
-                BackupTextKeys = RestoreBackupKeys(localAi.TextKeys, localAi.BackupTextKeys,
-                    options.RestoreAiKeys ? snapshot?.TextKeys : null, restored.TextPresets.Select(p => p.Endpoint), platformAi),
-                BackupImageKeys = RestoreBackupKeys(localAi.ImageKeys, localAi.BackupImageKeys,
-                    options.RestoreAiKeys ? snapshot?.ImageKeys : null, restored.ImagePresets.Select(p => p.Endpoint), platformAi)
+                BackupTextKeys = restored.BackupTextKeys,
+                BackupImageKeys = restored.BackupImageKeys
             };
         }
         return new PendingUpdate(source, account, personal, enterprise, ai);

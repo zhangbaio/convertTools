@@ -28,8 +28,18 @@ public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
     public string Readiness { get; init; } = "";
 }
 
+public sealed record CloudFieldChange(string Key, string Label, string Local, string Incoming);
+public sealed record CloudAccountChange(string Id, string Name, string Edition, bool Added, IReadOnlyList<CloudFieldChange> Fields);
+public sealed record CloudRestorePreview(int Total, int Skipped, IReadOnlyList<CloudAccountChange> Accounts, bool DownloadChanged);
+
 public sealed class KuaishouRestoreOptions
 {
+    public Func<CloudRestorePreview>? Preview { get; set; }
+    public IReadOnlyDictionary<string, HashSet<string>>? Selection { get; set; }
+    public Dictionary<string, string> Failures { get; } = new();
+    public bool Includes(string accountId, string key) =>
+        Selection == null || Selection.TryGetValue(accountId, out var fields) && fields.Contains(key);
+
     public bool RestoreDirectories { get; set; }
     public bool PublishSettings { get; set; } = true;
     public bool Credentials { get; set; } = true;

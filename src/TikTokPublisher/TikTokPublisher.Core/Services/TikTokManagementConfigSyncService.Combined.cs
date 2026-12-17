@@ -395,7 +395,10 @@ public sealed partial class TikTokManagementConfigSyncService
             try
             {
                 messages.Add(kuaishou.Apply());
-                changed = true;
+                var options = kuaishou.Options;
+                if (options.Failures.Count > 0) ok = false;
+                changed |= options.Selection == null || options.RestoreDownload ||
+                    options.Selection.Any(pair => pair.Value.Count > 0 && !options.Failures.ContainsKey(pair.Key));
             }
             catch (Exception ex)
             {

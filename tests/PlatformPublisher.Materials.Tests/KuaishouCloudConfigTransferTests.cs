@@ -1038,6 +1038,105 @@ public sealed class KuaishouCloudConfigTransferTests
         Assert.Equal(3, target.ReadAccounts().Count);
     }
 
+    [Fact]
+    public void PreviewShowsEffectiveChangesAndOnlyWritesSelectedFields()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var target = new Fixture(root.Path);
+        var account = new PublishAccount { Id = "a", Name = "甲", KuaishouAccountEdition = "personal" };
+        target.Add(account, new KuaishouPersonalConfig { KuaishouId = "101", EpisodePrice = "0.11", SeriesPrice = "2" });
+        target.Add(new PublishAccount { Id = "b", Name = "乙", KuaishouAccountEdition = "personal" },
+            new KuaishouPersonalConfig { KuaishouId = "102", EpisodePrice = "0.44" });
+        var data = Encoding.UTF8.GetBytes("""
+            {"version":1,"accounts":[
+              {"id":"a","name":"甲","edition":"personal","config":{"KuaishouId":"101","EpisodePrice":"0.22","SeriesPrice":"3"}},
+              {"id":"b","name":"乙","edition":"personal","config":{"KuaishouId":"102","EpisodePrice":"0.44","SeriesPrice":""}}
+            ]}
+            """);
+        var plan = target.Transfer.PrepareRestore(data);
+        var row = Assert.Single(plan.Options.Preview!().Accounts);
+        Assert.Equal("a", row.Id);
+        Assert.Equal(2, row.Fields.Count);
+        Assert.Contains(row.Fields, field => field.Label == "单集价格" && field.Local == "0.11" && field.Incoming == "0.22");
+        plan.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = ["EpisodePrice"] };
+        Assert.Contains("更新 1 个", plan.Apply());
+        var settings = KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "a", PublishPlatform.KuaishouPersonalRevenue)!;
+        Assert.Equal("0.22", settings.EpisodePrice);
+        Assert.Equal("2", settings.SeriesPrice);
+        var next = target.Transfer.PrepareRestore(data);
+        Assert.Equal("SeriesPrice", Assert.Single(Assert.Single(next.Options.Preview!().Accounts).Fields).Key);
+        next.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = ["SeriesPrice"] };
+        next.Apply();
+        Assert.Empty(target.Transfer.PrepareRestore(data).Options.Preview!().Accounts);
+    }
+
+    [Fact]
+    public void CloudPreviewKeepsSuccessfulAccountsWhenAnotherDirectoryIsOccupied()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var target = new Fixture(root.Path);
+        var folder = Directory.CreateDirectory(Path.Combine(root.Path, "owned")).FullName;
+        target.Add(new PublishAccount { Id = "owner", Name = "Owner", KuaishouAccountEdition = "personal",
+            KuaishouPersonalWorkRootDirectory = folder }, new KuaishouPersonalConfig { KuaishouId = "100" });
+        var data = Encoding.UTF8.GetBytes("""
+            {"version":1,"accounts":[
+              {"id":"a","name":"A","edition":"personal","config":{"KuaishouId":"101"}},
+              {"id":"b","name":"B","edition":"personal","config":{"KuaishouId":"102"}}
+            ]}
+            """);
+        var plan = target.Transfer.PrepareRestore(data);
+        plan.Options.RestoreDirectories = true;
+        plan.Directories.Single(d => d.AccountId == "a" && !d.IsArchive).Select(folder);
+        plan.Options.Selection = plan.Options.Preview!().Accounts.ToDictionary(row => row.Id, row => row.Fields.Select(f => f.Key).ToHashSet());
+        plan.Apply();
+        Assert.Equal("a", Assert.Single(plan.Options.Failures).Key);
+        Assert.Contains(target.ReadAccounts(), account => account.Id == "b");
+        Assert.DoesNotContain(target.ReadAccounts(), account => account.Id == "a");
+        var retry = target.Transfer.PrepareRestore(data);
+        var remaining = Assert.Single(retry.Options.Preview!().Accounts);
+        Assert.Equal("a", remaining.Id);
+        retry.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = remaining.Fields.Select(f => f.Key).ToHashSet() };
+        retry.Apply();
+        Assert.Empty(retry.Options.Failures);
+        Assert.Empty(target.Transfer.PrepareRestore(data).Options.Preview!().Accounts);
+    }
+
+    [Fact]
+    public void CloudPreviewHidesUnselectedDirectoriesAndMasksLoginInformation()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var source = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "from")).FullName);
+        var target = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "to")).FullName);
+        var folder = Directory.CreateDirectory(Path.Combine(root.Path, "cloud-work")).FullName;
+        var profile = new PublishAccount { Id = "a", Name = "示例", KuaishouAccountEdition = "personal",
+            KuaishouPersonalWorkRootDirectory = folder };
+        source.Add(profile, new KuaishouPersonalConfig { KuaishouId = "500" });
+        source.Credentials.Save("a", PublishPlatform.KuaishouPersonalRevenue,
+            new KuaishouCredentials("", "", "", "") { LoginPhone = "13200000000", LoginPassword = "fixture-hidden" });
+        var key = new byte[32];
+        var data = source.Transfer.ExportCloudSelected(null, true)!.ProtectForAccount!(key, new byte[60]);
+        var plan = target.Transfer.PrepareRestore(data);
+        plan.UnlockForAccount!(key);
+        var work = plan.Directories.Single(d => !d.IsArchive);
+        work.Select(folder);
+        var row = Assert.Single(plan.Options.Preview!().Accounts);
+        Assert.True(row.Added);
+        Assert.DoesNotContain(row.Fields, f => f.Key == "work");
+        Assert.Contains(row.Fields, f => f.Key == "credentials");
+        var display = System.Text.Json.JsonSerializer.Serialize(row);
+        Assert.DoesNotContain("13200000000", display);
+        Assert.DoesNotContain("fixture-hidden", display);
+        plan.Options.RestoreDirectories = true;
+        Assert.Contains(Assert.Single(plan.Options.Preview!().Accounts).Fields, f => f.Key == "work");
+        plan.Options.RestoreDirectories = false;
+        plan.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = row.Fields.Select(f => f.Key).ToHashSet() };
+        plan.Apply();
+        Assert.Empty(Assert.Single(target.ReadAccounts()).KuaishouPersonalWorkRootDirectory);
+        var next = target.Transfer.PrepareRestore(data);
+        next.UnlockForAccount!(key);
+        Assert.Empty(next.Options.Preview!().Accounts);
+    }
+
     private sealed class LocalSettings : TikTokPublisher.Core.Services.IClientSettingsRepository
     {
         public TikTokPublisher.Core.Models.ClientSettings Settings { get; private set; } = new();
