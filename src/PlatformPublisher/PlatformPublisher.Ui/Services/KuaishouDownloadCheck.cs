@@ -153,7 +153,8 @@ internal static class KuaishouDownloadCheck
                 await repair(episodes, ct);
             }
             catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidOperationException
-                && ex is not ShortDrama.Core.Models.DramaDownloadRateLimitException)
+                && ex is not ShortDrama.Core.Models.DramaDownloadRateLimitException
+                && !ShortDrama.Infrastructure.Automation.PlayletDramaClient.IsAuthorizationFailure(ex.Message))
             {
                 log($"补下载失败：{ex.Message}");
             }

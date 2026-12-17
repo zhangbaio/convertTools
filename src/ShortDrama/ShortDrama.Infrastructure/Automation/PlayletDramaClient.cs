@@ -14,7 +14,7 @@ public static class PlayletDramaClient
     public const string BookPrefix = "playlet:";
     public const string EpisodePrefix = "playlet_ep:";
     public const string DefaultServerUrl = "https://startvlog.cn/start-prod-api";
-    public const string ClientVersion = "2.3.7";
+    public const string ClientVersion = "2.4.4";
     public const string DefaultLine = "1";
     private const string DirectoryUrl =
         "https://api-sinfonlinec.fanqiesdk.com/api/novel/book/audio/directory/list/v1";
@@ -105,6 +105,12 @@ public static class PlayletDramaClient
         return await GetDetailEpisodesAsync(httpClient, serverUrl, normalizedBookId, cancellationToken);
     }
 
+    public static bool IsAuthorizationFailure(string? message) =>
+        message?.Contains("红果短剧下载器", StringComparison.Ordinal) == true &&
+        (message.Contains("设备登记失败") || message.Contains("未配置红果短剧下载器设备号") ||
+         message.Contains("授权过期") || message.Contains("版本过低") || message.Contains("会员过期") ||
+         message.Contains("未授权") || message.Contains("授权失败") || message.Contains("会员已过期"));
+
     public static async Task<VideoItem> GetVideoAsync(
         HttpClient httpClient,
         string? serverUrl,
@@ -145,6 +151,11 @@ public static class PlayletDramaClient
                     normalizedDeviceId,
                     DefaultLine,
                     cancellationToken);
+            }
+            catch (InvalidOperationException ex) when (IsAuthorizationFailure(ex.Message))
+            {
+                MemberSessionDays.TryRemove(server + "\n" + normalizedDeviceId, out _);
+                throw;
             }
             catch (InvalidOperationException ex) when (attempt == 0 &&
                                                        ex.Message.Contains("未知错误", StringComparison.Ordinal))
@@ -433,10 +444,17 @@ public static class PlayletDramaClient
                 return;
             }
 
-            if (await PostMemberSessionAsync(httpClient, serverUrl, deviceId, cancellationToken))
+            MemberSessionDays.TryRemove(cacheKey, out _);
+            try
             {
-                MemberSessionDays[cacheKey] = day;
+                await PostMemberSessionAsync(httpClient, serverUrl, deviceId, cancellationToken);
             }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                ex is HttpRequestException or IOException or OperationCanceledException or TimeoutException)
+            {
+                throw new InvalidOperationException("红果短剧下载器设备登记失败，请检查网络连接后重试。", ex);
+            }
+            MemberSessionDays[cacheKey] = day;
         }
         finally
         {
@@ -444,42 +462,37 @@ public static class PlayletDramaClient
         }
     }
 
-    private static async Task<bool> PostMemberSessionAsync(
+    private static async Task PostMemberSessionAsync(
         HttpClient httpClient,
         string serverUrl,
         string deviceId,
         CancellationToken cancellationToken)
     {
+        using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["version"] = Encrypt(ClientVersion),
+            ["deviceId"] = Encrypt(deviceId),
+            ["memberType"] = Encrypt("drama_cn")
+        });
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{serverUrl}{MemberInfoPath}")
+        {
+            Content = content
+        };
+        ApplyGatewayHeaders(request, deviceId);
+        using var response = await httpClient.SendAsync(request, cancellationToken);
+        var text = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"红果短剧下载器设备登记失败（HTTP {(int)response.StatusCode}），请检查网络和会员授权。");
         try
         {
-            using var content = new FormUrlEncodedContent(new Dictionary<string, string>
-            {
-                ["version"] = Encrypt(ClientVersion),
-                ["deviceId"] = Encrypt(deviceId),
-                ["memberType"] = Encrypt("drama_cn")
-            });
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"{serverUrl}{MemberInfoPath}")
-            {
-                Content = content
-            };
-            ApplyGatewayHeaders(request, deviceId);
-            using var response = await httpClient.SendAsync(request, cancellationToken);
-            var text = await response.Content.ReadAsStringAsync(cancellationToken);
-            if (!response.IsSuccessStatusCode || string.IsNullOrWhiteSpace(text))
-            {
-                return false;
-            }
-
             using var document = JsonDocument.Parse(text);
-            return string.Equals(ReadCode(document.RootElement), "200", StringComparison.Ordinal);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || ReadCode(root) != "200")
+                throw new InvalidOperationException("红果短剧下载器设备登记失败，请检查设备号、会员有效期及下载器版本。");
         }
-        catch (OperationCanceledException)
+        catch (JsonException ex)
         {
-            throw;
-        }
-        catch (Exception)
-        {
-            return false;
+            throw new InvalidOperationException("红果短剧下载器设备登记失败，服务返回格式异常。", ex);
         }
     }
 
@@ -509,6 +522,8 @@ public static class PlayletDramaClient
 
         using var response = await httpClient.SendAsync(request, cancellationToken);
         var text = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (response.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("红果短剧下载器授权失败，请检查会员有效期及设备号。");
         if (!response.IsSuccessStatusCode)
         {
             return new VideoAttempt(false, null, null, $"HTTP {(int)response.StatusCode}");
@@ -518,7 +533,10 @@ public static class PlayletDramaClient
         var code = ReadCode(document.RootElement);
         if (!string.Equals(code, "200", StringComparison.Ordinal))
         {
-            return new VideoAttempt(false, null, null, ReadMessage(document.RootElement) ?? $"code={code}");
+            var message = ReadMessage(document.RootElement) ?? $"code={code}";
+            if (code is "401" or "403" || IsAuthorizationFailure("红果短剧下载器" + message))
+                throw new InvalidOperationException($"红果短剧下载器授权失败（版本 {ClientVersion}），请检查会员有效期、设备号及版本。");
+            return new VideoAttempt(false, null, null, message);
         }
 
         var url = document.RootElement.TryGetProperty("data", out var data) ? GetString(data, "url") : null;

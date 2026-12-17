@@ -1225,6 +1225,35 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
             }
         }
 
+        // Resolve one missing episode before starting parallel Playlet downloads.
+        // Reuse that result once; normal file retries must request a fresh URL.
+        if (posterPrefix == PlayletDramaClient.BookPrefix)
+        {
+            var first = tasks.FirstOrDefault(task => FindExistingEpisodeVideo(
+                request.OutputDir, task.EpisodeNumber, null, existingVideoPolicy, null) is null);
+            if (first != null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var resolve = resolveVideo;
+                var probe = resolve(first.VideoId, quality, cancellationToken);
+                try { await probe; }
+                catch (Exception ex) when (PlayletDramaClient.IsAuthorizationFailure(ex.Message))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var failed = new DramaDownloadResult(false, request.OutputDir, CountVideoFiles(request.OutputDir), ex.Message);
+                    WriteDownloadState(request, failed, tasks, [ex.Message], episodeNumberMode);
+                    return failed;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    // Pass the failed task to the ordinary episode retry policy.
+                }
+                var used = 0;
+                resolveVideo = (id, resolution, ct) => id == first.VideoId && Interlocked.Exchange(ref used, 1) == 0
+                    ? probe : resolve(id, resolution, ct);
+            }
+        }
+
         using var resolvePlan = registerResolvePlan?.Invoke(
             plannedVideoIds,
             concurrency);
@@ -2440,7 +2469,8 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
     {
         if (string.IsNullOrWhiteSpace(message))
             return false;
-        return message.Contains("未授权", StringComparison.Ordinal)
+        return PlayletDramaClient.IsAuthorizationFailure(message)
+               || message.Contains("未授权", StringComparison.Ordinal)
                || message.Contains("积分不足", StringComparison.Ordinal)
                || message.Contains("请授权账号", StringComparison.Ordinal);
     }

@@ -7,6 +7,15 @@ namespace PlatformPublisher.Desktop.ViewModels;
 
 public sealed partial class MainWindowViewModel
 {
+    private static void ThrowIfPlayletAuthorizationFailed(string? reason, string projectName)
+    {
+        if (!ShortDrama.Infrastructure.Automation.PlayletDramaClient.IsAuthorizationFailure(reason)) return;
+        var message = $"《{projectName}》下载失败：{reason}";
+        Avalonia.Threading.Dispatcher.UIThread.Post(() => TikTokPublisher.Ui.Views.InfoDialog.ShowNotice(
+            "红果短剧下载器授权检查失败", message + "\n已停止本剧下载。请在下载设置中测试连接，恢复后重试原任务。"));
+        throw new InvalidOperationException(message);
+    }
+
     private async Task ValidateKuaishouDownloadAsync(PublishJob job, PublishJobRowViewModel? row,
         bool allowDownload, CancellationToken ct)
     {
@@ -28,7 +37,10 @@ public sealed partial class MainWindowViewModel
                 if (result.RateLimit is { } limit)
                     throw new DramaDownloadRateLimitException(limit);
                 if (!result.Ok)
+                {
+                    ThrowIfPlayletAuthorizationFailed(result.Message, job.ProjectName);
                     Log(result.Message ?? "补下载未完成。");
+                }
                 foreach (var number in episodes)
                 {
                     token.ThrowIfCancellationRequested();

@@ -87,6 +87,31 @@ public sealed class PlayletDramaChainTests
         handler.VideoPaths.Should().NotContain(path => path.EndsWith("/decryptVideo", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Theory]
+    [InlineData("member", 0)]
+    [InlineData("timeout", 0)]
+    [InlineData("version", 1)]
+    public async Task Denial_stops_before_parallel_download_and_quality_retries(string scenario, int expectedVideos)
+    {
+        PlayletDramaClient.ResetMemberSessionCache();
+        var handler = new PlayletHandler { Denial = scenario };
+        using var http = new HttpClient(handler);
+        var router = CreateShelfRouter(http);
+        var folder = Directory.CreateTempSubdirectory("playlet-preflight-");
+        try
+        {
+            var request = new DramaDownloadRequest(folder.FullName, folder.FullName, "测试",
+                "playlet:7650355113332050968", "all", "1080P", 5, ExpectedEpisodeTotal: 2);
+            var result = await router.DownloadAsync(request, null, CancellationToken.None);
+            Assert.False(result.Ok);
+            Assert.True(PlayletDramaClient.IsAuthorizationFailure(result.Message), result.Message);
+            Assert.Single(handler.MemberBodies);
+            Assert.Equal(expectedVideos, handler.VideoPaths.Count);
+            Assert.False(DramaSourceRouter.ShouldRetryDownload(new InvalidOperationException(result.Message)));
+        }
+        finally { folder.Delete(true); }
+    }
+
     [Fact]
     public async Task Video_reregisters_member_when_server_returns_unknown_error()
     {
@@ -217,6 +242,7 @@ public sealed class PlayletDramaChainTests
         new PlayletSettings(new DramaSourceSettings
         {
             DramaSourceChain = "playlet",
+            PlayletDeviceId = "fixture-test-device",
             HongguoAppDeviceId = "1234567890123456",
             HongguoAppInstallId = "1234567890123457",
         }),
@@ -253,6 +279,7 @@ public sealed class PlayletDramaChainTests
     {
         public int SearchCookieCount { get; private set; }
         public int SearchNoCookieCount { get; private set; }
+        public string? Denial { get; init; }
         public bool RejectVideoUntilSecondMember { get; init; }
         public List<string> Paths { get; } = [];
         public List<string> MemberBodies { get; } = [];
@@ -297,38 +324,16 @@ public sealed class PlayletDramaChainTests
                     ? ""
                     : await request.Content.ReadAsStringAsync(cancellationToken);
                 MemberBodies.Add(body);
+                Assert.Equal("2.4.4", request.Headers.GetValues("version").Single());
+                if (Denial == "timeout") throw new TaskCanceledException();
+                if (Denial == "member") return Json("""{"code":403,"msg":"未授权"}""");
                 return Json("""{"code":200,"msg":"操作成功","data":"encrypted"}""");
             }
-            if (path.Contains("/search/page/", StringComparison.Ordinal))
+            if (path == "/reading/bookapi/search/tab/v")
             {
-                var hasCookie = request.Headers.TryGetValues("cookie", out var cookies) &&
-                                cookies.Any(value => !string.IsNullOrWhiteSpace(value));
-                if (hasCookie)
-                {
-                    SearchCookieCount++;
-                    return Json("""{"code":6000,"message":"网络错误，请稍后重试"}""");
-                }
-
-                SearchNoCookieCount++;
-                return Json("""
-                    {
-                      "code": 0,
-                      "data": {
-                        "search_data": [
-                          {
-                            "books": [
-                              {
-                                "book_id": "7650355113332050968",
-                                "book_name": "傅少宠妻甜蜜蜜",
-                                "super_category": "9",
-                                "serial_count": 92
-                              }
-                            ]
-                          }
-                        ]
-                      }
-                    }
-                    """);
+                if (request.Headers.Contains("Cookie")) SearchCookieCount++;
+                else SearchNoCookieCount++;
+                return Json("""{"code":0,"search_tabs":[{"data":[{"book_id":"7650355113332050968","video_detail":{"series_title":"傅少宠妻甜蜜蜜","episode_cnt":92}}]}]}""");
             }
 
             if (path.Contains("/directory/list/", StringComparison.Ordinal))
@@ -426,6 +431,8 @@ public sealed class PlayletDramaChainTests
                 path.EndsWith("/api/drama/hongguo/decryptVideo", StringComparison.OrdinalIgnoreCase))
             {
                 VideoPaths.Add(path);
+                Assert.Equal("2.4.4", request.Headers.GetValues("version").Single());
+                if (Denial == "version") return Json("""{"code":500,"msg":"授权过期/版本过低"}""");
                 if (request.Headers.TryGetValues("deviceId", out var values))
                 {
                     VideoDeviceId = values.FirstOrDefault();

@@ -54,6 +54,21 @@ public sealed class KuaishouDownloadCheckTests : IDisposable
     }
 
     [Fact]
+    public async Task Authorization_failure_stops_repairs_without_losing_the_original_error()
+    {
+        var job = NewJob(PublishPlatform.KuaishouPersonalRevenue);
+        var calls = 0;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            KuaishouDownloadCheck.ValidateAsync(job, (_, _) => Task.FromResult(true), (_, _) =>
+            {
+                calls++;
+                throw new InvalidOperationException("红果短剧下载器视频解析失败：授权过期/版本过低");
+            }, _ => { }, CancellationToken.None));
+        Assert.Equal(1, calls);
+        Assert.Contains("授权过期", error.Message);
+    }
+
+    [Fact]
     public async Task Explicit_selection_retries_three_times_and_rechecks_after_each_attempt()
     {
         var job = NewJob(PublishPlatform.KuaishouEnterpriseRevenue, "2-3,6");

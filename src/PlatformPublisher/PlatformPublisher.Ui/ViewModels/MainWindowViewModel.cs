@@ -3134,6 +3134,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
                             if (!downloaded.Ok)
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
+                                ThrowIfPlayletAuthorizationFailed(downloaded.Message, projectName);
                                 if (!checkEpisodes || trackedJob!.KuaishouExpectedEpisodes!.Length == 0 ||
                                     !KuaishouDownloadCheck.Inspect(trackedJob).Missing.Any())
                                     throw new InvalidOperationException(downloaded.Message ?? "下载剧集失败。");
