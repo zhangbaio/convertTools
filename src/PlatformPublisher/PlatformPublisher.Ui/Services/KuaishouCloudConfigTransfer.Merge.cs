@@ -119,11 +119,12 @@ public sealed partial class KuaishouCloudConfigTransfer
                     throw new InvalidDataException("原云端凭据与账号不匹配，已停止上传。");
                 var match = local.FirstOrDefault(a => Same(a.Id, prior.Id));
                 var uid = PlatformIdentity(prior);
+                var profile = ProfileIdentity(prior);
                 if (match == null && !excluded.Contains(prior.Id) && !string.IsNullOrEmpty(uid.Id) &&
-                    old.Accounts.Count(a => PlatformIdentity(a) == uid) == 1 &&
-                    local.Count(a => PlatformIdentity(a) == uid) == 1)
+                    old.Accounts.Count(a => ProfileIdentity(a) == profile) == 1 &&
+                    local.Count(a => ProfileIdentity(a) == profile) == 1)
                 {
-                    var candidate = local.First(a => PlatformIdentity(a) == uid);
+                    var candidate = local.First(a => ProfileIdentity(a) == profile);
                     if (!old.Accounts.Any(a => Same(a.Id, candidate.Id))) match = candidate;
                 }
                 if (match == null)

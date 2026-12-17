@@ -318,8 +318,7 @@ public sealed partial class KuaishouCloudConfigTransfer(
         {
             var source = item.Source;
             if (source.Edition == "") continue;
-            var name = source.Config[nameof(Config.KuaishouNickname)]?.GetValue<string>()?.Trim();
-            if (string.IsNullOrWhiteSpace(name)) name = source.Name.Trim();
+            var name = CloudProfileName(source);
             var account = $"快手 · {name}（{KuaishouAccountEdition.Label(source.Edition)}）";
             var local = WorkPath(item.Destination, source.Edition);
             directories.Add(new(source.Id, account + " · 工作目录", local, source.WorkDirectory ?? "", true, item.Destination?.Id)
@@ -767,11 +766,16 @@ public sealed partial class KuaishouCloudConfigTransfer(
         bool includeMatched = true, bool cloud = false)
     {
         var local = ReadAccounts()
-            .Select(account => (Account: account, PlatformId: KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out _) ? ReadConfig(account).KuaishouId : ""))
+            .Select(account =>
+            {
+                var config = KuaishouAccountEdition.TryGetPlatform(account.KuaishouAccountEdition, out _) ? ReadConfig(account) : new Config();
+                return (Account: account, PlatformId: config.KuaishouId,
+                    Name: ProfileName(config.KuaishouNickname, config.KuaishouId, account.Name));
+            })
             .ToArray();
         var result = new List<ChangePlan>();
         var duplicatedPlatformIds = source.Where(entry => !string.IsNullOrWhiteSpace(CloudPlatformId(entry)))
-            .GroupBy(PlatformIdentity)
+            .GroupBy(ProfileIdentity)
             .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
         foreach (var entry in source)
         {
@@ -779,10 +783,12 @@ public sealed partial class KuaishouCloudConfigTransfer(
             var platformId = CloudPlatformId(entry);
             var byPlatform = string.IsNullOrWhiteSpace(platformId) ? [] :
                 local.Where(item => Same(item.Account.KuaishouAccountEdition, entry.Edition) && Same(item.PlatformId, platformId)).ToArray();
+            var name = CloudProfileName(entry);
+            var byName = byPlatform.Where(item => Same(item.Name, name)).ToArray();
             var reasons = new List<string>();
-            if (duplicatedPlatformIds.Contains(PlatformIdentity(entry)))
-                reasons.Add(cloud ? "当前 XINGE 用户的备份内有多条配置使用同一快手 ID 和版本" : "导入文件内有多条配置使用同一快手 ID 和版本");
-            if (byPlatform.Length > 1) reasons.Add("本机有多个档案使用同一快手 ID 和版本");
+            if (duplicatedPlatformIds.Contains(ProfileIdentity(entry)))
+                reasons.Add(cloud ? "当前 XINGE 用户的备份内有多条配置使用同一快手 ID、版本和昵称" : "导入文件内有多条配置使用同一快手 ID、版本和昵称");
+            if (byId.Account is null && byName.Length > 1) reasons.Add("本机有多个档案使用同一快手 ID、版本和昵称");
             if (byId.Account is { } match)
             {
                 if (!string.IsNullOrWhiteSpace(match.KuaishouAccountEdition) && !Same(match.KuaishouAccountEdition, entry.Edition))
@@ -791,20 +797,20 @@ public sealed partial class KuaishouCloudConfigTransfer(
                     reasons.Add($"档案编号与本机「{match.Name}」相同，但快手 ID 不同（云端尾号 {IdTail(platformId)}，本机尾号 {IdTail(byId.PlatformId)}）");
                 if (string.IsNullOrWhiteSpace(byId.PlatformId) != string.IsNullOrWhiteSpace(platformId))
                     reasons.Add($"档案编号与本机「{match.Name}」相同，但一方缺少快手 ID，无法确认是同一账号");
-                if (byPlatform.Length == 1 && !Same(byPlatform[0].Account.Id, match.Id))
+                if (reasons.Count > 0 && byPlatform.Length == 1 && !Same(byPlatform[0].Account.Id, match.Id))
                     reasons.Add($"档案编号匹配「{match.Name}」，快手身份匹配另一个档案「{byPlatform[0].Account.Name}」");
             }
             if (reasons.Count > 0)
             {
                 if (string.IsNullOrWhiteSpace(platformId)) reasons.Add("云端缺少快手 ID，无法确认身份");
-                var conflict = new KuaishouRestoreConflict(entry.Id, $"{entry.Name}（{KuaishouAccountEdition.Label(entry.Edition)}）",
-                    string.Join("；", reasons), !string.IsNullOrWhiteSpace(platformId) && byPlatform.Length == 0,
-                    byPlatform.Select(item => new KuaishouRestoreTarget(item.Account.Id, item.Account.Name)).ToArray());
+                var conflict = new KuaishouRestoreConflict(entry.Id, $"{name}（{KuaishouAccountEdition.Label(entry.Edition)}）",
+                    string.Join("；", reasons), !string.IsNullOrWhiteSpace(platformId) && byName.Length == 0,
+                    byPlatform.Select(item => new KuaishouRestoreTarget(item.Account.Id, item.Name)).ToArray());
                 result.Add(new ChangePlan(entry, Change.Skip, null, Conflict: conflict));
                 continue;
             }
-            var chosen = byId.Account ?? (byPlatform.Length == 1 ? byPlatform[0].Account : null);
-            result.Add(chosen is null ? new ChangePlan(entry, Change.Add, null, local.Any(item => Same(item.Account.Name, entry.Name))) :
+            var chosen = byId.Account ?? (byName.Length == 1 ? byName[0].Account : null);
+            result.Add(chosen is null ? new ChangePlan(entry, Change.Add, null, local.Any(item => Same(item.Name, name))) :
                 new ChangePlan(entry, Change.Update, chosen, TargetPlatformId: ReadConfig(chosen).KuaishouId));
         }
 
@@ -853,8 +859,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
         if (restoring.GroupBy(item => item.Destination?.Id ?? item.NewId ?? item.Source.Id, StringComparer.OrdinalIgnoreCase)
                 .Any(group => group.Count() > 1) ||
             restoring.Where(item => !string.IsNullOrWhiteSpace(CloudPlatformId(item.Source)))
-                .GroupBy(item => PlatformIdentity(item.Source)).Any(group => group.Count() > 1))
-            throw new InvalidOperationException("同一个快手身份或本机档案只能选择一条云端配置。");
+                .GroupBy(item => ProfileIdentity(item.Source)).Any(group => group.Count() > 1))
+            throw new InvalidOperationException("同一快手 ID、版本和昵称，或同一本机档案，只能选择一条云端配置。");
         return result.ToArray();
     }
 
@@ -1065,6 +1071,12 @@ public sealed partial class KuaishouCloudConfigTransfer(
     private static string IdTail(string id) => id.Trim() is { Length: > 4 } trimmed ? trimmed[^4..] : id.Trim();
     private static (string Edition, string? Id) PlatformIdentity(CloudAccount entry) =>
         (entry.Edition, CloudPlatformId(entry)?.Trim().ToUpperInvariant());
+    private static ((string Edition, string? Id) Platform, string Name) ProfileIdentity(CloudAccount entry) =>
+        (PlatformIdentity(entry), CloudProfileName(entry).ToUpperInvariant());
+    private static string CloudProfileName(CloudAccount entry) =>
+        ProfileName(entry.Config[nameof(Config.KuaishouNickname)]?.GetValue<string>(), CloudPlatformId(entry), entry.Name);
+    private static string ProfileName(string? nickname, string? uid, string fallback) =>
+        KuaishouOperatorIdentity.UsableName(nickname, uid) ? nickname!.Trim() : fallback.Trim();
     private static (string, string?, Change, string?, string?, string?) MatchIdentity(ChangePlan item) =>
         (item.Source.Id, item.Destination?.Id ?? item.NewId, item.Kind,
             item.Destination?.KuaishouAccountEdition, item.TargetPlatformId, item.Conflict?.Reason);

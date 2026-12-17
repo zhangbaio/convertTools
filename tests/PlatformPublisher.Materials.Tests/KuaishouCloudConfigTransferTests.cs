@@ -610,11 +610,11 @@ public sealed class KuaishouCloudConfigTransferTests
             File.WriteAllText(enterprisePath, FixtureState("enterprise-cookie"));
             File.WriteAllText(targetPath, FixtureState("existing-cookie"));
             source.Add(new PublishAccount { Id = "source-personal", Name = "同名", KuaishouAccountEdition = "personal" },
-                new KuaishouPersonalConfig { KuaishouId = "1001", AuthStatePath = personalPath });
+                new KuaishouPersonalConfig { KuaishouId = "1001", KuaishouNickname = "个人剧场", AuthStatePath = personalPath });
             source.Add(new PublishAccount { Id = "source-enterprise", Name = "同名", KuaishouAccountEdition = "enterprise" },
                 new KuaishouPersonalConfig { KuaishouId = "1002", AuthStatePath = enterprisePath });
             target.Add(new PublishAccount { Id = "target-personal", Name = "本机", KuaishouAccountEdition = "personal" },
-                new KuaishouPersonalConfig { KuaishouId = "1001", AuthStatePath = targetPath });
+                new KuaishouPersonalConfig { KuaishouId = "1001", KuaishouNickname = "个人剧场", AuthStatePath = targetPath });
 
             var export = Assert.IsType<TikTokPublisher.Core.Services.KuaishouCloudConfigExport>(source.Transfer.Export());
             Assert.Equal(2, export.LoginStateCount);
@@ -686,11 +686,11 @@ public sealed class KuaishouCloudConfigTransferTests
             var source = new Fixture(root.CreateSubdirectory("source").FullName);
             var target = new Fixture(root.CreateSubdirectory("target").FullName);
             source.Add(new PublishAccount { Id = "origin", Name = "原账号", KuaishouAccountEdition = edition },
-                new KuaishouPersonalConfig { KuaishouId = "101", LoginPhone = phone, EpisodePrice = "0.35" });
+                new KuaishouPersonalConfig { KuaishouId = "101", KuaishouNickname = "快手剧场", LoginPhone = phone, EpisodePrice = "0.35" });
             source.Credentials.Save("origin", platform, new KuaishouCredentials("private-key", "", "", "")
                 { LoginPhone = phone, LoginPassword = password });
             target.Add(new PublishAccount { Id = "local", Name = "本机", KuaishouAccountEdition = edition },
-                new KuaishouPersonalConfig { KuaishouId = "101", LoginPhone = "13200000001", EpisodePrice = "0.12" });
+                new KuaishouPersonalConfig { KuaishouId = "101", KuaishouNickname = "快手剧场", LoginPhone = "13200000001", EpisodePrice = "0.12" });
             target.Credentials.Save("local", platform, new KuaishouCredentials("local-key", "", "local-token", "")
                 { LoginPhone = "13200000001", LoginPassword = "previous" });
 
@@ -753,9 +753,9 @@ public sealed class KuaishouCloudConfigTransferTests
             File.WriteAllText(state, FixtureState("new-session"));
             var edition = PublishPlatform.KuaishouPersonalRevenue;
             source.Add(new PublishAccount { Id = "source", Name = "源", KuaishouAccountEdition = "personal" },
-                new KuaishouPersonalConfig { KuaishouId = "321", AuthStatePath = state });
+                new KuaishouPersonalConfig { KuaishouId = "321", KuaishouNickname = "快手剧场", AuthStatePath = state });
             target.Add(new PublishAccount { Id = "local", Name = "本机", KuaishouAccountEdition = "personal" },
-                new KuaishouPersonalConfig { KuaishouId = "321" });
+                new KuaishouPersonalConfig { KuaishouId = "321", KuaishouNickname = "快手剧场" });
             source.Credentials.Save("source", edition, new KuaishouCredentials("", "", "", "")
                 { LoginPhone = "13200000002", LoginPassword = "new-password" });
             target.Credentials.Save("local", edition, new KuaishouCredentials("", "", "", "")
@@ -858,7 +858,7 @@ public sealed class KuaishouCloudConfigTransferTests
         fixture.Add(account, new KuaishouPersonalConfig { KuaishouId = "222" });
         var data = Encoding.UTF8.GetBytes("""
             {"version":1,"accounts":[{"id":"acct-a","name":"云端","edition":"personal",
-                "config":{"KuaishouId":"222","EpisodePrice":"0.55"}}]}
+                "config":{"KuaishouId":"222","KuaishouNickname":"正确档案","EpisodePrice":"0.55"}}]}
             """);
         var preview = fixture.Transfer.PrepareRestore(data);
         var conflict = Assert.Single(preview.Conflicts);
@@ -923,8 +923,8 @@ public sealed class KuaishouCloudConfigTransferTests
             new KuaishouPersonalConfig { KuaishouId = "5555", EpisodePrice = "0.33" });
         var data = Encoding.UTF8.GetBytes("""
             {"version":1,"accounts":[
-                {"id":"first","name":"云端一","edition":"personal","config":{"KuaishouId":"4321","EpisodePrice":"0.11"}},
-                {"id":"second","name":"云端二","edition":"personal","config":{"KuaishouId":"4321","EpisodePrice":"0.22"}},
+                {"id":"first","name":"云端一","edition":"personal","config":{"KuaishouId":"4321","KuaishouNickname":"本机账号","EpisodePrice":"0.11"}},
+                {"id":"second","name":"云端二","edition":"personal","config":{"KuaishouId":"4321","KuaishouNickname":"本机账号","EpisodePrice":"0.22"}},
                 {"id":"other","name":"正常匹配的账号","edition":"personal","config":{"KuaishouId":"5555","EpisodePrice":"0.99"}}
             ]}
             """);
@@ -938,6 +938,50 @@ public sealed class KuaishouCloudConfigTransferTests
         Assert.Contains("更新 1 个，跳过 2 个", approved.Apply());
         Assert.Equal("0.22", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "local", PublishPlatform.KuaishouPersonalRevenue)!.EpisodePrice);
         Assert.Equal("0.33", KuaishouPersonalConfig.ReadEditionSettings(target.Settings, "other", PublishPlatform.KuaishouPersonalRevenue)!.EpisodePrice);
+    }
+
+    [Fact]
+    public void DifferentNicknamesWithSameKuaishouIdStaySeparateDuringCloudUploadAndRestore()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var old = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "old")).FullName);
+        var source = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "source")).FullName);
+        var target = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "target")).FullName);
+        const string uid = "5720698539";
+        const PublishPlatform platform = PublishPlatform.KuaishouPersonalRevenue;
+        var key = new byte[32];
+        var envelope = new byte[60];
+        old.Add(new PublishAccount { Id = "account-a", Name = "快手账号3", KuaishouAccountEdition = "personal" },
+            new KuaishouPersonalConfig { KuaishouId = uid, KuaishouNickname = "天天短剧￥", EpisodePrice = "0.11" });
+        source.Add(new PublishAccount { Id = "account-b", Name = "时光剧场", KuaishouAccountEdition = "personal" },
+            new KuaishouPersonalConfig { KuaishouId = uid, KuaishouNickname = uid, EpisodePrice = "0.22" });
+        source.Add(new PublishAccount { Id = "account-c", Name = "小太阳剧场", KuaishouAccountEdition = "personal" },
+            new KuaishouPersonalConfig { KuaishouId = uid, KuaishouNickname = uid, EpisodePrice = "0.33" });
+        old.Credentials.Save("account-a", platform, new KuaishouCredentials("", "", "", "")
+            { LoginPhone = "13200000001", LoginPassword = "fixture-profile-a" });
+        source.Credentials.Save("account-b", platform, new KuaishouCredentials("", "", "", "")
+            { LoginPhone = "13200000002", LoginPassword = "fixture-profile-b" });
+
+        var initial = old.Transfer.Export()!.ProtectForAccount!(key, envelope);
+        var merged = source.Transfer.Export()!.MergeBackup!(initial, key, new HashSet<string>(), key, envelope);
+        var preview = target.Transfer.PrepareRestore(merged);
+        Assert.Empty(preview.Conflicts);
+        preview.UnlockForAccount!(key);
+        Assert.Contains("新增 3 个", preview.Apply());
+        Assert.Equal(new[] { "account-a", "account-b", "account-c" }, target.ReadAccounts().Select(account => account.Id).Order());
+        string ReadPrice(string id) => KuaishouPersonalConfig.ReadEditionSettings(target.Settings, id, platform)!.EpisodePrice;
+        Assert.Equal("0.11", ReadPrice("account-a"));
+        Assert.Equal("0.22", ReadPrice("account-b"));
+        Assert.Equal("0.33", ReadPrice("account-c"));
+        Assert.Equal("fixture-profile-a", target.Credentials.Load("account-a", platform).LoginPassword);
+        Assert.Equal("fixture-profile-b", target.Credentials.Load("account-b", platform).LoginPassword);
+        Assert.Empty(target.Credentials.Load("account-c", platform).LoginPassword);
+
+        var repeated = target.Transfer.PrepareRestore(merged);
+        Assert.Empty(repeated.Conflicts);
+        repeated.UnlockForAccount!(key);
+        Assert.Contains("更新 3 个", repeated.Apply());
+        Assert.Equal(3, target.ReadAccounts().Count);
     }
 
     private sealed class LocalSettings : TikTokPublisher.Core.Services.IClientSettingsRepository
