@@ -81,8 +81,13 @@
                                 </StackPanel>
                                 <StackPanel Spacing="5">
                                     <TextBlock Classes="configurationLabel" Text="登录密码" />
-                                    <TextBox x:Name="LoginPasswordBox" Classes="configurationInput" AutomationProperties.Name="登录密码"
-                                             PasswordChar="●" Watermark="登录密码" ToolTip.Tip="同一手机号留空可沿用已保存密码。更换手机号后留空保存会清除旧密码。" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                                        <TextBox x:Name="LoginPasswordBox" Classes="configurationInput" AutomationProperties.Name="登录密码"
+                                                 PasswordChar="●" IsUndoEnabled="False" Watermark="登录密码"
+                                                 ToolTip.Tip="同一手机号留空可沿用已保存密码。更换手机号后留空保存会清除旧密码。" />
+                                        <Button Grid.Column="1" x:Name="RevealLoginPasswordButton" Content="显示"
+                                                AutomationProperties.Name="显示密码" Click="ToggleLoginPassword_Click" />
+                                    </Grid>
                                 </StackPanel>
                                 <Button x:Name="LoginKuaishouButton" Content="登录快手" Classes="primaryAction"
                                         HorizontalAlignment="Left" VerticalAlignment="Bottom" MinWidth="110"

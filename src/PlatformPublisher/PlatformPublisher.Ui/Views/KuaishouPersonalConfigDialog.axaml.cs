@@ -44,7 +44,16 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         DataContext = this;
         InitializeComponent();
         DetachedFromVisualTree += (_, _) => CancelLogin();
-        LoginPhoneBox.TextChanged += (_, _) => UpdatePasswordHint();
+        LoginPhoneBox.PropertyChanged += (_, change) =>
+        {
+            if (change.Property == TextBox.TextProperty)
+                ResetLoginPassword();
+        };
+        PropertyChanged += (_, change) =>
+        {
+            if (change.Property == IsVisibleProperty && !IsVisible)
+                ShowLoginPassword(false);
+        };
         NicknameBox.TextChanged += (_, _) => UpdateOrganizationPreview();
         PersonalOrganizationBox.TextChanged += (_, _) => UpdateOrganizationPreview();
         _editableFields = ConfigurationTabs.Items.OfType<TabItem>()
@@ -86,6 +95,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
             if (topLevel?.Clipboard is not { } clipboard)
                 throw new InvalidOperationException("剪贴板不可用，请稍后重试。");
 
+            ShowLoginPassword(false);
             using var screenshot = PublishFormScreenshot.Capture(PublishForm, topLevel.RenderScaling, expandMultilineFields: true);
             await clipboard.SetBitmapAsync(screenshot);
             await clipboard.FlushAsync();
@@ -149,15 +159,15 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         var clean = !HasUnsavedChanges();
         if (clean || NicknameBox.Text == _config.KuaishouNickname)
             NicknameBox.Text = stored.KuaishouNickname;
-        if (!string.IsNullOrWhiteSpace(_config.KuaishouId) && stored.KuaishouId != _config.KuaishouId)
+        var resetCredentials = clean || !string.IsNullOrWhiteSpace(_config.KuaishouId) && stored.KuaishouId != _config.KuaishouId;
+        if (resetCredentials)
         {
             LoginPhoneBox.Text = stored.LoginPhone;
-            LoginPasswordBox.Text = "";
             AccessTokenBox.Text = stored.AccessToken;
         }
         _config = stored;
         UpdateOrganizationPreview();
-        UpdatePasswordHint();
+        if (resetCredentials) ResetLoginPassword();
         UpdateLoginStatus();
         if (clean) CaptureClean();
     }
@@ -250,8 +260,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         UploadPortalBox.SelectedIndex = _config.ResolveUploadPortal() == KuaishouOperatorPortal.Native ? 1 : 0;
         VideoMetadataBox.IsChecked = _config.VideoMetadataEnabled;
         LoginPhoneBox.Text = _config.LoginPhone;
-        LoginPasswordBox.Text = "";
-        UpdatePasswordHint();
+        ResetLoginPassword();
         var uploadTransports = KuaishouFormChoices.UploadTransports;
         var transport = KuaishouFormChoices.CanonicalValue(uploadTransports, _config.UploadTransport, KuaishouUploadTransport.Api);
         FillChoice(UploadTransportBox, uploadTransports,
@@ -801,8 +810,7 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         var path = ResolveConfigPath(createDefault: true);
         _config.SetLoginCredentials(LoginPhoneBox.Text, LoginPasswordBox.Text);
         await _config.SaveAsync(path);
-        LoginPasswordBox.Text = "";
-        UpdatePasswordHint();
+        ResetLoginPassword();
         if (aiOptions is not null)
         {
             try { AiEditor.Save(accountId, aiOptions); }
@@ -883,12 +891,22 @@ public partial class KuaishouPersonalConfigDialog : UserControl
         _ => "",
     }).Append(_commitmentPdfPath);
 
-    private void UpdatePasswordHint()
+    private void ToggleLoginPassword_Click(object? sender, RoutedEventArgs e) =>
+        ShowLoginPassword(!LoginPasswordBox.RevealPassword);
+
+    private void ShowLoginPassword(bool reveal)
     {
+        LoginPasswordBox.RevealPassword = reveal;
+        RevealLoginPasswordButton.Content = reveal ? "隐藏" : "显示";
+        Avalonia.Automation.AutomationProperties.SetName(RevealLoginPasswordButton, reveal ? "隐藏密码" : "显示密码");
+    }
+
+    private void ResetLoginPassword()
+    {
+        ShowLoginPassword(false);
         var samePhone = KuaishouPasswordLogin.NormalizePhone(LoginPhoneBox.Text) ==
             KuaishouPasswordLogin.NormalizePhone(_config.LoginPhone);
-        LoginPasswordBox.Watermark = samePhone && !string.IsNullOrEmpty(_config.LoginPassword)
-            ? "已保存，留空则不修改" : "登录密码";
+        LoginPasswordBox.Text = samePhone ? _config.LoginPassword : "";
     }
 
     private void CancelLogin()
