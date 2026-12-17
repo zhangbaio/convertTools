@@ -801,6 +801,7 @@ public sealed class YunfanXingeDispatchService
         {
             MessageId = message.Id,
             AssignmentId = assignmentId,
+            AccountProfileId = ReadString(payload, "account_profile_id"),
             AccountName = ReadString(payload, "account_profile_name"),
             Edition = commandName == "ks_personal_upload_series" ? "personal" : ReadString(payload, "edition"),
             Title = FormatAssignedDrama(payload),
@@ -811,23 +812,22 @@ public sealed class YunfanXingeDispatchService
 
     private async Task<bool> ConsumeConfirmAsync(HttpClient http, RemoteConfig config, CancellationToken ct)
     {
-        if (!_confirm.TryConsume(out var decision, out var items))
+        if (!_confirm.TryConsume(out var decision, out var items, out var uncheckedItems))
             return false;
-        switch (decision)
+        var rejected = decision == DispatchConfirmDecision.RejectOnce ? items : uncheckedItems;
+        if (rejected.Count > 0)
         {
-            case DispatchConfirmDecision.RejectOnce:
-                await DeclineOnceAsync(http, config, items, ct).ConfigureAwait(false);
-                foreach (var item in items)
-                    _heldConfirmMessages.Remove(item.MessageId);
-                break;
-            default:
-                foreach (var item in items)
-                {
-                    if (!_heldConfirmMessages.Remove(item.MessageId, out var message))
-                        continue;
+            await DeclineOnceAsync(http, config, rejected, ct).ConfigureAwait(false);
+            foreach (var item in rejected)
+                _heldConfirmMessages.Remove(item.MessageId);
+        }
+        if (decision != DispatchConfirmDecision.RejectOnce)
+        {
+            foreach (var item in items)
+            {
+                if (_heldConfirmMessages.Remove(item.MessageId, out var message))
                     await HandleAsync(http, config, message, ct).ConfigureAwait(false);
-                }
-                break;
+            }
         }
         return true;
     }
@@ -839,9 +839,14 @@ public sealed class YunfanXingeDispatchService
             return;
         try
         {
-            await SendAsync<Envelope<JsonElement>>(http, config, HttpMethod.Post,
+            var result = await SendAsync<Envelope<JsonElement>>(http, config, HttpMethod.Post,
                 "/client-api/kuaishou/settlement/auto-publish/decline",
                 new { client_id = config.ClientId, client_token = config.ClientToken, assignment_ids = ids }, ct).ConfigureAwait(false);
+            if (!result.Ok)
+            {
+                _viewModel.LogKsSettleDispatch("服务端未确认拒绝结果，请核对派单记录。");
+                return;
+            }
             _viewModel.LogKsSettleDispatch($"已拒绝本次快手分账派单 {ids.Length} 部，下次仍会提示。");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

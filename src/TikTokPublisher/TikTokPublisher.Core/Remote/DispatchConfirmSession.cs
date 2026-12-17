@@ -18,6 +18,7 @@ public sealed class DispatchConfirmItem
 {
     public long MessageId { get; init; }
     public long AssignmentId { get; init; }
+    public string AccountProfileId { get; init; } = "";
     public string AccountName { get; init; } = "";
     public string Edition { get; init; } = "";
     public string Title { get; init; } = "";
@@ -29,6 +30,22 @@ public sealed class DispatchConfirmSession
     public const int DefaultCountdownSeconds = 60;
     private readonly object _gate = new();
     private readonly List<DispatchConfirmItem> _items = [];
+    private readonly HashSet<(string Id, string Edition)> _excluded = new();
+
+    public void SetAccountSelected(DispatchConfirmItem item, bool selected)
+    {
+        lock (_gate)
+        {
+            if (Decision.Task.IsCompleted || string.IsNullOrWhiteSpace(item.AccountProfileId)) return;
+            if (selected) _excluded.Remove((item.AccountProfileId, item.Edition));
+            else _excluded.Add((item.AccountProfileId, item.Edition));
+        }
+    }
+
+    public bool IsSelected(DispatchConfirmItem item)
+    {
+        lock (_gate) return !_excluded.Contains((item.AccountProfileId, item.Edition));
+    }
 
     public DispatchConfirmSession(DateTimeOffset startedAt, int countdownSeconds)
     {
@@ -180,8 +197,13 @@ public sealed class DispatchConfirmCoordinator
         return session is not null && session.Decision.TrySetResult(DispatchConfirmDecision.Execute);
     }
 
-    public bool TryConsume(out DispatchConfirmDecision decision, out IReadOnlyList<DispatchConfirmItem> items)
+    public bool TryConsume(out DispatchConfirmDecision decision, out IReadOnlyList<DispatchConfirmItem> items) =>
+        TryConsume(out decision, out items, out _);
+
+    public bool TryConsume(out DispatchConfirmDecision decision, out IReadOnlyList<DispatchConfirmItem> items,
+        out IReadOnlyList<DispatchConfirmItem> uncheckedItems)
     {
+        uncheckedItems = [];
         lock (_gate)
         {
             if (_session is null || !_session.Decision.Task.IsCompleted)
@@ -193,6 +215,11 @@ public sealed class DispatchConfirmCoordinator
 
             decision = _session.Decision.Task.Result;
             items = _session.Snapshot();
+            if (decision != DispatchConfirmDecision.RejectOnce)
+            {
+                uncheckedItems = items.Where(i => !_session.IsSelected(i)).ToArray();
+                if (uncheckedItems.Count > 0) items = items.Where(_session.IsSelected).ToArray();
+            }
             _session = null;
             return true;
         }

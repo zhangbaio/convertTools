@@ -5,6 +5,31 @@ namespace TikTokPublisher.Core.Tests;
 
 public sealed class DispatchConfirmSessionTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Kuaishou_confirmation_separates_accounts_even_with_matching_names(bool timeout)
+    {
+        var coordinator = new DispatchConfirmCoordinator();
+        var start = DateTimeOffset.UnixEpoch;
+        DispatchConfirmItem Account(long id, string profile, string edition = "personal") => new()
+        {
+            AssignmentId = id, MessageId = id, AccountName = "同名剧场", AccountProfileId = profile,
+            Edition = edition, Title = $"剧{id}", ConfirmSeconds = 60
+        };
+        var first = Account(1, "a");
+        coordinator.Offer([first, Account(2, "b")], start, out var session);
+        session!.SetAccountSelected(first, false);
+        coordinator.Offer([Account(3, "a"), Account(4, "a", "enterprise")], start.AddSeconds(2), out _);
+        if (timeout) coordinator.ExpireIfDue(start.AddSeconds(61)).Should().BeTrue();
+        else session.Decision.TrySetResult(DispatchConfirmDecision.Execute).Should().BeTrue();
+        session.SetAccountSelected(first, true);
+        coordinator.TryConsume(out var decision, out var accepted, out var rejected).Should().BeTrue();
+        decision.Should().Be(DispatchConfirmDecision.Execute);
+        accepted.Select(i => i.AssignmentId).Should().Equal(2L, 4L);
+        rejected.Select(i => i.AssignmentId).Should().Equal(1L, 3L);
+    }
+
     [Fact]
     public void Immediate_confirmation_keeps_every_account_in_the_delivered_batch()
     {
