@@ -30,7 +30,10 @@ public sealed record KuaishouCloudConfigExport(byte[] Data, int AccountCount)
 }
 
 public sealed record KuaishouUploadReview(KuaishouRestoreOptions Options, string Stamp,
-    Func<byte[], byte[], byte[]> Build, Action SaveBaseline, IReadOnlyList<string> Blocked);
+    Func<byte[], byte[], byte[]> Build, Action SaveBaseline, IReadOnlyList<string> Blocked)
+{
+    public Func<CancellationToken, Task>? VerifyIdentityChanges { get; init; }
+}
 
 public sealed record CloudFieldChange(string Key, string Label, string Local, string Incoming, string? Warning = null);
 public sealed record CloudAccountChange(string Id, string Name, string Edition, bool Added, IReadOnlyList<CloudFieldChange> Fields);

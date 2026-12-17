@@ -218,12 +218,24 @@ internal sealed class KuaishouChangePreview : Window
             line.Children.Add(check);
             var edition = row.Edition == "enterprise" ? "企业版" : row.Edition == "personal" ? "个人版" : "未设置版本";
             AddText(line, 1, $"{row.Name} · {edition}");
-            AddText(line, 2, row.Added ? "新增" : "更新");
+            var identity = Upload ? row.Fields.FirstOrDefault(f => f.Key == "identity") : null;
+            AddText(line, 2, identity != null ? "身份变更" : row.Added ? "新增" : "更新");
             var labels = row.Fields.OrderByDescending(field => field.Warning != null)
                 .Select(field => field.Label + (field.Warning == null ? "" : $"（{field.Warning}）")).ToArray();
-            AddText(line, 3, string.Join("、", labels.Take(4)) + (labels.Length > 4 ? $" 等 {labels.Length} 项" : ""));
-            var detail = new Button { Content = "查看差异" };
-            detail.Click += async (_, _) => await EditFieldsAsync(row);
+            AddText(line, 3, identity != null ? $"云端 {identity.Incoming} → 本机 {identity.Local}" :
+                string.Join("、", labels.Take(4)) + (labels.Length > 4 ? $" 等 {labels.Length} 项" : ""));
+            var detail = new Button { Content = identity != null ? "确认更新原档案" : "查看差异" };
+            detail.Click += async (_, _) =>
+            {
+                if (identity == null) { await EditFieldsAsync(row); return; }
+                if (!await ConfirmDialog.ShowAsync(this, "确认更新原云端档案",
+                    $"「{row.Name}」快手 ID 将从云端{identity.Incoming}改为本机{identity.Local}。\n" +
+                    "上传时会重新核验本机快手 ID 和分账版本。核验通过后，在原档案更新 ID、昵称和登录态，清除原登录账号和密码。\n" +
+                    "保留发布配置和目录。其他配置可在更新后重新预览。", 560, 330, confirmText: "确认并选中")) return;
+                _unchecked.Remove((row.Id, identity.Key));
+                _excluded.Remove(row.Id);
+                Render();
+            };
             Grid.SetColumn(detail, 4);
             line.Children.Add(detail);
             _rows.Children.Add(new Border { Child = line, BorderBrush = Brushes.LightGray, BorderThickness = new(0, 0, 0, 1) });

@@ -19,7 +19,8 @@ public sealed partial class KuaishouCloudConfigTransfer(
     KuaishouCredentialStore credentials,
     IClientSettingsRepository? downloadSettings = null,
     IClientSettingsRepository? workspaceSettings = null,
-    Func<string, string, string, bool>? sessionExpired = null) : IKuaishouCloudConfigSection, IWorkspaceAccountTransfer
+    Func<string, string, string, bool>? sessionExpired = null,
+    Func<string, PublishPlatform, CancellationToken, Task<string?>>? verifyUploadUid = null) : IKuaishouCloudConfigSection, IWorkspaceAccountTransfer
 {
     private const int Version = 1;
     private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);

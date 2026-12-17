@@ -93,6 +93,11 @@ public sealed partial class TikTokManagementConfigSyncService
             if (!review.Options.Selection.Values.Any(keys => keys.Count > 0) &&
                 !(review.Options.RestoreDownload && review.Options.Preview!().DownloadChanged))
                 return new(false, "没有选中变更，云端备份未修改。");
+            if (review.VerifyIdentityChanges is { } verify)
+            {
+                await verify(ct).ConfigureAwait(false);
+                CheckScope();
+            }
         }
 
         var failedPdfs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using PlatformPublisher.Kuaishou.Publishing;
 using TikTokPublisher.Core.Services;
 using Config = PlatformPublisher.Kuaishou.Publishing.KuaishouPersonalConfig;
 using Snapshot = PlatformPublisher.Desktop.Services.KuaishouCloudLoginState.Snapshot;
@@ -108,10 +109,21 @@ public sealed partial class KuaishouCloudConfigTransfer
                 }
                 prior = candidates.SingleOrDefault();
             }
-            if (prior != null && PlatformIdentity(local) != PlatformIdentity(prior))
+            var replacing = prior != null && PlatformIdentity(local) != PlatformIdentity(prior);
+            if (replacing)
             {
-                blocked.Add(CloudProfileName(local) + " · 同一档案的快手 ID 或版本不同");
-                continue;
+                var uid = CloudPlatformId(local);
+                var reason = !Same(local.Id, prior!.Id) || prior.Edition != local.Edition ||
+                    !KuaishouAccountEdition.TryGetPlatform(local.Edition, out _) ? "档案或分账版本不一致" :
+                    KuaishouOperatorIdentity.FromConfiguration(uid, null).UserId.Length == 0 ? "本机快手 ID 无效" :
+                    data.State.Length == 0 ? "快手 ID 已变化，请先登录本机快手账号" :
+                    old.Accounts.Any(a => !Same(a.Id, prior.Id) && ProfileIdentity(a) == ProfileIdentity(local)) ||
+                    incoming.Count(a => ProfileIdentity(a) == ProfileIdentity(local)) > 1 ? "新身份已用于其他同名档案，请核对" : null;
+                if (reason != null)
+                {
+                    blocked.Add(CloudProfileName(local) + " · " + reason);
+                    continue;
+                }
             }
             var target = prior ?? local;
             var secret = saved.GetValueOrDefault(target.Id) ?? new Snapshot(target.Id, target.Edition, CloudPlatformId(target), []);
@@ -119,6 +131,14 @@ public sealed partial class KuaishouCloudConfigTransfer
             var current = Fingerprints(local, data);
             var baseline = prior == null ? new Dictionary<string, string>() : Baseline(local.Id, target);
             matches.Add(new(local, data, prior, secret, current, before, baseline));
+            if (replacing)
+            {
+                var oldUid = CloudPlatformId(target);
+                rows.Add(new(local.Id, CloudProfileName(local), local.Edition, false,
+                    [new("identity", "快手 ID", "尾号 " + IdTail(CloudPlatformId(local)!),
+                        string.IsNullOrWhiteSpace(oldUid) ? "未设置" : "尾号 " + IdTail(oldUid), "身份变更")]));
+                continue;
+            }
             var changes = new List<CloudFieldChange>();
             if (prior == null) changes.Add(new("profile", "新增账号档案", "本机已有", "未建立"));
             foreach (var (key, hash) in current)
@@ -145,6 +165,34 @@ public sealed partial class KuaishouCloudConfigTransfer
 
         var stamp = Digest(new { workspace, localDownload, blocked, Accounts = matches.Select(m => new
             { m.Local.Id, m.Local.Edition, Target = m.Prior?.Id, m.LocalHashes, m.CloudHashes, m.Base }) });
+        var verified = new HashSet<string>();
+        async Task VerifyIdentityChanges(CancellationToken ct)
+        {
+            verified.Clear();
+            foreach (var m in matches.Where(m => options.Selection?.GetValueOrDefault(m.Local.Id)?.Contains("identity") == true))
+            {
+                if (m.Prior == null || !Same(m.Prior.Id, m.Local.Id) || m.Prior.Edition != m.Local.Edition ||
+                    !KuaishouAccountEdition.TryGetPlatform(m.Local.Edition, out var platform))
+                    throw new InvalidDataException("原档案或版本已变化，请重新预览。");
+                var state = System.Text.Encoding.UTF8.GetString(m.Data.State);
+                string? uid;
+                try
+                {
+                    uid = verifyUploadUid != null ? await verifyUploadUid(state, platform, ct).ConfigureAwait(false) :
+                        (await KuaishouApiSession.ReadOperatorIdentityAsync(state, new Config().EntryUrl, ct, platform)
+                            .ConfigureAwait(false))?.UserId;
+                }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    throw new InvalidDataException($"「{CloudProfileName(m.Local)}」无法核验快手身份，原档案未更新。");
+                }
+                ct.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(uid) || !Same(uid, CloudPlatformId(m.Local)))
+                    throw new InvalidDataException($"「{CloudProfileName(m.Local)}」登录身份或版本不一致，请重新登录后再上传。");
+                verified.Add(m.Local.Id);
+            }
+        }
+
         byte[] Build(byte[] key, byte[] envelope)
         {
             if (workspace != ClientWorkspace.Id || options.Selection == null)
@@ -158,6 +206,8 @@ public sealed partial class KuaishouCloudConfigTransfer
                     row.Added && !keys.Contains("profile"))
                     throw new InvalidOperationException("所选配置已变化，请重新预览。");
                 var match = matches.Single(m => m.Local.Id == id);
+                if (keys.Contains("identity") && !verified.Remove(id))
+                    throw new InvalidDataException("更新快手 ID 前必须重新核验登录身份。");
                 var (account, state) = ApplyUploadFields(match, keys);
                 if (match.Prior == null) accounts.Add(account);
                 else accounts[accounts.IndexOf(match.Prior)] = account;
@@ -179,20 +229,34 @@ public sealed partial class KuaishouCloudConfigTransfer
             {
                 var selected = options.Selection?.GetValueOrDefault(m.Local.Id);
                 if (m.Prior == null && selected?.Contains("profile") != true) continue;
-                var values = new Dictionary<string, string>(m.Base);
+                var replacing = m.Prior != null && PlatformIdentity(m.Prior) != PlatformIdentity(m.Local);
+                if (replacing && selected?.Contains("identity") != true) continue;
+                var values = replacing ? new Dictionary<string, string>() : new Dictionary<string, string>(m.Base);
                 foreach (var (key, hash) in m.LocalHashes)
-                    if (selected?.Contains(key) == true || hash == m.CloudHashes.GetValueOrDefault(key) ||
+                    if (replacing ? key is nameof(Config.KuaishouId) or nameof(Config.KuaishouNickname) or "session" :
+                        selected?.Contains(key) == true || hash == m.CloudHashes.GetValueOrDefault(key) ||
                         m.Prior == null && key == "name") values[key] = hash;
                 if (values.Count > 0) _settings.Save(m.Local.Id, BaselineKey(m.Local), values);
             }
         }
-        return new(options, stamp, Build, SaveBaseline, blocked);
+        return new(options, stamp, Build, SaveBaseline, blocked) { VerifyIdentityChanges = VerifyIdentityChanges };
     }
 
     private static (CloudAccount Account, Snapshot State) ApplyUploadFields(UploadMatch m, HashSet<string> keys)
     {
         var a = m.Local;
         var s = m.Data;
+        if (keys.Contains("identity"))
+        {
+            var original = m.Prior ?? throw new InvalidDataException("原云端档案不存在。");
+            var updated = (JsonObject)original.Config.DeepClone();
+            updated[nameof(Config.KuaishouId)] = CloudPlatformId(a);
+            updated[nameof(Config.KuaishouNickname)] = a.Config[nameof(Config.KuaishouNickname)]?.DeepClone();
+            updated.Remove(nameof(Config.Username));
+            // Replace the authenticated identity as one unit. Never inherit a different UID's credentials.
+            return (original with { Config = updated, Name = a.Name, PersonalAccount = "", EnterpriseAccount = "" },
+                m.Saved with { PlatformId = CloudPlatformId(a), State = s.State, Phone = null, Password = null });
+        }
         var prior = m.Prior ?? new CloudAccount(a.Id, a.Name, a.Edition, "", "", new(), null, false, null, null, null, null);
         var config = (JsonObject)prior.Config.DeepClone();
         foreach (var field in PortableFields)

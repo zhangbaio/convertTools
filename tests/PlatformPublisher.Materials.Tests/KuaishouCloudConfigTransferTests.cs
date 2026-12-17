@@ -1079,6 +1079,59 @@ public sealed class KuaishouCloudConfigTransferTests
     }
 
     [Fact]
+    public async Task UploadIdentityChangeOnlyReplacesVerifiedOriginalAndDropsOldCredentials()
+    {
+        using var root = new TemporaryRestoreDirectory();
+        var cloud = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "cloud")).FullName);
+        var verifiedId = "999";
+        var local = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "pc")).FullName,
+            verify: (state, platform, ct) =>
+            {
+                Assert.Equal(PublishPlatform.KuaishouPersonalRevenue, platform);
+                Assert.Contains("verified-session", state);
+                return Task.FromResult<string?>(verifiedId);
+            });
+        var path = Path.Combine(root.Path, "local.json");
+        File.WriteAllText(path, FixtureState("verified-session"));
+        var profile = new PublishAccount { Id = "a", Name = "小太阳剧场", KuaishouAccountEdition = "personal" };
+        cloud.Add(profile, new KuaishouPersonalConfig { KuaishouId = "1238539", EpisodePrice = "2" });
+        cloud.Credentials.Save("a", PublishPlatform.KuaishouPersonalRevenue, new KuaishouCredentials("", "", "", "")
+            { LoginPhone = "13200000000", LoginPassword = "old-fixture" });
+        local.Add(profile, new KuaishouPersonalConfig { KuaishouId = "1238493", KuaishouNickname = "小太阳剧场",
+            EpisodePrice = "3", AuthStatePath = path });
+        var key = new byte[32];
+        var bytes = cloud.Transfer.ExportCloudSelected(null, true)!.ProtectForAccount!(key, new byte[60]);
+        var review = local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(bytes, key);
+        var row = Assert.Single(review.Options.Preview!().Accounts);
+        Assert.False(row.Added);
+        var field = Assert.Single(row.Fields);
+        Assert.Equal("identity", field.Key);
+        Assert.NotNull(field.Warning);
+        Assert.Contains("8539", field.Incoming);
+        Assert.Contains("8493", field.Local);
+        review.Options.Selection = new Dictionary<string, HashSet<string>> { ["a"] = ["identity"] };
+        Assert.Throws<InvalidDataException>(() => review.Build(key, new byte[60]));
+        await Assert.ThrowsAsync<InvalidDataException>(() => review.VerifyIdentityChanges!(CancellationToken.None));
+        Assert.Throws<InvalidDataException>(() => review.Build(key, new byte[60]));
+        verifiedId = "1238493";
+        await review.VerifyIdentityChanges!(CancellationToken.None);
+        var merged = review.Build(key, new byte[60]);
+        using var doc = System.Text.Json.JsonDocument.Parse(merged);
+        var account = Assert.Single(doc.RootElement.GetProperty("accounts").EnumerateArray());
+        Assert.Equal("a", account.GetProperty("id").GetString());
+        Assert.Equal("1238493", account.GetProperty("config").GetProperty("KuaishouId").GetString());
+        Assert.Equal("2", account.GetProperty("config").GetProperty("EpisodePrice").GetString());
+        var clean = new Fixture(Directory.CreateDirectory(Path.Combine(root.Path, "clean")).FullName);
+        var restored = clean.Transfer.PrepareRestore(merged);
+        restored.UnlockForAccount!(key);
+        var changes = Assert.Single(restored.Options.Preview!().Accounts).Fields;
+        Assert.DoesNotContain(changes, f => f.Key == "credentials");
+        Assert.Contains(changes, f => f.Key == "session");
+        var next = local.Transfer.ExportCloudSelected(null, true)!.ReviewUpload!(merged, key);
+        Assert.DoesNotContain(next.Options.Preview!().Accounts.SelectMany(r => r.Fields), f => f.Key == "identity");
+    }
+
+    [Fact]
     public void UploadPreviewProtectsUnselectedFieldsAndDetectsIdentityChanges()
     {
         using var root = new TemporaryRestoreDirectory();
@@ -1438,7 +1491,8 @@ public sealed class KuaishouCloudConfigTransferTests
         public KuaishouCredentialStore Credentials { get; }
         public KuaishouCloudConfigTransfer Transfer { get; }
 
-        public Fixture(string root, LocalSettings? download = null)
+        public Fixture(string root, LocalSettings? download = null,
+            Func<string, PublishPlatform, CancellationToken, Task<string?>>? verify = null)
         {
             _db = new PlatformDatabase(Path.Combine(root, "test.db"));
             PlatformDatabaseInitializer.EnsureMainDatabase(_db);
@@ -1446,7 +1500,7 @@ public sealed class KuaishouCloudConfigTransferTests
             Ai = new KuaishouAccountAiStore(new SecureBlobStore(_db), new FixtureProtector());
             Templates = new VideoDedupTemplateCatalog(root);
             Credentials = new KuaishouCredentialStore(new SecureBlobStore(_db), new FixtureProtector());
-            Transfer = new KuaishouCloudConfigTransfer(_db, Ai, Templates, Credentials, download);
+            Transfer = new KuaishouCloudConfigTransfer(_db, Ai, Templates, Credentials, download, verifyUploadUid: verify);
         }
 
         public IReadOnlyList<PublishAccount> ReadAccounts()
