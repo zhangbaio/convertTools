@@ -42,7 +42,10 @@ public static class UploadTitleImportService
 
     public sealed record ExactDramaLookupResult(
         DramaSearchItem? Item,
-        string Reason);
+        string Reason)
+    {
+        public bool TitleNotFound { get; init; }
+    }
 
     public static async Task<ExactDramaLookupResult> FindExactDramaAsync(
         string title,
@@ -387,10 +390,13 @@ public static class UploadTitleImportService
         if (episodeTotal <= 0 || string.IsNullOrWhiteSpace(title))
             return new(null, "派单缺少原剧名或总集数");
         var expectedTitle = Key(title);
-        var sameTitle = Dedupe(results.Where(item => !string.IsNullOrWhiteSpace(item.Title) &&
-            !string.IsNullOrWhiteSpace(item.BookId) && Key(item.Title) == expectedTitle)).ToList();
+        var titles = results.Where(item => !string.IsNullOrWhiteSpace(item.Title) &&
+            Key(item.Title) == expectedTitle).ToList();
+        if (titles.Count == 0)
+            return new(null, "当前链路未找到同名剧集") { TitleNotFound = true };
+        var sameTitle = Dedupe(titles.Where(item => !string.IsNullOrWhiteSpace(item.BookId))).ToList();
         if (sameTitle.Count == 0)
-            return new(null, "当前链路未找到同名剧集");
+            return new(null, "同名剧集缺少可用的剧集 ID");
 
         var (item, reason) = PickEpisodeTotalMatch(sameTitle, episodeTotal);
         return new(item, reason);

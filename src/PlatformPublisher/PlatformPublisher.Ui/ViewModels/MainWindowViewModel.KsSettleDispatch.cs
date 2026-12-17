@@ -359,6 +359,13 @@ public sealed partial class MainWindowViewModel
 
         if (outcome.ProjectDirectories.Count == 0)
         {
+            if (command.AssignmentId > 0 && outcome.DispatchTitleNotFound)
+            {
+                var message = $"账号「{account.Name}」在当前下载链路未找到《{command.Title}》（{command.ExpectedEpisodes} 集），未加入队列。";
+                AppendActivityLog(message);
+                InfoDialog.ShowNotice("快手派单未找到剧集", message + "\n\n将上报服务端自动出库。开启自动派单且满足派单条件时，将为该账号补派另一部剧。");
+                return new YunfanRemoteCommandResult("failed", $"{command.Title}：当前链路未找到同名剧集", "search_not_found");
+            }
             var reason = outcome.Failures.FirstOrDefault()?.Reason ?? "没有创建本地项目";
             if (outcome.Failures.Count > 0 && outcome.Failures.All(failure => failure.Reason.Contains("已存在", StringComparison.Ordinal)))
                 return new YunfanRemoteCommandResult("success", "没有需要上传的新剧（全部已存在）");

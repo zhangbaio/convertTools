@@ -10,6 +10,29 @@ namespace PlatformPublisher.Desktop.Tests;
 
 public sealed class WeixinTitleUploadImportTests
 {
+    [Theory]
+    [InlineData("empty", true)]
+    [InlineData("unrelated", true)]
+    [InlineData("timeout", false)]
+    [InlineData("episodes", false)]
+    [InlineData("invalid-id", false)]
+    public async Task OnlyMissingDispatchTitlesRequestReplacement(string scenario, bool missing)
+    {
+        using var workspace = new TestWorkspace();
+        var service = workspace.CreateService((title, _) => scenario switch
+        {
+            "empty" => [],
+            "unrelated" => [Drama("1", "无关剧集")],
+            "timeout" => throw new TimeoutException("搜索超时"),
+            "episodes" => [Drama("1", title, 40)],
+            _ => [Drama("", title)]
+        });
+        var outcome = await service.ImportAsync(workspace.Root, "测试派单", null, CancellationToken.None, 43);
+        Assert.Empty(outcome.ProjectDirectories);
+        Assert.Single(outcome.Failures);
+        Assert.Equal(missing, outcome.DispatchTitleNotFound);
+    }
+
     [Fact]
     public async Task EpisodeMatchingImportsOnlyAnExactUnambiguousInRangeResult()
     {
@@ -101,9 +124,18 @@ public sealed class WeixinTitleUploadImportTests
 
         public DramaTitleImportService CreateService(Func<string, CancellationToken, IReadOnlyList<DramaSearchItem>> search) =>
             new(new FakeSearch(search), new YunfanDramaSettingsProvider(
-                new TikTokClientSettingsRepository(Path.Combine(Root, "settings.db")), pinDomesticChain: false));
+                new TestSettings(), pinDomesticChain: false));
 
         public void Dispose() => _directory.Delete(recursive: true);
+    }
+
+    private sealed class TestSettings : IClientSettingsRepository
+    {
+        public string DatabasePath => "";
+        public string WorkspaceDatabasePath(string? path) => "";
+        public ClientSettings Load() => new();
+        public void Save(ClientSettings settings) => throw new NotSupportedException();
+        public void Update(Action<ClientSettings> update) => throw new NotSupportedException();
     }
 
     private sealed class FakeSearch(Func<string, CancellationToken, IReadOnlyList<DramaSearchItem>> find) : IDramaSearchService

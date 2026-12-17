@@ -14,6 +14,7 @@ public sealed record DramaTitleImportOutcome(
 {
     public IReadOnlyList<string> Duplicates { get; init; } = [];
     public bool Cancelled { get; init; }
+    public bool DispatchTitleNotFound { get; init; }
 }
 
 public sealed class DramaTitleImportService(IDramaSearchService search, YunfanDramaSettingsProvider settingsProvider)
@@ -54,6 +55,7 @@ public sealed class DramaTitleImportService(IDramaSearchService search, YunfanDr
         var requestedCount = requests.Count + failures.Count + duplicates.Count;
         var projectDirectories = new List<string>();
         var cancelled = false;
+        var missingTitle = false;
         try
         {
             var existingIds = existing is null ? null : await Task.Run(
@@ -71,13 +73,16 @@ public sealed class DramaTitleImportService(IDramaSearchService search, YunfanDr
                         : await search.SearchAsync(request.Title, 1, ct);
                     var items = searchResults.Select(ShortDramaDramaServices.FromCore).ToArray();
                     var expected = existing is null ? expectedEpisodes : request.ExpectedEpisodeTotal;
-                    var (match, reason) = existing is null && expected > 0
-                        ? StrictMatch(request.Title, expected, items)
+                    var strict = existing is null && expected > 0
+                        ? UploadTitleImportService.PickStrictDispatchMatch(request.Title, expected, items) : null;
+                    var (match, reason) = strict != null
+                        ? (strict.Item, strict.Reason)
                         : UploadTitleImportService.PickPreferredSearchMatch(request.Title,
                             existing is null ? items : items.Where(item => !string.IsNullOrWhiteSpace(item.BookId)).ToArray(),
                             expected, allowSingleFallback: existing is null);
                     if (match is null)
                     {
+                        missingTitle = strict?.TitleNotFound == true && requestedCount == 1;
                         Fail(request.Title, reason);
                         continue;
                     }
@@ -124,6 +129,7 @@ public sealed class DramaTitleImportService(IDramaSearchService search, YunfanDr
         {
             Duplicates = duplicates,
             Cancelled = cancelled,
+            DispatchTitleNotFound = missingTitle,
         };
 
         void ProtectExistingDirectory(string directory)
@@ -171,12 +177,6 @@ public sealed class DramaTitleImportService(IDramaSearchService search, YunfanDr
             }
         }
         return ids;
-    }
-
-    private static (DramaSearchItem? Item, string Reason) StrictMatch(string title, int episodes, IReadOnlyList<DramaSearchItem> items)
-    {
-        var match = UploadTitleImportService.PickStrictDispatchMatch(title, episodes, items);
-        return (match.Item, match.Reason);
     }
 
     private sealed record ExistingProjects(IReadOnlySet<string> AccountDirectories, IReadOnlySet<string> OtherAccountDirectories);

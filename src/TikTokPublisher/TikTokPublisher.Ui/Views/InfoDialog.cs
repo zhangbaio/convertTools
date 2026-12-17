@@ -40,6 +40,18 @@ public sealed class InfoDialog : Window
         Content = MessageDialogLayout.Create(body, ok);
     }
 
+    // A dispatch notice must not hold up the failure receipt or the next command.
+    public static void ShowNotice(string title, string message)
+    {
+        var notice = new InfoDialog(title, message, 490, 240)
+        {
+            WindowStartupLocation = WindowStartupLocation.CenterScreen,
+            ShowActivated = false,
+            Topmost = true
+        };
+        notice.Show();
+    }
+
     private Grid CreateIconContent(string message)
     {
         var root = new Grid
