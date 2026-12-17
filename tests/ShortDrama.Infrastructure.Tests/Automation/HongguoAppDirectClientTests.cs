@@ -106,6 +106,55 @@ public sealed class HongguoAppDirectClientTests
         Assert.False(HongguoGuestPlayback.IsSavedIdentity("12345", "1234567890123457"));
     }
 
+    [Theory]
+    [InlineData("hit")]
+    [InlineData("empty")]
+    [InlineData("invalid")]
+    public async Task PlayletUsesOnlyCombinedSearchAndPreservesDownloadSource(string scenario)
+    {
+        var dir = Directory.CreateTempSubdirectory("playlet-search-");
+        HongguoAppDirectClient.ReadEmulatorDevice = NoEmulator;
+        HongguoAppDirectClient.AuditDevicePathOverride = Path.Combine(dir.FullName, "identity.json");
+        try
+        {
+            var urls = new List<string>();
+            using var http = new HttpClient(Script(urls, _ => Json(scenario switch
+            {
+                "hit" => """{"code":0,"search_tabs":[{"data":[{"book_id":"7714701329779674174","video_detail":{"series_title":"我靠打猎护全家","episode_cnt":77}}]}]}""",
+                "empty" => """{"code":0,"search_tabs":[{"data":[]}]}""",
+                _ => """{"code":0,"unexpected":true}"""
+            })));
+            var router = new DramaSourceRouter(http, new PlayletSettings(), new HongguoNewApiService(http),
+                new HongguoDramaSearchService(http), new HongguoDramaDownloader(http), new HongguoMemoryReaderService());
+            var task = router.SearchAsync("我靠打猎护全家", 2, CancellationToken.None, DramaSearchCategory.Comic);
+            if (scenario == "invalid") await Assert.ThrowsAsync<HongguoHighException>(() => task);
+            else if (scenario == "empty") Assert.Empty(await task);
+            else
+            {
+                var item = Assert.Single(await task);
+                Assert.Equal("playlet:7714701329779674174", item.BookId);
+                Assert.Equal("我靠打猎护全家", item.Title);
+                Assert.Equal(77, item.EpisodeTotal);
+            }
+            var url = new Uri(Assert.Single(urls));
+            Assert.Equal("/reading/bookapi/search/tab/v", url.AbsolutePath);
+            Assert.Contains("tab_name=feed", url.Query);
+            Assert.Contains("offset=10", url.Query);
+        }
+        finally
+        {
+            HongguoAppDirectClient.ReadEmulatorDevice = null;
+            HongguoAppDirectClient.AuditDevicePathOverride = null;
+            dir.Delete(true);
+        }
+    }
+
+    private sealed class PlayletSettings : ShortDrama.Core.Interfaces.IDramaSettingsProvider
+    {
+        public DramaSourceSettings Get() => new() { DramaSourceChain = "playlet", PikachuDramaType = "manga" };
+        public void SavePikachuDeviceId(string deviceId) => throw new NotSupportedException();
+    }
+
     [Fact]
     public async Task BookIdQuerySkipsNetwork()
     {

@@ -1452,11 +1452,12 @@ internal sealed class HongguoAppDirectClient
 
     private static IEnumerable<JsonObject> SearchCells(JsonNode root)
     {
-        if (root["search_tabs"] is JsonArray tabs && tabs.FirstOrDefault() is JsonObject tab && tab["data"] is JsonArray data)
-        {
-            foreach (var cell in data.OfType<JsonObject>())
-                yield return cell;
-        }
+        // An invalid response must not be classified as a missing dispatch title.
+        if (root["search_tabs"] is not JsonArray tabs || tabs.FirstOrDefault() is not JsonObject tab ||
+            tab["data"] is not JsonArray data)
+            throw new HongguoHighException("红果综合搜索未返回有效的结果列表");
+        foreach (var cell in data.OfType<JsonObject>())
+            yield return cell;
     }
 
     private static string RequestUrl(

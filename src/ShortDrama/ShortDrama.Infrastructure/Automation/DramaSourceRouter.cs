@@ -2557,15 +2557,10 @@ public sealed class DramaSourceRouter : IDramaSearchService, IDramaDownloader
         CancellationToken cancellationToken,
         string? searchCategory = null)
     {
-        using var document = await PikachuDramaClient.RequestFanqieSearchAsync(
-            _httpClient,
-            fanqieCookie: "",
-            ResolvePikachuDramaType(settings, searchCategory),
-            keyword,
-            page,
-            cancellationToken,
-            allowMissingCookie: true);
-        return ReadFanqieSearchItems(document, PlayletDramaClient.BookPrefix);
+        // Only use combined search. Keep the Playlet prefix for episode and video resolution.
+        var items = await _hongguoApp.SearchAsync(keyword, page, cancellationToken, searchCategory,
+            settings.HongguoAppDeviceId, settings.HongguoAppInstallId, plan: settings.HongguoAppPlan);
+        return items.Select(AsPlayletBook).ToArray();
     }
 
     private async Task<IReadOnlyList<DramaSearchItem>> GetHongguoAppNewReleaseAsync(

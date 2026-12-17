@@ -8,7 +8,7 @@ using ShortDrama.Core.Models;
 
 namespace ShortDrama.Infrastructure.Automation;
 
-/// <summary>红果短剧下载器 2.3.7 的搜索、剧集目录和视频解析。</summary>
+/// <summary>红果短剧下载器的连接测试、剧集目录和视频解析。</summary>
 public static class PlayletDramaClient
 {
     public const string BookPrefix = "playlet:";
@@ -239,14 +239,7 @@ public static class PlayletDramaClient
         var searchOk = false;
         try
         {
-            using var document = await PikachuDramaClient.RequestFanqieSearchAsync(
-                httpClient,
-                fanqieCookie: "",
-                string.Equals(dramaType, "manga", StringComparison.OrdinalIgnoreCase) ? "manga" : "short",
-                "财神",
-                1,
-                cancellationToken,
-                allowMissingCookie: true);
+            await new HongguoAppDirectClient(httpClient).SearchAsync("财神", 1, cancellationToken);
             searchOk = true;
             searchMessage = "搜索正常";
         }
