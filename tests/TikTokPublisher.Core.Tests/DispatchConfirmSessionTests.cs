@@ -5,6 +5,21 @@ namespace TikTokPublisher.Core.Tests;
 
 public sealed class DispatchConfirmSessionTests
 {
+    [Fact]
+    public void PauseTodayIncludesUncheckedAssignmentsForRelease()
+    {
+        var coordinator = new DispatchConfirmCoordinator();
+        var first = new DispatchConfirmItem { MessageId = 1, AccountProfileId = "a" };
+        var second = new DispatchConfirmItem { MessageId = 2, AccountProfileId = "b" };
+        coordinator.Offer([first, second], DateTimeOffset.Now, out var session);
+        session!.SetAccountSelected(first, false);
+        session.Decision.SetResult(DispatchConfirmDecision.PauseToday);
+        coordinator.TryConsume(out var decision, out var items, out var excluded).Should().BeTrue();
+        decision.Should().Be(DispatchConfirmDecision.PauseToday);
+        items.Should().Equal(first, second);
+        excluded.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

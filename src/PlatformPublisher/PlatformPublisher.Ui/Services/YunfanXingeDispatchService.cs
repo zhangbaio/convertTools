@@ -53,6 +53,8 @@ public sealed class YunfanXingeDispatchService
     private RemoteConfig? _executingConfig;
     private readonly Dictionary<long, RemoteMessage> _heldConfirmMessages = new();
     private string _dispatchPauseDate = "";
+    private readonly KuaishouAvatarCache _avatars = new(PlatformPublisherPaths.DataRoot);
+    private IReadOnlyList<MainWindowViewModel.KsSettleRegistrationAccount> _registeredAccounts = [];
     private string _status = "";
 
     public event Action<string>? StatusChanged;
@@ -327,7 +329,7 @@ public sealed class YunfanXingeDispatchService
                                     }
                                     else if (offer == DispatchConfirmOffer.Opened && session is not null)
                                     {
-                                        XingeDispatchConfirmPrompt.Show(session, ct);
+                                        XingeDispatchConfirmPrompt.Show(session, ct, _avatars.ReadAsync);
                                     }
                                 }
                             }
@@ -541,6 +543,7 @@ public sealed class YunfanXingeDispatchService
         var roster = await Dispatcher.UIThread.InvokeAsync(_viewModel.ReadKsSettleRegistrationRoster,
             DispatcherPriority.Default, ct);
         var accounts = roster.Accounts;
+        _registeredAccounts = accounts;
         var loginSnapshots = accounts.Select(account =>
             _viewModel.KsSettleLogins.Capture(account.Id, account.Edition, account.AuthStatePath)).ToArray();
         _viewModel.TrackKuaishouLogins(loginSnapshots, roster.Complete);
@@ -797,14 +800,29 @@ public sealed class YunfanXingeDispatchService
         var assignmentId = ReadLong(payload, "auto_publish_assignment_id");
         if (assignmentId <= 0)
             return false;
+        var profileId = ReadString(payload, "account_profile_id");
+        var edition = commandName == "ks_personal_upload_series" ? "personal" : ReadString(payload, "edition");
+        var profile = _registeredAccounts.FirstOrDefault(account => account.Id == profileId && account.Edition == edition);
+        var (title, episodes) = ReadAssignedDrama(payload);
+        var spec = payload.TryGetProperty("series", out var series) && series.ValueKind == JsonValueKind.Array
+            ? series.EnumerateArray().FirstOrDefault(entry => entry.ValueKind == JsonValueKind.Object) : default;
+        DateOnly? seen = DateOnly.TryParseExact(ReadString(spec, "first_seen_date"), "yyyy-MM-dd", out var date) ? date : null;
+        bool? backfill = bool.TryParse(ReadString(spec, "is_backfill"), out var flag) ? flag : null;
+        if (backfill is null && seen is { } first && DateOnly.TryParseExact(ReadString(payload, "business_date"), "yyyy-MM-dd", out var day))
+            backfill = first < day;
         item = new DispatchConfirmItem
         {
             MessageId = message.Id,
             AssignmentId = assignmentId,
-            AccountProfileId = ReadString(payload, "account_profile_id"),
-            AccountName = ReadString(payload, "account_profile_name"),
-            Edition = commandName == "ks_personal_upload_series" ? "personal" : ReadString(payload, "edition"),
-            Title = FormatAssignedDrama(payload),
+            AccountProfileId = profileId,
+            AccountName = profile?.Name ?? ReadString(payload, "account_profile_name"),
+            AccountUid = profile?.UserId ?? "",
+            Edition = edition,
+            Title = title,
+            Episodes = episodes,
+            CoverUrl = ReadString(spec, "cover_url"),
+            FirstSeen = seen,
+            Backfill = backfill,
             ConfirmSeconds = (int)ReadLong(payload, "confirm_seconds"),
         };
         return true;
@@ -814,6 +832,30 @@ public sealed class YunfanXingeDispatchService
     {
         if (!_confirm.TryConsume(out var decision, out var items, out var uncheckedItems))
             return false;
+        if (decision == DispatchConfirmDecision.PauseToday)
+        {
+            try
+            {
+                var result = await SendAsync<Envelope<JsonElement>>(http, config, HttpMethod.Post,
+                    "/client-api/kuaishou/settlement/auto-publish/pause-day",
+                    new { client_id = config.ClientId, client_token = config.ClientToken }, ct).ConfigureAwait(false);
+                if (!result.Ok || !result.DispatchPaused)
+                    throw new InvalidOperationException("服务端未确认暂停。");
+                RememberDispatchPause(result);
+                _viewModel.LogKsSettleDispatch("已暂停本机今日快手派单。");
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                _viewModel.LogKsSettleDispatch($"暂停快手派单失败，拒绝本批：{ex.Message}");
+                await DeclineOnceAsync(http, config, items, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                foreach (var item in items)
+                    _heldConfirmMessages.Remove(item.MessageId);
+            }
+            return true;
+        }
         var rejected = decision == DispatchConfirmDecision.RejectOnce ? items : uncheckedItems;
         if (rejected.Count > 0)
         {
@@ -988,12 +1030,6 @@ public sealed class YunfanXingeDispatchService
             }
         }
         return (title, 0);
-    }
-
-    private static string FormatAssignedDrama(JsonElement payload)
-    {
-        var (title, episodes) = ReadAssignedDrama(payload);
-        return episodes > 0 ? $"{title} · {episodes} 集" : title;
     }
 
     private static IReadOnlyList<string> ReadTitles(JsonElement payload)

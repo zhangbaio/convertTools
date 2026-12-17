@@ -42,7 +42,7 @@ public sealed partial class MainWindowViewModel
         string Workspace,
         bool AuthReady,
         bool QueueRunning = false,
-        string? AuthStatePath = null);
+        string? AuthStatePath = null, string UserId = "");
 
     public sealed record KsSettleCommand(
         string Command,
@@ -104,13 +104,14 @@ public sealed partial class MainWindowViewModel
             var edition = KsSettleEdition(platform);
             var workspace = ResolveKuaishouWorkRoot(account, platform);
             var authPath = ReadKsSettleAuthPath(account, platform, configStore);
+            var identity = KuaishouAccountConfig.SidebarIdentity(account, configStore);
             accounts.Add(new KsSettleRegistrationAccount(
                 account.Id,
-                KuaishouAccountConfig.DisplayName(account, configStore),
+                identity.Name,
                 edition,
                 workspace,
                 !string.IsNullOrWhiteSpace(authPath) && File.Exists(authPath),
-                IsKuaishouAccountRunning(KuaishouRunKey(account.Id, platform)), authPath));
+                IsKuaishouAccountRunning(KuaishouRunKey(account.Id, platform)), authPath, identity.UserId));
         }
         return accounts;
     }

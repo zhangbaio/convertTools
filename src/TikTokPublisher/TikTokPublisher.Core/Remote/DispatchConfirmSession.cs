@@ -5,6 +5,7 @@ public enum DispatchConfirmDecision
     Execute,
     RejectOnce,
     Dismissed,
+    PauseToday,
 }
 
 public enum DispatchConfirmOffer
@@ -22,6 +23,11 @@ public sealed class DispatchConfirmItem
     public string AccountName { get; init; } = "";
     public string Edition { get; init; } = "";
     public string Title { get; init; } = "";
+    public string AccountUid { get; init; } = "";
+    public int Episodes { get; init; }
+    public string CoverUrl { get; init; } = "";
+    public DateOnly? FirstSeen { get; init; }
+    public bool? Backfill { get; init; }
     public int ConfirmSeconds { get; init; }
 }
 
@@ -215,7 +221,7 @@ public sealed class DispatchConfirmCoordinator
 
             decision = _session.Decision.Task.Result;
             items = _session.Snapshot();
-            if (decision != DispatchConfirmDecision.RejectOnce)
+            if (decision is not (DispatchConfirmDecision.RejectOnce or DispatchConfirmDecision.PauseToday))
             {
                 uncheckedItems = items.Where(i => !_session.IsSelected(i)).ToArray();
                 if (uncheckedItems.Count > 0) items = items.Where(_session.IsSelected).ToArray();
